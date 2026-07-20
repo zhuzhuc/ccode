@@ -1,0 +1,22 @@
+[project]
+name = "cyberfox"
+version = "0.1.0"
+description = "Scoped local CTF/lab agent skeleton with target guardrails."
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.111.0",
+  "httpx>=0.27.0",
+  "pydantic>=2.7.0",
+  "uvicorn[standard]>=0.30.0",
+]
+
+[project.scripts]
+cyberfox = "cyberfox.cli:main"
+cyberfox-ui = "cyberfox.web:main"
+
+[tool.setuptools.package-data]
+cyberfox = ["static/*.html", "static/*.css", "static/*.js"]
+
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
