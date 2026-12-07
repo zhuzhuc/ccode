@@ -1,0 +1,3697 @@
+// ═══════════════════════════════════════
+// ccode v6 — Codex-style Agent + i18n
+// ═══════════════════════════════════════
+
+// ---- i18n ----
+let lang = localStorage.getItem('cyberfox_lang') || 'zh';
+let theme = localStorage.getItem('cyberfox_theme') || 'codex';
+
+const I = {
+  zh: {
+    tagline:'自主渗透测试 Agent',
+    pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
+    language:'语言', theme:'主题', appearance:'外观与语言', theme_minimal:'简洁', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
+    clear_history:'清空', delete:'删除',
+    model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
+    scope_mode:'目标范围不受主机白名单限制，仅检查 URL 格式。',
+    ollama_url:'Ollama 地址', base_url:'接口地址', api_key:'API Key', proxy:'代理',
+    scan_config:'扫描配置', target_url:'目标 URL', max_steps:'最大步骤', rate_limit:'速率限制',
+    playbook:'技能', ai_driven:'AI 驱动', start_scan:'开始扫描', stop:'停止',
+    files:'文件', drop_zone:'拖放文件或点击上传', analyze:'分析', strings:'字符串', image:'图像',
+    ready:'就绪', scanning:'扫描中', complete:'已完成', failed:'失败', tools:'工具',
+    settings:'设置',
+    status_completed:'已完成', status_failed:'失败', status_cancelled:'已取消', status_running:'运行中',
+    agent_panel:'Agent 面板',
+    agent_panel_sub:'工具调度与运行观测',
+    tool_orchestrator:'Tool Orchestrator',
+    tool_search:'搜索工具...',
+    all_tools:'全部',
+    no_tools:'没有匹配的工具',
+    quick_recon:'快速侦察',
+    quick_audit:'基线审计',
+    quick_map:'路径发现',
+    quick_verify:'外部验证',
+    stage_recon:'侦察',
+    stage_map:'映射',
+    stage_audit:'审计',
+    stage_attack:'验证',
+    stage_external:'外部',
+    impact_safe:'低扰动',
+    impact_medium:'中等',
+    impact_high:'高强度',
+    recommended:'推荐',
+    tab_tools:'工具',
+    tab_files:'文件',
+    tab_runs:'运行',
+    tab_chat:'对话', tab_scanner:'扫描器', tab_reports:'报告',
+    mcp:'MCP', mcp_hint:'连接外部 MCP 服务器，其工具将并入 Agent 工具台。', mcp_name:'名称', mcp_command:'stdio 命令', mcp_url:'HTTP 地址', mcp_add:'添加服务器',
+    mcp_connected:'已连接', mcp_failed:'连接失败', mcp_removed:'已移除 MCP 服务器', mcp_added:'MCP 服务器已添加', mcp_tools:'个工具',
+    mcp_empty:'尚未配置 MCP 服务器', mcp_confirm_remove:'移除该 MCP 服务器？',
+    ext_plugins_title:'插件', ext_plugins_sub:'连接外部 MCP 服务器，其工具以 mcp__服务器名__工具名 并入 Agent 工具台。',
+    ext_skills_title:'Skills', ext_skills_sub:'扫描技能包：选定后按预设工具序列执行，留空则由 AI 自主规划。',
+    ext_add:'添加', ext_name:'名称', ext_command:'命令（含参数）', ext_url:'或 HTTP 地址', ext_env:'环境变量（JSON，可选）',
+    ext_env_hint:'例如 {"PYTHONPATH": "/path/to/src"}；stdio 子进程默认继承服务端环境。',
+    ext_auto:'自动 · AI 自主规划', ext_selected:'已选用', ext_select:'选用', ext_manage:'管理插件',
+    ext_no_plugins:'还没有连接任何插件。添加一个 MCP 服务器开始。', ext_no_skills:'暂无可用技能。',
+    ext_plugins_count:'个插件', ext_plugins_none:'未连接插件', ext_back:'返回对话',
+    ext_add_failed:'添加失败', ext_invalid:'请填写名称，并填写命令或 URL 之一', ext_skill_chosen:'已选用技能',
+    input_placeholder:'向 ccode 发送消息…', send:'发送',
+    toolkit:'工具集', scanner_empty_title:'扫描器', scanner_empty_desc:'使用右上角工具抽屉或从对话中启动完整扫描',
+    reports_empty_title:'报告', reports_empty_desc:'完成扫描后此处将显示漏洞报告',
+    // Tool categories & names
+    disc:'发现', audit:'审计', auth:'认证', inj:'注入', ext:'外部',
+    fingerprint:'指纹识别', waf_detect:'WAF 检测', directory_bruteforce:'目录爆破',
+    crawl_js:'JS 爬取', discover_params:'参数发现', subdomain_guess:'子域名猜测', port_scan:'端口扫描',
+    headers_analyze:'响应头分析', cookie_analyze:'Cookie 分析', cors_test:'CORS 测试',
+    csrf_check:'CSRF 检测', secrets_scan:'密钥扫描',
+    sql_injection_test:'SQL 注入', xss_test:'XSS 测试', ssti_test:'SSTI 测试',
+    weak_password_test:'弱口令审计', burp_weak_password_replay:'Burp 弱口令重放',
+    xxe_test:'XXE 测试', ssrf_test:'SSRF 测试', nosql_injection_test:'NoSQL 注入',
+    command_injection_test:'命令注入', lfi_test:'LFI 测试', rce_test:'RCE 测试',
+    run_sqlmap:'sqlmap', run_nuclei:'Nuclei', run_external_dirscan:'ffuf 目录扫描',
+    http_request:'HTTP 请求', note:'记录', finish:'结束', generate_report:'生成报告',
+    host_info:'主机信息', host_control:'主机控制', host_file_read:'读取主机文件', host_file_list:'列出主机文件',
+    view_session:'查看会话', clear_session:'清空会话',
+    // Status messages
+    select_model:'请先在侧边栏选择或输入模型名称',
+    enter_target:'请在侧边栏输入目标 URL',
+    enter_target_tool:'请先输入目标 URL',
+    scan_starting:'正在启动扫描...',
+    scan_started:'扫描已启动',
+    scan_stopped:'扫描已停止',
+    scan_cancel_failed:'取消扫描失败：',
+    scan_failed:'扫描启动失败',
+    scan_failed_msg:'扫描失败',
+    upload_failed:'上传失败',
+    file_uploaded:'文件已上传: ',
+    analysis_failed:'分析失败',
+    strings_failed:'提取失败',
+    image_failed:'图像分析失败: ',
+    chat_error:'对话错误: ',
+    connection_failed:'连接失败',
+    typing:'思考中...',
+    run:'运行',
+    settings_saved_hint:'设置将自动保存到浏览器',
+    no_model:'未选择模型',
+    empty_response:'(空响应)',
+    scan_target:'扫描目标',
+    scan_history:'扫描历史',
+    report_title:'漏洞报告',
+    drop_hint:'释放文件以上传分析',
+    drop_sub:'支持图片、二进制、文档等',
+    share:'分享',
+    new_thread:'新建对话',
+    thread_history:'对话历史',
+    no_threads:'暂无历史对话', no_thread_matches:'没有匹配的对话',
+    edited_file:'Edited a file',
+    web_preview:'Web preview',
+    copy:'复制',
+    copied:'已复制',
+    quote:'引用',
+    tool_output:'工具输出',
+    open_settings:'打开模型设置',
+    auth_error_title:'模型认证失败',
+    auth_error_body:'API Key 无效、缺失或没有权限。请检查模型配置后重试。',
+    model_error_title:'模型请求失败',
+    waiting_model:'等待模型响应',
+    composer_empty:'输入消息或粘贴请求包',
+    composer_chars:'字符',
+    no_target:'未设置目标',
+    quick_scan:'扫描目标',
+    quick_weak:'弱口令检测',
+    quick_burp:'分析抓包',
+    quick_report:'查看报告',
+    no_scan_history:'暂无扫描历史',
+    recent_scans:'最近扫描',
+    view_all:'查看全部',
+    collapse:'收起',
+    vuln_short:'漏洞',
+    total:'总计',
+    test_connection:'测试连接',
+    model_ready:'模型可用',
+    model_missing:'未选择模型',
+    key_missing:'API Key 未填写',
+    confirm_high:'高强度工具，建议确认目标和授权范围后运行。',
+    view_runs:'查看运行',
+    view_report:'查看报告',
+    replay_burp:'重放弱口令',
+    target_fixed:'已修正目标地址',
+    outputs:'输出', sources:'来源',
+    no_outputs:'暂无输出', no_files:'暂无附件',
+    settings_sub:'模型 · 目标 · 运行时',
+    model_invalid_action_title:'模型返回了非法指令',
+    model_invalid_action_body:'模型连续 3 次没有返回合法的 JSON 工具指令（缺少 tool 字段）。当前模型很可能无法生成 ccode 所需的结构化工具调用，建议换一个更强 / 非 abliterated 的模型后重试。',
+    switch_model:'切换模型',
+    dismiss:'忽略',
+    deep_think:'深度思考', deep_hint:'提供关键依据摘要，再给出回复',
+    deep_thinking:'深度思考中…', deep_on:'深度思考已开启', deep_off:'深度思考已关闭',
+    regenerate:'重新生成', nothing_to_regen:'没有可重新生成的回复', no_active_run:'当前没有运行中的扫描',
+    palette_ph:'搜索命令或对话…', unknown_cmd:'未知命令',
+    grp_chat:'对话', grp_scan:'扫描', grp_tools:'工具', grp_ui:'界面',
+    cmd_new:'新建对话', cmd_clear:'清除对话', cmd_help:'帮助', cmd_scan:'开始扫描', cmd_stop:'停止扫描',
+    cmd_report:'查看漏洞报告', cmd_settings:'打开设置', cmd_plugins:'插件', cmd_skills:'Skills',
+    cmd_tools:'工具面板', cmd_outputs:'输出面板', cmd_target:'设置扫描目标',
+    tp_save:'保存', tp_recent:'最近使用', tp_more:'扫描参数与代理设置 →',
+    tp_placeholder:'目标 URL，如 http://127.0.0.1:8080', tp_no_recent:'暂无历史目标',
+    tp_saved:'目标已更新', suggest_title:'试试这些',
+    cmd_theme:'切换主题', cmd_lang:'切换语言', cmd_recon:'快速侦察', cmd_baseline:'基线审计',
+    task_run:'任务执行', step_view:'查看', out_copy:'复制', steps_unit:'步',
+    proc_title:'执行过程', proc_cmd:'运行命令', proc_think:'思考', proc_tool:'调用工具',
+    proc_count:'已执行工具', proc_times:'次',
+    task_done:'任务', task_done_suffix:'已完成', task_hint:'发送消息创建任务，/ 调用指令，@ 文件或会话',
+    turn_waiting_hint:'等待模型响应…工具调用会实时显示在这里', turn_no_tools:'本轮没有工具调用',
+    cmd_dirmap:'路径发现', cmd_nuclei:'外部验证', cmd_terminal:'终端面板',
+    terminal:'终端', term_policy:'权限', term_policy_safe:'需确认', term_policy_trust:'完全信任', term_policy_off:'已禁用',
+    term_tools:'工具', term_clear:'清空', term_run:'运行',
+    term_pending_title:'Agent 请求执行命令', term_allow:'允许', term_deny:'拒绝',
+    term_badge_agent:'Agent', term_badge_user:'你', term_badge_approved:'你·已批准',
+    term_denied:'已拒绝', term_pending:'待确认', term_timeout:'超时', term_running:'运行中', term_exited:'已退出',
+    term_empty:'终端已连接。Agent 与你共享这个会话 —— 当前目录、历史与环境都会保留。',
+    term_placeholder:'输入命令，Enter 运行', term_tools_hint:'可用 CLI 工具', term_policy_changed:'终端权限已更新',
+  },
+  en: {
+    tagline:'Autonomous Pentest Agent',
+    pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
+    language:'Language', theme:'Theme', appearance:'Appearance', theme_minimal:'Minimal', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
+    clear_history:'Clear', delete:'Delete',
+    model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
+    scope_mode:'No host allowlist is enforced; URLs are checked for format only.',
+    ollama_url:'Ollama URL', base_url:'Base URL', api_key:'API Key', proxy:'Proxy',
+    scan_config:'Scan Config', target_url:'Target URL', max_steps:'Max Steps', rate_limit:'Rate Limit',
+    playbook:'Skill', ai_driven:'AI Driven', start_scan:'Start Scan', stop:'Stop',
+    files:'Files', drop_zone:'Drop files or click to upload', analyze:'Analyze', strings:'Strings', image:'Image',
+    ready:'Ready', scanning:'Scanning', complete:'Complete', failed:'Failed', tools:'Tools',
+    settings:'Settings',
+    status_completed:'completed', status_failed:'failed', status_cancelled:'cancelled', status_running:'running',
+    model_invalid_action_title:'Model returned an invalid action',
+    model_invalid_action_body:'The model failed to return a valid JSON tool action 3 times in a row (missing the required "tool" field). The current model likely cannot produce the structured tool calls ccode needs — switch to a stronger or non-abliterated model and retry.',
+    switch_model:'Switch model',
+    dismiss:'Dismiss',
+    deep_think:'Deep Think', deep_hint:'Reason fully before answering',
+    deep_thinking:'Deep thinking…', deep_on:'Deep Think on', deep_off:'Deep Think off',
+    regenerate:'Regenerate', nothing_to_regen:'Nothing to regenerate', no_active_run:'No scan is running',
+    palette_ph:'Search commands or chats…', unknown_cmd:'Unknown command',
+    grp_chat:'Chat', grp_scan:'Scan', grp_tools:'Tools', grp_ui:'Interface',
+    cmd_new:'New chat', cmd_clear:'Clear chat', cmd_help:'Help', cmd_scan:'Start scan', cmd_stop:'Stop scan',
+    cmd_report:'Open report', cmd_settings:'Open settings', cmd_plugins:'Plugins', cmd_skills:'Skills',
+    cmd_tools:'Tool panel', cmd_outputs:'Outputs panel', cmd_target:'Set scan target',
+    tp_save:'Save', tp_recent:'Recent', tp_more:'Scan options & proxy →',
+    tp_placeholder:'Target URL, e.g. http://127.0.0.1:8080', tp_no_recent:'No recent targets',
+    tp_saved:'Target updated', suggest_title:'Try these',
+    cmd_theme:'Toggle theme', cmd_lang:'Toggle language', cmd_recon:'Quick recon', cmd_baseline:'Baseline audit',
+    task_run:'Task run', step_view:'View', out_copy:'Copy', steps_unit:'steps',
+    proc_title:'Process', proc_cmd:'Run command', proc_think:'Thinking', proc_tool:'Tool call',
+    proc_count:'Executed', proc_times:'tool calls',
+    task_done:'Task', task_done_suffix:'completed', task_hint:'Send a message to create a task, / for commands, @ for files or chats',
+    turn_waiting_hint:'Waiting for the model… tool calls will appear here live', turn_no_tools:'No tool calls this turn',
+    cmd_dirmap:'Path discovery', cmd_nuclei:'External verify', cmd_terminal:'Terminal panel',
+    terminal:'Terminal', term_policy:'Policy', term_policy_safe:'Confirm', term_policy_trust:'Trust', term_policy_off:'Off',
+    term_tools:'Tools', term_clear:'Clear', term_run:'Run',
+    term_pending_title:'Agent wants to run', term_allow:'Allow', term_deny:'Deny',
+    term_badge_agent:'Agent', term_badge_user:'You', term_badge_approved:'You · approved',
+    term_denied:'Denied', term_pending:'Pending', term_timeout:'Timeout', term_running:'Running', term_exited:'Exited',
+    term_empty:'Terminal attached. The agent shares this session — cwd, history and env persist.',
+    term_placeholder:'Type a command, Enter to run', term_tools_hint:'Available CLI tools', term_policy_changed:'Terminal policy updated',
+    agent_panel:'Agent Panel',
+    agent_panel_sub:'Tool dispatch and run telemetry',
+    tool_orchestrator:'Tool Orchestrator',
+    tool_search:'Search tools...',
+    all_tools:'All',
+    no_tools:'No matching tools',
+    quick_recon:'Quick recon',
+    quick_audit:'Baseline audit',
+    quick_map:'Path discovery',
+    quick_verify:'External verify',
+    stage_recon:'Recon',
+    stage_map:'Map',
+    stage_audit:'Audit',
+    stage_attack:'Verify',
+    stage_external:'External',
+    impact_safe:'low impact',
+    impact_medium:'medium',
+    impact_high:'high intensity',
+    recommended:'recommended',
+    tab_tools:'Tools',
+    tab_files:'Files',
+    tab_runs:'Runs',
+    tab_chat:'Chat', tab_scanner:'Scanner', tab_reports:'Reports',
+    input_placeholder:'Ask anything', send:'Send',
+    mcp:'MCP', mcp_hint:'Connect external MCP servers; their tools join the agent toolset.', mcp_name:'Name', mcp_command:'stdio command', mcp_url:'HTTP URL', mcp_add:'Add server',
+    mcp_connected:'connected', mcp_failed:'connection failed', mcp_removed:'MCP server removed', mcp_added:'MCP server added', mcp_tools:'tools',
+    mcp_empty:'No MCP servers configured', mcp_confirm_remove:'Remove this MCP server?',
+    ext_plugins_title:'Plugins', ext_plugins_sub:'Connect external MCP servers; their tools join the agent toolset as mcp__server__tool.',
+    ext_skills_title:'Skills', ext_skills_sub:'Scan skill packs: run a preset tool sequence, or leave it automatic for AI planning.',
+    ext_add:'Add', ext_name:'Name', ext_command:'Command (with args)', ext_url:'or HTTP URL', ext_env:'Environment (JSON, optional)',
+    ext_env_hint:'e.g. {"PYTHONPATH": "/path/to/src"}; stdio children inherit the server env by default.',
+    ext_auto:'Automatic · AI plans', ext_selected:'Selected', ext_select:'Select', ext_manage:'Manage plugins',
+    ext_no_plugins:'No plugins connected yet. Add an MCP server to start.', ext_no_skills:'No skills available.',
+    ext_plugins_count:'plugins', ext_plugins_none:'No plugins', ext_back:'Back to chat',
+    ext_add_failed:'Add failed', ext_invalid:'Enter a name plus a command or URL', ext_skill_chosen:'Skill selected',
+    toolkit:'Toolkit', scanner_empty_title:'Scanner', scanner_empty_desc:'Use the Tools drawer or run a full scan from Chat',
+    reports_empty_title:'Reports', reports_empty_desc:'Complete a scan to see vulnerability reports here',
+    // Tool categories
+    disc:'disc', audit:'audit', auth:'auth', inj:'inj', ext:'ext',
+    fingerprint:'Fingerprint', waf_detect:'WAF Detect', directory_bruteforce:'Dir Bruteforce',
+    crawl_js:'Crawl JS', discover_params:'Discover Params', subdomain_guess:'Subdomain Guess', port_scan:'Port Scan',
+    headers_analyze:'Headers Analyze', cookie_analyze:'Cookie Analyze', cors_test:'CORS Test',
+    csrf_check:'CSRF Check', secrets_scan:'Secrets Scan',
+    sql_injection_test:'SQL Injection', xss_test:'XSS Test', ssti_test:'SSTI Test',
+    weak_password_test:'Weak Password', burp_weak_password_replay:'Burp Replay',
+    xxe_test:'XXE Test', ssrf_test:'SSRF Test', nosql_injection_test:'NoSQL Injection',
+    command_injection_test:'Cmd Injection', lfi_test:'LFI Test', rce_test:'RCE Test',
+    run_sqlmap:'sqlmap', run_nuclei:'Nuclei', run_external_dirscan:'ffuf Dirscan',
+    http_request:'HTTP request', note:'Note', finish:'Finish', generate_report:'Generate report',
+    host_info:'Host info', host_control:'Host control', host_file_read:'Host file read', host_file_list:'Host file list',
+    view_session:'View session', clear_session:'Clear session',
+    // Status messages
+    select_model:'Please select or enter a model name in the sidebar',
+    enter_target:'Enter a target URL in the sidebar',
+    enter_target_tool:'Enter a target URL first',
+    scan_starting:'Starting scan...',
+    scan_started:'Scan started',
+    scan_stopped:'Scan stopped',
+    scan_cancel_failed:'Failed to cancel scan: ',
+    scan_failed:'Failed to start scan',
+    scan_failed_msg:'Scan failed',
+    upload_failed:'Upload failed',
+    file_uploaded:'File uploaded: ',
+    analysis_failed:'Analysis failed',
+    strings_failed:'Failed',
+    image_failed:'Image analysis failed: ',
+    chat_error:'Chat error: ',
+    connection_failed:'Connection failed',
+    typing:'Thinking...',
+    run:'Run',
+    settings_saved_hint:'Settings auto-saved to browser',
+    no_model:'No model selected',
+    empty_response:'(empty response)',
+    scan_target:'Scan Target',
+    scan_history:'Scan History',
+    report_title:'Vulnerability Report',
+    drop_hint:'Drop files to upload for analysis',
+    drop_sub:'Supports images, binaries, documents, etc.',
+    share:'Share',
+    new_thread:'New chat',
+    thread_history:'Conversation history',
+    no_threads:'No conversations yet', no_thread_matches:'No matching conversations',
+    edited_file:'Edited a file',
+    web_preview:'Web preview',
+    copy:'Copy',
+    copied:'Copied',
+    quote:'Quote',
+    tool_output:'Tool output',
+    open_settings:'Open model settings',
+    auth_error_title:'Model authentication failed',
+    auth_error_body:'The API key is missing, invalid, or does not have permission. Check Model Config and try again.',
+    model_error_title:'Model request failed',
+    waiting_model:'Waiting for model',
+    composer_empty:'Type a message or paste a request',
+    composer_chars:'chars',
+    no_target:'No target',
+    quick_scan:'Scan target',
+    quick_weak:'Weak password',
+    quick_burp:'Analyze packet',
+    quick_report:'View report',
+    no_scan_history:'No scan history',
+    recent_scans:'Recent scans',
+    view_all:'View all',
+    collapse:'Collapse',
+    vuln_short:'vulns',
+    total:'Total',
+    test_connection:'Test',
+    model_ready:'Model ready',
+    model_missing:'No model selected',
+    key_missing:'API key missing',
+    confirm_high:'High intensity tool. Confirm target and authorization before running.',
+    view_runs:'View runs',
+    view_report:'View report',
+    replay_burp:'Replay weak passwords',
+    target_fixed:'Target normalized',
+    outputs:'Outputs', sources:'Sources',
+    no_outputs:'No outputs yet', no_files:'No files attached',
+    settings_sub:'Model · Target · Runtime',
+  }
+};
+
+function t(key) { return (I[lang] && I[lang][key]) || key; }
+
+function updateLang() {
+  lang = localStorage.getItem('cyberfox_lang') || 'zh';
+  // Update lang switch UI
+  document.querySelectorAll('#langSwitch [data-lang]').forEach(button => {
+    const active = button.dataset.lang === lang;
+    button.classList.toggle('on', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  // Update all data-i18n elements
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.dataset.i18nPlaceholder) {
+      el.placeholder = t(el.dataset.i18nPlaceholder);
+    } else if (el.tagName === 'OPTION') {
+    } else {
+      el.textContent = t(key);
+    }
+  });
+  // Update placeholder inputs
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  $('userInput')?.setAttribute('aria-label', t('input_placeholder'));
+  // Update custom provider option text
+  var customOpt = document.querySelector('#providerSelect option[data-i18n="custom_provider"]');
+  if (customOpt) customOpt.textContent = t('custom_provider');
+  // Update AI-driven option
+  var aiOpt = document.querySelector('#playbookSelect option[data-i18n="ai_driven"]');
+  if (aiOpt) aiOpt.textContent = t('ai_driven');
+  renderThreadList();
+  renderChatRail();
+  if ($('chatMessages')?.querySelector('.project-start')) drawGreeting();
+  window.ccodeUpdateTelemetry?.();
+  // Update status label
+  var sl = document.getElementById('statusLabel');
+  if (sl && sl.dataset.i18n) sl.textContent = t(sl.dataset.i18n);
+  // Update report modal title
+  var rt = document.querySelector('#reportOverlay .modal-hdr h3');
+  if (rt && rt.dataset.i18n) rt.textContent = t(rt.dataset.i18n);
+  // Rebuild the skill picker (category labels + step-count suffix)
+  if (SKILLS_LIST) renderSkillPicker();
+}
+
+// ---- State ----
+let activeRunId = null, pollTimer = null, selectedFileId = null;
+let runStream = null;      // EventSource for live run events
+let lastEventId = 0;       // cursor for incremental reads / reconnect
+let uploadedFiles = {}, selectedModel = null, conversationId = null;
+let pendingSuggestedModel = null;     // applied once the Ollama model list loads
+let suggestedModelForSwitch = null;   // carried from an invalid-action run result
+let currentTab = 'chat', vulnCache = [], activeReportRunId = null;
+let selectedProvider = 'ollama';
+let providerModels = {};
+const providerKeys = {};
+let chatHistory = [];  // persisted message log
+let currentThreadKey = localStorage.getItem('cyberfox_current_thread') || null;
+let savingThreadSnapshot = false;
+let snapshotSaveWarned = false;
+let renderedRunEvents = new Set();
+let pendingTool = null;
+let activeReportData = null;
+let reportFilter = 'all';
+
+// ---- Settings persistence ----
+function saveSettings() {
+  const s = {
+    provider: selectedProvider,
+    provider_models: { ...providerModels, [selectedProvider]: getModel() },
+    ollama_url: $('ollamaUrl').value,
+    custom_url: $('customBaseUrl').value,
+    model_custom: $('modelCustom').value,
+    model_select: $('modelSelect') ? $('modelSelect').value : '',
+    target_url: $('targetUrl').value,
+    max_steps: $('maxSteps').value,
+    proxy_url: $('proxyUrl').value,
+    playbook: $('playbookSelect').value
+  };
+  localStorage.setItem('cyberfox_settings', JSON.stringify(s));
+  updateTargetBadge();
+  updateConnectionStatus();
+  document.dispatchEvent(new Event('cyberfox:selection'));
+}
+
+// ---- Chat history persistence ----
+function readThreads() {
+  try {
+    const raw = localStorage.getItem('cyberfox_threads');
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch(e) {
+    return [];
+  }
+}
+
+let threadTitles = null;
+function indexThreadTitles(threads) {
+  return threads.filter(thread => thread?.id && thread.title).map(({id, title}) => ({id, title}));
+}
+window.addEventListener('storage', event => {
+  if (event.storageArea === localStorage && (event.key === 'cyberfox_threads' || event.key === null)) {
+    threadTitles = null;
+  }
+});
+
+function writeThreads(list) {
+  const KEY = 'cyberfox_threads';
+  let next = list.slice(0, 40);
+  const attempt = items => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(items));
+      threadTitles = indexThreadTitles(items);
+      return true;
+    } catch (e) { return false; }
+  };
+  if (attempt(next)) return next;
+  // Long sessions can exceed the localStorage quota. A failed write used to be
+  // swallowed, silently freezing the whole thread list. Shed weight from the
+  // least important data first and always keep the active thread intact.
+  const slimMessage = (m, outputLimit) => {
+    if (!m || !m.activity) return m;
+    const activity = {...m.activity};
+    if (Array.isArray(activity.steps)) activity.steps = activity.steps.map(s => ({...s, output: s && s.output ? String(s.output).slice(0, outputLimit) : s?.output}));
+    if (Array.isArray(activity.changes)) activity.changes = activity.changes.map(c => ({...c, diff: c && c.diff ? String(c.diff).slice(0, outputLimit * 4) : c?.diff}));
+    return {...m, activity};
+  };
+  const isActive = th => th.id === currentThreadKey;
+  const stages = [
+    items => items.map(th => isActive(th) ? th : {...th, messages: (th.messages || []).map(m => slimMessage(m, 300))}),
+    items => items.map(th => isActive(th) ? th : {...th, messages: (th.messages || []).slice(-60).map(m => slimMessage(m, 120))}),
+    items => items.map(th => isActive(th) ? {...th, messages: (th.messages || []).map(m => slimMessage(m, 600))} : th),
+  ];
+  for (const stage of stages) {
+    next = stage(next);
+    if (attempt(next)) { warnThreadQuota(); return next; }
+  }
+  // Drop the oldest unpinned, inactive threads one at a time.
+  while (next.length > 1) {
+    let idx = -1;
+    for (let i = next.length - 1; i >= 0; i--) if (!isActive(next[i]) && !next[i].pinned) { idx = i; break; }
+    if (idx < 0) for (let i = next.length - 1; i >= 0; i--) if (!isActive(next[i])) { idx = i; break; }
+    if (idx < 0) break;
+    next.splice(idx, 1);
+    if (attempt(next)) { warnThreadQuota(); return next; }
+  }
+  next = next.map(th => ({...th, messages: (th.messages || []).slice(-80).map(m => slimMessage(m, 120))}));
+  if (attempt(next)) { warnThreadQuota(); return next; }
+  return false;
+}
+
+let threadQuotaWarned = false;
+function warnThreadQuota() {
+  if (threadQuotaWarned || typeof toast !== 'function') return;
+  threadQuotaWarned = true;
+  toast(lang === 'zh' ? '本地存储空间不足，已精简较早对话的工具输出以保留当前对话。' : 'Local storage is full; older tool output was trimmed to keep this conversation.', 'inf');
+}
+
+// Restoring a long thread used to re-render the history rail, re-scan
+// artifacts and force a scroll layout once per message (O(n²)). Render the
+// whole list first, then refresh the derived UI exactly once.
+function renderHistoryList(list, prependTo) {
+  const box = $('chatMessages');
+  const prepend = prependTo && box && box.children.length === prependTo.length;
+  let batch = list || [];
+  const first = prepend && box.firstElementChild;
+  if (prepend) {
+    const retainedAt = list.indexOf(prependTo[0]);
+    batch = retainedAt < 0 ? list : list.slice(0, retainedAt);
+    const keep = list.length - batch.length;
+    while (box.children.length > keep) box.lastElementChild.remove();
+  } else if (box) box.innerHTML = '';
+  window.__ccodeBulkRender = true;
+  try {
+    batch.forEach(m => {
+      addChatDOM(m.type, m.text, null, m.activity, m.directory);
+      const node = box?.lastElementChild;
+      if (m.seq && node) node.dataset.historySeq = m.seq;
+      if (first?.parentNode === box && node) box.insertBefore(node, first);
+    });
+  } finally {
+    window.__ccodeBulkRender = false;
+  }
+  renderChatRail();
+  if (!prependTo) scrollDown(true);
+  window.CcodeLongform?.refresh();
+  window.CcodeHistoryPages?.refresh();
+}
+
+function threadTitle(messages) {
+  const firstUser = (messages || []).find(m => m && (m.type === 'user' || m.t === 'user'));
+  const text = (firstUser && (firstUser.text || firstUser.x)) || (lang === 'zh' ? '新的对话' : 'New conversation');
+  return String(text).replace(/\s+/g, ' ').trim().slice(0, 44) || (lang === 'zh' ? '新的对话' : 'New conversation');
+}
+
+function threadSummary(messages) {
+  const msg = (messages || []).slice().reverse().find(m => m && (m.type === 'agent' || m.type === 'result' || m.t === 'agent' || m.t === 'result'));
+  const text = (msg && (msg.text || msg.x)) || (lang === 'zh' ? '已保存的对话' : 'Saved conversation');
+  return String(text)
+    .replace(/[`*_#>-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72) || (lang === 'zh' ? '已保存的对话' : 'Saved conversation');
+}
+
+function threadMeta(messages) {
+  const hasFile = (messages || []).some(m => {
+    const text = String((m && (m.text || m.x)) || '').toLowerCase();
+    return text.includes('file') || text.includes('文件') || text.includes('index.html') || text.includes('.js') || text.includes('.py') || text.includes('.css');
+  });
+  const hasTool = (messages || []).some(m => (m && (m.type === 'action' || m.t === 'action' || m.type === 'result' || m.t === 'result')));
+  const bits = [t('web_preview')];
+  if (hasFile) bits.push(t('edited_file'));
+  if (hasTool) bits.push('Tools');
+  return bits.join('  /  ');
+}
+
+function persistThreadSnapshot() {
+  const snapshotHistory = window.CcodeHistoryPages?.latestFor(conversationId) || chatHistory;
+  if (!snapshotHistory.length) return;
+  if (savingThreadSnapshot) return;
+  savingThreadSnapshot = true;
+  try {
+    const key = currentThreadKey || ('thread_' + Date.now());
+    currentThreadKey = key;
+    const threads = readThreads();
+    const list = threads.filter(th => th.id !== key);
+    const prev = threads.find(th => th.id === key);
+    list.unshift({
+      id: key,
+      title: prev && prev.custom_title ? prev.title : threadTitle(snapshotHistory),
+      custom_title: !!(prev && prev.custom_title),
+      summary: threadSummary(snapshotHistory),
+      meta: threadMeta(snapshotHistory),
+      updated_at: Date.now(),
+      conv_id: conversationId || '',
+      file_id: selectedFileId,
+      pinned: prev && prev.pinned ? true : false,
+      branch: prev && prev.branch ? prev.branch : undefined,
+      project_root: prev && prev.project_root ? prev.project_root : undefined,
+      messages: snapshotHistory.slice(-200)
+    });
+    const saved = writeThreads(list);
+    if (!saved) {
+      if (!snapshotSaveWarned) {
+        snapshotSaveWarned = true;
+        toast(lang === 'zh' ? '本次会话快照未能保存到本机。' : 'This conversation snapshot could not be saved locally.', 'err');
+      }
+      return;
+    }
+    snapshotSaveWarned = false;
+    try {
+      localStorage.setItem('cyberfox_current_thread', key);
+    } catch {
+      // The conversation itself is saved even if the resume pointer cannot fit.
+    }
+    renderThreadList(saved);
+    renderChatRail();
+  } finally {
+    savingThreadSnapshot = false;
+  }
+}
+
+// Renders thread rows into a container; empty lists show a localized hint.
+// Pinned threads render into #pinnedList, the rest into #threadList.
+function threadProjectPath(th) {
+  if (!th) return '';
+  if (th.project_root) return th.project_root;
+  try { return th.conv_id ? (localStorage.getItem('ccode_folder_' + th.conv_id) || '') : ''; } catch { return ''; }
+}
+
+function threadRowHtml(th) {
+  const active = th.id === currentThreadKey ? ' active' : '';
+  const current = active ? ' aria-current="true"' : '';
+  const pinOn = th.pinned ? ' on' : '';
+  const pinLabel = th.pinned ? t('unpin') : t('pin');
+  return '<div class="thread-item' + active + (th.branch ? ' is-branch' : '') + '" role="button" tabindex="0"' + current + ' data-thread-id="' + esc(th.id) + '" title="' + esc(th.title || '') + '">' +
+    (th.branch ? '<span class="thread-branch" title="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '" aria-label="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7"/></svg></span>' : '') +
+    '<span class="thread-title">' + esc(th.title || '') + '</span>' +
+    '<span class="thread-time">' + esc(fmtRunTime(th.updated_at)) + '</span>' +
+    '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + pinIcon() + '</button>' +
+    '<button class="thread-del" type="button" data-thread-del="' + esc(th.id) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&#215;</button>' +
+  '</div>';
+}
+
+const threadListMarkup = new WeakMap();
+
+function renderThreadItems(el, list, emptyKey, grouped = false) {
+  if (!el) return;
+  let html = '';
+  if (!list.length) {
+    html = emptyKey ? '<div class="project-thread-empty">' + t(emptyKey) + '</div>' : '';
+  } else if (!grouped) {
+    html = list.map(threadRowHtml).join('');
+  } else {
+    const groups = new Map();
+    const loose = [];
+    for (const th of list) {
+      const proj = threadProjectPath(th);
+      if (proj) {
+        if (!groups.has(proj)) groups.set(proj, []);
+        groups.get(proj).push(th);
+      } else {
+        loose.push(th);
+      }
+    }
+    let collapsed = {};
+    try { collapsed = JSON.parse(localStorage.getItem('ccode.collapsed_projects') || '{}') || {}; } catch {}
+    for (const [proj, items] of groups) {
+      const label = proj.split('/').filter(Boolean).pop() || proj;
+      const isCollapsed = !!collapsed[proj];
+      html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
+    }
+    html += loose.map(threadRowHtml).join('');
+  }
+  if (threadListMarkup.get(el) === html) return;
+  threadListMarkup.set(el, html);
+  el.innerHTML = html;
+  if (grouped) {
+    el.querySelectorAll('.thread-proj-hdr').forEach(hdr => {
+      hdr.addEventListener('click', () => {
+        const grp = hdr.closest('.thread-proj-group');
+        const proj = grp?.dataset.proj;
+        if (!grp || !proj) return;
+        const next = !grp.classList.contains('is-collapsed');
+        grp.classList.toggle('is-collapsed', next);
+        threadListMarkup.delete(el);
+        hdr.setAttribute('aria-expanded', String(!next));
+        try {
+          const map = JSON.parse(localStorage.getItem('ccode.collapsed_projects') || '{}') || {};
+          if (next) map[proj] = true; else delete map[proj];
+          localStorage.setItem('ccode.collapsed_projects', JSON.stringify(map));
+        } catch {}
+      });
+    });
+  }
+  el.querySelectorAll('.thread-item').forEach(btn => {
+    btn.addEventListener('click', e => {
+      if (e.target.closest('.thread-del')) { deleteThread(e.target.closest('.thread-del').dataset.threadDel); return; }
+      if (e.target.closest('.thread-pin')) { togglePin(e.target.closest('.thread-pin').dataset.threadPin); return; }
+      loadThread(btn.dataset.threadId);
+    });
+    btn.addEventListener('keydown', e => {
+      if (e.target !== btn || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); loadThread(btn.dataset.threadId); }
+    });
+    btn.addEventListener('dblclick', e => {
+      if (e.target.closest('.thread-del') || e.target.closest('.thread-pin')) return;
+      renameThread(btn.dataset.threadId);
+    });
+  });
+}
+
+if (typeof document !== 'undefined' && !window.__ccodeThreadHotkeyBound) {
+  window.__ccodeThreadHotkeyBound = true;
+  document.addEventListener('keydown', e => {
+    if (!(e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && /^[1-9]$/.test(e.key))) return;
+    const idx = Number(e.key) - 1;
+    const items = Array.from(document.querySelectorAll('#pinnedList .thread-item, #threadList .thread-item'))
+      .filter(el => !el.closest('.thread-proj-group.is-collapsed'));
+    if (items[idx]?.dataset.threadId) {
+      e.preventDefault();
+      loadThread(items[idx].dataset.threadId);
+    }
+  });
+}
+
+function pinIcon() {
+  return '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+}
+
+function togglePin(id) {
+  const list = readThreads();
+  const th = list.find(x => x.id === id);
+  if (!th) return;
+  th.pinned = !th.pinned;
+  writeThreads(list);
+  renderThreadList();
+}
+
+function renderThreadList(saved) {
+  const el = $('threadList');
+  if (!el) return;
+  const focused = document.activeElement;
+  const focusedRow = focused?.closest('.thread-item');
+  const sidebar = $('sidebar');
+  const rowSelector = '#pinnedList .thread-item, #threadList .thread-item';
+  const visibleRows = () => [...sidebar.querySelectorAll(rowSelector)].filter(row => row.getClientRects().length);
+  const previousIndex = focusedRow && sidebar?.contains(focusedRow) ? visibleRows().indexOf(focusedRow) : -1;
+  const query = ($('threadSearchInput')?.value || '').trim().toLocaleLowerCase();
+  const threads = Array.isArray(saved) ? saved : readThreads();
+  const matches = text => String(text ?? '').toLocaleLowerCase().includes(query);
+  const list = query ? threads.filter(thread =>
+    matches(thread.title) ||
+    matches(thread.summary) ||
+    (thread.messages || []).some(message => matches(message?.text || message?.x))
+  ) : threads;
+  const pinned = list.filter(th => th.pinned);
+  const recent = list.filter(th => !th.pinned);
+  const sec = $('pinnedSec');
+  if (sec) sec.hidden = pinned.length === 0;
+  renderThreadItems($('pinnedList'), pinned, 'no_pinned');
+  renderThreadItems(el, recent, query ? (pinned.length ? null : 'no_thread_matches') : 'no_threads', !query);
+  if (previousIndex < 0 || focused.isConnected) return;
+  const rows = visibleRows();
+  const sameRow = rows.find(row => row.dataset.threadId === focusedRow.dataset.threadId);
+  const action = focused.matches('.thread-pin') ? '.thread-pin' : '.thread-del';
+  const sameControl = focused === focusedRow ? sameRow : sameRow?.querySelector(action);
+  const fallback = query ? $('threadSearchInput') : $('wsSearch');
+  (sameControl || rows[Math.min(previousIndex, rows.length - 1)] || fallback)?.focus({preventScroll: true});
+}
+
+async function deleteThread(id) {
+  if (blockThreadChange()) return;
+  const deleted = readThreads().find(th => th.id === id);
+  if (deleted?.conv_id) {
+    try { await apiJson('/api/chat/' + encodeURIComponent(deleted.conv_id), { method: 'DELETE' }); }
+    catch (e) { toast(e.message, 'err'); return; }
+  }
+  const list = readThreads().filter(th => th.id !== id);
+  writeThreads(list);
+  if (currentThreadKey === id) {
+    chatHistory = []; conversationId = null; currentThreadKey = null;
+    try {
+      localStorage.removeItem('cyberfox_chat');
+      localStorage.removeItem('cyberfox_conv_id');
+      localStorage.removeItem('cyberfox_current_thread');
+    } catch (e) {}
+    drawGreeting();
+    resetTerminalView();
+  }
+  renderThreadList();
+  renderChatRail();
+}
+
+function renameThread(id) {
+  const list = readThreads();
+  const th = list.find(t => t.id === id);
+  if (!th) return;
+  const next = prompt(lang === 'zh' ? '重命名对话' : 'Rename conversation', th.title || '');
+  if (next == null) return;              // cancelled
+  const clean = String(next).trim().slice(0, 60);
+  if (clean) { th.title = clean; th.custom_title = true; }
+  writeThreads(list);
+  renderThreadList();
+}
+
+// Scan history is folded away under its own header so the thread list stays
+// visible; Codex keeps the sidebar dominated by conversations, not job logs.
+function setupRecentsHeader() {
+  const btn = $('recentsNewBtn');
+  if (!btn) return;
+  const go = () => { if ($('newThreadBtn')) $('newThreadBtn').click(); };
+  btn.addEventListener('click', go);
+  btn.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+}
+
+// The rail component owns its DOM, event lifecycle and animation state.
+function positionChatRail() { window.CcodeHistoryRail.position(); }
+function navigateToMessage(el) { window.CcodeHistoryRail.navigate(el); }
+function closeChatRailCards() { window.CcodeHistoryRail.close(); }
+function renderChatRail() { window.CcodeHistoryRail.render(); }
+function scheduleChatRailViewportUpdate() { window.CcodeHistoryRail.scheduleUpdate(); }
+function updateChatRailViewport() { window.CcodeHistoryRail.updateViewport(); }
+
+function loadThread(id) {
+  if (blockThreadChange()) return;
+  persistThreadSnapshot();
+  window.CCodeWorkspace?.show("chat");
+  const found = readThreads().find(th => th.id === id);
+  if (!found) return;
+  currentThreadKey = found.id;
+  localStorage.setItem('cyberfox_current_thread', currentThreadKey);
+  conversationId = found.conv_id || null;
+  restoreComposerDraft();
+  resetTerminalView();
+  clearSelectedFile();
+  if (found.file_id && uploadedFiles[found.file_id]) selectFile(found.file_id);
+  lastUserMsg = "";
+  chatHistory = (found.messages || []).map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+  renderHistoryList(chatHistory);
+  saveChatHistory();
+  const fromSearch = window.CCodeWorkspace?.closeThreadSearch();
+  renderThreadList();
+  renderChatRail();
+  closeSidebar();
+  if (fromSearch) $('userInput')?.focus({preventScroll: true});
+}
+
+function saveChatHistory() {
+  if (window.CcodeHistoryPages?.isBrowsing()) return;
+  window.CcodeArtifacts?.render();
+  const slim = chatHistory.slice(-200).map(m => ({t:m.type, x:m.text, activity:m.activity, directory:m.directory, seq:m.seq}));
+  try { localStorage.setItem('cyberfox_chat', JSON.stringify(slim)); } catch(e) {}
+  try { localStorage.setItem('cyberfox_conv_id', conversationId || ''); } catch(e) {}
+  persistThreadSnapshot();
+  window.CcodeHistoryPages?.refresh();
+}
+
+function loadChatHistory() {
+  try {
+    const raw = localStorage.getItem('cyberfox_chat');
+    if (raw) {
+      chatHistory = JSON.parse(raw);
+      chatHistory = chatHistory.map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+      const cidEarly = localStorage.getItem('cyberfox_conv_id');
+      if (cidEarly) conversationId = cidEarly;
+      if (chatHistory.length) renderHistoryList(chatHistory);
+    }
+    const cid = localStorage.getItem('cyberfox_conv_id');
+    if (cid) conversationId = cid;
+    restoreComposerDraft();
+    selectedFileId = readThreads().find(th => th.id === currentThreadKey)?.file_id || null;
+    persistThreadSnapshot();
+  } catch(e) { chatHistory = []; }
+}
+
+function clearChatHistory() {
+  if (blockThreadChange()) return;
+  window.CCodeWorkspace?.show("chat");
+  persistThreadSnapshot();
+  chatHistory = []; conversationId = null; currentThreadKey = null;
+  restoreComposerDraft();
+  clearSelectedFile();
+  localStorage.removeItem('cyberfox_chat');
+  localStorage.removeItem('cyberfox_conv_id');
+  localStorage.removeItem('cyberfox_current_thread');
+  drawGreeting();
+  renderThreadList();
+  renderChatRail();
+  window.CcodeLongform?.refresh();
+  lastUserMsg = "";
+  resetTerminalView();
+}
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('cyberfox_settings') || '{}');
+    if (Object.prototype.hasOwnProperty.call(s, 'api_key')) {
+      delete s.api_key;
+      localStorage.setItem('cyberfox_settings', JSON.stringify(s));
+    }
+    providerModels = s.provider_models || {};
+    if (s.provider) { selectedProvider = s.provider; $('providerSelect').value = s.provider; }
+    if (s.ollama_url) $('ollamaUrl').value = s.ollama_url;
+    if (s.custom_url) $('customBaseUrl').value = s.custom_url;
+    if (s.model_custom) $('modelCustom').value = s.model_custom;
+    if (s.model_select) { selectedModel = s.model_select; }
+    if (s.target_url) { $('targetUrl').value = s.target_url; $('targetUrl').value = s.target_url; }
+    if (s.max_steps) $('maxSteps').value = s.max_steps;
+    if (s.proxy_url) $('proxyUrl').value = s.proxy_url;
+    $('playbookSelect').dataset.savedValue = s.playbook || '';
+    updateTargetBadge();
+  } catch(e) {}
+}
+
+const $ = id => document.getElementById(id);
+
+// ---- Keyword matching (works with Chinese, no \b boundary issue) ----
+function matchCmd(msg, keywords) {
+  const isCJK = /[\u4e00-\u9fff]/;
+  const cn = keywords.filter(k => isCJK.test(k));
+  const en = keywords.filter(k => !isCJK.test(k));
+  if (cn.some(k => msg.includes(k))) return true;
+  if (en.some(k => new RegExp('\\b' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(msg))) return true;
+  return false;
+}
+
+// ---- Tool definitions ----
+let activeToolCat = 'all';
+
+const TOOLS = [
+  {cat:'disc', id:'fingerprint', name:'fingerprint', desc:{zh:'识别服务、框架、CMS 与响应特征', en:'Identify server, framework, CMS, and response signals'}, stage:'recon', impact:'safe', rec:true},
+  {cat:'disc', id:'waf_detect', name:'waf_detect', desc:{zh:'发送轻量探针判断是否存在 WAF', en:'Send a light probe to detect WAF behavior'}, stage:'recon', impact:'safe', rec:true},
+  {cat:'disc', id:'directory_bruteforce', name:'directory_bruteforce', desc:{zh:'使用内置 CTF 路径字典发现入口', en:'Find entry points with the built-in CTF path list'}, stage:'map', impact:'medium', rec:true},
+  {cat:'disc', id:'crawl_js', name:'crawl_js', desc:{zh:'从 JavaScript 中提取 API、主机和泄漏线索', en:'Extract APIs, hosts, and leaks from JavaScript'}, stage:'map', impact:'safe', rec:true},
+  {cat:'disc', id:'discover_params', name:'discover_params', desc:{zh:'解析表单、链接和脚本里的输入参数', en:'Parse forms, links, and scripts for input parameters'}, stage:'map', impact:'safe', rec:true},
+  {cat:'disc', id:'subdomain_guess', name:'subdomain_guess', desc:{zh:'生成常见子域候选，用于后续验证', en:'Generate common subdomain candidates for follow-up'}, stage:'map', impact:'safe'},
+  {cat:'disc', id:'port_scan', name:'port_scan', desc:{zh:'对目标主机执行常用端口连通性检查', en:'Check common ports on the target host'}, stage:'recon', impact:'medium'},
+  {cat:'audit', id:'headers_analyze', name:'headers_analyze', desc:{zh:'检查 CSP、HSTS、Frame 等安全响应头', en:'Check CSP, HSTS, frame, and related headers'}, stage:'audit', impact:'safe', rec:true},
+  {cat:'audit', id:'cookie_analyze', name:'cookie_analyze', desc:{zh:'审计 Cookie 的 HttpOnly、Secure、SameSite', en:'Audit cookie HttpOnly, Secure, and SameSite flags'}, stage:'audit', impact:'safe', rec:true},
+  {cat:'audit', id:'cors_test', name:'cors_test', desc:{zh:'探测跨域策略是否过宽', en:'Probe for overly permissive CORS policy'}, stage:'audit', impact:'safe'},
+  {cat:'audit', id:'csrf_check', name:'csrf_check', desc:{zh:'检查页面表单是否暴露 CSRF 防护线索', en:'Check pages for CSRF protection signals'}, stage:'audit', impact:'safe'},
+  {cat:'audit', id:'secrets_scan', name:'secrets_scan', desc:{zh:'在响应内容中搜索密钥、令牌和 flag', en:'Search responses for keys, tokens, and flags'}, stage:'audit', impact:'safe', rec:true},
+  {cat:'auth', id:'weak_password_test', name:'weak_password_test', desc:{zh:'识别登录表单并用内置小字典做授权弱口令审计', en:'Detect login forms and run a capped built-in weak credential audit'}, stage:'audit', impact:'medium', rec:true},
+  {cat:'auth', id:'burp_weak_password_replay', name:'burp_weak_password_replay', desc:{zh:'上传 Burp/raw 登录请求后重放内置弱口令检查', en:'Replay an uploaded Burp/raw login request with capped weak credential checks'}, stage:'audit', impact:'medium'},
+  {cat:'inj', id:'sql_injection_test', name:'sql_injection_test', desc:{zh:'对 URL 参数做 SQL 注入差异测试', en:'Run differential SQL injection checks on URL params'}, stage:'attack', impact:'medium', rec:true},
+  {cat:'inj', id:'xss_test', name:'xss_test', desc:{zh:'准备常见 XSS payload，用于反射测试', en:'Prepare common XSS payloads for reflection checks'}, stage:'attack', impact:'medium'},
+  {cat:'inj', id:'ssti_test', name:'ssti_test', desc:{zh:'检测模板表达式是否被服务端执行', en:'Detect server-side template expression evaluation'}, stage:'attack', impact:'medium'},
+  {cat:'inj', id:'xxe_test', name:'xxe_test', desc:{zh:'向 XML 端点发送外部实体测试载荷', en:'Send external entity payloads to XML endpoints'}, stage:'attack', impact:'medium'},
+  {cat:'inj', id:'ssrf_test', name:'ssrf_test', desc:{zh:'测试 URL 参数是否可访问内网/元数据', en:'Test URL params for internal or metadata access'}, stage:'attack', impact:'high'},
+  {cat:'inj', id:'nosql_injection_test', name:'nosql_injection_test', desc:{zh:'发送 Mongo 风格操作符测试认证绕过', en:'Send Mongo-style operators to test auth bypass'}, stage:'attack', impact:'medium'},
+  {cat:'inj', id:'command_injection_test', name:'command_injection_test', desc:{zh:'测试参数是否进入系统命令执行链路', en:'Check whether params reach shell execution paths'}, stage:'attack', impact:'high'},
+  {cat:'inj', id:'lfi_test', name:'lfi_test', desc:{zh:'尝试常见路径穿越读取本地文件', en:'Try common traversal payloads for local file reads'}, stage:'attack', impact:'medium'},
+  {cat:'inj', id:'rce_test', name:'rce_test', desc:{zh:'列出技术相关 RCE 探测载荷', en:'List technology-specific RCE probe payloads'}, stage:'attack', impact:'high'},
+  {cat:'ext', id:'run_sqlmap', name:'run_sqlmap', desc:{zh:'调用 sqlmap 做深度 SQLi 验证', en:'Run sqlmap for deeper SQLi verification'}, stage:'external', impact:'high'},
+  {cat:'ext', id:'run_nuclei', name:'run_nuclei', desc:{zh:'调用 Nuclei 模板进行综合扫描', en:'Run Nuclei templates for broader coverage'}, stage:'external', impact:'high'},
+  {cat:'ext', id:'run_external_dirscan', name:'run_external_dirscan', desc:{zh:'调用 ffuf 执行高速目录扫描', en:'Run ffuf for high-speed directory discovery'}, stage:'external', impact:'high'},
+];
+
+function toolGlyph(cat) {
+  if (lang === 'zh') return {disc:'侦', audit:'审', auth:'权', inj:'测', ext:'外'}[cat] || '工';
+  return {disc:'R', audit:'A', auth:'K', inj:'T', ext:'X'}[cat] || 'T';
+}
+
+function buildToolList(targetId) {
+  const groups = {disc:[], audit:[], auth:[], inj:[], ext:[]};
+  const q = (($('toolSearch') && $('toolSearch').value) || '').trim().toLowerCase();
+  TOOLS
+    .filter(tool => activeToolCat === 'all' || tool.cat === activeToolCat)
+    .filter(tool => {
+      const desc = tool.desc[lang] || tool.desc.en || '';
+      return !q || tool.id.toLowerCase().includes(q) || t(tool.name).toLowerCase().includes(q) || desc.toLowerCase().includes(q);
+    })
+    .forEach(tool => groups[tool.cat].push(tool));
+  const cats = {disc:t('disc'), audit:t('audit'), auth:t('auth'), inj:t('inj'), ext:t('ext')};
+  let html = '';
+  ['disc','audit','auth','inj','ext'].forEach(cat => {
+    if (!groups[cat].length) return;
+    const recCount = groups[cat].filter(tool => tool.rec).length;
+    html += '<div class="tool-group"><div class="tgl"><span>' + cats[cat] + '</span><span>' + groups[cat].length + (recCount ? ' · ' + t('recommended') : '') + '</span></div>';
+    groups[cat].forEach(tool => {
+      const desc = tool.desc[lang] || tool.desc.en || '';
+      const impactDot = '<span class="tool-impact impact-' + tool.impact + '" title="' + esc(t('impact_' + tool.impact)) + '"></span>';
+      html += '<button class="tool-item" type="button" data-tool="' + tool.id + '">';
+      html += '<span class="tool-ico ' + tool.cat + '">' + toolGlyph(tool.cat) + '</span>';
+      html += '<span class="tool-copy"><span class="tool-top"><span class="nm">' + t(tool.name) + '</span><span class="cat">' + cats[cat] + '</span></span>';
+      html += '<span class="td">' + impactDot + esc(desc) + '</span>';
+      html += '<span class="tool-meta"><span>' + t('stage_' + tool.stage) + '</span><span class="impact ' + tool.impact + '">' + t('impact_' + tool.impact) + '</span>' + (tool.rec ? '<span>' + t('recommended') + '</span>' : '') + '</span></span>';
+      html += '<span class="ru" data-tool="' + tool.id + '">' + t('run') + '</span>';
+      html += '</button>';
+    });
+    html += '</div>';
+  });
+  // MCP tools form their own group; names arrive prefixed mcp__server__tool.
+  if (activeToolCat === 'all' || activeToolCat === 'mcp') {
+    const mcpShown = MCP_TOOLS.filter(tool => {
+      return !q || tool.tool.toLowerCase().includes(q) || String(tool.description || '').toLowerCase().includes(q);
+    });
+    if (mcpShown.length) {
+      html += '<div class="tool-group"><div class="tgl"><span>' + t('mcp') + '</span><span>' + mcpShown.length + '</span></div>';
+      mcpShown.forEach(tool => {
+        html += '<button class="tool-item" type="button" data-tool="' + esc(tool.tool) + '">';
+        html += '<span class="tool-ico mcp">M</span>';
+        html += '<span class="tool-copy"><span class="tool-top"><span class="nm">' + esc(mcpShortName(tool.tool)) + '</span><span class="cat">' + esc(mcpServerOf(tool.tool)) + '</span></span>';
+        html += '<span class="td">' + esc(tool.description || '') + '</span></span>';
+        html += '<span class="ru" data-tool="' + esc(tool.tool) + '">' + t('run') + '</span>';
+        html += '</button>';
+      });
+      html += '</div>';
+    }
+  }
+  const el = $(targetId || 'toolList');
+  if (!el) return;
+  el.innerHTML = html || '<div class="tool-empty">' + t('no_tools') + '</div>';
+  updatePanelSummary();
+  el.querySelectorAll('.tool-item').forEach(item => {
+    item.addEventListener('click', () => confirmToolRun(item.dataset.tool));
+  });
+}
+
+function updatePanelSummary() {
+  if ($('panelTarget')) {
+    const target = ($('targetUrl') && $('targetUrl').value.trim()) || '';
+    $('panelTarget').textContent = target || t('no_target');
+    $('panelTarget').classList.toggle('is-empty', !target);
+  }
+  if ($('panelModel')) {
+    const model = getModel() || '';
+    $('panelModel').textContent = model || t('no_model');
+    $('panelModel').title = model || '';      // full name on hover, since it is ellipsised
+    $('panelModel').classList.toggle('is-empty', !model);
+  }
+  if ($('panelToolCount')) {
+    const visible = document.querySelectorAll('#toolListRight .tool-item').length || TOOLS.length;
+    $('panelToolCount').textContent = String(visible);
+  }
+}
+
+function setupToolControls() {
+  // Both controls MUST rebuild the list — a filter click used to only flip
+  // `activeToolCat` and the search box had an empty listener, so neither had
+  // any visible effect.
+  const rebuild = () => buildToolList('toolListRight');
+  const search = $('toolSearch');
+  if (search) search.addEventListener('input', rebuild);
+  document.querySelectorAll('#toolFilters .tool-filter').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeToolCat = btn.dataset.cat || 'all';
+      document.querySelectorAll('#toolFilters .tool-filter').forEach(b => b.classList.toggle('on', b === btn));
+      rebuild();
+    });
+  });
+  document.querySelectorAll('#toolQuickRow .tool-quick').forEach(btn => {
+    btn.addEventListener('click', () => confirmToolRun(btn.dataset.toolShortcut));
+  });
+}
+
+// ---- Init ----
+addEventListener('DOMContentLoaded', () => {
+  fetch('/api/version').then(r=>r.json()).then(v=>{if($('buildInfo'))$('buildInfo').textContent='Build '+v.build_id.slice(0,8);}).catch(()=>{});
+  updateLang();
+  loadSettings();
+  updateProviderUI();
+  loadModels();
+  loadPlaybooks();
+  buildToolList('toolListRight');
+  setupSettingsNavigation();
+  setupMobileSidebar();
+  setupRightbar();
+  setupIconRail();
+  setupTopbar();
+  setupRecentsHeader();
+  setupMoreMenu();
+  setupToolControls();
+  setupEvents();
+  setupCommandPalette();
+  setupSlashMenu();
+  setupDeepThink();
+  setupTargetPop();
+  setupTerminal();
+  setupLangSwitch();
+  setupThemeToggle();
+  // Restore chat history or show greeting
+  var hasHistory = localStorage.getItem('cyberfox_chat');
+  if (hasHistory && hasHistory !== '[]') { loadChatHistory(); } else { drawGreeting(); restoreComposerDraft(); }
+  renderThreadList();
+  renderChatRail();
+  $('userInput').focus();
+  autosizeComposer();
+  updateConnectionStatus();
+  loadRunHistory();
+  loadFiles();
+  loadMcpServers();
+  // Tools list must rebuild once the MCP tool list lands — buildToolList ran
+  // on init before this fetch resolved, so the MCP group would be missing.
+  loadMcpTools().then(function() { buildToolList('toolListRight'); });
+  // Send button disable when empty
+  updateComposerStatus();
+  window.addEventListener('pagehide', flushComposerDraft);
+  $('userInput').addEventListener('input', function() {
+    autosizeComposer();
+    updateComposerStatus();
+    updateSlashMenu();
+  });
+  // Setup report modal close
+  setupReportModal();
+  // Greeting cap click delegation
+  $('chatMessages').addEventListener('click', function(e) {
+    var cap = e.target.closest('.cap');
+    if (cap) capClick(cap.dataset.action);
+    var errAction = e.target.closest('[data-error-action="settings"]');
+    if (errAction) openSidebar();
+    var switchBtn = e.target.closest('[data-error-action="switch-model"]');
+    if (switchBtn) { switchToSuggestedModel(); return; }
+    var dismissBtn = e.target.closest('[data-error-action="dismiss"]');
+    if (dismissBtn) { var card = dismissBtn.closest('.model-fallback'); if (card) card.remove(); }
+  });
+});
+
+// ---- Lang Switch ----
+function setupLangSwitch() {
+  document.querySelectorAll('#langSwitch [data-lang]').forEach(s => {
+    s.addEventListener('click', () => {
+      localStorage.setItem('cyberfox_lang', s.dataset.lang);
+      updateLang();
+    });
+  });
+}
+
+function setupThemeToggle() {
+  const toggle = document.getElementById('themeToggle');
+  if (!toggle) return;
+  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function applyTheme(nextTheme) {
+    theme = nextTheme || 'dark';
+    const resolved = theme === 'system' ? (media?.matches ? 'dark' : 'codex') : theme;
+    document.body.classList.toggle('theme-dark', resolved === 'dark');
+    document.body.classList.toggle('theme-codex', resolved === 'codex');
+    localStorage.setItem('cyberfox_theme', theme);
+    toggle.querySelectorAll('.theme-pill').forEach(pill => {
+      const active = pill.dataset.theme === theme;
+      pill.classList.toggle('active', active);
+      pill.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  window.ccodeApplyTheme = applyTheme;
+  media?.addEventListener?.('change', () => {
+    if (theme === 'system') applyTheme('system');
+  });
+
+  toggle.querySelectorAll('.theme-pill').forEach(pill => {
+    pill.addEventListener('click', () => applyTheme(pill.dataset.theme));
+  });
+
+  let stored = localStorage.getItem('cyberfox_theme');
+  if (!localStorage.getItem('cyberfox_theme_v3_dark')) {
+    localStorage.setItem('cyberfox_theme_v3_dark', '1');
+    localStorage.removeItem('ccode.panel.open');
+    stored = 'dark';
+  }
+  applyTheme(stored || 'dark');
+}
+
+// ---- Toast ----
+const TOAST_ICONS = {
+  ok: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  err: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  inf: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="11" x2="12" y2="16.5"/><circle cx="12" cy="7.8" r="0.6" fill="currentColor" stroke="none"/></svg>'
+};
+function toast(msg, type) {
+  type = type || 'inf';
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.setAttribute('role', 'status');
+  el.innerHTML = (TOAST_ICONS[type] || TOAST_ICONS.inf) + '<span class="toast-msg">' + esc(msg) + '</span>';
+  const box = $('toastContainer');
+  // Keep the stack shallow: drop the oldest beyond three.
+  while (box.children.length >= 3) box.removeChild(box.firstChild);
+  box.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, 4000);
+}
+
+function selectSettingsSection(section) {
+  document.querySelectorAll('[data-settings-section]').forEach(button => {
+    const active = button.dataset.settingsSection === section;
+    button.setAttribute('aria-pressed', String(active));
+    const panel = $(button.getAttribute('aria-controls'));
+    if (panel) panel.hidden = !active;
+  });
+  const body = $('settingsPanel')?.querySelector('.settings-body');
+  if (body) body.scrollTop = 0;
+}
+
+function setupSettingsNavigation() {
+  document.querySelectorAll('[data-settings-section]').forEach(button => {
+    button.addEventListener('click', () => selectSettingsSection(button.dataset.settingsSection));
+  });
+}
+
+// ---- Provider UI ----
+function updateProviderUI() {
+  const p = selectedProvider;
+  $('apiKeyGroup').style.display = (p === 'ollama') ? 'none' : '';
+  $('ollamaUrlGroup').style.display = (p === 'ollama') ? '' : 'none';
+  $('customUrlGroup').style.display = (p === 'custom') ? '' : 'none';
+  $('modelSelect').style.display = (p === 'ollama') ? '' : 'none';
+  $('modelCustom').style.display = (p === 'ollama') ? 'none' : '';
+  if (p !== 'ollama') {
+    $('modelCustom').placeholder = (p === 'openai') ? 'gpt-4o' : (p === 'groq') ? 'llama-3.3-70b-versatile' : (p === 'deepseek') ? 'deepseek-chat' : 'model-name';
+  }
+}
+
+// ---- Report Modal ----
+function setupReportModal() {
+  $('reportClose').addEventListener('click', closeReportModal);
+  $('reportOverlay').addEventListener('click', function(e) { if (e.target === this) closeReportModal(); });
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && $('reportOverlay').style.display !== 'none') closeReportModal(); });
+}
+
+function openReportModal() { $('reportOverlay').style.display = 'flex'; }
+function closeReportModal() { $('reportOverlay').style.display = 'none'; }
+
+function openSidebar() {
+  if ($('sidebar')) $('sidebar').classList.add('open');
+  if ($('sidebarOverlay')) $('sidebarOverlay').classList.add('open');
+}
+
+function closeSidebar() {
+  if ($('sidebar')) $('sidebar').classList.remove('open');
+  if ($('sidebarOverlay')) $('sidebarOverlay').classList.remove('open');
+}
+
+function toggleSidebar() {
+  const sidebar = $('sidebar');
+  if (!sidebar) return;
+  if (sidebar.classList.contains('open')) closeSidebar(); else openSidebar();
+}
+
+let settingsReturnFocus = null;
+function openSettings(focusId) {
+  if (!$('settingsPanel')?.classList.contains('open')) settingsReturnFocus = document.activeElement;
+  const section = focusId && $(focusId)?.closest('.settings-card');
+  selectSettingsSection(section?.id.replace('settings-', '') || 'model');
+  if ($('settingsPanel')) { $('settingsPanel').inert = false; $('settingsPanel').setAttribute('aria-hidden', 'false'); }
+  closeSidebar();
+  closeRightbar();
+  if ($('settingsPanel')) $('settingsPanel').classList.add('open');
+  if ($('settingsOverlay')) $('settingsOverlay').classList.add('open');
+  {
+    setTimeout(() => {
+      const el = $(focusId || 'settingsClose');
+      if ($('settingsPanel')?.classList.contains('open')) el?.focus();
+    }, 120);
+  }
+}
+
+function closeSettings() {
+  const wasOpen = $('settingsPanel')?.classList.contains('open');
+  if ($('settingsPanel')) { $('settingsPanel').inert = true; $('settingsPanel').setAttribute('aria-hidden', 'true'); }
+  if (wasOpen && settingsReturnFocus?.isConnected) settingsReturnFocus.focus();
+  if ($('settingsPanel')) $('settingsPanel').classList.remove('open');
+  if ($('settingsOverlay')) $('settingsOverlay').classList.remove('open');
+}
+
+function setupMobileSidebar() {
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Tab' || !$('settingsPanel')?.classList.contains('open')) return;
+    const nodes = [...$('settingsPanel').querySelectorAll('button, input, select, [tabindex="0"]')]
+      .filter(el => !el.disabled && el.getClientRects().length);
+    const first = nodes[0], last = nodes.at(-1);
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+  });
+  const btn = $('sidebarToggleBtn');
+  const overlay = $('sidebarOverlay');
+
+  if (btn) btn.addEventListener('click', () => openSettings());
+  if ($('modelBadge')) $('modelBadge').addEventListener('click', () => openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom'));
+  if ($('targetBadge')) $('targetBadge').addEventListener('click', () => openSettings('targetUrl'));
+  if ($('composerTarget')) $('composerTarget').addEventListener('click', () => toggleTargetPop());
+  if ($('threadSidebarBtn')) $('threadSidebarBtn').addEventListener('click', toggleSidebar);
+  if (overlay) overlay.addEventListener('click', closeSidebar);
+  if ($('settingsClose')) $('settingsClose').addEventListener('click', closeSettings);
+  if ($('settingsOverlay')) $('settingsOverlay').addEventListener('click', closeSettings);
+  window.addEventListener('resize', () => { if (window.innerWidth > 800) closeSidebar(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (document.querySelector('dialog[open]') || $('cmdkOverlay')?.hidden === false) return;
+    if ($('settingsPanel')?.classList.contains('open')) {
+      e.preventDefault();
+      closeSettings();
+    } else if ($('threadSearchBox')?.hidden !== false) {
+      closeSidebar();
+    }
+  });
+}
+
+/* ═══ Agent panel — one floating, non-modal card ═══════════════════════════
+   Codex pins a content-sized card under the top bar's right edge. It never
+   dims the page, never reserves a layout column, and has no dock/float
+   duality — all of which caused the old logic bugs (auto-reopen on refresh,
+   dead gutters, panels closing on window resize). Open/close is a pure
+   toggle from the top bar ⊞ button, the rail icons, or Escape. */
+function openRightbar() {
+  window.CcodeArtifacts?.render();
+  const bar = $('rightbar');
+  if (!bar) return;
+  const wasOpen = bar.classList.contains('open');
+  bar.classList.add('open');
+  document.body.classList.add('panel-open');
+  localStorage.setItem('ccode.panel.open', '1');
+  syncPanelToggle();
+  // A freshly opened panel always starts at the top (Outputs), matching Codex;
+  // only a panel already on screen keeps the user's scroll position.
+  if (!wasOpen) {
+    const body = bar.querySelector('.rb-body');
+    if (body) body.scrollTop = 0;
+  }
+}
+
+function closeRightbar() {
+  const bar = $('rightbar');
+  if (bar) bar.classList.remove('open');
+  document.body.classList.remove('panel-open');
+  localStorage.setItem('ccode.panel.open', '0');
+  syncPanelToggle();
+}
+
+function toggleRightbar() {
+  const bar = $('rightbar');
+  if (!bar) return;
+  if (bar.classList.contains('open')) closeRightbar();
+  else openRightbar();
+}
+
+// Keep the top-bar toggle's pressed state and the rail buttons' highlight in
+// step with the panel — closing via Escape used to leave stale highlights.
+function syncPanelToggle() {
+  const open = $('rightbar') && $('rightbar').classList.contains('open');
+  const btn = $('tbPanel');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(!!open));
+    btn.classList.toggle('on', !!open);
+  }
+  const rail = $('iconRail');
+  if (rail) rail.querySelectorAll('.ir-btn[data-panel-sec]').forEach(b => {
+    b.classList.toggle('on', !!open && b.dataset.panelSec === rbActiveSec);
+  });
+  // The message-nav rail repositions with the panel: left of it when docked,
+  // far right when hidden.
+  positionChatRail();
+}
+
+// The right panel is stacked sections (Codex: Outputs / Sources), not tabs.
+// Legacy call sites still pass 'tools' | 'files' | 'runs' — map them onto sections.
+const RB_TAB_TO_SEC = { tools: 'tools', files: 'sources', runs: 'outputs' };
+
+// Which section the panel is currently showing — drives the rail highlight.
+let rbActiveSec = 'outputs';
+
+function activateRightbarTab(tab) {
+  const sec = RB_TAB_TO_SEC[tab] || tab;
+  rbActiveSec = sec;
+  const el = document.querySelector('#rightbar .rb-sec[data-sec="' + sec + '"]');
+  if (el) {
+    el.classList.remove('collapsed');
+    el.querySelector('.rb-sec-toggle').setAttribute('aria-expanded', 'true');
+  }
+  // No scrollIntoView here: bringing a section into view scrolls Outputs off the
+  // top, so opening the panel from the rail looked like the sections vanished.
+  // openRightbar() resets the scroll to the top on every fresh open instead.
+  syncPanelToggle();
+}
+
+function setRightbarSection(sec, collapsed) {
+  const el = document.querySelector('#rightbar .rb-sec[data-sec="' + sec + '"]');
+  if (!el) return;
+  el.classList.toggle('collapsed', !!collapsed);
+  el.querySelector('.rb-sec-toggle').setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
+// Rows past this many are folded behind the section's "View all" button so the
+// 300px column stays scannable — Codex keeps these lists short too.
+const RB_PREVIEW_ROWS = 6;
+const RB_SEC_LIST_EL = { outputs: 'runLog', sources: 'fileList' };
+
+function applyViewAll(sec) {
+  const listId = RB_SEC_LIST_EL[sec];
+  const btn = $(sec + 'ViewAll');
+  if (!listId || !btn) return;
+  const list = $(listId);
+  const rows = list ? Array.from(list.children) : [];
+  const expanded = list && list.dataset.rbExpanded === '1';
+  rows.forEach((row, i) => { row.hidden = !expanded && i >= RB_PREVIEW_ROWS; });
+  const extra = rows.length - RB_PREVIEW_ROWS;
+  btn.hidden = extra <= 0;
+  if (extra <= 0) return;                 // nothing folded — leave the label alone
+  const c = btn.querySelector('.rba-count');
+  if (c) c.textContent = expanded ? '' : '(' + rows.length + ')';
+  const label = btn.firstElementChild;
+  if (label) label.textContent = expanded ? t('collapse') : t('view_all');
+}
+
+// Keep the little counters next to each section header in sync with the lists.
+function updateRightbarCounts() {
+  const out = $('runLog');
+  const src = $('fileList');
+  if ($('outputsCount')) $('outputsCount').textContent = String(out ? out.children.length : 0);
+  if ($('sourcesCount')) $('sourcesCount').textContent = String(src ? src.children.length : 0);
+  if ($('outputsEmpty')) $('outputsEmpty').style.display = (out && out.children.length) ? 'none' : '';
+  if ($('sourcesEmpty')) $('sourcesEmpty').style.display = (src && src.children.length) ? 'none' : '';
+  applyViewAll('outputs');
+  applyViewAll('sources');
+}
+
+// `+` on Outputs opens the full run report; `+` on Sources attaches a file.
+function handleRightbarAdd(sec) {
+  if (sec === 'sources') {
+    const attach = $('attachBtn');
+    if (attach) { attach.click(); return; }
+  }
+  if (sec === 'outputs') {
+    const list = $('runLog');
+    if (list) list.dataset.rbExpanded = '1';
+    applyViewAll('outputs');
+    let recent = null;
+    try { recent = (JSON.parse(localStorage.getItem('cyberfox_run_history') || '[]') || [])[0]; } catch (e) {}
+    const rid = activeRunId || (recent && recent.id);
+    if (rid) { loadReport(rid, true); openReportModal(); return; }
+  }
+  openRightbar();
+}
+
+function setupRightbar() {
+  if (!$('rightbar')) return;
+  $('rightbar').addEventListener('click', e => {
+    // `+` sits inside the header row and must not toggle the section.
+    const add = e.target.closest('.rb-add');
+    if (add) { handleRightbarAdd(add.dataset.secAdd); return; }
+    const toggle = e.target.closest('.rb-sec-toggle');
+    if (toggle) {
+      const sec = toggle.closest('.rb-sec');
+      const next = !sec.classList.contains('collapsed');
+      setRightbarSection(sec.dataset.sec, next);
+      try { localStorage.setItem('ccode.rbsec.' + sec.dataset.sec, next ? '1' : '0'); } catch (err) {}
+      return;
+    }
+    const all = e.target.closest('.rb-view-all');
+    if (all) {
+      const sec = all.closest('.rb-sec').dataset.sec;
+      const list = $(RB_SEC_LIST_EL[sec]);
+      if (!list) return;
+      list.dataset.rbExpanded = list.dataset.rbExpanded === '1' ? '0' : '1';
+      applyViewAll(sec);
+    }
+  });
+  document.querySelectorAll('#rightbar .rb-sec').forEach(sec => {
+    let saved = null;
+    try { saved = localStorage.getItem('ccode.rbsec.' + sec.dataset.sec); } catch (err) {}
+    const collapsed = saved === null ? sec.classList.contains('collapsed') : saved === '1';
+    setRightbarSection(sec.dataset.sec, collapsed);
+  });
+  updateRightbarCounts();
+  if ($('rightbarClose')) $('rightbarClose').addEventListener('click', closeRightbar);
+  if ($('clearRunsBtn')) $('clearRunsBtn').addEventListener('click', clearRuns);
+  // Esc only dismisses the panel when it is a narrow-screen overlay; on wide
+  // screens it stays resident.
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && window.innerWidth <= 1100) closeRightbar();
+  });
+  // Respect the user's panel preference instead of reopening on every launch.
+  if (window.innerWidth > 1100 && localStorage.getItem('ccode.panel.open') === '1') openRightbar();
+}
+
+// ---- Drawer (kept for legacy call sites — the rail opens the panel directly)
+function openDrawer() {
+  activateRightbarTab('tools');
+  openRightbar();
+}
+
+// ---- Icon Rail (Codex far-left strip) ----
+// Each rail button reuses an existing action; we just mark it active and
+// delegate so the rail stays a pure navigation layer.
+function setupIconRail() {
+  const rail = $('iconRail');
+  if (!rail) return;
+  const wire = (id, fn) => {
+    const b = $(id);
+    if (b) b.addEventListener('click', fn);
+  };
+  wire('irHome', () => { if ($('newThreadBtn')) $('newThreadBtn').click(); });
+  // Panel rail button: the tools entry is a TOGGLE for the agent panel; Sources
+  // and Outputs are always reachable through the top-bar ⊞ toggle, so the
+  // redundant per-section rail buttons were removed.
+  const wirePanelSec = (id, sec) => {
+    const b = $(id);
+    if (!b) return;
+    b.dataset.panelSec = sec;
+    b.addEventListener('click', () => {
+      closeSidebar();
+      const bar = $('rightbar');
+      if (bar && bar.classList.contains('open') && rbActiveSec === sec) { closeRightbar(); return; }
+      activateRightbarTab(sec);
+      openRightbar();
+    });
+  };
+  wirePanelSec('irTools', 'tools');
+  wire('irSettings', () => openSettings());
+}
+
+// ---- Top bar (Codex full-width chrome) ----
+// `←` goes home; the panel icon collapses/expands the sidebar.
+function setupTopbar() {
+  const toggle = $('tbSidebar');
+  const app = document.querySelector('.app');
+  if ($('tbHome')) $('tbHome').addEventListener('click', () => { closeSidebar(); if ($('newThreadBtn')) $('newThreadBtn').click(); });
+  if (toggle && app) {
+    toggle.addEventListener('click', () => {
+      // Narrow screens use the off-canvas drawer, wide screens collapse in place.
+      if (window.innerWidth <= 800) { toggleSidebar(); return; }
+      const hidden = app.classList.toggle('sidebar-hidden');
+      try { localStorage.setItem('ccode.sidebar.hidden', hidden ? '1' : '0'); } catch (e) {}
+      positionChatRail();
+    });
+    try {
+      if (window.innerWidth > 800 && localStorage.getItem('ccode.sidebar.hidden') === '1') {
+        app.classList.add('sidebar-hidden');
+      }
+    } catch (e) {}
+  }
+  // Right-hand trio, Codex order: … (overflow) ⊞ (agent panel toggle) ⚙ (settings).
+  if ($('tbPanel')) $('tbPanel').addEventListener('click', toggleRightbar);
+  if ($('tbSettings')) $('tbSettings').addEventListener('click', () => openSettings());
+  // The message-nav rail is positioned against the live message-column rect.
+  window.addEventListener('resize', positionChatRail);
+}
+
+// ---- More ("…") overflow menu ----
+// Reuses the settings-panel lang/theme controls' click handlers so behaviour
+// stays in one place.
+function setupMoreMenu() {
+  const btn = $('moreMenuBtn');
+  const menu = $('moreMenu');
+  if (!btn || !menu) return;
+  const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('click', (e) => {
+    if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) close();
+  });
+  menu.addEventListener('click', (e) => {
+    const lang = e.target.closest('[data-more-lang]');
+    if (lang) {
+      const sp = document.querySelector('#langSwitch [data-lang="' + lang.dataset.moreLang + '"]');
+      if (sp) sp.click();
+      close();
+      return;
+    }
+    const th = e.target.closest('[data-more-theme]');
+    if (th) {
+      const p = document.querySelector('#themeToggle .theme-pill[data-theme="' + th.dataset.moreTheme + '"]');
+      if (p) p.click();
+      close();
+      return;
+    }
+    if (e.target.closest('#moreClearChat')) { clearChatHistory(); close(); }
+  });
+}
+
+// ─── Command Palette (⌘K) ──────────────────────────────────────────────────
+// Codex / Claude-style global launcher: one overlay, fuzzy search, grouped
+// actions, full keyboard control. Actions reuse the app's own entry points so
+// the palette never duplicates behaviour.
+let cmdkItems = [];
+let paletteThreads = [];
+let paletteReturnFocus = null;
+let cmdkIndex = 0;
+
+function paletteCommands() {
+  return [
+    { group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: '⌘N', glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: '⌘⇧F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出对话为 Markdown' : 'Export conversation (.md)', kbd: '⌘⇧E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
+    { group: () => t('grp_chat'), label: () => t('cmd_clear'), glyph: '⌫', run: () => clearChatHistory() },
+    { group: () => t('grp_chat'), label: () => t('cmd_help'), glyph: '?', run: () => { closePalette(); showHelp(); } },
+    { group: () => t('grp_scan'), label: () => t('cmd_scan'), glyph: '▶', run: () => { closePalette(); startFullScan(); } },
+    { group: () => t('grp_scan'), label: () => t('cmd_stop'), glyph: '■', run: () => {
+      closePalette();
+      const b = $('cancelRunBtn');
+      if (b && b.style.display !== 'none') b.click(); else toast(t('no_active_run'), 'inf');
+    } },
+    { group: () => t('grp_scan'), label: () => t('cmd_report'), glyph: '▦', run: () => { closePalette(); openReportModal(); } },
+    { group: () => t('grp_scan'), label: () => t('cmd_target'), glyph: '◎', run: () => { closePalette(); toggleTargetPop(true); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_recon'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('fingerprint'); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_baseline'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('headers_analyze'); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_dirmap'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('directory_bruteforce'); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_nuclei'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('run_nuclei'); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_tools'), kbd: '⌘E', glyph: '▣', run: () => { closePalette(); openDrawer(); } },
+    { group: () => t('grp_tools'), label: () => t('cmd_terminal'), kbd: '⌘J', glyph: '>_', run: () => { closePalette(); toggleTerminal(true); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_outputs'), glyph: '☑', run: () => { closePalette(); openRightbar(); activateRightbarTab('runs'); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_plugins'), glyph: '⧉', run: () => { closePalette(); const b = $('navPlugins'); if (b) b.click(); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_skills'), glyph: '✦', run: () => { closePalette(); const b = $('navSkills'); if (b) b.click(); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_settings'), kbd: '⌘,', glyph: '⚙', run: () => { closePalette(); openSettings(); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_theme'), glyph: '◐', run: () => { closePalette(); cycleTheme(); } },
+    { group: () => t('grp_ui'), label: () => t('cmd_lang'), glyph: '文', run: () => { closePalette(); toggleLang(); } },
+  ];
+}
+
+// Subsequence fuzzy match: query chars must appear in order. Score favours
+// matches closer to the start of the label.
+function cmdkMatch(label, q) {
+  if (!q) return 0;
+  const hay = label.toLowerCase();
+  const needle = q.toLowerCase();
+  let idx = hay.indexOf(needle);
+  if (idx >= 0) return 1000 - idx;             // substring: strongest
+  let pos = 0;
+  for (const ch of needle) {
+    pos = hay.indexOf(ch, pos);
+    if (pos < 0) return -1;
+    pos++;
+  }
+  return 100 - pos;
+}
+
+function renderPalette() {
+  const list = $('cmdkList');
+  const input = $('cmdkInput');
+  if (!list || !input) return;
+  const q = input.value.trim();
+  const scored = [];
+  const commands = paletteCommands();
+  if (q) commands.push(...paletteThreads);
+  for (const c of commands) {
+    const score = cmdkMatch(c.label(), q);
+    if (score >= 0) scored.push({ c, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  cmdkItems = scored.map(s => s.c);
+  cmdkIndex = 0;
+  input.removeAttribute('aria-activedescendant');
+  if (!cmdkItems.length) {
+    list.innerHTML = '<div class="cmdk-empty">' + esc(lang === 'zh' ? '没有匹配的命令或对话' : 'No matching commands or chats') + '</div>';
+    return;
+  }
+  let html = '';
+  let lastGroup = null;
+  cmdkItems.forEach((c, i) => {
+    const g = c.group();
+    if (g !== lastGroup) { html += '<div class="cmdk-group">' + esc(g) + '</div>'; lastGroup = g; }
+    html += '<button class="cmdk-item' + (i === cmdkIndex ? ' on' : '') + '" type="button" tabindex="-1" role="option" aria-selected="' + (i === cmdkIndex) + '" id="cmdk-option-' + i + '" data-cmdk="' + i + '">' +
+      '<span class="cmdk-glyph">' + esc(c.glyph) + '</span>' +
+      '<span class="cmdk-label">' + esc(c.label()) + '</span>' +
+      (c.kbd ? '<span class="cmdk-kbd">' + esc(c.kbd) + '</span>' : '') +
+      '</button>';
+  });
+  list.innerHTML = html;
+  selectCmdk(0);
+}
+
+function selectCmdk(index, scroll = true) {
+  const option = $('cmdk-option-' + index);
+  if (!option) return;
+  const previous = $('cmdk-option-' + cmdkIndex);
+  if (previous && previous !== option) {
+    previous.classList.remove('on');
+    previous.setAttribute('aria-selected', 'false');
+  }
+  cmdkIndex = index;
+  option.classList.add('on');
+  option.setAttribute('aria-selected', 'true');
+  $('cmdkInput').setAttribute('aria-activedescendant', option.id);
+  if (scroll) option.scrollIntoView({block: 'nearest'});
+}
+
+function moveCmdk(delta) {
+  if (cmdkItems.length) selectCmdk((cmdkIndex + delta + cmdkItems.length) % cmdkItems.length);
+}
+
+function runCmdk(i) {
+  const c = cmdkItems[i];
+  if (!c) return;
+  closePalette();
+  c.run();
+}
+
+function openPalette() {
+  const ov = $('cmdkOverlay');
+  const input = $('cmdkInput');
+  if (!ov || !ov.hidden) return;
+  paletteReturnFocus = document.activeElement;
+  threadTitles ??= indexThreadTitles(readThreads());
+  paletteThreads = threadTitles.map(({id, title}) => ({
+    group: () => t('recents'), label: () => title, glyph: '↗', run: () => loadThread(id)
+  }));
+  ov.hidden = false;
+  if (input) { input.value = ''; input.placeholder = t('palette_ph'); }
+  renderPalette();
+  input?.setAttribute('aria-expanded', 'true');
+  input?.setAttribute('aria-label', input.placeholder);
+  $('cmdkClose')?.setAttribute('aria-label', lang === 'zh' ? '关闭命令面板' : 'Close command palette');
+  input?.focus({preventScroll: true});
+}
+
+function closePalette() {
+  const ov = $('cmdkOverlay');
+  if (!ov || ov.hidden) return;
+  ov.hidden = true;
+  $('cmdkInput')?.setAttribute('aria-expanded', 'false');
+  $('cmdkInput')?.removeAttribute('aria-activedescendant');
+  const target = paletteReturnFocus?.isConnected && paletteReturnFocus !== document.body
+    ? paletteReturnFocus : $('userInput');
+  target?.focus({preventScroll: true});
+  paletteReturnFocus = null;
+  cmdkItems = [];
+  paletteThreads = [];
+  cmdkIndex = 0;
+}
+
+function togglePalette() {
+  const ov = $('cmdkOverlay');
+  if (!ov) return;
+  if (ov.hidden) openPalette(); else closePalette();
+}
+
+function cycleTheme() {
+  const order = ['codex', 'light', 'dark'];
+  const cur = document.body.classList.contains('theme-dark') ? 'dark'
+    : document.body.classList.contains('theme-light') ? 'light' : 'codex';
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  const pill = document.querySelector('#themeToggle .theme-pill[data-theme="' + next + '"]');
+  if (pill) pill.click();
+}
+
+function toggleLang() {
+  const other = lang === 'zh' ? 'en' : 'zh';
+  const sp = document.querySelector('#langSwitch [data-lang="' + other + '"]');
+  if (sp) sp.click();
+}
+
+function setupCommandPalette() {
+  const ov = $('cmdkOverlay');
+  if (!ov) return;
+  ov.addEventListener('mousedown', e => { if (e.target === ov) { e.preventDefault(); closePalette(); } });
+  const input = $('cmdkInput');
+  if (input) {
+    input.addEventListener('input', renderPalette);
+    input.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+      if (e.key === 'Tab') { e.preventDefault(); $('cmdkClose')?.focus(); return; }
+      if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(e.key)) e.stopPropagation();
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveCmdk(1); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); moveCmdk(-1); return; }
+      if (e.key === 'Enter') { e.preventDefault(); runCmdk(cmdkIndex); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+    });
+  }
+  const list = $('cmdkList');
+  if (list) {
+    list.addEventListener('click', e => {
+      const item = e.target.closest('[data-cmdk]');
+      if (!item) return;
+      runCmdk(parseInt(item.dataset.cmdk, 10) || 0);
+    });
+    list.addEventListener('mousemove', e => {
+      const item = e.target.closest('[data-cmdk]');
+      if (!item) return;
+      const i = parseInt(item.dataset.cmdk, 10) || 0;
+      if (i !== cmdkIndex) selectCmdk(i, false);
+    });
+  }
+  const close = $('cmdkClose');
+  close?.addEventListener('click', closePalette);
+  close?.addEventListener('keydown', e => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      input?.focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePalette();
+    }
+  });
+  const btn = $('cpPaletteBtn');
+  if (btn) btn.addEventListener('click', openPalette);
+}
+
+// ─── Slash commands (composer) ──────────────────────────────────────────────
+// DeepSeek/Claude-style "/" menu inside the input: type "/" to browse commands,
+// ↑↓ to move, Enter/Tab to execute. Unknown /commands are reported in-chat.
+let slashItems = [];
+let slashIndex = 0;
+
+function slashCommands() {
+  return [
+    { cmd: '/scan', label: () => t('cmd_scan'), run: () => startFullScan() },
+    { cmd: '/stop', label: () => t('cmd_stop'), run: () => {
+      const b = $('cancelRunBtn');
+      if (b && b.style.display !== 'none') b.click(); else toast(t('no_active_run'), 'inf');
+    } },
+    { cmd: '/report', label: () => t('cmd_report'), run: () => openReportModal() },
+    { cmd: '/tools', label: () => t('cmd_tools'), run: () => openDrawer() },
+    { cmd: '/terminal', label: () => t('cmd_terminal'), run: () => toggleTerminal(true) },
+    { cmd: '/plugins', label: () => t('cmd_plugins'), run: () => { const b = $('navPlugins'); if (b) b.click(); } },
+    { cmd: '/skills', label: () => t('cmd_skills'), run: () => { const b = $('navSkills'); if (b) b.click(); } },
+    { cmd: '/settings', label: () => t('cmd_settings'), run: () => openSettings() },
+    { cmd: '/target', label: () => t('cmd_target'), run: () => toggleTargetPop(true) },
+    { cmd: '/new', label: () => t('cmd_new'), run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
+    { cmd: '/clear', label: () => t('cmd_clear'), run: () => clearChatHistory() },
+    { cmd: '/theme', label: () => t('cmd_theme'), run: () => cycleTheme() },
+    { cmd: '/lang', label: () => t('cmd_lang'), run: () => toggleLang() },
+    { cmd: '/help', label: () => t('cmd_help'), run: () => showHelp() },
+  ];
+}
+
+function updateSlashMenu() {
+  const menu = $('slashMenu');
+  const input = $('userInput');
+  if (!menu || !input) return;
+  const v = input.value;
+  if (!v.startsWith('/') || /\s/.test(v.slice(1))) { hideSlashMenu(); return; }
+  const q = v.slice(1).toLowerCase();
+  slashItems = slashCommands().filter(c => c.cmd.slice(1).startsWith(q));
+  if (!slashItems.length) { hideSlashMenu(); return; }
+  slashIndex = 0;
+  menu.innerHTML = slashItems.map((c, i) =>
+    '<button class="slash-item' + (i === 0 ? ' on' : '') + '" type="button" data-slash="' + i + '">' +
+    '<span class="slash-cmd">' + esc(c.cmd) + '</span>' +
+    '<span class="slash-label">' + esc(c.label()) + '</span></button>').join('');
+  menu.hidden = false;
+}
+
+function hideSlashMenu() {
+  const menu = $('slashMenu');
+  if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  slashItems = [];
+  slashIndex = 0;
+}
+
+function moveSlash(delta) {
+  if (!slashItems.length) return;
+  slashIndex = (slashIndex + delta + slashItems.length) % slashItems.length;
+  const menu = $('slashMenu');
+  if (!menu) return;
+  menu.querySelectorAll('.slash-item').forEach((el, i) => el.classList.toggle('on', i === slashIndex));
+  const on = menu.querySelector('.slash-item.on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+function acceptSlash() {
+  const c = slashItems[slashIndex];
+  const input = $('userInput');
+  hideSlashMenu();
+  if (input) { input.value = ''; $('sendBtn').disabled = true; autosizeComposer(); updateComposerStatus(); }
+  if (c && c.run) c.run();
+}
+
+function runSlashText(msg) {
+  const parts = msg.trim().split(/\s+/);
+  const cmd = (parts[0] || '').toLowerCase();
+  const c = slashCommands().find(x => x.cmd === cmd);
+  if (!c) {
+    addChat('system', t('unknown_cmd') + ': ' + cmd + ' — /help');
+    return true;
+  }
+  c.run();
+  return true;
+}
+
+function setupSlashMenu() {
+  const menu = $('slashMenu');
+  if (!menu) return;
+  menu.addEventListener('mousedown', e => {
+    const item = e.target.closest('[data-slash]');
+    if (!item) return;
+    e.preventDefault();
+    slashIndex = parseInt(item.dataset.slash, 10) || 0;
+    acceptSlash();
+  });
+}
+
+// ─── 深度思考 chip (DeepSeek-style mode toggle) ─────────────────────────────
+let deepThink = false;
+
+function setupDeepThink() {
+  const chip = $('composerDeep');
+  if (!chip) return;
+  try { deepThink = localStorage.getItem('ccode.deepthink') === '1'; } catch (e) {}
+  chip.title = t('deep_hint');
+  chip.addEventListener('click', () => {
+    deepThink = !deepThink;
+    try { localStorage.setItem('ccode.deepthink', deepThink ? '1' : '0'); } catch (e) {}
+    applyDeepThink();
+    toast(deepThink ? t('deep_on') : t('deep_off'), 'inf');
+  });
+  applyDeepThink();
+}
+
+function applyDeepThink() {
+  const chip = $('composerDeep');
+  if (!chip) return;
+  chip.classList.toggle('on', deepThink);
+  chip.setAttribute('aria-pressed', String(deepThink));
+}
+
+// ─── Regenerate (DeepSeek-style resend of the last user message) ────────────
+let lastUserMsg = null;
+
+function regenerateLast() {
+  window.CcodeHistoryPages?.returnLatest();
+  if (!lastUserMsg) { toast(t('nothing_to_regen'), 'inf'); return; }
+  if (turnStartTs || activeRunId) return;
+  submitMessage(lastUserMsg);
+}
+
+function regenIcon() {
+  return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
+}
+
+// ---- Events ----
+function setupEvents() {
+  document.addEventListener('click', async event=>{
+    const button=event.target.closest('[data-copy-code]');
+    if(!button)return;
+    const text=button.closest('.md-code')?.querySelector('code')?.textContent||'';
+    await copyText(text);button.textContent=t('copied');
+    setTimeout(()=>button.textContent=lang==='zh'?'复制':'Copy',1200);
+  });
+  $('sendBtn').addEventListener('click', () => { if ((chatRequestActive || activeRunId) && !$('userInput').value.trim()) stopActiveTask(); else sendMessage(); });
+  $('composerStopBtn').addEventListener('click', stopActiveTask);
+  $('userInput').addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    // Slash menu has keyboard priority while visible.
+    const menu = $('slashMenu');
+    if (menu && !menu.hidden) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveSlash(1); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); moveSlash(-1); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptSlash(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); hideSlashMenu(); return; }
+    }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    sendMessage();
+  });
+  // Cmd/Ctrl+Enter also sends; ⌘K opens the command palette; ⌘N starts a new
+  // thread; Esc dismisses the tool-confirm modal and closes the palette.
+  document.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      togglePalette();
+      return;
+    }
+    if (mod && (e.key === 'n' || e.key === 'N')) {
+      e.preventDefault();
+      const b = $('newThreadBtn');
+      if (b) b.click();
+      return;
+    }
+    if (mod && e.key === ',') {
+      e.preventDefault();
+      openSettings();
+      return;
+    }
+    if (mod && (e.key === 'j' || e.key === 'J')) {
+      e.preventDefault();
+      toggleTerminal();
+      return;
+    }
+    if (e.key === 'Escape' && $('cmdkOverlay') && !$('cmdkOverlay').hidden) {
+      closePalette();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && $('cmdkOverlay')?.hidden !== false && !$('settingsPanel')?.classList.contains('open')) {
+      sendMessage();
+      return;
+    }
+    if (e.key === 'Escape' && $('toolConfirmOverlay') && $('toolConfirmOverlay').style.display !== 'none') {
+      closeToolConfirm();
+      return;
+    }
+    if (e.key === 'Escape' && outViewerEl) {
+      closeOutputViewer();
+    }
+  });
+  // "Jump to latest" + clearing the unread flag when the user scrolls back down.
+  if ($('jumpLatest')) $('jumpLatest').addEventListener('click', () => scrollDown(true));
+  if ($('chatScroll')) $('chatScroll').addEventListener('scroll', () => {
+    const el = $('chatScroll');
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) setChatUnread(false);
+  });
+
+  $('providerSelect').addEventListener('change', e => {
+    providerModels[selectedProvider] = getModel();
+    providerKeys[selectedProvider] = $('apiKey').value;
+    selectedProvider = e.target.value;
+    $('apiKey').value = providerKeys[selectedProvider] || '';
+    $('modelCustom').value = providerModels[selectedProvider] || '';
+    selectedModel = providerModels[selectedProvider] || '';
+    updateProviderUI();
+    loadModels();
+    saveSettings();
+    updateModelBadge();
+  });
+
+  $('modelSelect').addEventListener('change', e => { selectedModel = e.target.value; saveSettings(); updateModelBadge(); });
+
+  // Auto-save all settings
+  $('apiKey').addEventListener('input', saveSettings);
+  $('ollamaUrl').addEventListener('input', saveSettings);
+  let modelReloadTimer;
+  $('ollamaUrl').addEventListener('input', () => {
+    if (selectedProvider !== 'ollama') return;
+    clearTimeout(modelReloadTimer);
+    modelReloadTimer = setTimeout(loadModels, 450);
+  });
+  $('ollamaUrl').addEventListener('change', loadModels);
+  $('ollamaUrl').addEventListener('blur', loadModels);
+  $('customBaseUrl').addEventListener('input', saveSettings);
+  $('targetUrl').addEventListener('input', saveSettings);
+  $('targetUrl').addEventListener('input', () => { updateTargetBadge(); updatePanelSummary(); });
+  $('maxSteps').addEventListener('input', saveSettings);
+  $('proxyUrl').addEventListener('input', saveSettings);
+  $('playbookSelect').addEventListener('change', saveSettings);
+  $('modelCustom').addEventListener('input', function() { selectedModel = this.value; saveSettings(); updateModelBadge(); });
+
+  $('startScanBtn').addEventListener('click', startFullScan);
+  $('stopBtn').addEventListener('click', stopActiveTask);
+  if ($('cancelRunBtn')) $('cancelRunBtn').addEventListener('click', stopActiveTask);
+
+
+
+
+  // Clear chat
+  if ($('clearChatBtn')) $('clearChatBtn').addEventListener('click', clearChatHistory);
+  if ($('newThreadBtn')) $('newThreadBtn').addEventListener('click', () => window.ccodeOpenNewTask());
+
+  // Codex chrome: composer model chip + workspace header
+  if ($('composerModel')) $('composerModel').addEventListener('click', e => {
+    if (typeof window.ccodeToggleModelPop === 'function') window.ccodeToggleModelPop(e);
+    else openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
+  });
+  if ($('wsName')) $('wsName').addEventListener('click', () => openSettings());
+  if ($('wsSearch')) $('wsSearch').addEventListener('click', () => window.CCodeWorkspace?.searchThreads());
+  if ($('newThreadIconBtn')) $('newThreadIconBtn').addEventListener('click', () => window.ccodeOpenNewTask());
+
+  // Attach button triggers file input (multi-select)
+  $('attachBtn').addEventListener('click', function() { $('fileInput').click(); });
+  $('fileInput').addEventListener('change', function(e) {
+    if (e.target.files && e.target.files.length) enqueueUploads(e.target.files);
+    e.target.value = '';
+  });
+
+  // Paste an image (or any file) straight from the clipboard into the composer.
+  $('userInput')?.addEventListener('paste', pasteComposerAttachments);
+
+  // File chip remove
+  $('fileChipRemove').addEventListener('click', () => { if (!isChatBusy()) { clearSelectedFile(); persistThreadSnapshot(); } });
+
+  // Drag and drop on main area
+  var main = document.querySelector('.main');
+  var overlay = $('fileDropOverlay');
+  var dragCounter = 0;
+
+  document.addEventListener('dragenter', function(e) {
+    e.preventDefault();
+    dragCounter++;
+    if (overlay) overlay.classList.add('on');
+  });
+  document.addEventListener('dragleave', function(e) {
+    dragCounter--;
+    if (dragCounter <= 0) {
+      dragCounter = 0;
+      if (overlay) overlay.classList.remove('on');
+    }
+  });
+  document.addEventListener('dragover', function(e) { e.preventDefault(); });
+  document.addEventListener('drop', function(e) {
+    e.preventDefault();
+    dragCounter = 0;
+    if (overlay) overlay.classList.remove('on');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      enqueueUploads(e.dataTransfer.files);
+    }
+  });
+
+  // Report modal export buttons
+  $('exportJsonBtn').addEventListener('click', function() { if (activeReportRunId) window.open('/api/runs/' + activeReportRunId + '/export/json'); });
+  $('exportMdBtn').addEventListener('click', function() { if (activeReportRunId) window.open('/api/runs/' + activeReportRunId + '/export/md'); });
+  if ($('reportOverlay')) $('reportOverlay').addEventListener('click', function(e) {
+    const filter = e.target.closest('[data-sev]');
+    if (!filter || !filter.closest('#reportStats, #reportFilters')) return;
+    reportFilter = filter.dataset.sev || 'all';
+    renderReportVulns(activeReportData || {});
+  });
+
+  // Rightbar file action buttons
+  if ($('fileAnalyzeBtn')) $('fileAnalyzeBtn').addEventListener('click', () => runFileAction(analyzeFile));
+  if ($('fileStringsBtn')) $('fileStringsBtn').addEventListener('click', () => runFileAction(listStrings));
+  if ($('fileImageBtn')) $('fileImageBtn').addEventListener('click', () => runFileAction(analyzeImage));
+  if ($('fileLsbBtn')) $('fileLsbBtn').addEventListener('click', () => runFileAction(decodeLSB));
+  if ($('fileBurpReplayBtn')) $('fileBurpReplayBtn').addEventListener('click', () => confirmToolRun('burp_weak_password_replay'));
+  if ($('toolConfirmClose')) $('toolConfirmClose').addEventListener('click', closeToolConfirm);
+  if ($('toolConfirmCancel')) $('toolConfirmCancel').addEventListener('click', closeToolConfirm);
+  if ($('toolConfirmOverlay')) $('toolConfirmOverlay').addEventListener('click', e => { if (e.target === $('toolConfirmOverlay')) closeToolConfirm(); });
+  if ($('toolConfirmRun')) $('toolConfirmRun').addEventListener('click', () => {
+    const tool = pendingTool;
+    closeToolConfirm();
+    if (tool) quickScanTool(tool, true);
+  });
+  if ($('testConnectionBtn')) $('testConnectionBtn').addEventListener('click', testConnection);
+}
+
+let pendingDraft = null;
+let draftTimer = 0;
+let composerFrame = 0;
+
+function flushComposerDraft() {
+  clearTimeout(draftTimer);
+  if (!pendingDraft) return;
+  try { localStorage.setItem(pendingDraft.key, pendingDraft.value); } catch {}
+  pendingDraft = null;
+}
+function restoreComposerDraft() {
+  flushComposerDraft();
+  try { $("userInput").value = localStorage.getItem("cyberfox_draft_" + (conversationId || "new")) || ""; } catch {}
+  autosizeComposer();
+  updateComposerStatus();
+}
+function autosizeComposer() {
+  const input = $('userInput');
+  if (!input) return;
+  const key = 'cyberfox_draft_' + (conversationId || 'new');
+  if (pendingDraft && pendingDraft.key !== key) flushComposerDraft();
+  pendingDraft = {key, value: input.value};
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(flushComposerDraft, 180);
+  if (composerFrame) return;
+  composerFrame = requestAnimationFrame(() => {
+    composerFrame = 0;
+    input.style.height = 'auto';
+    input.style.height = Math.min(Math.max(input.scrollHeight, 36), 200) + 'px';
+  });
+}
+
+function updateComposerStatus(label) {
+  const send = $('sendBtn');
+  const stoppable = chatRequestActive || !!activeRunId;
+  const hasText=!!$('userInput')?.value.trim();
+  const mode=stoppable ? (hasText?'queue':'stop') : 'send';
+  if (send) {
+    send.disabled = !hasText && !stoppable;
+    const modeChanged = send.dataset.mode !== mode;
+    send.dataset.mode=mode;
+    send.setAttribute('aria-label',mode==='stop'?(lang==='zh'?'停止生成':'Stop generating'):mode==='queue'?(lang==='zh'?'追加问题':'Queue question'):(lang==='zh'?'发送消息':'Send message'));
+    send.title=send.getAttribute('aria-label');
+    if (modeChanged || !send.firstElementChild) send.innerHTML=mode==='stop'?'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>':'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
+  }
+  if ($('composerStopBtn')) $('composerStopBtn').hidden=!(stoppable && hasText);
+  const status = $('composerStatus');
+  const input = $('userInput');
+  if (!status || !input) return;
+  // An idle "Ready"-looking chip read like a second input box; only show it
+  // while there is actual state to report (char count, run status).
+  if (label) {
+    status.textContent = label;
+    status.classList.add('is-active');
+    status.hidden = false;
+    return;
+  }
+  const len = input.value.trim().length;
+  status.hidden = !len;
+  status.textContent = len ? (len + ' ' + t('composer_chars')) : t('composer_empty');
+  status.classList.toggle('is-active', !!len);
+}
+
+// ---- Greeting ----
+function drawGreeting() {
+  const msgs = $('chatMessages');
+  if (!msgs) return;
+  const zh = lang === 'zh';
+  const actions = [
+    ['attachFolderBtn', 'folder', zh ? '打开项目文件夹' : 'Open project folder'],
+    ['attachBtn', 'file', zh ? '添加文件' : 'Attach files'],
+    ['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats'],
+  ];
+  msgs.innerHTML = '<section class="empty-thread project-start">' +
+    '<div class="empty-inner"><header class="project-start-heading">' +
+    '<img src="/static/ccode-icon.png" width="52" height="52" alt="ccode">' +
+    '<h1>' + (zh ? '开始新的工作' : 'Start a new task') + '</h1></header>' +
+    '<div class="project-start-actions"></div></div></section>';
+  const group = msgs.querySelector('.project-start-actions');
+  for (const [control, icon, label] of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    const glyph = document.createElement('span');
+    glyph.className = 'project-start-icon';
+    if (icon === 'folder') button.classList.add('project-start-primary');
+    glyph.dataset.workspaceIcon = icon;
+    glyph.setAttribute('aria-hidden', 'true');
+    button.append(glyph, label);
+    if (control === 'cpPaletteBtn') {
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.addEventListener('click', openPalette);
+    } else {
+      button.addEventListener('click', () => $(control)?.click());
+    }
+    group.appendChild(button);
+  }
+  window.CCodeWorkspace?.fillIcons(group);
+  const rail = $('chatRail');
+  if (rail) {
+    rail.innerHTML = '';
+    rail.classList.add('is-empty');
+  }
+}
+
+// ---- Greeting Capability Click ----
+function capClick(action) {
+  switch (action) {
+    case 'help': setComposerValue('help'); sendMessage(); break;
+    case 'scan': startFullScan(); break;
+    case 'settings': openSettings('targetUrl'); break;
+    case 'weak': setComposerValue(lang === 'zh' ? '弱口令检测' : 'weak password test'); openSettings(); break;
+    case 'burp': setComposerValue(lang === 'zh' ? '分析 Burp 抓包弱口令' : 'analyze Burp weak password replay'); activateRightbarTab('files'); openSettings(); break;
+    case 'report': openReportModal(); break;
+    case 'chat': $('userInput').focus(); break;
+  }
+}
+
+// ---- Status ----
+function setStatus(s, step) {
+  const liveEl = document.querySelector('.agent-status .live');
+  const sl = $('statusLabel');
+  if (s === 'running') {
+    if (liveEl) liveEl.style.display = '';
+    sl.textContent = t('scanning'); sl.dataset.i18n = 'scanning';
+  } else if (s === 'done') {
+    if (liveEl) liveEl.style.display = 'none';
+    sl.textContent = t('complete'); sl.dataset.i18n = 'complete';
+    setTimeout(() => { sl.textContent = t('ready'); sl.dataset.i18n = 'ready'; if (liveEl) liveEl.style.display = ''; }, 3000);
+  } else if (s === 'fail') {
+    if (liveEl) liveEl.style.display = 'none';
+    sl.textContent = t('failed'); sl.dataset.i18n = 'failed';
+    setTimeout(() => { sl.textContent = t('ready'); sl.dataset.i18n = 'ready'; if (liveEl) liveEl.style.display = ''; }, 3000);
+  } else {
+    if (liveEl) liveEl.style.display = '';
+    sl.textContent = t('ready'); sl.dataset.i18n = 'ready';
+  }
+  $('stepCounter').textContent = step ? 'Step ' + step : '';
+}
+
+// ---- Model Badge ----
+// Composer chip shows a short label: "huihui_ai/qwen2.5-code:latest" reads as
+// "qwen2.5-code" — the vendor prefix and :tag are noise in a 210px chip.
+// The full name stays in the title attribute.
+function shortModelName(model) {
+  if (!model) return '--';
+  var s = String(model);
+  var slash = s.lastIndexOf('/');
+  if (slash >= 0 && slash < s.length - 1) s = s.substring(slash + 1);
+  var colon = s.indexOf(':');
+  if (colon > 0) s = s.substring(0, colon);
+  if (s.length > 18) s = s.substring(0, 17) + '…';
+  return s;
+}
+
+function updateModelBadge() {
+  var model = getModel();
+  var badge = $('modelBadge');
+  if (badge) { badge.textContent = model ? shortModelName(model) : '--'; badge.title = model || ''; }
+  var chip = $('composerModel');
+  if (chip) {
+    var label = model ? shortModelName(model) : (lang === 'zh' ? '选择模型' : 'Select model');
+    var tier = window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
+    chip.innerHTML = '<span class="cm-name">' + esc(label) + '</span>' +
+      (model ? ' <span class="cm-tier">' + esc(tier) + '</span>' : '') +
+      ' <span class="cm-caret">⌄</span>';
+    chip.title = model ? (selectedProvider + ' · ' + model + ' (' + tier + ')') : '';
+  }
+  updateComposerStatus();
+  updateConnectionStatus();
+  updatePanelSummary();
+}
+
+// ─── Target quick-set popover (anchored to the composer target chip) ───────
+// Full settings are three panels deep for what is usually a one-field edit;
+// Codex/WorkBuddy keep frequent micro-edits one click away.
+const TP_RECENTS_KEY = 'ccode.target_recents';
+let targetPopOpen = false;
+
+function readRecentTargets() {
+  try { return JSON.parse(localStorage.getItem(TP_RECENTS_KEY) || '[]'); } catch (e) { return []; }
+}
+
+function rememberRecentTarget(target) {
+  const t = String(target || '').trim();
+  if (!t) return;
+  let list = readRecentTargets().filter(x => x !== t);
+  list.unshift(t);
+  if (list.length > 5) list.length = 5;
+  try { localStorage.setItem(TP_RECENTS_KEY, JSON.stringify(list)); } catch (e) {}
+}
+
+function hideTargetPop() {
+  const pop = $('targetPop');
+  if (pop) pop.hidden = true;
+  targetPopOpen = false;
+}
+
+function renderTargetPop() {
+  const pop = $('targetPop');
+  if (!pop) return;
+  const input = $('tpInput');
+  if (input) {
+    input.value = ($('targetUrl')?.value || '').trim();
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
+  const recentEl = $('tpRecent');
+  if (recentEl) {
+    const list = readRecentTargets();
+    if (!list.length) {
+      recentEl.innerHTML = '<div class="tp-recent-empty">' + esc(t('tp_no_recent')) + '</div>';
+    } else {
+      recentEl.innerHTML = '<div class="tp-recent-kicker">' + esc(t('tp_recent')) + '</div>' +
+        list.map(x => '<button class="tp-item" type="button" data-tp-target="' + esc(x) + '" title="' + esc(x) + '">' +
+          '<span class="tp-dot"></span>' + esc(x) + '</button>').join('');
+    }
+  }
+}
+
+function saveTargetFromPop() {
+  const input = $('tpInput');
+  const raw = input ? input.value.trim() : '';
+  if (!raw) { if (input) input.focus(); return; }
+  const normalized = normalizeTargetInput(raw);
+  const field = $('targetUrl');
+  if (field) field.value = normalized;
+  saveSettings();
+  rememberRecentTarget(normalized);
+  updateTargetBadge();
+  hideTargetPop();
+  $('userInput')?.focus();
+  toast(t('tp_saved') + ': ' + normalized, 'ok');
+}
+
+function toggleTargetPop(forceOpen) {
+  const pop = $('targetPop');
+  if (!pop) return;
+  const shouldOpen = forceOpen === true ? true : pop.hidden;
+  if (!shouldOpen) { hideTargetPop(); return; }
+  hideSlashMenu();
+  renderTargetPop();
+  pop.hidden = false;
+  targetPopOpen = true;
+}
+
+function setupTargetPop() {
+  const pop = $('targetPop');
+  if (!pop) return;
+  $('tpSave')?.addEventListener('click', saveTargetFromPop);
+  $('tpInput')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); saveTargetFromPop(); }
+    if (e.key === 'Escape') { e.stopPropagation(); hideTargetPop(); $('userInput')?.focus(); }
+  });
+  $('tpMore')?.addEventListener('click', () => { hideTargetPop(); openSettings('targetUrl'); });
+  $('tpRecent')?.addEventListener('click', e => {
+    const item = e.target.closest('[data-tp-target]');
+    if (!item) return;
+    const input = $('tpInput');
+    if (input) input.value = item.dataset.tpTarget;
+    saveTargetFromPop();
+  });
+  // Dismiss on outside click (popovers and menus live inside .app).
+  document.addEventListener('mousedown', e => {
+    if (!targetPopOpen) return;
+    if (e.target.closest('#targetPop') || e.target.closest('#composerTarget')) return;
+    hideTargetPop();
+  });
+}
+
+function updateTargetBadge() {
+  const badge = $('targetBadge');
+  const target = (($('targetUrl') && $('targetUrl').value) || '').trim();
+  if (badge) {
+    badge.textContent = target || t('no_target');
+    badge.classList.toggle('is-empty', !target);
+    badge.title = target || t('no_target');
+  }
+  // Keep the always-visible composer target chip in sync too.
+  const ctLabel = $('composerTargetLabel');
+  if (ctLabel) ctLabel.textContent = target || t('no_target');
+  const ctBtn = $('composerTarget');
+  if (ctBtn) ctBtn.classList.toggle('is-empty', !target);
+  updatePanelSummary();
+}
+
+// Show the macOS account injected by the native client in the sidebar footer.
+function updateUserBadge() {
+  const u = window.__cfUser;
+  if (!u) return;
+  const name = u.full || u.user || '本地用户';
+  const host = u.host || '';
+  const foot = $('workspaceSettings');
+  if (foot) {
+    const label = foot.querySelector('[data-workspace-label="localWorkspace"]');
+    if (label) label.textContent = name;
+    foot.title = host ? `${name} · ${host}` : name;
+  }
+}
+
+function normalizeTargetInput(value) {
+  let raw = String(value || '').trim();
+  if (!raw) return '';
+  raw = raw.replace(/\s+/g, ' ');
+  let match = raw.match(/^(https?)\s+([a-z0-9._:-]+)\s+(\d{1,5})(\/.*)?$/i);
+  if (match) return match[1].toLowerCase() + '://' + match[2].replace(/:+$/, '') + ':' + match[3] + (match[4] || '');
+  match = raw.match(/^([a-z0-9._-]+)\s+(\d{1,5})(\/.*)?$/i);
+  if (match) return 'http://' + match[1] + ':' + match[2] + (match[3] || '');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return 'http://' + raw;
+  return raw;
+}
+
+function normalizeTargetField() {
+  const input = $('targetUrl');
+  if (!input) return '';
+  const before = input.value.trim();
+  const after = normalizeTargetInput(before);
+  if (after && after !== before) {
+    input.value = after;
+    saveSettings();
+    toast(t('target_fixed') + ': ' + after, 'inf');
+  }
+  updateTargetBadge();
+  return after;
+}
+
+function extractTargetFromMessage(message) {
+  const text = String(message || '');
+  let match = text.match(/\bhttps?:\/\/[^\s，。；,;]+/i);
+  if (match) return normalizeTargetInput(match[0]);
+  match = text.match(/\b(https?)\s+([a-z0-9._-]+)\s+(\d{1,5})(\/[^\s，。；,;]*)?/i);
+  if (match) return normalizeTargetInput(match[0]);
+  match = text.match(/\b([a-z0-9._-]+\.[a-z0-9._-]+|(?:\d{1,3}\.){3}\d{1,3})\s+(\d{1,5})(\/[^\s，。；,;]*)?/i);
+  if (match) return normalizeTargetInput(match[0]);
+  return '';
+}
+
+function maybeApplyTargetFromMessage(message) {
+  const found = extractTargetFromMessage(message);
+  if (!found) return '';
+  const input = $('targetUrl');
+  if (input && input.value.trim() !== found) {
+    input.value = found;
+    saveSettings();
+    toast(t('target_fixed') + ': ' + found, 'inf');
+  }
+  return found;
+}
+
+async function readResponseJson(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch(e) {
+    return { detail: text };
+  }
+}
+
+function updateRunBadge(text) {
+  const badge = $('runBadge');
+  if (!badge) return;
+  badge.textContent = text || '';
+  badge.style.display = text ? 'inline-flex' : 'none';
+}
+
+function updateConnectionStatus(state, message) {
+  const card = $('connectionCard');
+  const text = $('connectionStatus');
+  if (!card || !text) return;
+  card.classList.remove('ok', 'warn', 'err');
+  const model = getModel();
+  let nextState = state || 'ok';
+  let nextMessage = message || t('model_ready');
+  if (!model) {
+    nextState = 'warn';
+    nextMessage = t('model_missing');
+  } else if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !$('apiKey').value.trim()) {
+    nextState = 'warn';
+    nextMessage = t('key_missing');
+  }
+  card.classList.add(nextState);
+  text.textContent = nextMessage;
+  if ($('testConnectionBtn')) $('testConnectionBtn').textContent = t('test_connection');
+}
+
+async function testConnection() {
+  const button = $('testConnectionBtn');
+  if (button.disabled) return;
+  button.disabled = true;
+  updateConnectionStatus('warn', lang === 'zh' ? '正在测试连接...' : 'Testing connection...');
+  const provider = selectedProvider;
+  const base = getBaseUrl();
+  try {
+    await apiJson('/api/models/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({message: 'connection test', provider, model: getModel() || '',
+        ollama_url: base, api_key: $('apiKey').value})
+    });
+    if (provider === selectedProvider && base === getBaseUrl()) updateConnectionStatus('ok', lang === 'zh' ? '接口连接成功' : 'API connected');
+  } catch (e) {
+    if (provider === selectedProvider && base === getBaseUrl()) updateConnectionStatus('err', e.message);
+  } finally { button.disabled = false; }
+}
+
+// ---- Models ----
+let modelLoadVersion = 0;
+async function loadModels() {
+  const version = ++modelLoadVersion;
+  const prov = selectedProvider;
+  if (prov !== 'ollama') {
+    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4o' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
+    if (!$('modelCustom').value) $('modelCustom').value = (prov === 'openai') ? 'gpt-4o-mini' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-chat' : '';
+    selectedModel = $('modelCustom').value;
+    updateModelBadge();
+    return;
+  }
+
+  const preferred = selectedModel || $('modelSelect').value;
+  $('modelSelect').innerHTML = '<option value="">Loading...</option>';
+  try {
+    const url = '/api/models?provider=ollama&ollama_url=' + encodeURIComponent($('ollamaUrl').value || 'http://127.0.0.1:11434');
+    const r = await fetch(url);
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    if (version !== modelLoadVersion || prov !== selectedProvider) return;
+    $('modelSelect').innerHTML = '';
+    (d.models || []).forEach(m => {
+      const o = document.createElement('option');
+      o.value = m.name; o.textContent = m.running ? m.name + ' (running)' : m.name;
+      $('modelSelect').appendChild(o);
+    });
+    if (d.models && d.models.length > 0) {
+      selectedModel = d.models.some(m => m.name === preferred) ? preferred : d.models[0].name;
+      $('modelSelect').value = selectedModel;
+    } else {
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = lang === 'zh' ? '未发现模型' : 'No models found';
+      $('modelSelect').appendChild(empty);
+      selectedModel = '';
+    }
+    if (pendingSuggestedModel && d.models && d.models.some(m => m.name === pendingSuggestedModel)) {
+      selectedModel = pendingSuggestedModel;
+      $('modelSelect').value = pendingSuggestedModel;
+      pendingSuggestedModel = null;
+    }
+    updateModelBadge();
+  } catch {
+    if (version !== modelLoadVersion || prov !== selectedProvider) return;
+    $('modelSelect').innerHTML = '<option value="">' + (lang === 'zh' ? '无法连接本地模型服务' : 'Local model service unavailable') + '</option>';
+    selectedModel = '';
+    updateModelBadge();
+  }
+}
+
+// ---- Playbooks ----
+// ---- Skills (scan playbooks) ----
+// Fetched from /api/skills: built-in + user-defined, grouped by category in
+// the picker, with a live description line under the select.
+let SKILL_META = {};
+let SKILLS_LIST = null;
+
+function renderSkillPicker() {
+  const sel = $('playbookSelect');
+  if (!sel || !SKILLS_LIST) return;
+  const selected = sel.dataset.savedValue ?? sel.value;
+  delete sel.dataset.savedValue;
+  SKILL_META = {};
+  // Preserve selection when reloading options or changing language.
+  sel.querySelectorAll('optgroup').forEach(g => g.remove());
+  const skills = SKILLS_LIST;
+  skills.forEach(p => { SKILL_META[p.id] = p; });
+  const CAT_LABEL = { recon: t('stage_recon'), audit: t('stage_audit'), attack: t('stage_attack'), external: t('stage_external'), ctf: 'CTF', '': t('all_tools') };
+  const groups = {};
+  skills.forEach(p => {
+    const cat = p.category || '';
+    (groups[cat] = groups[cat] || []).push(p);
+  });
+  Object.keys(groups).forEach(cat => {
+    const g = document.createElement('optgroup');
+    g.label = CAT_LABEL[cat] || cat;
+    groups[cat].forEach(p => {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.icon + ' ' + p.name + ' · ' + p.step_count + (lang === 'zh' ? ' 步' : ' steps');
+      if (p.source === 'user') o.textContent += ' ★';
+      g.appendChild(o);
+    });
+    sel.appendChild(g);
+  });
+  sel.value = skills.some(p => p.id === selected) ? selected : '';
+  updateSkillDesc();
+  document.dispatchEvent(new CustomEvent('cyberfox:skills', {detail: skills}));
+}
+
+async function loadPlaybooks() {
+  try {
+    const r = await fetch('/api/skills');
+    if (!r.ok) return;
+    const d = await r.json();
+    SKILLS_LIST = d.skills || [];
+    const sel = $('playbookSelect');
+    if (sel && !sel.dataset.skillBound) {
+      sel.dataset.skillBound = '1';
+      sel.addEventListener('change', updateSkillDesc);
+    }
+    renderSkillPicker();
+  } catch {}
+}
+
+function updateSkillDesc() {
+  const sel = $('playbookSelect');
+  const el = $('skillDesc');
+  if (!el || !sel) return;
+  document.dispatchEvent(new Event('cyberfox:selection'));
+  const meta = SKILL_META[sel.value];
+  if (!meta) {
+    el.textContent = lang === 'zh' ? '由 AI 自行决定工具调用顺序与节奏。' : 'The AI picks tool order and pacing on its own.';
+    return;
+  }
+  const bits = [meta.description || ''];
+  if (meta.estimated_minutes) bits.push((lang === 'zh' ? '约 ' : '~') + meta.estimated_minutes + (lang === 'zh' ? ' 分钟' : ' min'));
+  if (meta.source === 'user') bits.push(lang === 'zh' ? '自定义技能' : 'custom skill');
+  el.textContent = bits.filter(Boolean).join('  ·  ');
+  el.title = meta.prompt || '';
+}
+
+// ---- MCP servers (settings panel) ----
+async function loadMcpServers() {
+  try {
+    const r = await fetch('/api/mcp/servers');
+    if (!r.ok) return;
+    const d = await r.json();
+    renderMcpServers(d.servers || []);
+    document.dispatchEvent(new CustomEvent("cyberfox:plugins", {detail: d.servers || []}));
+  } catch (e) {}
+}
+
+function renderMcpServers(servers) {
+  const el = $('mcpList');
+  if (!el) return;
+  if (!servers.length) {
+    el.innerHTML = '<div class="mcp-empty">' + t('mcp_empty') + '</div>';
+    return;
+  }
+  el.innerHTML = servers.map(s => {
+    const state = !s.enabled ? 'off' : s.connected ? 'ok' : (s.error ? 'err' : 'off');
+    const label = !s.enabled ? (lang === 'zh' ? '已停用' : 'Disabled') : s.connected
+      ? t('mcp_connected') + ' · ' + s.tool_count + ' ' + t('mcp_tools')
+      : (s.error || t('mcp_failed'));
+    const detail = s.transport === 'http' ? s.url : [s.command].concat(s.args || []).join(' ');
+    return '<div class="mcp-row is-' + state + '" data-mcp="' + esc(s.name) + '">' +
+      '<span class="mcp-dot"></span>' +
+      '<span class="mcp-body"><span class="mcp-name">' + esc(s.name) + '</span>' +
+      '<span class="mcp-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
+      '<span class="mcp-state">' + esc(label) + '</span></span>' +
+      '<button class="mcp-del" type="button" data-mcp-del="' + esc(s.name) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&times;</button>' +
+    '</div>';
+  }).join('');
+  el.querySelectorAll('[data-mcp-del]').forEach(btn => {
+    btn.addEventListener('click', () => removeMcpServer(btn.dataset.mcpDel));
+  });
+}
+
+async function removeMcpServer(name) {
+  window.CCodeWorkspace?.removePlugin(name);
+}
+
+// ---- MCP tools (right-panel Tools list) ----
+let MCP_TOOLS = [];
+
+async function loadMcpTools() {
+  try {
+    const r = await fetch('/api/mcp/tools');
+    if (!r.ok) { MCP_TOOLS = []; return; }
+    const d = await r.json();
+    MCP_TOOLS = d.tools || [];
+  } catch (e) { MCP_TOOLS = []; }
+}
+
+function mcpShortName(prefixed) {
+  return String(prefixed).replace(/^mcp__[^_]+__/, '');
+}
+
+function mcpServerOf(prefixed) {
+  return String(prefixed).replace(/^mcp__/, '').replace(/__.*$/, '');
+}
+
+
+// ---- Full-output viewer modal (opened from step cards) ----
+let outViewerEl = null;
+function openOutputViewer(title, text) {
+  closeOutputViewer();
+  const ov = document.createElement('div');
+  ov.className = 'out-viewer';
+  ov.innerHTML =
+    '<div class="ov-panel" role="dialog" aria-label="' + esc(title || 'output') + '">' +
+      '<div class="ov-head"><span class="ov-title">' + esc(title || '') + '</span><span class="ov-spacer"></span>' +
+        '<button class="ov-copy" type="button">' + esc(t('out_copy')) + '</button>' +
+        '<button class="ov-close" type="button" aria-label="close">✕</button></div>' +
+      '<pre class="ov-body">' + esc(text || '') + '</pre>' +
+    '</div>';
+  ov.addEventListener('click', e => {
+    if (e.target === ov) { closeOutputViewer(); return; }
+    if (e.target.closest('.ov-close')) { closeOutputViewer(); return; }
+    if (e.target.closest('.ov-copy')) {
+      copyText(text || '').then(() => toast(t('copied'), 'ok'));
+    }
+  });
+  document.body.appendChild(ov);
+  outViewerEl = ov;
+}
+function closeOutputViewer() {
+  if (outViewerEl) { outViewerEl.remove(); outViewerEl = null; }
+}
+
+// Jump to the matching full output in the right panel (Outputs section) and
+// flash it — DeepSeek keeps evidence on the right, so does this.
+function flashRunItem(evid) {
+  if (!evid) return;
+  activateRightbarTab('runs');
+  openRightbar();
+  const item = document.querySelector('#runLog .log-item[data-evid="' + evid + '"]');
+  if (item) {
+    item.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    item.classList.remove('flash');
+    void item.offsetWidth;              // restart the animation
+    item.classList.add('flash');
+    setTimeout(() => item.classList.remove('flash'), 1800);
+  }
+}
+
+function showHelp() {
+  if (lang === 'zh') {
+    addChat('agent', '**ccode 命令**\n\n**对话:**\n- *help* — 显示此信息\n- *扫描目标* 或 */scan* — 启动完整扫描\n- *分析文件* — 分析上传的文件\n- *提取字符串* — 从文件中提取可读字符串\n\n**工具**（在工具抽屉中）:\n- **发现:** 指纹识别、WAF 检测、目录爆破、JS 爬取、参数发现、子域名、端口扫描\n- **审计:** 响应头、Cookie、CORS、CSRF、密钥扫描\n- **注入:** SQLi、XSS、SSTI、XXE、SSRF、NoSQL、CMDi、LFI、RCE\n- **外部:** sqlmap、nuclei、ffuf');
+  } else {
+    addChat('agent', '**ccode Commands**\n\n**Chat:**\n- *help* — Show this\n- *scan target* or */scan* — Full scan of the configured target\n- *analyze file* — Analyze uploaded file\n- *extract strings* — Extract strings from file\n\n**Tools** (in drawer):\n- **Discovery:** fingerprint, WAF detect, dir bruteforce, JS crawl, params, subdomains, port scan\n- **Audit:** headers, cookies, CORS, CSRF, secrets\n- **Injection:** SQLi, XSS, SSTI, XXE, SSRF, NoSQL, CMDi, LFI, RCE\n- **External:** sqlmap, nuclei, ffuf');
+  }
+}
+
+// ---- Tool Quick Scan ----
+function toolById(id) {
+  return TOOLS.find(tool => tool.id === id) || null;
+}
+
+function confirmToolRun(toolId) {
+  const target = normalizeTargetField();
+  if (!target) { openSettings('targetUrl'); toast(t('enter_target_tool'), 'err'); return; }
+  const tool = toolById(toolId);
+  pendingTool = toolId;
+  if ($('toolConfirmTitle')) $('toolConfirmTitle').textContent = toolId.indexOf('mcp__') === 0 ? mcpShortName(toolId) : t(toolId);
+  if ($('toolConfirmSub')) $('toolConfirmSub').textContent = tool ? (tool.desc[lang] || tool.desc.en || '') : toolId;
+  if ($('toolConfirmTarget')) $('toolConfirmTarget').textContent = target;
+  if ($('toolConfirmImpact')) $('toolConfirmImpact').textContent = tool ? t('impact_' + tool.impact) : '--';
+  if ($('toolConfirmProxy')) $('toolConfirmProxy').textContent = $('proxyUrl').value.trim() || (lang === 'zh' ? '未使用' : 'off');
+  const high = tool && tool.impact === 'high';
+  if ($('toolConfirmWarn')) {
+    $('toolConfirmWarn').style.display = high ? 'block' : 'none';
+    $('toolConfirmWarn').textContent = high ? t('confirm_high') : '';
+  }
+  if ($('toolConfirmOverlay')) $('toolConfirmOverlay').style.display = 'flex';
+}
+
+function closeToolConfirm() {
+  pendingTool = null;
+  if ($('toolConfirmOverlay')) $('toolConfirmOverlay').style.display = 'none';
+}
+
+async function quickScanTool(tool, confirmed) {
+  if (activeRunId || scanStarting || chatRequestActive || quickToolBusy) return;
+  if (!confirmed) { confirmToolRun(tool); return; }
+  const target = normalizeTargetField();
+  if (!target) { toast(t('enter_target_tool'), 'err'); return; }
+  closeDrawer();
+  quickToolBusy = true;
+  ensureConversationId();
+  setToolBusy(tool, true);
+  updateComposerStatus((lang === 'zh' ? '正在运行 ' : 'Running ') + t(tool));
+  activateRightbarTab('runs');
+  appendRunLog(t(tool), lang === 'zh' ? '任务已加入运行队列' : 'Queued for execution', 'action', true);
+  addChat('system', (lang === 'zh' ? '正在运行 ' : 'Running ') + t(tool) + ' · ' + target);
+  try {
+    const model = getModel();
+    const r = await fetch('/api/scan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: ensureConversationId(), target, tool, model: model || 'gemma3:1b', provider: selectedProvider, ollama_url: getBaseUrl(), api_key: $('apiKey').value, file_id: selectedFileId, plugin_names: window.CCodeWorkspace?.selectedPlugins() ?? null })
+    });
+    const d = await readResponseJson(r);
+    if (!r.ok) throw new Error(d.detail || d.output || ('HTTP ' + r.status));
+    appendRunLog(t(tool), d.output || 'No output', d.ok === false ? 'error' : 'result');
+    addChat('agent', d.ok === false
+      ? ((lang === 'zh' ? '工具执行失败：' : 'Tool failed: ') + (d.output || 'Unknown error'))
+      : ((lang === 'zh' ? '工具执行完成：' : 'Tool completed: ') + t(tool)));
+    addToolResultCard(tool, d);
+    toast(t('complete'), d.ok !== false ? 'ok' : 'err');
+    if (d.vulns && d.vulns.length) { vulnCache = d.vulns; renderVulnsInline(d.vulns); }
+  } catch(e) {
+    appendRunLog(t(tool), e.message || 'Unknown error', 'error');
+    addChat('system', (lang==='zh'?'工具运行失败: ':'Tool failed: ') + (e.message || ''));
+    toast(t('scan_failed_msg'), 'err');
+  } finally {
+    quickToolBusy = false;
+    setToolBusy(tool, false);
+    updateComposerStatus();
+  }
+}
+
+function addToolResultCard(tool, data) {
+  const div = document.createElement('div');
+  div.className = 'msg a';
+  const ok = data && data.ok !== false;
+  const vulnCount = (data && data.vulns && data.vulns.length) || 0;
+  div.innerHTML = '<div class="b"><div class="tool-result-card ' + (ok ? 'ok' : 'err') + '">' +
+    '<div class="trc-main"><span class="trc-kicker">' + esc(t(tool)) + '</span><strong>' + esc(ok ? (lang === 'zh' ? '工具执行完成' : 'Tool completed') : (lang === 'zh' ? '工具执行失败' : 'Tool failed')) + '</strong>' +
+    '<span>' + vulnCount + ' ' + esc(t('vuln_short')) + '</span></div>' +
+    '<div class="trc-actions"><button type="button" data-card-action="runs">' + esc(t('view_runs')) + '</button><button type="button" data-card-action="report">' + esc(t('view_report')) + '</button></div>' +
+    '</div></div>';
+  div.addEventListener('click', e => {
+    const btn = e.target.closest('[data-card-action]');
+    if (!btn) return;
+    if (btn.dataset.cardAction === 'runs') activateRightbarTab('runs');
+    if (btn.dataset.cardAction === 'report') openReportModal();
+  });
+  $('chatMessages').appendChild(div);
+  scrollDown();
+}
+
+function setToolBusy(tool, busy) {
+  document.querySelectorAll('[data-tool="' + tool + '"]').forEach(el => {
+    const item = el.closest('.tool-item') || el;
+    item.classList.toggle('is-running', busy);
+    if (item.tagName === 'BUTTON') item.disabled = busy;
+  });
+  document.querySelectorAll('[data-tool-shortcut="' + tool + '"]').forEach(el => {
+    el.classList.toggle('is-running', busy);
+    el.disabled = busy;
+  });
+}
+
+// ---- Full Scan ----
+async function startFullScan() {
+  if (activeRunId || scanStarting || chatRequestActive || quickToolBusy) return;
+  const model = getModel();
+  if (!model && !$('playbookSelect').value) { openSettings(); toast(t('select_model'), 'err'); return; }
+  const normalizedTarget = normalizeTargetField();
+  if (!normalizedTarget) { addChat('agent', t('enter_target')); return; }
+  rememberRecentTarget(normalizedTarget);
+  if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !$('apiKey').value.trim()) {
+    const name = selectedProvider === 'deepseek' ? 'DeepSeek' : selectedProvider === 'groq' ? 'Groq' : 'OpenAI';
+    addChat('system', name + (lang === 'zh' ? ' API Key 未填写，请先在模型配置中填写 API Key' : ' API Key is required. Enter it in Model Config.'));
+    toast(lang === 'zh' ? '请先填写 API Key' : 'Enter the API Key first', 'err');
+    return;
+  }
+  scanStarting = true;
+  ensureConversationId();
+  if (!turnStartTs) beginTurn();
+  startHarness({target:normalizedTarget});
+  setStatus('running');
+  updateRunBadge(lang === 'zh' ? '启动扫描' : 'Starting scan');
+  stopRunStream();
+  setRunControls(true);
+  try {
+    const r = await fetch('/api/runs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: ensureConversationId(),
+        target: normalizedTarget, model: model, provider: selectedProvider,
+        ollama_url: getBaseUrl(), api_key: $('apiKey').value,
+        max_steps: parseInt($('maxSteps').value), playbook_id: $('playbookSelect').value,
+        proxy_url: $('proxyUrl').value, rate_limit_ms: 0,
+        plugin_names: window.CCodeWorkspace?.selectedPlugins() ?? null
+      })
+    });
+    const d = await readResponseJson(r);
+    if (!r.ok || !d.id) throw new Error(d.detail || ('HTTP ' + r.status));
+    renderedRunEvents = new Set();
+    activeRunId = d.id; $('stepCounter').textContent = 'Run ' + d.id;
+    beginRunTimeline(normalizedTarget);
+    updateRunBadge('Run ' + d.id.substring(0, 8));
+    rememberRun({ id: d.id, status: 'running', target: normalizedTarget, created_at: new Date().toISOString() });
+    lastEventId = 0;
+    startRunStream(d.id);
+  } catch(e) {
+    setStatus('fail'); setRunControls(false);
+    addChat('system', (lang === 'zh' ? '扫描启动失败：' : 'Scan failed to start: ') + (e.message || t('scan_failed')));
+    toast(e.message || t('scan_failed'), 'err');
+    updateRunBadge('');
+    endTurn(true);
+  } finally { scanStarting = false; updateComposerStatus(); }
+}
+
+let scanCancelling = false;
+async function stopScan() {
+  const runId = activeRunId;
+  if (!runId || scanCancelling) return;
+  scanCancelling = true;
+  try {
+    const d = await apiJson('/api/runs/' + runId + '/cancel', { method: 'POST' });
+    if (activeRunId === runId) {
+      stopRunStream();
+      finishRun(runId, d.status || 'cancelled', d.message || t('scan_stopped'));
+    }
+  } catch(e) {
+    toast(t('scan_cancel_failed') + e.message, 'err');
+    // Keep tracking the run: a failed cancel request is not a stopped scan.
+  } finally { scanCancelling = false; updateComposerStatus(); }
+}
+
+// ---- Live run streaming (SSE, with polling fallback) ----
+
+const RUN_EVENT_KINDS = ['action', 'result', 'error', 'vulnerabilities', 'report'];
+
+function setRunControls(running) {
+  const stopBtn = $('stopBtn');
+  const cancelBtn = $('cancelRunBtn');
+  running = running || chatRequestActive;
+  if (stopBtn) stopBtn.style.display = running ? 'block' : 'none';
+  if (cancelBtn) cancelBtn.style.display = running ? 'inline-flex' : 'none';
+  const startBtn = $('startScanBtn');
+  if (startBtn) startBtn.disabled = !!running;
+  updateComposerStatus();
+}
+
+function stopRunStream() {
+  if (runStream) { try { runStream.close(); } catch(e) {} runStream = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+function startRunStream(runId) {
+  stopRunStream();
+  if (typeof EventSource === 'undefined') { startFallbackPoll(runId); return; }
+  let fellBack = false;
+  const es = new EventSource('/api/runs/' + runId + '/stream?since=' + lastEventId);
+  runStream = es;
+  RUN_EVENT_KINDS.forEach(function(kind) {
+    es.addEventListener(kind, function(ev) {
+      try { handleRunEvent(JSON.parse(ev.data), runId); } catch(e) {}
+    });
+  });
+  es.addEventListener('cursor', function(ev) {
+    try { lastEventId = JSON.parse(ev.data).last_id || lastEventId; } catch(e) {}
+  });
+  es.addEventListener('done', function(ev) {
+    if (activeRunId !== runId) return;
+    let payload = {};
+    try { payload = JSON.parse(ev.data); } catch(e) {}
+    stopRunStream();
+    finishRun(runId, payload.status || 'completed', payload.message || '', payload.kind || null, payload.suggested_model || null);
+  });
+  es.onerror = function() {
+    if (!runStream) return;                 // closed on purpose (run finished)
+    if (fellBack) {
+      stopRunStream();
+      endRunTimeline(false);
+      setStatus('fail'); setRunControls(false); updateRunBadge('');
+      addChat('system', lang === 'zh' ? '扫描连接中断' : 'Scan connection lost');
+      return;
+    }
+    // Some proxies buffer SSE; fall back to incremental polling once.
+    fellBack = true;
+    try { es.close(); } catch(e) {}
+    runStream = null;
+    startFallbackPoll(runId);
+  };
+}
+
+function startFallbackPoll(runId) {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const tick = async function() {
+    if (activeRunId !== runId) return;
+    try {
+      const r = await fetch('/api/runs/' + runId + '?since=' + lastEventId);
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.detail || ('HTTP ' + r.status));
+      }
+      const run = await r.json();
+      if (activeRunId !== runId) return;
+      (run.events || []).forEach(e => handleRunEvent(e, runId));
+      if (run.status !== 'running') {
+        stopRunStream();
+        finishRun(runId, run.status, run.message || '', run.kind || null, run.suggested_model || null);
+      }
+    } catch(e) {
+      stopRunStream();
+      endRunTimeline(false);
+      // Retain the active id and Stop control so a temporary disconnect does
+      // not leave an invisible background scan. Retry on the next interval.
+      setRunControls(true);
+      updateComposerStatus(lang === 'zh' ? '连接中断，正在重试…' : 'Connection lost, retrying…');
+      pollTimer = setInterval(tick, 3000);
+    }
+  };
+  pollTimer = setInterval(tick, 1500);
+  tick();
+}
+
+function finishRun(runId, status, message, kind, suggestedModel) {
+  if (activeRunId !== runId) return;
+  activeRunId = null;
+  endRunTimeline(status === 'completed');
+  setStatus(status === 'completed' || status === 'cancelled' ? 'done' : 'fail');
+  setRunControls(false);
+  updateRunBadge('');
+  if (kind === 'invalid_action') {
+    showInvalidActionCard(message, suggestedModel);
+  } else if (message) {
+    addChat('agent', message);
+  }
+  endTurn(true);
+  scheduleFollowups();
+  updateComposerStatus();
+  rememberRun({ id: runId, status: status, message: message, kind: kind, suggested_model: suggestedModel });
+  loadReport(runId, false);
+}
+
+function handleRunEvent(e, runId) {
+  if (runId && activeRunId !== runId) return;
+  if (!e) return;
+  const id = Number(e.id || 0);
+  if (id) lastEventId = Math.max(lastEventId, id);
+  const eventKey = String(runId || activeRunId || 'run') + ':' + String(e.id || [e.step, e.kind, e.created_at].join(':'));
+  if (renderedRunEvents.has(eventKey)) return;
+  renderedRunEvents.add(eventKey);
+  const payload = e.payload || {};
+  if (harnessTurn) harnessTurn.lastScanStep = e.step;
+  if (e.kind === 'action') {
+    appendRunLog(payload.tool || '', payload.reason || '', 'action', false, { step: e.step, args: payload, evid: id });
+    appendRunTimelineRow('action', payload.tool, payload.reason || formatActionArgs(payload), id);
+  } else if (e.kind === 'result') {
+    appendRunLog(payload.tool || '', payload.output || '', 'result', false, { step: e.step, evid: id });
+    appendRunTimelineRow('result', payload.tool, payload.output || '', id);
+  } else if (e.kind === 'error') {
+    appendRunLog(payload.tool || '', payload.message || 'Error', 'error', false, { step: e.step, evid: id });
+    appendRunTimelineRow('error', payload.tool, payload.message || 'Error', id);
+  } else if (e.kind === 'vulnerabilities') {
+    renderVulnsInline(payload.vulns || []);
+  } else if (e.kind === 'report') {
+    appendRunLog(lang === 'zh' ? '报告' : 'Report', payload.report || '', 'result', false, { step: e.step, evid: id });
+
+  }
+}
+
+const RUN_LOG_MAX = 300;   // keep the log from growing without bound
+
+function formatActionArgs(args) {
+  if (!args) return '';
+  const parts = [];
+  ['path', 'method', 'param_name', 'command', 'file_id', 'test_payload'].forEach(function(key) {
+    if (args[key] !== undefined && args[key] !== null && String(args[key]) !== '') {
+      parts.push(key + '=' + String(args[key]));
+    }
+  });
+  return parts.slice(0, 4).join(' ');
+}
+
+function appendRunLog(tool, result, kind, temporary, meta) {
+  const logEl = $('runLog');
+  if (!logEl) return;
+  logEl.querySelectorAll('.log-item.is-pending').forEach(el => {
+    if (el.dataset.toolName === String(tool || '')) el.remove();
+  });
+  const item = document.createElement('div');
+  item.className = 'log-item' + (temporary ? ' is-pending' : '');
+  item.classList.add('log-' + (kind || 'result'));
+  item.dataset.toolName = String(tool || '');
+  const label = kind === 'error'
+    ? (lang === 'zh' ? '错误' : 'Error')
+    : kind === 'action'
+      ? (lang === 'zh' ? '执行' : 'Action')
+      : (lang === 'zh' ? '结果' : 'Result');
+  const output = String(result || '').substring(0, 1200);
+  const longOutput = output.length > 360 || output.split('\n').length > 8;
+  const info = meta || {};
+  if (info.evid) item.dataset.evid = String(info.evid);
+  let metaLine = '';
+  if (info.step !== undefined && info.step !== null) metaLine += '#' + info.step + ' ';
+  if (kind === 'action') {
+    const args = formatActionArgs(info.args);
+    if (args) metaLine += args;
+  }
+  item.innerHTML = '<div class="log-dot"></div><div class="log-content"><div class="lh"><span class="lt">' + esc(tool || '?') + '</span><span class="ls">' + label + '</span></div>' +
+    (metaLine ? '<div class="lm">' + esc(metaLine.trim()) + '</div>' : '') +
+    (longOutput
+      ? '<details class="log-fold"><summary>' + (lang === 'zh' ? '查看输出' : 'View output') + '</summary><pre>' + esc(output) + '</pre></details>'
+      : '<pre>' + esc(output) + '</pre>') + '</div>';
+  logEl.appendChild(item);
+  while (logEl.children.length > RUN_LOG_MAX) logEl.removeChild(logEl.firstChild);
+  if (!logEl.classList.contains('is-pinned')) logEl.scrollTop = logEl.scrollHeight;
+  updateRightbarCounts();
+}
+
+// Scans and ordinary agent chat use the same activity renderer.
+function beginRunTimeline(target) {
+  const view = startHarness({target});
+  view.root.classList.add('run-timeline');
+}
+function endRunTimeline(done) { /* final answer closes this turn */ }
+function appendRunTimelineRow(kind, tool, summary, evid) {
+  if (['note', 'finish', 'report'].includes(tool)) return;
+  const key = 'scan-' + (harnessTurn?.lastScanStep || tool);
+  liveStepAdd({call_id:key, type:kind === 'action' ? 'tool_start' : undefined,
+    tool, summary:kind === 'action' ? summary : (harnessTurn?.steps.get(key)?.summary || tool),
+    output:kind === 'action' ? '' : summary, status:kind === 'action' ? 'running' : 'completed', ok:true});
+}
+
+
+function renderEvents(events) {
+  (events || []).forEach(e => handleRunEvent(e, activeRunId));
+}
+
+// ---- Vulnerabilities (inline in chat) ----
+
+// Same ordering the Markdown/JSON exports use, so UI and export never disagree.
+const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+function sortVulns(list) {
+  return (list || []).slice().sort(function(a, b) {
+    const delta = (SEV_ORDER[a.severity] === undefined ? 5 : SEV_ORDER[a.severity])
+                - (SEV_ORDER[b.severity] === undefined ? 5 : SEV_ORDER[b.severity]);
+    if (delta) return delta;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+}
+
+function renderVulnsInline(vulns) {
+  if (!vulns || !vulns.length) return;
+  const list = sortVulns(vulns);
+  vulnCache = list;
+  var div = document.createElement('div');
+  div.className = 'msg a';
+  div.innerHTML = '<div class="b"><div class="text">';
+  var html = '<strong>' + (lang==='zh'?'发现 ':'Found ') + list.length + (lang==='zh'?' 个漏洞':' vulnerabilities') + '</strong>';
+  list.forEach(function(v) {
+    var sev = v.severity || 'info';
+    html += '<div class="vc-inline ' + sev + '">';
+    html += '<div class="vh"><span class="vt">' + esc(v.title || 'Untitled') + '</span><span class="vs ' + sev + '">' + sev + '</span></div>';
+    html += '<div class="vd">' + esc((v.endpoint || '').substring(0, 100)) + '</div>';
+    html += '<div class="vd">' + esc((v.evidence || v.description || '').substring(0, 200)) + '</div>';
+    if (v.recommendation) html += '<div class="vd" style="color:var(--green)">' + (lang==='zh'?'修复: ':'Fix: ') + esc(v.recommendation).substring(0, 200) + '</div>';
+    html += '</div>';
+  });
+  div.querySelector('.text').innerHTML = html;
+  $('chatMessages').appendChild(div);
+  scrollDown();
+}
+
+function renderVulns(vulns) {
+  renderVulnsInline(vulns);
+}
+
+// ---- Reports ----
+async function loadReport(runId, showModal) {
+  activeReportRunId = runId;
+  try {
+    var r = await fetch('/api/runs/' + runId + '/report');
+    if (!r.ok) {
+      // A stale history entry (run cleared, or lost across a restart) — remove
+      // it instead of leaving a dead row that errors on every click.
+      if (r.status === 404) {
+        dropStaleRun(runId);
+        toast(lang === 'zh' ? '该扫描记录已失效，已从历史中移除' : 'This scan is no longer available and was removed', 'inf');
+        return;
+      }
+      var error = await r.json().catch(() => ({}));
+      throw new Error(error.detail || ('HTTP ' + r.status));
+    }
+    var d = await r.json();
+    renderReportVulns(d);
+    updateRunHistory(runId, d);
+    rememberRun({ id: runId, status: d.status, target: d.target, created_at: d.created_at, total: d.total });
+    if (showModal) openReportModal();
+  } catch(e) {
+    toast((lang === 'zh' ? '报告加载失败：' : 'Failed to load report: ') + (e.message || ''), 'err');
+  }
+}
+
+// Remove a run that no longer exists server-side from the cache and the panel.
+function dropStaleRun(runId) {
+  var list = [];
+  try { list = JSON.parse(localStorage.getItem('cyberfox_run_history') || '[]'); } catch(e) {}
+  list = list.filter(function(r) { return r.id !== runId; });
+  try { localStorage.setItem('cyberfox_run_history', JSON.stringify(list)); } catch(e) {}
+  var el = document.querySelector('#runHistory [data-run-id="' + runId + '"]');
+  if (el) el.remove();
+  applyRunHistoryCap();
+  if ($('runHistory') && !$('runHistory').querySelector('.run-item')) {
+    $('runHistory').innerHTML = '<div class="run-empty">' + t('no_scan_history') + '</div>';
+  }
+}
+
+// Minimal, safe markdown-ish renderer for the generated report body.
+function renderReportText(text) {
+  const esc_html = s => esc(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                             .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const lines = String(text || '').split('\n');
+  let html = '';
+  let inList = false;
+  const closeList = () => { if (inList) { html += '</ul>'; inList = false; } };
+  lines.forEach(function(raw) {
+    const line = raw.trimEnd();
+    if (!line.trim()) { closeList(); return; }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      const level = Math.min(4, heading[1].length + 2);
+      html += '<h' + level + ' class="rpt-h">' + esc_html(heading[2]) + '</h' + level + '>';
+      return;
+    }
+    if (/^([-*]|\d+\.)\s+/.test(line)) {
+      if (!inList) { html += '<ul class="rpt-list">'; inList = true; }
+      html += '<li>' + esc_html(line.replace(/^([-*]|\d+\.)\s+/, '')) + '</li>';
+      return;
+    }
+    closeList();
+    html += '<p class="rpt-p">' + esc_html(line) + '</p>';
+  });
+  closeList();
+  return html;
+}
+
+function renderReportVulns(data) {
+  activeReportData = data || {};
+  if (activeReportData.vulns) activeReportData.vulns = sortVulns(activeReportData.vulns);
+  $('reportStats').innerHTML = '';
+  const meta = $('reportMeta');
+  if (meta) {
+    const target = data.target || (($('targetUrl') && $('targetUrl').value) || '');
+    const status = data.status || '';
+    const statusLabel = status ? (t('status_' + status) || status) : '';
+    meta.textContent = (target || (lang === 'zh' ? '未设置目标' : 'No target')) + (statusLabel ? ' · ' + statusLabel : '');
+  }
+  const summary = $('reportSummary');
+  if (summary) {
+    const reportText = String(data.report || '').trim();
+    summary.style.display = reportText ? 'block' : 'none';
+    summary.innerHTML = reportText ? renderReportText(reportText) : '';
+  }
+  if (!data.vulns || !data.vulns.length) {
+    $('reportStats').innerHTML = '<div class="report-empty">' + (lang === 'zh' ? '本次扫描未发现漏洞' : 'No vulnerabilities found') + '</div>';
+  }
+  const severity = data.severity_count || {};
+  const total = Number(data.total || (data.vulns || []).length || 0);
+  if (total || Object.values(severity).some(Boolean)) {
+    const order = [['total', total], ['critical', severity.critical || 0], ['high', severity.high || 0], ['medium', severity.medium || 0], ['low', severity.low || 0], ['info', severity.info || 0]];
+    $('reportStats').innerHTML = order.map(([s, c]) =>
+      '<button type="button" class="report-stat ' + s + (reportFilter === (s === 'total' ? 'all' : s) ? ' active' : '') + '" data-sev="' + (s === 'total' ? 'all' : s) + '"><span class="report-stat-num">' + c + '</span><span class="report-stat-label">' + (s === 'total' ? t('total') : s) + '</span></button>'
+    ).join('');
+  }
+  renderReportFilters();
+  renderReportCards();
+}
+
+function renderReportFilters() {
+  const el = $('reportFilters');
+  if (!el) return;
+  const filters = ['all', 'critical', 'high', 'medium', 'low', 'info'];
+  el.innerHTML = filters.map(sev => '<button type="button" class="' + (reportFilter === sev ? 'on' : '') + '" data-sev="' + sev + '">' + (sev === 'all' ? (lang === 'zh' ? '全部' : 'All') : sev) + '</button>').join('');
+}
+
+function renderReportCards() {
+  const list = $('reportVulns');
+  if (!list) return;
+  const vulns = (activeReportData && activeReportData.vulns) || [];
+  const visible = reportFilter === 'all' ? vulns : vulns.filter(v => (v.severity || 'info') === reportFilter);
+  $('reportVulns').innerHTML = '';
+  visible.forEach(v => {
+    const el = document.createElement('div');
+    const sev = v.severity || 'info';
+    el.className = 'v-card ' + sev;
+    el.innerHTML = '<div class="vh"><span class="vt">' + esc(v.title || 'Untitled') + '</span><span class="vs ' + sev + '">' + sev + '</span></div>' +
+      '<div class="vd">' + esc((v.endpoint || '').substring(0, 100)) + '</div>' +
+      '<div class="vd">' + esc((v.evidence || v.description || '').substring(0, 300)) + '</div>' +
+      (v.recommendation ? '<div class="vd" style="color:var(--green)">' + (lang==='zh'?'修复: ':'Fix: ') + esc(v.recommendation).substring(0, 200) + '</div>' : '');
+    $('reportVulns').appendChild(el);
+  });
+  if (!visible.length) {
+    list.innerHTML = '<div class="report-empty">' + (lang === 'zh' ? '当前筛选没有漏洞' : 'No vulnerabilities in this filter') + '</div>';
+  }
+}
+
+function updateRunHistory(runId, data) {
+  var el = $('runHistory');
+  if (!el) return;
+  var empty = el.querySelector('.run-empty');
+  if (empty) empty.remove();
+  // Use run-item class for sidebar styling
+  var old = el.querySelector('[data-run-id="' + runId + '"]');
+  if (old) old.remove();
+  var item = document.createElement('div');
+  item.className = 'run-item';
+  item.dataset.runId = runId;
+  item.setAttribute('role', 'button');
+  item.tabIndex = 0;
+  var status = data.status || 'completed';
+  item.classList.toggle('is-running', status === 'running');
+  item.classList.toggle('is-failed', status === 'failed');
+  item.classList.toggle('is-cancelled', status === 'cancelled');
+  var statusLabel = status === 'completed' ? (lang === 'zh' ? '完成' : 'done') : status === 'failed' ? (lang === 'zh' ? '失败' : 'failed') : status === 'cancelled' ? (lang === 'zh' ? '已取消' : 'cancelled') : (lang === 'zh' ? '运行中' : 'running');
+  var target = data.target || '';
+  // Show only the host (127.0.0.1:8080) — a protocol-prefixed URL ellipsizes
+  // mid-host and becomes unreadable in a 240px column. Full URL stays in title.
+  var targetHost = target.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
+  var time = fmtRunTime(data.created_at);
+  var count = Number(data.total || 0);
+  item.innerHTML = '<span class="ri-main">' +
+    '<span class="ri-row"><span class="ri-dot"></span><span class="ri-id" title="' + esc(target || runId) + '">' + esc(targetHost || target || runId.substring(0, 8)) + '</span></span>' +
+    '<span class="ri-meta">' + esc(time) + ' · ' + runId.substring(0, 8) + '</span>' +
+    '</span><span class="ri-side"><span class="ri-status ' + (status === 'failed' ? 'err' : status === 'running' ? 'run' : status === 'cancelled' ? 'muted' : 'ok') + '">' + statusLabel + '</span><span class="ri-vulns">' + count + ' ' + t('vuln_short') + '</span></span>' +
+    '<button class="ri-del" type="button" title="' + t('delete') + '" aria-label="' + t('delete') + '">&#215;</button>';
+  item.addEventListener('click', function(e) {
+    if (e.target.closest('.ri-del')) { deleteRun(runId); return; }
+    loadReport(runId); openReportModal();
+  });
+  item.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); loadReport(runId); openReportModal(); }
+  });
+  // Prepend so newest is at top
+  if (el.firstChild) { el.insertBefore(item, el.firstChild); } else { el.appendChild(item); }
+  applyRunHistoryCap();
+}
+
+// Remove one run from the server, the local cache and the panel.
+async function deleteRun(runId) {
+  try { await fetch('/api/runs/' + runId, { method: 'DELETE' }); } catch (e) {}
+  var list = [];
+  try { list = JSON.parse(localStorage.getItem('cyberfox_run_history') || '[]'); } catch (e) {}
+  list = list.filter(function(r) { return r.id !== runId; });
+  try { localStorage.setItem('cyberfox_run_history', JSON.stringify(list)); } catch (e) {}
+  var el = document.querySelector('#runHistory [data-run-id="' + runId + '"]');
+  if (el) el.remove();
+  applyRunHistoryCap();
+  if (!$('runHistory').querySelector('.run-item')) {
+    $('runHistory').innerHTML = '<div class="run-empty">' + t('no_scan_history') + '</div>';
+  }
+  toast(lang === 'zh' ? '已删除该扫描' : 'Scan deleted', 'inf');
+}
+
+// Clear every scan from the server, the local cache and the panel.
+async function clearRuns() {
+  if (!confirm(lang === 'zh' ? '确定清空所有历史扫描？此操作不可撤销。' : 'Clear all scan history? This cannot be undone.')) return;
+  try { await fetch('/api/runs', { method: 'DELETE' }); } catch (e) {}
+  try { localStorage.removeItem('cyberfox_run_history'); } catch (e) {}
+  var el = $('runHistory');
+  if (el) el.innerHTML = '<div class="run-empty">' + t('no_scan_history') + '</div>';
+  toast(lang === 'zh' ? '已清空历史扫描' : 'Scan history cleared', 'inf');
+}
+
+// Codex keeps the sidebar short and lets you expand — an unbounded run list
+// swamps the navigation. Show the newest few, fold the rest behind one row.
+const RUN_HISTORY_CAP = 6;
+
+function applyRunHistoryCap() {
+  const el = $('runHistory');
+  if (!el) return;
+  const items = [...el.querySelectorAll('.run-item')];
+  const expanded = el.dataset.expanded === '1';
+  items.forEach((it, i) => { it.style.display = (!expanded && i >= RUN_HISTORY_CAP) ? 'none' : ''; });
+  let more = el.querySelector('.run-more');
+  if (items.length <= RUN_HISTORY_CAP) { if (more) more.remove(); return; }
+  if (!more) {
+    more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'run-more';
+    more.addEventListener('click', () => {
+      el.dataset.expanded = el.dataset.expanded === '1' ? '0' : '1';
+      applyRunHistoryCap();
+    });
+    el.appendChild(more);
+  }
+  more.textContent = expanded
+    ? (lang === 'zh' ? '收起' : 'Show less')
+    : (lang === 'zh' ? '显示全部 ' + items.length + ' 条' : 'Show all ' + items.length);
+}
+
+function fmtRunTime(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return lang === 'zh' ? '刚刚' : 'just now';
+  const delta = Date.now() - date.getTime();
+  const minute = 60000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (delta < minute) return lang === 'zh' ? '刚刚' : 'just now';
+  if (delta < hour) return Math.floor(delta / minute) + (lang === 'zh' ? ' 分钟前' : 'm ago');
+  if (delta < day) return Math.floor(delta / hour) + (lang === 'zh' ? ' 小时前' : 'h ago');
+  return date.toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' });
+}
+
+function rememberRun(run) {
+  if (!run || !run.id) return;
+  var list = [];
+  try { list = JSON.parse(localStorage.getItem('cyberfox_run_history') || '[]'); } catch(e) {}
+  list = list.filter(item => item.id !== run.id);
+  list.unshift({ id: run.id, status: run.status || 'running', target: run.target || '', created_at: run.created_at || new Date().toISOString(), total: run.total || 0 });
+  try { localStorage.setItem('cyberfox_run_history', JSON.stringify(list.slice(0, 40))); } catch(e) {}
+  updateRunHistory(run.id, run);
+}
+
+async function loadRunHistory() {
+  var local = [];
+  try { local = JSON.parse(localStorage.getItem('cyberfox_run_history') || '[]'); } catch(e) {}
+  // Reconcile with the server first: drop cached entries whose run no longer
+  // exists (cleared, or lost on restart) so dead rows don't pile up and error
+  // every time they're clicked.
+  try {
+    var r = await fetch('/api/runs');
+    if (r.ok) {
+      var d = await r.json();
+      var serverIds = {};
+      (d.runs || []).forEach(function(run) { serverIds[run.id] = true; });
+      var kept = local.filter(function(run) { return serverIds[run.id]; });
+      if (kept.length !== local.length) {
+        try { localStorage.setItem('cyberfox_run_history', JSON.stringify(kept)); } catch(e) {}
+      }
+      local = kept;
+      (d.runs || []).forEach(function(run) { rememberRun(run); });
+    }
+  } catch(e) {}
+  local.forEach(function(run) { updateRunHistory(run.id, run); });
+  applyRunHistoryCap();
+  if ($('runHistory') && !$('runHistory').querySelector('.run-item')) {
+    $('runHistory').innerHTML = '<div class="run-empty">' + t('no_scan_history') + '</div>';
+  }
+}
+
+// ---- Chat Rendering ----
+function addChat(type, text, id) {
+  window.CcodeHistoryPages?.returnLatest();
+  if (type === 'agent' && harnessTurn && !harnessTurn.committed) { harnessTurn.answer(text); return; }
+  // Save to history (skip temporary/working messages)
+  let trimmed = false;
+  if (text == null) text = '';
+  text = String(text);
+  if (text && text !== '_Typing..._' && !text.includes('_正在提取') && !text.includes('_Extracting')) {
+    chatHistory.push({type: type, text: text});
+    if (chatHistory.length > 400) { chatHistory.splice(0, chatHistory.length - 400); trimmed = true; }
+    saveChatHistory();
+  }
+  if (trimmed) { renderHistoryList(chatHistory); return; }
+  addChatDOM(type, text, id);
+}
+
+function addChatDOM(type, text, id, activity, directory) {
+  if (type === "agent" && (activity?.task_id || activity?.steps?.length || activity?.verification || activity?.changes?.length || directory)) { renderSavedHarness(text, activity, directory); return; }
+  if (text == null || text === undefined) text = '';
+  text = String(text);
+  const el = document.createElement('div');
+  const names = { user: 'u', agent: 'a', action: 'ac', result: 'rs', system: 'sy', error: 'err-card' };
+  el.className = 'msg ' + (names[type] || 'sy');
+  if (id) el.id = id;
+  el.dataset.rawText = text;
+
+  if (type === 'user') {
+    el.innerHTML = '<div class="b">' + esc(text) + '</div>';
+  } else if (type === 'system') {
+    if (isModelError(text)) {
+      el.className = 'msg err-card';
+      el.innerHTML = renderErrorCard(text);
+    } else {
+      el.innerHTML = '<div class="b">' + esc(text) + '</div>';
+    }
+  } else if (type === 'action') {
+    el.innerHTML = '<div class="b"><span class="act">TOOL</span>' + esc(text) + '</div>';
+  } else if (type === 'result') {
+    el.innerHTML = renderResultMessage(text);
+  } else if (type === 'error') {
+    el.innerHTML = renderErrorCard(text);
+  } else {
+    // Codex shows no per-message author label — the turn is delimited by the
+    // "Worked for … ›" footer that endTurn() appends once the turn settles.
+    el.innerHTML = '<div class="b"><div class="text">' + fmtMsg(text || '') + '</div></div>';
+  }
+
+  addMessageTools(el, type, text);
+
+  var chatMsgs = $('chatMessages');
+  if (chatMsgs) {
+    // The first real message replaces the welcome screen — the greeting used to
+    // stay on screen above the conversation.
+    var empty = chatMsgs.querySelector('.empty-thread');
+    if (empty) empty.remove();
+    chatMsgs.appendChild(el);
+  }
+  if (window.__ccodeBulkRender) return;
+  renderChatRail();
+  scrollDown();
+  if (type === 'user') window.CcodeLongform?.decorate();
+}
+
+function addMessageTools(el, type, text, ts) {
+  if (!el || type === 'system' || type === 'action') return;
+  const tools = document.createElement('div');
+  tools.className = 'msg-tools';
+  const stamp = type === 'agent' ? '<span class="msg-time" data-ts="' + Number(ts || Date.now()) + '">' + esc(fmtRunTime(ts || Date.now())) + '</span>' : '';
+  const feedback = type === 'agent'
+    ? '<button class="msg-tool" type="button" data-msg-action="up" title="' + esc(lang === 'zh' ? '有帮助' : 'Helpful') + '" aria-label="' + esc(lang === 'zh' ? '有帮助' : 'Helpful') + '">' + thumbUpIcon() + '</button>' +
+      '<button class="msg-tool" type="button" data-msg-action="down" title="' + esc(lang === 'zh' ? '需改进' : 'Not helpful') + '" aria-label="' + esc(lang === 'zh' ? '需改进' : 'Not helpful') + '">' + thumbDownIcon() + '</button>'
+    : '';
+  tools.innerHTML =
+    stamp +
+    '<button class="msg-tool" type="button" data-msg-action="copy" title="' + esc(t('copy')) + '" aria-label="' + esc(t('copy')) + '">' + copyIcon() + '</button>' +
+    feedback +
+    '<button class="msg-tool" type="button" data-msg-action="quote" title="' + esc(t('quote')) + '" aria-label="' + esc(t('quote')) + '">' + quoteIcon() + '</button>';
+  tools.addEventListener('click', async e => {
+    const btn = e.target.closest('.msg-tool');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (btn.dataset.msgAction === 'copy') {
+      await copyText(text);
+      btn.classList.add('copied');
+      btn.setAttribute('title', t('copied'));
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.setAttribute('title', t('copy'));
+      }, 900);
+    } else if (btn.dataset.msgAction === 'quote') {
+      quoteToComposer(text);
+    } else if (btn.dataset.msgAction === 'up' || btn.dataset.msgAction === 'down') {
+      const next = !btn.classList.contains('is-active');
+      tools.querySelectorAll('[data-msg-action="up"],[data-msg-action="down"]').forEach(b => b.classList.remove('is-active'));
+      btn.classList.toggle('is-active', next);
+    }
+  });
+  el.appendChild(tools);
+}
+
+function renderResultMessage(text) {
+  const isLong = text.length > 520 || text.split('\n').length > 12;
+  const lineCount = text ? text.split('\n').length : 0;
+  const label = t('tool_output') + (lineCount ? ' · ' + lineCount + ' lines' : '');
+  if (!isLong) return '<div class="b"><div class="text"><pre>' + esc(text) + '</pre></div></div>';
+  return '<div class="b"><div class="text"><details class="result-collapse"><summary>' + esc(label) + '</summary><pre>' + esc(text) + '</pre></details></div></div>';
+}
+
+function isModelError(text) {
+  const s = String(text || '').toLowerCase();
+  return s.includes('401') || s.includes('authorization required') || s.includes('api key') || s.includes('unauthorized') || s.includes('invalid model action');
+}
+
+function renderErrorCard(text) {
+  const auth = isModelError(text);
+  const title = auth ? t('auth_error_title') : t('model_error_title');
+  const body = auth ? t('auth_error_body') : String(text || t('connection_failed'));
+  return '<div class="b"><div class="err-title">' + esc(title) + '</div><div class="err-body">' + esc(body) + '</div>' +
+    '<div class="err-actions"><button class="err-action" type="button" data-error-action="settings">' + esc(t('open_settings')) + '</button></div></div>';
+}
+
+function showInvalidActionCard(message, suggestedModel) {
+  suggestedModelForSwitch = suggestedModel || null;
+  const chat = $('chatMessages');
+  const el = document.createElement('div');
+  el.className = 'msg model-fallback';
+  const suggest = suggestedModel
+    ? `<div class="mfc-suggest">💡 ${lang === 'zh' ? '建议模型' : 'Suggested model'}: <code>${esc(suggestedModel)}</code></div>`
+    : '';
+  const detail = message
+    ? `<details class="mfc-detail"><summary>${esc(lang === 'zh' ? '详情' : 'Details')}</summary><pre>${esc(message)}</pre></details>`
+    : '';
+  el.innerHTML =
+    `<div class="b model-fallback-card">
+       <div class="mfc-title">${esc(t('model_invalid_action_title'))}</div>
+       <div class="mfc-body">${esc(t('model_invalid_action_body'))}</div>
+       ${suggest}
+       ${detail}
+       <div class="err-actions">
+         <button class="err-action" type="button" data-error-action="switch-model">${esc(t('switch_model'))}</button>
+         <button class="err-action ghost" type="button" data-error-action="dismiss">${esc(t('dismiss'))}</button>
+       </div>
+     </div>`;
+  chat.appendChild(el);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function switchToSuggestedModel() {
+  openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
+  const sug = suggestedModelForSwitch;
+  if (!sug) return;
+  if (selectedProvider === 'ollama') {
+    const sel = $('modelSelect');
+    if (sel && Array.from(sel.options).some(o => o.value === sug)) {
+      sel.value = sug; selectedModel = sug; updateModelBadge(); updatePanelSummary();
+    } else {
+      pendingSuggestedModel = sug;   // applied when the model list finishes loading
+    }
+  } else {
+    const mc = $('modelCustom');
+    if (mc) { mc.value = sug; selectedModel = sug; updateModelBadge(); updatePanelSummary(); }
+  }
+}
+
+function quoteToComposer(text) {
+  const input = $('userInput');
+  if (!input) return;
+  const clean = String(text || '').split('\n').map(line => '> ' + line).join('\n');
+  const prefix = input.value.trim() ? '\n\n' : '';
+  input.value += prefix + clean + '\n\n';
+  input.focus();
+  updateComposerStatus();
+  autosizeComposer();
+}
+
+async function copyText(text) {
+  const value = String(text || '');
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand('copy');
+  area.remove();
+}
+
+function setComposerValue(value) {
+  const input = $('userInput');
+  if (!input) return;
+  input.value = value;
+  updateComposerStatus();
+  autosizeComposer();
+}
+
+function copyIcon() {
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+}
+
+function quoteIcon() {
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6H3"/><path d="M21 12H3"/><path d="M13 18H3"/><path d="m17 16 2 2 2-2"/><path d="M19 12v6"/></svg>';
+}
+
+function thumbUpIcon() {
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>';
+}
+
+function thumbDownIcon() {
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>';
+}
+
+function renderThinkingBlock(label, thinking) {
+  return '<details class="think"><summary class="th">' + esc(label) + '</summary><div class="think-body">' + fmtText(thinking) + '</div></details>';
+}
+
+function fmtMsg(text) {
+  if (!text || typeof text !== 'string') return '';
+  const thMatch = text.match(/\*\*思考过程.*?\*\*[:\s]*([\s\S]*?)(?:\*\*回复.*?\*\*|---|$)/i);
+  if (thMatch && thMatch[1]) {
+    const thinking = thMatch[1].trim();
+    const respMatch = text.match(/\*\*回复.*?\*\*[:\s]*([\s\S]*)$/i);
+    const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
+    return renderThinkingBlock(lang==='zh'?'思考过程':'Thinking', thinking) +
+      (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
+  }
+  const enMatch = text.match(/\*\*Thinking.*?\*\*[:\s]*([\s\S]*?)(?:\*\*Response.*?\*\*|---|$)/i);
+  if (enMatch && enMatch[1]) {
+    const thinking = enMatch[1].trim();
+    const respMatch = text.match(/\*\*Response.*?\*\*[:\s]*([\s\S]*)$/i);
+    const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
+    return renderThinkingBlock(lang==='zh'?'思考过程':'Thinking', thinking) +
+      (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
+  }
+  return fmtText(text);
+}
+
+function fmtText(text) { return CCodeMarkdown.render(text); }
+
+// Auto-scroll only while the user is already near the bottom; if they scrolled
+// up to read, new messages show a "jump to latest" pill instead of yanking them.
+let chatUnread = false;
+function chatNearBottom(el = $('chatScroll')) {
+  return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+}
+function scrollDown(force, follow) {
+  if (window.__ccodeBulkRender && !force) return;
+  const el = $('chatScroll');
+  if (!el) return;
+  if (force || (follow ?? chatNearBottom(el))) {
+    el.scrollTop = el.scrollHeight;
+    setChatUnread(false);
+  } else {
+    setChatUnread(true);
+  }
+}
+function setChatUnread(on) {
+  chatUnread = on;
+  const btn = $('jumpLatest');
+  if (btn) btn.classList.toggle('show', on);
+}
+function removeMsg(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el._thinkTimer) { clearInterval(el._thinkTimer); el._thinkTimer = null; }
+  el.remove();
+}
+
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(s) {
+  if (s == null) return '';
+  return String(s).replace(/[&<>"']/g, ch => ESC_MAP[ch]);
+}

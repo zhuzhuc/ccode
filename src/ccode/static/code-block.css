@@ -1,0 +1,11 @@
+/* Code block display and below-answer action layout. */
+.md-code { margin:16px 0; border:1px solid var(--h-line); border-radius:11px; overflow:hidden; background:var(--h-soft); }
+.md-code-head { display:flex; align-items:center; justify-content:space-between; padding:7px 12px; border-bottom:1px solid var(--h-line); font:10px ui-monospace,SFMono-Regular,monospace; color:var(--h-muted); }
+.md-code-head button { font:inherit; color:inherit; background:transparent; border:0; cursor:pointer; }
+body .app .text .md-code pre { margin:0; padding:13px; border:0; border-radius:0; background:transparent; overflow:auto; white-space:pre; }
+.md-code code { padding:0; border:0; background:transparent; font:12px/1.7 ui-monospace,SFMono-Regular,monospace; }
+/* Restored messages use .msg.a; give them the same below-answer actions as streamed turns. */
+body .app .msg.a,body .app .msg.rs{display:block}
+body .app .msg:not(.u)>.msg-tools{position:static;inset:auto;transform:none;pointer-events:auto;opacity:1;visibility:visible;margin:12px 0 0;background:transparent;box-shadow:none;justify-content:flex-start}
+body .app .msg:not(.u)>.msg-tools .msg-tool{background:transparent;box-shadow:none;border:0}
+body .app .text .md-code pre code{display:block;background:transparent;padding:0;border:0;box-shadow:none;border-radius:0;color:inherit}

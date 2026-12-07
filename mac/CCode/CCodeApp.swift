@@ -1,0 +1,565 @@
+// CCodeApp.swift — app entry, a clean native Toolbar, and the boot screen.
+//
+// Design: a single, standard native chrome (title bar + Toolbar in Liquid
+// Glass) above the embedded web UI — which already provides its own sidebar
+// (threads) + chat + panels. No competing native sidebar, so the layout stays
+// clean. Native Settings (⌘,) and a user-info menu carry the account/profile
+// display. Everything drives the page through WebViewHub.
+
+import SwiftUI
+import AppKit
+import QuickLook
+
+@main
+struct CCodeApp: App {
+    @StateObject private var server = ServerProcess()
+    @State private var previewFile: URL?
+    @State private var capturingRegion = false
+
+    var body: some Scene {
+        Window("ccode", id: "main") {
+            VStack(spacing: 0) {
+                TopBar(server: server)
+                ContentView()
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .environmentObject(server)
+            .quickLookPreview($previewFile)
+            .frame(minWidth: 1180, minHeight: 720)
+            .onAppear {
+                if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                   let icon = NSImage(contentsOf: url) { NSApp.applicationIconImage = icon }
+                if CommandLine.arguments.contains("--check-startup-window") {
+                    Task { @MainActor in
+                        for _ in 0..<100 {
+                            if NSApp.windows.contains(where: { $0.isVisible && $0.isMainWindow }) {
+                                print("Startup window ready")
+                                NSApp.terminate(nil)
+                                return
+                            }
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                        }
+                        NSApp.terminate(nil)
+                    }
+                } else {
+                    server.start()
+                }
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1360, height: 880)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("新建对话") { WebViewHub.shared.evaluate(PageJS.newThread) }
+                    .keyboardShortcut("n")
+            }
+            CommandGroup(replacing: .textEditing) {
+                Button("剪切") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("x")
+                Button("复制") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("c")
+                Button("粘贴") { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("v")
+                Button("全选") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("a")
+            }
+            CommandGroup(after: .toolbar) {
+                Button("重新加载页面") { WebViewHub.shared.reload() }
+                    .keyboardShortcut("r")
+                Button("切换会话侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                Divider()
+                Button("设置扫描目标") { WebViewHub.shared.evaluate(PageJS.focusTarget) }
+                    .keyboardShortcut("l")
+                Button("打开设置…") { openNativeSettings() }
+                    .keyboardShortcut(",")
+            }
+            CommandMenu("语言") {
+                Button("中文") { WebViewHub.shared.evaluate(PageJS.setLang("zh")) }
+                Button("English") { WebViewHub.shared.evaluate(PageJS.setLang("en")) }
+            }
+            CommandMenu("主题") {
+                Button("跟随系统") { WebViewHub.shared.evaluate(PageJS.setTheme("system")) }
+                Button("☀ 浅色") { WebViewHub.shared.evaluate(PageJS.setTheme("light")) }
+                Button("☾ 深色") { WebViewHub.shared.evaluate(PageJS.setTheme("dark")) }
+            }
+            CommandMenu("扩展") {
+                Button("任务工作台") { WebViewHub.shared.evaluate("document.getElementById('openTaskStudio')?.click()") }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                Button("插件中心") { WebViewHub.shared.evaluate("window.CCodeWorkspace?.show('plugins')") }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Skills") { WebViewHub.shared.evaluate("window.CCodeWorkspace?.show('skills')") }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+            CommandMenu("项目") {
+                Button("在 Finder 中显示当前项目") { WebViewHub.shared.revealProject() }
+                Button("快速预览文件…") { choosePreviewFile() }
+                    .keyboardShortcut("o", modifiers: [.command, .option])
+                Divider()
+                Button("截取屏幕区域到剪贴板…") { captureRegion() }
+                    .disabled(capturingRegion)
+            }
+            CommandMenu("会话") {
+                Button("在当前对话中查找") { WebViewHub.shared.evaluate("window.CcodeLongform?.toggleSearch(true)") }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("导出对话为 Markdown") { WebViewHub.shared.evaluate("window.CcodeLongform?.exportMarkdown()") }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                Divider()
+                Button("清除对话") { WebViewHub.shared.evaluate(PageJS.clearChat) }
+            }
+        }
+
+        Settings {
+            SettingsView()
+                .environmentObject(server)
+        }
+    }
+
+    @MainActor
+    private func choosePreviewFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "预览"
+        panel.begin { response in
+            if response == .OK { previewFile = panel.url }
+        }
+    }
+
+    @MainActor
+    private func captureRegion() {
+        guard !capturingRegion else { return }
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-i", "-s", "-c"]
+        capturingRegion = true
+        capture.terminationHandler = { _ in
+            Task { @MainActor in capturingRegion = false }
+        }
+        do {
+            try capture.run()
+        } catch {
+            capturingRegion = false
+            NSAlert(error: error).runModal()
+        }
+    }
+
+}
+
+/// Opens the native Settings window (works across macOS 13+).
+func openNativeSettings() {
+    let selector = Selector(("showSettingsWindow:"))
+    if NSApp.responds(to: selector) {
+        NSApp.sendAction(selector, to: nil, from: nil)
+    } else {
+        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+}
+
+// MARK: - Native Toolbar (Liquid Glass)
+
+/// A solid, flat top bar (no Liquid Glass) with the Codex-style nav controls.
+struct TopBar: View {
+    @ObservedObject var server: ServerProcess
+    @ObservedObject private var hub = WebViewHub.shared
+
+    var body: some View {
+        ZStack {
+            WindowDragArea()
+                .background(hub.isDark ? Color(red: 0.067, green: 0.071, blue: 0.086) : Color(red: 0.992, green: 0.992, blue: 0.990))
+            HStack(spacing: 4) {
+                ToolbarIcon("sidebar.left", help: "切换侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
+                ToolbarIcon("magnifyingglass", help: "搜索对话") { hub.evaluate("document.getElementById('wsSearch')?.click()") }
+                Spacer(minLength: 16)
+                ToolbarIcon("square.grid.2x2", help: "任务工作台") { hub.evaluate("document.getElementById('openTaskStudio')?.click()") }
+                ToolbarIcon("rectangle.righthalf.inset.filled", help: "工作区面板") { hub.evaluate("window.ccodeToggleWorkspacePane?.()") }
+                ToolbarIcon("terminal", help: "终端 ⌘J") { hub.evaluate("document.getElementById('tbTerminal')?.click()") }
+                ToolbarIcon("gearshape", help: "设置") { hub.evaluate("document.getElementById('tbSettings')?.click()") }
+            }
+            .padding(.leading, 78)   // clear the floating traffic lights
+            .padding(.trailing, 14)
+            Text(hub.threadTitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hub.isDark ? Color(red: 0.78, green: 0.80, blue: 0.86) : Color(red: 0.36, green: 0.39, blue: 0.42))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 460)
+                .padding(.horizontal, 240)
+                .allowsHitTesting(false)
+                .help(hub.threadTitle)
+        }
+        .frame(height: 48)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(hub.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
+                .frame(height: 1)
+        }
+    }
+}
+
+/// Background view that lets the user drag the window by the top bar.
+final class DragBackgroundView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragBackgroundView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// A clean toolbar icon button.
+struct ToolbarIcon: View {
+    @ObservedObject private var hub = WebViewHub.shared
+    @State private var isHovered = false
+    let system: String
+    let help: String
+    let action: () -> Void
+
+    init(_ system: String, help: String, action: @escaping () -> Void) {
+        self.system = system
+        self.help = help
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(hub.isDark ? Color(red: 0.65, green: 0.68, blue: 0.75) : Color(red: 0.32, green: 0.35, blue: 0.38))
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(RoundedRectangle(cornerRadius: 6).fill((hub.isDark ? Color.white : Color.black).opacity(isHovered ? 0.08 : 0)))
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(help)
+        .help(help)
+    }
+}
+
+// MARK: - Status pill
+
+struct StatusPill: View {
+    @ObservedObject var server: ServerProcess
+
+    private var running: Bool {
+        if case .running = server.phase { return true }
+        return false
+    }
+    private var failed: Bool {
+        if case .failed = server.phase { return true }
+        return false
+    }
+    private var dot: Color {
+        running ? Color.green : (failed ? Color.red : Color.orange)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(dot)
+                .frame(width: 7, height: 7)
+                .shadow(color: dot.opacity(0.9), radius: 3)
+            Text(server.statusShort)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.82))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 1))
+    }
+}
+
+// MARK: - User info menu (top-right)
+
+struct UserMenu: View {
+    @ObservedObject var server: ServerProcess
+
+    var body: some View {
+        Menu {
+            Section {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(HostInfo.fullName)
+                    Text(HostInfo.usernameHostLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button("打开设置…") { openNativeSettings() }
+                    .keyboardShortcut(",")
+                Button("重新加载页面") { WebViewHub.shared.reload() }
+            }
+            Divider()
+            Section(HostInfo.appVersionLine) {
+                Text("主机：" + HostInfo.hostName)
+                Text("系统：" + HostInfo.osVersion)
+                Text("服务：" + server.statusShort)
+            }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 24, height: 24)
+                Text(HostInfo.initials)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .help("用户与设置")
+    }
+}
+
+// MARK: - Detail (WebView / boot screen)
+
+struct ContentView: View {
+    @EnvironmentObject var server: ServerProcess
+    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
+    @StateObject private var launch = LaunchState()
+    @State private var hasAppeared = false
+
+    private var showWeb: Bool {
+        if case .running = server.phase { return launch.pageReady }
+        return false
+    }
+
+    private var preparation: String {
+        PageJS.setTheme(theme) + ";\n" + PageJS.setUser(
+            full: HostInfo.fullName, user: HostInfo.username,
+            host: HostInfo.hostName, initials: HostInfo.initials)
+    }
+
+    var body: some View {
+        ZStack {
+            launchBackground(dark: theme == "dark").ignoresSafeArea()
+            if case .running(let url) = server.phase {
+                WebView(url: url, preparationScript: preparation,
+                        onStarted: { launch.beginPage($0) },
+                        onLoaded: { launch.ready($0) },
+                        onFailed: { launch.failed($0, message: $1) })
+                    .opacity(showWeb ? 1 : 0)
+                    .allowsHitTesting(showWeb)
+                    .accessibilityHidden(!showWeb)
+            }
+            if !showWeb {
+                SetupView(dark: theme == "dark", pageFailure: launch.pageError, retryPage: retryPage)
+            }
+        }
+        .onAppear {
+            if case .running(let url) = server.phase {
+                if launch.pageError == nil && WebViewHub.shared.hasLoadedSameOrigin(as: url) {
+                    let token = UUID()
+                    launch.beginPage(token)
+                    launch.ready(token)
+                } else {
+                    launch.ensurePageStarted()
+                    // Reload only when reappearing without a live same-origin document.
+                    if hasAppeared && WebViewHub.shared.webView != nil && WebViewHub.shared.webView?.isLoading == false {
+                        WebViewHub.shared.load(url)
+                    }
+                }
+            }
+            hasAppeared = true
+        }
+        .onChange(of: server.phase) { _, phase in
+            if case .running = phase { launch.ensurePageStarted() }
+            else { launch.resetPage() }
+        }
+        .onDisappear { launch.stop() }
+    }
+
+    private func retryPage() {
+        guard case .running(let url) = server.phase else { server.retry(); return }
+        launch.beginPage(UUID())
+        WebViewHub.shared.load(url)
+    }
+}
+
+
+// MARK: - Native Settings scene
+
+struct SettingsView: View {
+    @EnvironmentObject var server: ServerProcess
+    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
+    @AppStorage("cyberfox_lang") private var lang: String = "zh"
+
+    var body: some View {
+        TabView {
+            appearanceTab.tabItem { Label("外观", systemImage: "paintbrush") }
+            accountTab.tabItem { Label("账户", systemImage: "person.crop.circle") }
+            serviceTab.tabItem { Label("服务", systemImage: "gearshape.2") }
+        }
+        .frame(width: 520, height: 420)
+    }
+
+    private var appearanceTab: some View {
+        Form {
+            Section("主题") {
+                Picker("界面主题", selection: $theme) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: theme) { _, new in
+                    WebViewHub.shared.evaluate(PageJS.setTheme(new))
+                }
+            }
+            Section("语言") {
+                Picker("界面语言", selection: $lang) {
+                    Text("中文").tag("zh")
+                    Text("English").tag("en")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: lang) { _, new in
+                    WebViewHub.shared.evaluate(PageJS.setLang(new))
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var accountTab: some View {
+        Form {
+            Section("用户") {
+                LabeledContent("用户名", value: HostInfo.fullName)
+                LabeledContent("账户", value: HostInfo.username)
+                LabeledContent("主机", value: HostInfo.hostName)
+                LabeledContent("系统", value: HostInfo.osVersion)
+            }
+            Section("应用") {
+                LabeledContent("版本", value: HostInfo.appVersion)
+                LabeledContent("构建", value: HostInfo.buildVersion)
+                LabeledContent("运行模式", value: "本地（127.0.0.1）")
+            }
+            Section {
+                Text("ccode 在本机运行，请仅对已授权目标使用。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var serviceTab: some View {
+        Form {
+            Section("本地服务") {
+                LabeledContent("状态", value: server.statusShort)
+                LabeledContent("进程", value: server.isRunning ? "运行中" : "未运行")
+                LabeledContent("监听", value: "127.0.0.1")
+            }
+            Section("启动日志") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(server.logs.suffix(30).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 150)
+            }
+            Section {
+                HStack {
+                    Button("重新加载页面") { WebViewHub.shared.reload() }
+                    Button("重启服务") { server.retry() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Host / user info
+
+enum HostInfo {
+    static var fullName: String {
+        let name = NSFullUserName().trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? "本地用户" : name
+    }
+    static var username: String { NSUserName() }
+    static var hostName: String { ProcessInfo.processInfo.hostName }
+    static var osVersion: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }
+    static var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0"
+    }
+    static var buildVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+    }
+    static var appVersionLine: String { "ccode \(appVersion) (\(buildVersion))" }
+    static var usernameHostLine: String { "@\(username) · \(hostName)" }
+
+    static var initials: String {
+        let source = fullName != "本地用户" ? fullName : username
+        let parts = source.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+        }
+        return String(source.prefix(2)).uppercased()
+    }
+}
+
+// MARK: - Server convenience
+
+extension ServerProcess {
+    var isRunning: Bool {
+        if case .running = phase { return true }
+        return false
+    }
+    var statusShort: String {
+        switch phase {
+        case .idle: return "就绪"
+        case .locatingPython: return "检查环境"
+        case .installingDependencies: return "安装依赖"
+        case .startingServer: return "启动中"
+        case .running: return "运行中"
+        case .failed: return "启动失败"
+        }
+    }
+}
+
+/// JavaScript snippets that drive the in-page UI from native chrome.
+private enum PageJS {
+    static let focusTarget = """
+    (function(){var e=document.getElementById('emptyTarget');if(e){e.focus();e.select();return;}var c=document.getElementById('composerTarget');if(c)c.click();})()
+    """
+    static let newThread = "(function(){var b=document.getElementById('newThreadBtn');if(b)b.click();})()"
+    static let clearChat = "(function(){var b=document.getElementById('moreClearChat');if(b)b.click();})()"
+    static let toggleSidebar = "(function(){var b=document.getElementById('tbSidebar');if(b)b.click();})()"
+    static let togglePanel = "(function(){var b=document.getElementById('tbPanel');if(b)b.click();})()"
+
+    static func setLang(_ code: String) -> String {
+        "(function(){var s=document.querySelector('#langSwitch [data-lang=\"\(code)\"]');if(s)s.click();})()"
+    }
+
+    static func setTheme(_ name: String) -> String {
+        "(function(){if(window.ccodeApplyTheme){window.ccodeApplyTheme(\(jsString(name)));return;}var p=document.querySelector('#themeToggle .theme-pill[data-theme=\"\(name)\"]');if(p)p.click();})()"
+    }
+
+    /// Hand the macOS account to the web UI, then ask it to render it.
+    static func setUser(full: String, user: String, host: String, initials: String) -> String {
+        """
+        (function(){ window.__cfUser = { full: \(jsString(full)), user: \(jsString(user)),
+          host: \(jsString(host)), initials: \(jsString(initials)) };
+          if (typeof updateUserBadge === 'function') updateUserBadge(); })()
+        """
+    }
+}
+
+/// JSON-encode a string so it can be embedded safely in evaluateJavaScript.
+private func jsString(_ value: String) -> String {
+    if let data = try? JSONSerialization.data(withJSONObject: [value]),
+       let text = String(data: data, encoding: .utf8), text.count >= 2 {
+        return String(text.dropFirst().dropLast())
+    }
+    return "\"\""
+}

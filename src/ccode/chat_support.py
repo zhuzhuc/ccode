@@ -1,0 +1,469 @@
+"""Chat tool schemas, progress and answer formatting helpers."""
+from __future__ import annotations
+import asyncio
+import json
+import re
+import time
+from pathlib import Path
+
+_PROP_TYPES = {
+    "reason": "string", "path": "string", "method": "string", "command": "string",
+    "file_id": "string", "job_id": "string", "signal": "string", "message": "string",
+    "url": "string", "target": "string", "param_name": "string", "test_payload": "string",
+    "query": "string", "search_query": "string", "log_id": "string", "expected_sha256": "string",
+    "content": "string",
+    "params": "object", "headers": "object", "data": "object", "json_data": "object",
+    "timeout": "integer", "offset": "integer",
+    "approved": "boolean",
+    "edits": "array", "wordlist": "array", "ports": "array",
+}
+
+# Paths copied from an LLM's training data instead of the actual machine:
+# "/Users/your_username/Desktop", "<path>", "path/to/dir", "用户名" …
+_PLACEHOLDER_RE = re.compile(
+    r"your[_-]?username|your[_-]?name|<[^>]*>|\bpath/to\b|用户名|示例|example\.(com|org)",
+    re.I)
+
+# Chinese/English words the user uses when they want a directory's contents,
+# mapped to the real directory. Drives the deterministic listing fallback.
+_DIR_WORDS = {
+    "桌面": "~/Desktop", "desktop": "~/Desktop",
+    "下载": "~/Downloads", "downloads": "~/Downloads",
+    "文档": "~/Documents", "documents": "~/Documents",
+    "主目录": "~", "home": "~",
+}
+
+
+def is_conversation_only(message: str) -> bool:
+    text = message.strip().lower().strip("！!。.?？ ")
+    return bool(re.fullmatch(
+        r"(?:hello|hi|hey|你好|您好|嗨|哈喽|早上好|晚上好|谢谢|感谢|thanks|thank you|"
+        r"你是谁|你能做什么|who are you)(?:[ ,，]+(?:ccode|cyberfox|there|呀|啊))?", text))
+
+
+def requested_home_file(message: str) -> str | None:
+    aliases = {"vimrc": ".vimrc", "zshrc": ".zshrc", "zhsrc": ".zshrc",
+               "bashrc": ".bashrc", "bash_profile": ".bash_profile", "zprofile": ".zprofile",
+               "gitconfig": ".gitconfig", "tmux.conf": ".tmux.conf"}
+    for alias, filename in aliases.items():
+        if re.search(r"(?<![a-z0-9_])\.?" + re.escape(alias) + r"(?![a-z0-9_])", message, re.I):
+            return str(Path.home() / filename)
+    return None
+
+
+def may_need_tools(message: str, has_file: bool = False) -> bool:
+    if is_conversation_only(message):
+        return False
+    if has_file or requested_home_file(message) or re.search(r"vimdc", message, re.I):
+        return True
+    return bool(re.search(
+        r"执行|运行|命令|终端|文件|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"扫描|审计|测试|抓包|端口|目标|漏洞|项目|仓库|读取|写入|修复|列出|列举|跑|解码|解密|提取|重放|探测|本地|联网|搜索|"
+        r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|files?|directory|"
+        r"desktop|open|list|inspect|analy[sz]e|scan|audit|test|target|repository|repo|"
+        r"command|read|write|fix|capture|ctf|flag|solve|exploit|recon|attack|discover|decrypt|extract)\b", message, re.I))
+
+
+def clean_reply(text: str) -> str:
+    """Protocol directives are not user-visible answers or executed tasks."""
+    text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text, flags=re.I).strip()
+    call = _extract_tool_call(text)
+    if call and call.get("tool") in {"note", "finish"}:
+        return str(call.get("message") or call.get("reason") or "").strip()
+    return text
+
+
+def _progress_delta(cid: str, text: str) -> None:
+    entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
+    entry.setdefault("deltas", []).append(text)
+    _notify_progress(cid)
+
+
+def _is_dodge(answer: str) -> bool:
+    """True when the reply greets/deflects instead of answering.
+
+    The classic weak-model failure after a tool call: the data is sitting in
+    the transcript but the model closes with "你好！请问你需要我做什么？" —
+    a fresh-start greeting that ignores both the question and the results.
+    """
+    text = (answer or "").strip()
+    if not text or len(text) > 160:
+        return False
+    return bool(re.search(
+        r"你好[！!。]?|请问你需要|需要我(做|帮)什么|请告诉我你需要|"
+        r"我能(帮|为)你(做|做点)什么|请提供|怎么(才|可)以帮|hello[!。]? *$",
+        text, re.I))
+
+
+def _reasoning_text(text: str) -> str:
+    """The prose a model writes around its JSON tool call — its 'thinking'.
+
+    Weak models usually emit bare JSON (no reasoning) or code blocks before a
+    tool call; strip fenced code blocks, XML think tags, and JSON tool payloads.
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    t = re.sub(r"</?think>", " ", t, flags=re.I)
+    t = re.sub(r"```[\s\S]*?(?:```|$)", " ", t)
+    t = re.sub(r'\{\s*"tool"\s*:[\s\S]*$', " ", t)
+    t = t.strip()
+    if t.startswith("{"):
+        try:
+            json.loads(t)
+            return ""
+        except (json.JSONDecodeError, ValueError):
+            if '"tool"' in t:
+                return ""
+    t = re.sub(r"\s+", " ", t).strip("` \t\r\n")
+    return t[:400]
+
+
+# Live progress for the harness UI: the frontend polls /api/chat/progress
+# while /api/chat is in flight so 思考/运行命令 rows stream in as they happen
+# instead of appearing once the whole turn finished.
+_chat_progress: dict[str, dict] = {}
+_chat_progress_events: dict[str, asyncio.Event] = {}
+_CHAT_PROGRESS_TTL = 600.0
+
+
+def _progress_waiter(cid: str) -> asyncio.Event:
+    ev = _chat_progress_events.get(cid)
+    if ev is None:
+        ev = asyncio.Event()
+        _chat_progress_events[cid] = ev
+    return ev
+
+
+def _notify_progress(cid: str) -> None:
+    ev = _chat_progress_events.get(cid)
+    if ev is not None:
+        ev.set()
+
+
+def _progress_add(cid: str, step: dict) -> None:
+    from ccode.task_studio import active_task
+    current = active_task.get()
+    if current:
+        current[0].event(current[1], step)
+    entry = _chat_progress.get(cid)
+    if entry is None:
+        now = time.time()
+        for key, value in list(_chat_progress.items()):
+            if now - value.get("ts", 0.0) > _CHAT_PROGRESS_TTL:
+                _chat_progress.pop(key, None)
+                _chat_progress_events.pop(key, None)
+        entry = _chat_progress.setdefault(cid, {"steps": [], "ts": now})
+    entry["steps"].append(step)
+    entry["ts"] = time.time()
+    _notify_progress(cid)
+
+
+def _progress_done(cid: str) -> None:
+    entry = _chat_progress.get(cid)
+    if entry is not None:
+        entry["done"] = True
+        entry["ts"] = time.time()
+    _notify_progress(cid)
+
+
+def _is_think(step: dict) -> bool:
+    return step.get("type") == "think"
+
+
+def _tool_schemas(descriptions: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Turn the tool catalogue into Ollama/OpenAI-style function schemas."""
+    schemas: list[dict[str, object]] = []
+    for desc in descriptions or []:
+        name = str(desc.get("tool") or "")
+        if not name or name in {"finish", "note"}:
+            continue
+        props: dict[str, object] = {"reason": {"type": "string"}}
+        example = desc.get("args") if isinstance(desc.get("args"), dict) else {}
+        for key, value in example.items():
+            kind = _PROP_TYPES.get(key)
+            if kind is None:
+                if isinstance(value, bool):
+                    kind = "boolean"
+                elif isinstance(value, int):
+                    kind = "integer"
+                elif isinstance(value, list):
+                    kind = "array"
+                elif isinstance(value, dict):
+                    kind = "object"
+                else:
+                    kind = "string"
+            prop_schema: dict[str, object] = {"type": kind}
+            if key == 'edits':
+                prop_schema['items'] = {
+                    'type': 'object',
+                    'properties': {'old_text': {'type': 'string'}, 'new_text': {'type': 'string'}},
+                    'required': ['old_text', 'new_text'],
+                }
+            elif kind == "array":
+                item_type = "integer" if value and isinstance(value[0], int) else "string"
+                prop_schema['items'] = {"type": item_type}
+            props[key] = prop_schema
+        schemas.append({"type": "function", "function": {
+            "name": name,
+            "description": str(desc.get("description") or "")[:600],
+            "parameters": {"type": "object", "properties": props,
+                           "required": ["reason"]}}})
+    return schemas
+
+
+_LS_LINE = re.compile(
+    r"^([dlbcps-][rwxStTs-]{9})[@+]?\s+\d+\s+\S+\s+\S+\s+([\d,]+)\s+"
+    r"((?:[A-Z][a-z]{2}|\d{1,2}月?)\s+\d{1,2}\s+(?:[\d:]{4,5}|\d{4})|\d{4}-\d{2}-\d{2}\s+[\d:]+)\s+(.+)$")
+
+
+def _parse_ls(steps: list[dict[str, object]]):
+    """(command, folders, files) for the last `ls` step, or None."""
+    last = next((s for s in reversed(steps)
+                 if s.get("tool") == "terminal_run" and s.get("output")), None)
+    if not last:
+        return None
+    command = str(last.get("summary") or "")
+    if not re.match(r"^(?:LC_ALL=\S+\s+)?ls\b", command.lstrip()):
+        return None
+    folders: list[str] = []
+    files: list[tuple[str, int]] = []
+    for line in str(last["output"]).splitlines():
+        match = _LS_LINE.match(line.strip())
+        if not match:
+            continue
+        mode, size, _when, name = match.groups()
+        name = name.strip()
+        if name in (".", ".."):
+            continue
+        if mode.startswith("d"):
+            folders.append(name)
+        else:
+            files.append((name, int(size.replace(",", "") or 0)))
+    if not folders and not files:
+        return None
+    return command, folders, files
+
+
+def directory_result(steps: list[dict[str, object]]) -> dict | None:
+    parsed = _parse_ls(steps)
+    if not parsed:
+        return None
+    command, folders, files = parsed
+    return {"command": command, "title": "桌面文件" if "Desktop" in command else "目录内容",
+            "folders": folders, "files": [{"name": name, "size": size} for name, size in files],
+            "total": len(folders) + len(files)}
+
+
+def _format_ls_answer(steps: list[dict[str, object]], chinese: bool) -> str:
+    """Render a `ls` result as a clean file list.
+
+    Deterministic synthesis for the most common OS request ("列出某目录的文件"):
+    small local models either dump raw JSON or answer something unrelated, while
+    the data is right there in the tool output — parse it instead of hoping.
+    """
+    parsed = _parse_ls(steps)
+    if not parsed:
+        return ""
+    command, folders, files = parsed
+    total = len(folders) + len(files)
+    if chinese:
+        head = (f"`{command}` 的结果：共 {total} 项（{len(folders)} 个文件夹，"
+                f"{len(files)} 个文件）")
+    else:
+        head = (f"`{command}` — {total} entries "
+                f"({len(folders)} folders, {len(files)} files)")
+    lines = [head, ""]
+    for name in folders:
+        lines.append(f"- 📁 {name}/")
+    for name, size in files:
+        if size >= 1024 * 1024:
+            label = f"{size / 1024 / 1024:.1f} MB"
+        elif size >= 1024:
+            label = f"{size / 1024:.0f} KB"
+        else:
+            label = f"{size} B"
+        lines.append(f"- 📄 {name} ({label})")
+    return "\n".join(lines)
+
+
+def _ls_covered(answer: str, steps: list[dict[str, object]],
+                 strict: bool = False) -> bool:
+    """True when the model's reply actually enumerates the listed entries.
+
+    strict=True (the user asked to list everything) requires the bulk of the
+    entries to appear — a reply that names 4 of 58 files is not a list.
+    """
+    parsed = _parse_ls(steps)
+    if not parsed:
+        return True
+    _command, folders, files = parsed
+    names = folders + [name for name, _size in files]
+    if not names:
+        return True
+    text = answer or ""
+    hits = sum(1 for name in names if name in text)
+    if strict:
+        return hits >= max(3, int(len(names) * 0.6))
+    return hits >= min(3, len(names))
+
+
+def is_schema_or_tutorial_dump(text: str) -> bool:
+    """True when the model dumped tool-schema templates or told the user to run `ls`."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if re.search(r'"arguments"\s*:\s*\{[^}]*:\s*"(?:string|integer|boolean|object|array)"', t):
+        return True
+    if re.search(r'以下是列出的函数调用|以下是可用的(?:工具|函数)(?:调用)?', t):
+        return True
+    if re.search(r'(?:你可以使用以下命令|可以运行以下命令|you can (?:use|run)(?: the)? command).*?ls\s+~', t, re.S | re.I):
+        return True
+    return False
+
+
+def _answer_unusable(answer: str, steps: list[dict[str, object]]) -> bool:
+    """True when the reply cannot be shown to a human (raw JSON / empty / dodging)."""
+    text = (answer or "").strip()
+    if not text:
+        return True
+    if is_schema_or_tutorial_dump(text):
+        return True
+    if steps and _is_dodge(text):
+        return True                  # greeting instead of an answer
+    stripped = text.strip("`").strip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            json.loads(stripped)
+            return True                      # raw data dump, not an answer
+        except (json.JSONDecodeError, ValueError):
+            pass
+    if re.search(r'"files"\s*:', text) or re.search(r'"arguments"\s*:', text):
+        return True                          # half-formatted JSON blob
+    return _needs_data_rewrite(text, steps)
+
+
+def _tool_synthesised_answer(steps: list[dict[str, object]], chinese: bool) -> str:
+    """Best deterministic answer we can build from the tool output itself."""
+    return _format_ls_answer(steps, chinese) or _raw_output_answer(steps, chinese)
+
+
+def _needs_data_rewrite(answer: str, steps: list[dict[str, object]]) -> bool:
+    """True when a tool returned real data but the answer just says "done".
+
+    Small local models love closing with "已列出" after a successful `ls`. The
+    user never sees tool output, so that answer carries no information — we ask
+    once for a self-contained rewrite instead of shipping it.
+    """
+    text = (answer or "").strip()
+    if not text:
+        return True
+    outputs = [str(s.get("output") or "") for s in steps
+               if s.get("tool") not in {"finish", "host_folder_read", "project_file_read", "project_file_write"} and not _is_think(s)]
+    if not outputs:
+        return False
+    blob = "\n".join(outputs)
+    if len(blob) < 300:
+        return False                      # nothing substantial to repeat
+    if len(text) >= 600 or text.count("\n") >= 12:
+        return False                      # already a substantial answer
+    # Coverage check: a real answer echoes distinctive tokens from the output
+    # (file names, hosts, numbers). An answer that shares none of them is either
+    # dodging ("请提供路径") or talking about something else entirely.
+    tokens = [t for t in re.split(r"[\s/\\|:,;'\"()\[\]{}·]+", blob) if len(t) >= 4]
+    uniq = list(dict.fromkeys(tokens))[:300]
+    hits = sum(1 for t in uniq if t in text)
+    if len(text) < 40:
+        return True                      # too short to carry any finding
+    return len(uniq) >= 8 and hits == 0
+
+
+def _raw_output_answer(steps: list[dict[str, object]], chinese: bool) -> str:
+    """Last-resort answer: hand the user the tool output verbatim.
+
+    Used only when the model refuses to include the data it just received. Raw
+    output is honest and verifiable — far better than a fabricated or empty
+    summary — and it is exactly what the user asked to see.
+    """
+    last = next((s for s in reversed(steps)
+                 if s.get("tool") != "finish" and s.get("output")), None)
+    if not last:
+        return ""
+    body = str(last["output"]).strip()
+    if len(body) > 4000:
+        body = body[:4000] + ("\n…（已截断，" if chinese else "\n…(truncated, ") + \
+            ("完整输出可在右侧产出面板查看）" if chinese else "see the outputs panel)")
+    cmd = str(last.get("summary") or "").strip()
+    head = (f"`{cmd}` 的执行结果：" if chinese else f"Result of `{cmd}`:")
+    return f"{head}\n\n```\n{body}\n```"
+
+
+def _looks_ungrounded(answer: str, steps: list[dict[str, object]]) -> bool:
+    """True when the reply lists items that no tool output contains.
+
+    Catches the classic small-model hallucination: it answers "文件1 / 文件2 /
+    文件3" (or invents hosts, ports, CVE ids) after a tool call that returned no
+    real data. Grounding check: every bullet must appear somewhere in an output.
+    """
+    text = answer or ""
+    bullets = [line.strip().lstrip("-*•0123456789. ").strip()
+               for line in text.splitlines()
+               if line.strip().startswith(("-", "*", "•"))]
+    bullets = [b for b in bullets if len(b) >= 2]
+    if len(bullets) < 3:
+        return False
+    blob = "\n".join(str(s.get("output") or "") for s in steps
+                     if s.get("tool") != "think" and not _is_think(s))
+    if len(blob) < 120:
+        return True                     # no data at all to ground on
+    hits = sum(1 for b in bullets if b and b in blob)
+    return hits == 0
+
+
+def _extract_tool_call(text: str) -> dict[str, object] | None:
+    """Pull a JSON tool call out of a model reply (fenced block or bare object).
+
+    Accepts both shapes models produce:
+      {"tool": "terminal_run", "reason": "...", "command": "ls"}
+      {"name": "terminal_run", "arguments": {"reason": "...", "command": "ls"}}
+    """
+    stripped = (text or "").strip()
+    if not stripped or "{" not in stripped:
+        return None
+    candidates: list[dict[str, object] | str] = []
+    for fence in re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, re.S):
+        candidates.append(fence)
+    if stripped.startswith("{") and stripped.endswith("}"):
+        candidates.append(stripped)
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(stripped):
+        if ch != "{":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(stripped, idx)
+            if isinstance(obj, dict):
+                candidates.append(obj)
+        except (json.JSONDecodeError, ValueError):
+            continue
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            data = candidate
+        else:
+            try:
+                data = json.loads(candidate)
+            except (json.JSONDecodeError, ValueError):
+                continue
+        if not isinstance(data, dict):
+            continue
+        if "tool" in data:
+            return data
+        # Ollama/OpenAI style written as text: {"name": ..., "arguments": {...}}
+        if isinstance(data.get("name"), str) and isinstance(data.get("arguments"), dict):
+            args = data["arguments"]
+            if args and all(isinstance(v, str) and v in {"string", "integer", "boolean", "object", "array", "number"} for v in args.values()):
+                continue
+            return {"tool": data["name"], **args}
+    return None
+
+# Supplemental user instructions awaiting the next safe model boundary.
+_chat_steering: dict[str, list[str]] = {}

@@ -1,0 +1,764 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import re
+import time
+from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+import httpx
+
+from ccode.configuration import env as _cfg_env
+
+
+# ─── Proxy handling for local endpoints ────────────────────────────────────
+# httpx honours HTTP_PROXY / HTTPS_PROXY (trust_env=True by default). Desktop
+# proxy clients (Clash, Surge, …) set those for the whole login session, so a
+# request to 127.0.0.1:11434 leaves the machine and comes back as
+# "502 Bad Gateway" — Ollama looks unreachable even though it is running.
+# Loopback traffic must never be proxied, so any client aimed at a local URL
+# opts out of the environment.
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def is_loopback_url(url: str | None) -> bool:
+    """True when `url` points at this machine (localhost / 127.x / ::1)."""
+    if not url:
+        return False
+    try:
+        host = (httpx.URL(str(url)).host or "").strip("[]").lower()
+    except Exception:
+        return False
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # Not an IP literal — a DNS name like 127.0.0.1.evil.example.com
+        return False
+
+
+def make_client(url: str | None = None, timeout: float | httpx.Timeout = 8.0,
+                **kwargs: Any) -> httpx.AsyncClient:
+    """AsyncClient that bypasses system/env proxies for loopback targets.
+
+    Remote providers keep trust_env=True, so corporate proxies still work where
+    they are actually needed.
+    """
+    if "trust_env" not in kwargs:
+        kwargs["trust_env"] = not is_loopback_url(url)
+    return httpx.AsyncClient(timeout=timeout, **kwargs)
+
+
+_DEFAULT_MAKE_CLIENT = make_client
+_POOLED_CLIENTS: dict[tuple[bool, int], httpx.AsyncClient] = {}
+_OLLAMA_MODELS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _get_pooled_client(trust_env: bool) -> httpx.AsyncClient:
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (trust_env, loop_id)
+    client = _POOLED_CLIENTS.get(key)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            trust_env=trust_env,
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
+        )
+        _POOLED_CLIENTS[key] = client
+    return client
+
+
+@asynccontextmanager
+async def client_session(url: str | None = None, timeout: float | httpx.Timeout = 8.0):
+    """Yield a shared pooled AsyncClient, or honor monkeypatched make_client in tests."""
+    if make_client is not _DEFAULT_MAKE_CLIENT:
+        async with make_client(url, timeout=timeout) as client:
+            yield client
+        return
+    client = _get_pooled_client(not is_loopback_url(url))
+    yield client
+
+
+async def close_http_pools() -> None:
+    """Close shared LLM connection pools cleanly on server shutdown."""
+    for client in list(_POOLED_CLIENTS.values()):
+        try:
+            if not client.is_closed:
+                await client.aclose()
+        except Exception:
+            pass
+    _POOLED_CLIENTS.clear()
+
+
+PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
+    "ollama": {
+        "label": "Ollama",
+        "base_url": "http://127.0.0.1:11434",
+        "default_model": "qwen2.5:7b",
+        "needs_key": False,
+    },
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+        "needs_key": True,
+        "env_key": "OPENAI_API_KEY",
+    },
+    "groq": {
+        "label": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "needs_key": True,
+        "env_key": "GROQ_API_KEY",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "needs_key": True,
+        "env_key": "DEEPSEEK_API_KEY",
+    },
+    "custom": {
+        "label": "Custom (OpenAI-compatible)",
+        "base_url": "http://127.0.0.1:8080/v1",
+        "default_model": "default",
+        "needs_key": False,
+    },
+}
+
+# Models advertised when a provider does not expose a listing endpoint.
+CLOUD_MODELS: dict[str, list[str]] = {
+    "openai":   ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
+    "groq":     ["llama-3.3-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it", "llama-3.1-8b-instant"],
+    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "custom":   ["default"],
+}
+
+JSON_TIMEOUT = 120.0
+TEXT_TIMEOUT = 180.0
+RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+
+
+class LlmError(RuntimeError):
+    pass
+
+
+# Purpose-specific budgets also cover text-protocol tool calls and memory updates.
+_GENERATION_MODE = ContextVar('generation_mode', default='text')
+OUTPUT_DEFAULTS = {'text': 4096, 'tool': 8192, 'summary': 1024}
+
+
+@contextmanager
+def generation_mode(kind: str):
+    if kind not in OUTPUT_DEFAULTS:
+        raise ValueError('Unknown generation purpose: ' + kind)
+    token = _GENERATION_MODE.set(kind)
+    try:
+        yield
+    finally:
+        _GENERATION_MODE.reset(token)
+
+
+def output_budget(kind: str | None = None) -> int:
+    kind = kind or _GENERATION_MODE.get()
+    suffix = kind.upper() + '_MAX_TOKENS'
+    value = _cfg_env(suffix)
+    if value is None:
+        return OUTPUT_DEFAULTS[kind]
+    try:
+        budget = int(value)
+    except ValueError:
+        raise LlmError(f'CCODE_{suffix} 必须是 256–32768 之间的整数') from None
+    if not 256 <= budget <= 32768:
+        raise LlmError(f'CCODE_{suffix} 必须在 256–32768 之间')
+    return budget
+
+
+class LlmTruncatedError(LlmError):
+    """Incomplete generations must never become executable tool arguments."""
+
+
+def check_generation(data: dict[str, Any], kind: str | None = None) -> None:
+    kind = kind or _GENERATION_MODE.get()
+    reasons = [data.get('done_reason')]
+    reasons.extend(choice.get('finish_reason') for choice in data.get('choices', []))
+    if 'length' in reasons:
+        setting = 'CCODE_' + kind.upper() + '_MAX_TOKENS'
+        raise LlmTruncatedError(
+            f'模型输出被长度限制截断（预算 {output_budget(kind)} tokens），本次生成未完成。'
+            f'未采用不完整的工具参数。请缩小单次任务，或调整 {setting}；'
+            '如果仍然截断，请缩短上下文或检查模型自身上限。')
+
+
+def format_provider_error(error: httpx.HTTPStatusError, provider: str) -> LlmError:
+    """Turn common provider failures into actionable UI-facing errors."""
+    status = error.response.status_code
+    label = PROVIDER_DEFAULTS.get(provider, {}).get("label", provider)
+    if status == 401:
+        return LlmError(f"{label} API Key 无效或未填写，请在模型配置中检查 API Key")
+    if status == 403:
+        return LlmError(f"{label} 拒绝了请求（403）：API Key 可能没有该模型的访问权限")
+    if status == 404:
+        return LlmError(f"模型或接口不存在，请检查模型名称和 API 地址: {error.request.url}")
+    if status == 429:
+        return LlmError(f"{label} 触发速率限制（429），请稍后重试或降低并发")
+    return LlmError(f"{label} 请求失败 ({status}): {error}")
+
+
+# ---- Abstract Provider ----
+
+class LLMProvider(ABC):
+    """Base class for LLM providers."""
+
+    def __init__(self, model: str, base_url: str, api_key: str = "", provider_id: str = ""):
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.provider_id = provider_id or self.__class__.__name__
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+
+    def _record_usage(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self.usage["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+            self.usage["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+            details = usage.get("prompt_tokens_details") or {}
+            reported_cache = details.get("cached_tokens")
+            if reported_cache is None:
+                reported_cache = usage.get("prompt_cache_hit_tokens")
+            if reported_cache is not None:
+                self.usage["cache_reported"] = 1
+            cached = int(reported_cache or 0)
+            self.usage["cached_tokens"] += cached
+        if data.get("prompt_eval_count"):
+            self.usage["prompt_tokens"] += int(data.get("prompt_eval_count") or 0)
+        if data.get("eval_count"):
+            self.usage["completion_tokens"] += int(data.get("eval_count") or 0)
+
+    def _completion_limit(self, kind: str | None = None) -> dict[str, int]:
+        key = 'max_completion_tokens' if self.provider_id == 'openai' else 'max_tokens'
+        return {key: output_budget(kind)}
+
+    @abstractmethod
+    async def complete_json(self, prompt: str) -> dict[str, Any]:
+        """Get a structured JSON action from the model."""
+        ...
+
+    @abstractmethod
+    async def complete_text(self, prompt: str) -> str:
+        """Get a free-text response."""
+        ...
+
+    async def stream_text(self, prompt: str):
+        """Stream only public answer text; provider reasoning fields stay private."""
+        if self.provider_id == "ollama":
+            endpoint = self.base_url + "/api/generate"
+            payload = {"model": self.model, "prompt": prompt, "stream": True,
+                       "options": {"temperature": 0.7, "num_predict": output_budget()}}
+            headers = {}
+        else:
+            endpoint = self.base_url + "/chat/completions"
+            payload = {"model": self.model, "stream": True, **self._completion_limit(),
+                       "messages": [{"role": "user", "content": prompt}]}
+            if self.provider_id == "openai":
+                payload["stream_options"] = {"include_usage": True}
+            headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
+        async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
+            async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
+                response.raise_for_status()
+                # Some compatibility servers ignore stream=true and return JSON.
+                if "application/json" in response.headers.get("content-type", ""):
+                    data = json.loads(await response.aread())
+                    check_generation(data)
+                    self._record_usage(data)
+                    yield (data.get("response", "") if self.provider_id == "ollama" else
+                           data["choices"][0]["message"].get("content", ""))
+                    return
+                finished = False
+                async for line in response.aiter_lines():
+                    if self.provider_id == "ollama":
+                        if line.strip():
+                            data = json.loads(line)
+                            check_generation(data)
+                            if data.get("done"):
+                                self._record_usage(data)
+                            finished = finished or bool(data.get('done'))
+                            yield str(data.get("response") or "")
+                    elif line.startswith("data:"):
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            finished = True
+                            break
+                        if raw:
+                            data = json.loads(raw)
+                            check_generation(data)
+                            if data.get("usage"):
+                                self._record_usage(data)
+                            choices = data.get("choices") or []
+                            if choices:
+                                finished = finished or bool(choices[0].get('finish_reason'))
+                                yield str(choices[0].get("delta", {}).get("content") or "")
+                if not finished:
+                    raise LlmError('模型响应流提前结束，未收到完成标记，本次生成未完成。')
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        """Best-effort model listing. Falls back to a static catalogue."""
+        return [{"name": name, "running": False} for name in CLOUD_MODELS.get(self.provider_id, ["default"])]
+
+    async def _post_with_retry(self, url: str, payload: dict[str, Any],
+                               headers: dict[str, str] | None = None,
+                               timeout: float = JSON_TIMEOUT,
+                               attempts: int = 3) -> httpx.Response:
+        """POST with bounded exponential backoff on transient failures, reusing pooled HTTP client."""
+        last_error: Exception | None = None
+        async with client_session(url, timeout=timeout) as client:
+            for attempt in range(attempts):
+                try:
+                    response = await client.post(url, json=payload, headers=headers or {}, timeout=timeout)
+                    if response.status_code in RETRY_STATUS and attempt < attempts - 1:
+                        await asyncio.sleep(0.6 * (2 ** attempt))
+                        continue
+                    response.raise_for_status()
+                    return response
+                except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as error:
+                    last_error = error
+                    if attempt == attempts - 1:
+                        break
+                    await asyncio.sleep(0.6 * (2 ** attempt))
+                except httpx.HTTPStatusError as error:
+                    if error.response.status_code in RETRY_STATUS and attempt < attempts - 1:
+                        last_error = error
+                        await asyncio.sleep(0.6 * (2 ** attempt))
+                        continue
+                    raise format_provider_error(error, self.provider_id) from error
+        raise LlmError(f"{PROVIDER_DEFAULTS.get(self.provider_id, {}).get('label', self.provider_id)} "
+                       f"请求失败: {last_error}")
+
+    @staticmethod
+    def _extract_json(text: str) -> dict[str, Any]:
+        """Extract JSON object from model output safely using JSONDecoder.raw_decode."""
+        if not text or not text.strip():
+            raise json.JSONDecodeError("Empty response", text, 0)
+        fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+        if fenced:
+            text = fenced.group(1)
+        stripped = text.strip()
+        try:
+            val = json.loads(stripped)
+            if isinstance(val, dict):
+                return val
+        except json.JSONDecodeError:
+            pass
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(text):
+            if ch != "{":
+                continue
+            try:
+                obj, _ = decoder.raw_decode(text, idx)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+        raise json.JSONDecodeError(f"Could not extract JSON from: {text[:200]}", text, 0)
+
+    def _fallback_action(self) -> dict[str, Any]:
+        """Safe action so a single bad model reply does not abort the whole run."""
+        return {"tool": "http_request", "reason": "Default fallback", "path": "/", "method": "GET"}
+
+
+# ---- Ollama Provider ----
+
+class OllamaProvider(LLMProvider):
+    """Local Ollama API: /api/generate endpoint."""
+
+    async def complete_json(self, prompt: str) -> dict[str, Any]:
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            # Ask Ollama to constrain decoding to JSON — removes most parse failures.
+            "format": "json",
+            "options": {"temperature": 0.1, "num_predict": output_budget("tool")},
+        }
+        response = await self._post_with_retry(
+            f"{self.base_url}/api/generate", payload, timeout=JSON_TIMEOUT)
+        data = response.json()
+        check_generation(data, "tool")
+        self._record_usage(data)
+        raw = data.get("response", "")
+        try:
+            return self._extract_json(raw)
+        except json.JSONDecodeError:
+            if not raw.strip():
+                raise LlmError("Ollama returned empty JSON response")
+            raise LlmError(f"Ollama returned invalid JSON: {raw[:400]}")
+
+    async def complete_text(self, prompt: str) -> str:
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.7, "num_predict": output_budget()},
+        }
+        response = await self._post_with_retry(
+            f"{self.base_url}/api/generate", payload, timeout=TEXT_TIMEOUT)
+        data = response.json()
+        check_generation(data)
+        self._record_usage(data)
+        return data.get("response", "").strip()
+
+    async def chat_tools(self, messages: list[dict[str, Any]],
+                         tools: list[dict[str, Any]]) -> dict[str, Any]:
+        """Native tool calling through /api/chat."""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "stream": False,
+            "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
+        }
+        response = await self._post_with_retry(
+            f"{self.base_url}/api/chat", payload, timeout=TEXT_TIMEOUT)
+        data = response.json()
+        check_generation(data, "tool" if tools else "text")
+        self._record_usage(data)
+        message = data.get("message") or {}
+        return {"content": (message.get("content") or "").strip(),
+                "tool_calls": message.get("tool_calls") or []}
+
+    async def stream_chat_tools(self, messages: list[dict[str, Any]],
+                                tools: list[dict[str, Any]]):
+        """Stream native tool-calling turns through /api/chat."""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "stream": True,
+            "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
+        }
+        async with client_session(self.base_url, timeout=TEXT_TIMEOUT) as client:
+            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
+                response.raise_for_status()
+                if "application/json" in response.headers.get("content-type", ""):
+                    data = json.loads(await response.aread())
+                    check_generation(data, "tool" if tools else "text")
+                    self._record_usage(data)
+                    message = data.get("message") or {}
+                    yield {
+                        "delta": (message.get("content") or ""),
+                        "tool_calls": message.get("tool_calls") or [],
+                        "done": True,
+                    }
+                    return
+                finished = False
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    check_generation(data, "tool" if tools else "text")
+                    if data.get("done"):
+                        self._record_usage(data)
+                    finished = finished or bool(data.get('done'))
+                    message = data.get("message") or {}
+                    yield {
+                        "delta": str(message.get("content") or ""),
+                        "tool_calls": message.get("tool_calls") or [],
+                        "done": bool(data.get("done")),
+                    }
+                if not finished:
+                    raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if make_client is _DEFAULT_MAKE_CLIENT:
+            cached = _OLLAMA_MODELS_CACHE.get(self.base_url)
+            if cached and (now - cached[0]) <= 5.0:
+                return list(cached[1])
+        installed: list[dict[str, Any]] = []
+        running: set[str] = set()
+        async with client_session(self.base_url, timeout=8) as client:
+            tags_task = client.get(f"{self.base_url}/api/tags", timeout=8)
+            ps_task = client.get(f"{self.base_url}/api/ps", timeout=8)
+            tags_res, ps_res = await asyncio.gather(tags_task, ps_task, return_exceptions=True)
+            if isinstance(tags_res, Exception):
+                if isinstance(tags_res, httpx.HTTPError):
+                    raise LlmError(f"cannot reach Ollama: {tags_res}") from tags_res
+                raise tags_res
+            try:
+                tags_res.raise_for_status()
+                installed = tags_res.json().get("models", [])
+            except httpx.HTTPError as error:
+                raise LlmError(f"cannot reach Ollama: {error}") from error
+            if not isinstance(ps_res, Exception) and ps_res.status_code == 200:
+                running = {m.get("name") for m in ps_res.json().get("models", []) if m.get("name")}
+        models = [
+            {
+                "name": item.get("name"),
+                "running": item.get("name") in running,
+                "size": item.get("size"),
+                "modified_at": item.get("modified_at"),
+            }
+            for item in installed if item.get("name")
+        ]
+        models.sort(key=lambda item: (not item["running"], item["name"]))
+        if make_client is _DEFAULT_MAKE_CLIENT:
+            _OLLAMA_MODELS_CACHE[self.base_url] = (now, models)
+        return models
+
+
+# ---- OpenAI-compatible Provider (OpenAI / Groq / DeepSeek / Custom) ----
+
+class OpenAICompatProvider(LLMProvider):
+    """Provider for any OpenAI-compatible chat completions API."""
+
+    async def complete_json(self, prompt: str) -> dict[str, Any]:
+        messages = [
+            {"role": "system", "content": "You are a cybersecurity automation engine. Return ONLY valid JSON objects. No explanations, no markdown."},
+            {"role": "user", "content": prompt},
+        ]
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.1,
+            **self._completion_limit("tool"),
+        }
+        # Constrained decoding when the endpoint supports it; silently fall back if not.
+        if self.provider_id in {"openai", "groq", "deepseek"}:
+            payload["response_format"] = {"type": "json_object"}
+        try:
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=JSON_TIMEOUT)
+        except LlmError as error:
+            cause = error.__cause__
+            unsupported = (isinstance(cause, httpx.HTTPStatusError)
+                           and cause.response.status_code in {400, 422}
+                           and 'response_format' in cause.response.text.lower())
+            if "response_format" not in payload or not unsupported:
+                raise
+            payload.pop("response_format", None)
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=JSON_TIMEOUT)
+        data = response.json()
+        check_generation(data, "tool")
+        self._record_usage(data)
+        raw = data["choices"][0]["message"].get("content") or ""
+        try:
+            return self._extract_json(raw)
+        except json.JSONDecodeError:
+            if not raw.strip():
+                raise LlmError("Model returned empty JSON response")
+            raise LlmError(f"Model returned invalid JSON: {raw[:400]}")
+
+    async def complete_text(self, prompt: str) -> str:
+        messages = [
+            {"role": "system", "content": "You are ccode, a professional penetration testing and SRC vulnerability scanner assistant. Be direct, technical, and focused on security. Give a concise evidence summary and answer; do not expose internal reasoning."},
+            {"role": "user", "content": prompt},
+        ]
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.7,
+            **self._completion_limit(),
+        }
+        response = await self._post_with_retry(
+            f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+            timeout=TEXT_TIMEOUT)
+        data = response.json()
+        check_generation(data)
+        self._record_usage(data)
+        return (data["choices"][0]["message"].get("content") or "").strip()
+
+    async def chat_tools(self, messages: list[dict[str, Any]],
+                         tools: list[dict[str, Any]]) -> dict[str, Any]:
+        """Native tool calling through OpenAI-compatible /chat/completions."""
+        mode = "tool" if tools else "text"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.1 if tools else 0.7,
+            **self._completion_limit(mode),
+        }
+        if tools:
+            payload["tools"] = tools
+        response = await self._post_with_retry(
+            f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+            timeout=TEXT_TIMEOUT)
+        data = response.json()
+        check_generation(data, mode)
+        self._record_usage(data)
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        out: dict[str, Any] = {
+            "content": (message.get("content") or "").strip(),
+            "tool_calls": message.get("tool_calls") or [],
+        }
+        if message.get("reasoning_content"):
+            out["reasoning_content"] = message["reasoning_content"]
+        return out
+
+    async def stream_chat_tools(self, messages: list[dict[str, Any]],
+                                tools: list[dict[str, Any]]):
+        """Stream native tool-calling turns through OpenAI-compatible /chat/completions."""
+        mode = "tool" if tools else "text"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "temperature": 0.1 if tools else 0.7,
+            **self._completion_limit(mode),
+        }
+        if self.provider_id == "openai":
+            payload["stream_options"] = {"include_usage": True}
+        if tools:
+            payload["tools"] = tools
+        endpoint = f"{self.base_url}/chat/completions"
+        async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
+            async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as error:
+                        raise format_provider_error(error, self.provider_id) from error
+                if "application/json" in response.headers.get("content-type", ""):
+                    data = json.loads(await response.aread())
+                    check_generation(data, mode)
+                    self._record_usage(data)
+                    message = (data.get("choices") or [{}])[0].get("message") or {}
+                    chunk: dict[str, Any] = {
+                        "delta": (message.get("content") or ""),
+                        "tool_calls": message.get("tool_calls") or [],
+                        "done": True,
+                    }
+                    if message.get("reasoning_content"):
+                        chunk["reasoning_content"] = message["reasoning_content"]
+                    yield chunk
+                    return
+                finished = False
+                pending_calls: dict[int, dict[str, Any]] = {}
+                reasoning_parts: list[str] = []
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        finished = True
+                        break
+                    if not raw:
+                        continue
+                    data = json.loads(raw)
+                    check_generation(data, mode)
+                    if data.get("usage"):
+                        self._record_usage(data)
+                    choices = data.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if choice.get("finish_reason"):
+                        finished = True
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        reasoning_parts.append(str(delta["reasoning_content"]))
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index", len(pending_calls)))
+                        slot = pending_calls.setdefault(idx, {
+                            "id": tc.get("id") or "",
+                            "type": tc.get("type") or "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if tc.get("id"):
+                            slot["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["function"]["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["function"]["arguments"] += str(fn["arguments"])
+                    content_piece = str(delta.get("content") or "")
+                    if content_piece:
+                        yield {"delta": content_piece, "tool_calls": [], "done": False}
+                if not finished:
+                    raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
+                final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
+                if reasoning_parts:
+                    final_chunk["reasoning_content"] = "".join(reasoning_parts)
+                yield final_chunk
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        try:
+            async with client_session(self.base_url, timeout=8) as client:
+                response = await client.get(f"{self.base_url}/models", headers=self._headers(), timeout=8)
+                response.raise_for_status()
+            items = response.json().get("data", [])
+            models = [{"name": item.get("id"), "running": False}
+                      for item in items if item.get("id")]
+            if models:
+                models.sort(key=lambda item: item["name"])
+                return models
+        except Exception:
+            pass
+        return await super().list_models()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+
+# ---- Factory ----
+
+def create_llm(
+    provider: str = "ollama",
+    model: str = "",
+    api_key: str = "",
+    base_url: str = "",
+) -> LLMProvider:
+    """Create an LLM provider instance.
+
+    Args:
+        provider: one of 'ollama', 'openai', 'groq', 'deepseek', 'custom'
+        model: model name (uses default if empty)
+        api_key: API key (reads from env if empty)
+        base_url: override base URL (uses default if empty)
+    """
+    cfg = PROVIDER_DEFAULTS.get(provider, PROVIDER_DEFAULTS["ollama"])
+    if not model:
+        model = cfg["default_model"]
+    if not base_url:
+        base_url = cfg["base_url"]
+    if not api_key and cfg.get("needs_key"):
+        api_key = os.environ.get(cfg.get("env_key", ""), "")
+
+    if provider == "ollama":
+        return OllamaProvider(model=model, base_url=base_url, provider_id="ollama")
+    return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key, provider_id=provider)
+
+
+def get_available_providers() -> list[dict[str, Any]]:
+    """Return list of available providers with their metadata."""
+    result = []
+    for pid, cfg in PROVIDER_DEFAULTS.items():
+        has_key = True
+        if cfg.get("needs_key"):
+            env_key = cfg.get("env_key", "")
+            has_key = bool(os.environ.get(env_key, "") if env_key else False)
+        result.append({
+            "id": pid,
+            "label": cfg["label"],
+            "default_model": cfg["default_model"],
+            "needs_key": cfg["needs_key"],
+            "has_key": has_key,
+        })
+    return result

@@ -1,0 +1,473 @@
+"""Agentic chat loop: the model can call tools (terminal) mid-conversation."""
+import asyncio
+
+from ccode import web as webmod
+
+
+class FakeLlm:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = 0
+        self.prompts = []
+
+    async def complete_text(self, prompt):
+        self.calls += 1
+        self.prompts.append(prompt)
+        return self.replies.pop(0)
+
+
+def test_extract_tool_call_fenced_and_bare() -> None:
+    assert webmod._extract_tool_call("hello") is None
+    assert webmod._extract_tool_call('noise {"a": 1} noise') is None
+    data = webmod._extract_tool_call(
+        '```json\n{"tool": "terminal_run", "reason": "r", "command": "ls"}\n```')
+    assert data and data["tool"] == "terminal_run"
+    data = webmod._extract_tool_call('{"tool": "finish", "reason": "done"}')
+    assert data and data["tool"] == "finish"
+
+
+def test_chat_runs_terminal_tool_then_answers(monkeypatch) -> None:
+    fake = FakeLlm([
+        '```json\n{"tool": "terminal_run", "reason": "check echo", '
+        '"command": "printf agent-loop-ok"}\n```',
+        "最终回答：命令执行成功。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="帮我跑个命令", model="fake")
+    result = asyncio.run(webmod.chat(request))
+    assert result["tool_calls"] == 1
+    # DeepSeek-harness order: a 思考 step first, then the command.
+    assert result["steps"][0]["type"] == "think"
+    step = result["steps"][1]
+    assert step["tool"] == "terminal_run"
+    assert step["ok"] is True
+    assert "agent-loop-ok" in step["output"]
+    assert step["duration_ms"] >= 0
+    assert "最终回答" in result["response"]
+    assert fake.calls == 2
+    # The observation must be in the conversation for the next turn.
+    conv = webmod.conversations[result["conversation_id"]]
+    assert any(m["role"] == "observation" and "agent-loop-ok" in m["content"] for m in conv)
+
+
+def test_chat_invalid_action_gets_feedback_and_recovers(monkeypatch) -> None:
+    fake = FakeLlm([
+        '```json\n{"tool": "terminal_run"}\n```',  # missing reason -> invalid
+        '```json\n{"tool": "terminal_run", "reason": "fixed", '
+        '"command": "printf recovered"}\n```',
+        "回答完成。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="跑命令", model="fake")
+    result = asyncio.run(webmod.chat(request))
+    assert result["tool_calls"] == 1
+    tool_steps = [s for s in result["steps"] if s.get("type") != "think"]
+    assert "recovered" in tool_steps[0]["output"]
+    assert "回答完成" in result["response"]
+
+
+def test_chat_plain_text_without_tools(monkeypatch) -> None:
+    fake = FakeLlm(["直接文本回答。"])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="hi", model="fake", use_tools=False)
+    result = asyncio.run(webmod.chat(request))
+    assert result["tool_calls"] == 0
+    assert "直接文本回答" in result["response"]
+
+
+# ─── Answer quality guards (small-model failure modes) ───────────────────────
+
+LS_OUTPUT = """total 194568
+drwx------@  60 Apple  staff      1920 Nov  1 14:48 .
+drwxr-x---+ 285 Apple  staff      9120 Nov  2 20:40 ..
+-rw-r--r--@   1 Apple  staff     83972 Oct 31 16:11 .DS_Store
+drwxr-xr-x@  15 Apple  staff       480 Jul 21 16:37 1
+-rw-r--r--@   1 Apple  staff   2251700 Oct 31 14:27 WPScan.docx
+-rw-r--r--@   1 Apple  staff  74280810 Oct 31 15:25 hy.zip
+[exit 0 · 102ms · cwd /Users/Apple/Desktop/CCode]"""
+
+
+def _ls_steps():
+    return [{"tool": "terminal_run", "summary": "ls -la ~/Desktop",
+             "ok": True, "output": LS_OUTPUT, "duration_ms": 102}]
+
+
+def test_parse_ls_separates_folders_and_files() -> None:
+    command, folders, files = webmod._parse_ls(_ls_steps())
+    assert command == "ls -la ~/Desktop"
+    assert folders == ["1"]
+    assert [name for name, _ in files] == [".DS_Store", "WPScan.docx", "hy.zip"]
+    assert webmod._parse_ls([]) is None
+
+
+def test_format_ls_answer_is_a_readable_list() -> None:
+    text = webmod._format_ls_answer(_ls_steps(), chinese=True)
+    assert "共 4 项" in text
+    assert "📁 1/" in text
+    assert "hy.zip" in text
+    assert "MB" in text                     # human-readable sizes
+    assert "total 194568" not in text       # raw ls noise is gone
+
+
+def test_ls_covered_detects_off_topic_answers() -> None:
+    steps = _ls_steps()
+    assert webmod._ls_covered("桌面有 1、WPScan.docx、hy.zip、.DS_Store", steps) is True
+    assert webmod._ls_covered("CCode 是一个网页浏览器，支持扩展…", steps) is False
+    # A partial list is not a list when the user asked for everything.
+    partial = "1 和 WPScan.docx"
+    assert webmod._ls_covered(partial, steps, strict=False) is False
+    assert webmod._ls_covered(
+        "1、WPScan.docx、hy.zip、.DS_Store 共 4 项", steps, strict=True) is True
+
+
+def test_raw_json_answer_is_unusable() -> None:
+    steps = _ls_steps()
+    assert webmod._answer_unusable('{"files": [{"name": "a"}]}', steps) is True
+    assert webmod._answer_unusable("", steps) is True
+    grounded = ("桌面的 4 项内容里，1 是文件夹，WPScan.docx 和 hy.zip 是文件，"
+                "另有 .DS_Store 隐藏文件，整体以课程报告与代码目录为主。")
+    assert webmod._answer_unusable(grounded, steps) is False
+
+
+def test_needs_data_rewrite_flags_dodges() -> None:
+    steps = _ls_steps()
+    assert webmod._needs_data_rewrite("好的，请提供路径", steps) is True
+    assert webmod._needs_data_rewrite(
+        "1 是文件夹，WPScan.docx 与 hy.zip 是文件，另有 .DS_Store", steps) is False
+
+
+def test_tool_schemas_are_valid_function_definitions() -> None:
+    schemas = webmod._tool_schemas([
+        {"tool": "terminal_run", "description": "run a command",
+         "args": {"command": "ls -la"}},
+        {"tool": "finish", "description": "stop", "args": {}},
+    ])
+    assert len(schemas) == 1                      # finish is not offered
+    fn = schemas[0]["function"]
+    assert fn["name"] == "terminal_run"
+    assert "command" in fn["parameters"]["properties"]
+    assert fn["parameters"]["required"] == ["reason"]
+
+
+# ─── Round 6: dodge / placeholder-path / deterministic-listing guards ────────
+
+def test_is_dodge_detects_greeting_deflections() -> None:
+    assert webmod._is_dodge("你好！请告诉我你需要我做什么。") is True
+    assert webmod._is_dodge("请问你需要我做什么？") is True
+    assert webmod._is_dodge("我能帮你做点什么？") is True
+    assert webmod._is_dodge("好的，请提供路径。") is True
+    # A real answer — even short — is not a dodge.
+    assert webmod._is_dodge("桌面上共有 58 个文件。") is False
+    assert webmod._is_dodge("") is False
+
+
+def test_chat_placeholder_path_is_rejected_and_answer_synthesised(monkeypatch) -> None:
+    """The reported failure: model calls host_file_list with a template path
+    then greets. The loop must bounce the placeholder, run a real ls, and the
+    user must get the actual listing."""
+    fake = FakeLlm([
+        '```json\n{"tool": "host_file_list", "reason": "list desktop", '
+        '"path": "/Users/your_username/Desktop"}\n```',
+        "你好！请问你需要我做什么？",
+        "好的。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="我桌面上有什么文件", model="fake")
+    result = asyncio.run(webmod.chat(request))
+    # The placeholder call was rejected (recorded as a failed step).
+    rejected = [s for s in result["steps"]
+                if s["tool"] == "host_file_list" and not s["ok"]]
+    assert rejected, "placeholder call should be recorded as failed"
+    assert "PLACEHOLDER" in rejected[0]["output"]
+    # A real listing step exists and carries actual directory data.
+    ls_steps = [s for s in result["steps"]
+                if s["ok"] and str(s.get("summary") or "").startswith("ls")]
+    assert ls_steps, "deterministic fallback must run a real ls"
+    assert "Desktop" in str(ls_steps[-1]["summary"]) or "~" in str(ls_steps[-1]["summary"])
+    # The final answer enumerates real entries, not a greeting.
+    assert "你好" not in result["response"]
+    assert result["response"].count("📄") + result["response"].count("📁") >= 3
+
+
+def test_ls_answer_unusable_greeting_triggers_repair_path() -> None:
+    steps = _ls_steps()
+    assert webmod._answer_unusable("你好！请问你需要我做什么？", steps) is True
+
+
+# ─── Round 8: DeepSeek-harness live process feed (think + progress) ──────────
+
+def test_think_step_precedes_each_command(monkeypatch) -> None:
+    fake = FakeLlm([
+        '先查看桌面内容，再决定如何回答。\n```json\n{"tool": "terminal_run", '
+        '"reason": "list desktop", "command": "ls -la ~/Desktop"}\n```',
+        "桌面内容如上。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="桌面上有什么", model="fake",
+                                 conversation_id="think-feed-1")
+    result = asyncio.run(webmod.chat(request))
+    think = result["steps"][0]
+    assert think["type"] == "think"
+    assert think["summary"] == "list desktop"  # concise action rationale
+    assert result["steps"][1]["tool"] == "terminal_run"
+    assert result["tool_calls"] == 1                 # think steps don't count
+
+
+def test_think_step_synthesises_plan_from_reason(monkeypatch) -> None:
+    """Bare-JSON replies (no prose) still get a 思考 row: the declared plan."""
+    fake = FakeLlm([
+        '```json\n{"tool": "terminal_run", "reason": "list desktop", '
+        '"command": "ls -la ~/Desktop"}\n```',
+        "好。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    request = webmod.ChatRequest(message="桌面", model="fake")
+    result = asyncio.run(webmod.chat(request))
+    think = result["steps"][0]
+    assert think["type"] == "think"
+    assert "list desktop" in think["summary"]
+    assert "ls -la" in result["steps"][1]["summary"]
+
+
+def test_reasoning_text_strips_json_and_keeps_prose() -> None:
+    assert webmod._reasoning_text("") == ""
+    assert webmod._reasoning_text('{"tool": "finish"}') == ""
+    prose = webmod._reasoning_text(
+        '用户要列桌面。```json\n{"tool": "terminal_run", "command": "ls"}\n```')
+    assert "用户要列桌面" in prose and "tool" not in prose
+
+
+def test_progress_feed_records_steps_and_done(monkeypatch) -> None:
+    fake = FakeLlm([
+        '```json\n{"tool": "terminal_run", "reason": "echo", '
+        '"command": "printf feed-ok"}\n```',
+        "完成。",
+    ])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    cid = "progress-feed-1"
+    # Feed starts empty for a fresh conversation.
+    assert webmod._chat_progress.get(cid) is None
+    result = asyncio.run(webmod.chat(
+        webmod.ChatRequest(message="跑", model="fake", conversation_id=cid)))
+    entry = webmod._chat_progress[cid]
+    assert entry["done"] is True
+    kinds = [s.get("type") for s in entry["steps"]]
+    assert kinds == ["think", "tool_start", None]
+    assert entry["steps"][1]["call_id"] == entry["steps"][2]["call_id"]
+    assert len(entry["steps"]) == len(result["steps"]) + 1
+
+
+def test_greeting_never_enters_tool_loop_even_when_tools_enabled(monkeypatch):
+    fake = FakeLlm(['```json\n{"tool":"note","reason":"greet","message":"Hello!"}\n```'])
+    monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(message='hello', model='fake', use_tools=True)))
+    assert result['response'] == 'Hello!'
+    assert result['steps'] == []
+    assert result['tool_calls'] == 0
+    assert fake.calls == 1
+    assert 'Available tools:' not in fake.prompts[0]
+
+
+def test_note_and_finish_are_not_executed_steps(monkeypatch):
+    for tool in ['note', 'finish']:
+        fake = FakeLlm(['{"tool":"' + tool + '","reason":"answer","message":"这是直接回答。"}'])
+        monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+        result = asyncio.run(webmod.chat(webmod.ChatRequest(message='请直接回答', model='fake')))
+        assert result['response'] == '这是直接回答。'
+        assert result['steps'] == []
+        assert result['tool_calls'] == 0
+
+
+def test_chat_stream_sends_public_deltas_and_final_result(monkeypatch):
+    import httpx
+    class Streaming:
+        async def stream_text(self, prompt):
+            for part in ['Hello', ', world', '!']:
+                yield part
+    monkeypatch.setattr(webmod, 'create_llm', lambda **kw: Streaming())
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=webmod.app),base_url='http://test') as client:
+            response = await client.post('/api/chat/stream',json={'message':'hello','use_tools':True})
+            assert response.headers['content-type'].startswith('text/event-stream')
+            assert response.text.count('event: delta') == 3
+            assert 'event: step' not in response.text
+            assert 'event: done' in response.text
+            assert 'Hello, world!' in response.text
+    asyncio.run(scenario())
+
+
+def test_inline_approval_resumes_and_denial_does_not_execute(tmp_path, monkeypatch):
+    import shlex
+    from ccode.terminal import get_terminal
+    async def scenario(allow):
+        marker = tmp_path / ('allow-file' if allow else 'deny-file')
+        marker.write_text('test')
+        marker.chmod(0o600)
+        command = 'chmod u+x ' + shlex.quote(str(marker)) + '; printf approval-result'
+        import json
+        fake = FakeLlm([json.dumps({'tool':'terminal_run','reason':'test approval','command':command}),
+                        '返回 approval-result。' if allow else '操作已拒绝，命令没有执行。'])
+        monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+        cid = 'inline-' + str(allow)
+        terminal = get_terminal(cid)
+        terminal.policy = 'safe'
+        task = asyncio.create_task(webmod.chat(webmod.ChatRequest(message='请执行命令',model='fake',conversation_id=cid)))
+        for _ in range(200):
+            if terminal.pending:
+                break
+            await asyncio.sleep(.01)
+        assert terminal.pending
+        entry_id = next(iter(terminal.pending))
+        assert not task.done()
+        await webmod.terminal_approve(webmod.TerminalApproveRequest(session_id=cid,id=entry_id,allow=allow))
+        result = await asyncio.wait_for(task,2)
+        actions = [s for s in result['steps'] if s.get('type') != 'think']
+        assert len(actions) == 1
+        assert actions[0]['status'] == ('completed' if allow else 'denied')
+        assert bool(marker.stat().st_mode & 0o100) is allow
+    asyncio.run(scenario(True))
+    asyncio.run(scenario(False))
+
+
+def test_stop_while_waiting_for_approval_removes_pending_command(monkeypatch):
+    from ccode.terminal import get_terminal
+    async def scenario():
+        fake = FakeLlm(['{"tool":"terminal_run","reason":"needs approval","command":"chmod u+x ."}'])
+        monkeypatch.setattr(webmod,'create_llm',lambda **kw:fake)
+        cid='stop-pending-approval'
+        terminal=get_terminal(cid); terminal.policy='safe'
+        task=asyncio.create_task(webmod.chat(webmod.ChatRequest(message='执行命令',model='fake',conversation_id=cid)))
+        for _ in range(200):
+            if terminal.pending:
+                break
+            await asyncio.sleep(.01)
+        assert terminal.pending
+        entry_id=next(iter(terminal.pending))
+        await webmod.cancel_chat(cid)
+        result=await task
+        assert result['status']=='cancelled'
+        assert not terminal.pending
+        assert webmod._chat_progress[cid]['steps'][-1]['status']=='cancelled'
+        assert not terminal.approve(entry_id,True)['ok']
+    asyncio.run(scenario())
+
+
+def test_everyday_conversation_does_not_load_tool_catalogue(monkeypatch):
+    fake = FakeLlm(['可以，我们聊聊。'])
+    monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(message='今天心情不错，想聊聊天', model='fake')))
+    assert result['tool_calls'] == 0
+    assert 'Available tools:' not in fake.prompts[0]
+
+
+def test_named_home_config_is_read_instead_of_returning_template_json(tmp_path, monkeypatch):
+    from ccode import chat_agent
+    from ccode.chat_support import may_need_tools, requested_home_file
+    assert may_need_tools('我的vimrc')
+    assert requested_home_file('看看我的zhsrc').endswith('/.zshrc')
+    config = tmp_path / '.vimrc'
+    config.write_text('set number\nset expandtab\n')
+    monkeypatch.setattr(chat_agent, 'requested_home_file', lambda message: str(config))
+    fake = FakeLlm(['该配置启用了行号和空格缩进。'])
+    monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(message='我的vimrc', model='fake')))
+    actions = [s for s in result['steps'] if s.get('type') != 'think']
+    assert len(actions) == 1 and actions[0]['tool'] == 'host_file_read'
+    assert 'set number' in actions[0]['output']
+    assert 'set number\nset expandtab\n' in result['response']
+    assert '```vim' in result['response']
+    assert 'your_username' not in result['response']
+    assert fake.calls == 0
+
+
+def test_steer_discards_inflight_answer_and_preserves_context(monkeypatch):
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+        class SlowLlm(FakeLlm):
+            async def complete_text(self, prompt):
+                result = await super().complete_text(prompt)
+                if self.calls == 1:
+                    started.set()
+                    await release.wait()
+                return result
+        fake = SlowLlm(['stale answer', '已按补充要求回答。'])
+        monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+        cid = 'steer-' + __import__('uuid').uuid4().hex
+        task = asyncio.create_task(webmod.chat(webmod.ChatRequest(
+            conversation_id=cid, message='解释一下', model='fake', use_tools=False)))
+        await started.wait()
+        assert await webmod.steer_chat(cid, webmod.SteerRequest(message='用中文简短回答')) == {'status': 'accepted'}
+        release.set()
+        result = await task
+        assert result['response'] == '已按补充要求回答。'
+        assert '用中文简短回答' in fake.prompts[1]
+        assert [m['content'] for m in webmod.conversations[cid] if m['role'] == 'user'] == ['解释一下', '用中文简短回答']
+        assert cid not in webmod._chat_steering
+    asyncio.run(scenario())
+
+
+def test_stream_steer_resets_partial_answer(monkeypatch):
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+        class StreamLlm:
+            calls = 0
+            async def stream_text(self, prompt):
+                self.calls += 1
+                if self.calls == 1:
+                    yield '旧的部分'
+                    started.set()
+                    await release.wait()
+                    yield '旧答案'
+                else:
+                    assert '补充要求' in prompt
+                    yield '新的回答'
+        fake = StreamLlm()
+        monkeypatch.setattr(webmod, 'create_llm', lambda **kw: fake)
+        cid = 'steer-stream-' + __import__('uuid').uuid4().hex
+        task = asyncio.create_task(webmod.chat(webmod.ChatRequest(
+            conversation_id=cid, message='你好', model='fake', use_tools=False, stream=True)))
+        await started.wait()
+        await webmod.steer_chat(cid, webmod.SteerRequest(message='补充要求'))
+        release.set()
+        result = await task
+        assert result['response'] == '新的回答'
+        assert webmod._chat_progress[cid]['deltas'] == ['旧的部分', {'reset': True}, '新的回答']
+    asyncio.run(scenario())
+
+
+def test_steer_rejects_finished_turn():
+    from fastapi import HTTPException
+    import pytest
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(webmod.steer_chat('not-running', webmod.SteerRequest(message='追加')))
+    assert error.value.status_code == 409
+
+
+def test_source_view_followup_and_vimdc_typo_use_recent_file(tmp_path, monkeypatch):
+    from ccode import chat_agent
+    monkeypatch.setattr(chat_agent.Path, 'home', classmethod(lambda cls: tmp_path))
+    source = '" keep source exact\nset number\nPlug \'example/plugin\'\n'
+    (tmp_path / '.vimrc').write_text(source)
+    fake = FakeLlm([])
+    for followup in ('我要查看代码啊', '我要查看vimdc的代码啊'):
+        history = {'source-test': [{'role': 'user', 'content': '查看vimrc'},
+                                  {'role': 'assistant', 'content': 'Unrelated advice about Desktop'}]}
+        result = asyncio.run(chat_agent.run_chat_turn(webmod.ChatRequest(
+            conversation_id='source-test', message=followup, model='fake'),
+            conversations=history, files={}, create_llm=lambda **kw: fake))
+        assert source in result['response']
+        assert 'vimdc --source' not in result['response']
+        assert result['tool_calls'] == 1
+    assert fake.calls == 0
+
+
+def test_source_view_reports_missing_and_empty_file(tmp_path, monkeypatch):
+    from ccode import chat_agent
+    monkeypatch.setattr(chat_agent, 'requested_home_file', lambda message: str(tmp_path / '.vimrc'))
+    for exists in (False, True):
+        if exists:
+            (tmp_path / '.vimrc').write_text('')
+        result = asyncio.run(chat_agent.run_chat_turn(webmod.ChatRequest(message='查看vimrc', model='fake'),
+            conversations={}, files={}, create_llm=lambda **kw: FakeLlm([])))
+        assert ('该文件为空' if exists else 'No such file') in result['response']
+        assert result['steps'][0]['ok'] is exists

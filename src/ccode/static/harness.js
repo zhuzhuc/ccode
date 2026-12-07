@@ -1,0 +1,1063 @@
+/* One assistant turn, one activity timeline, one answer. */
+let turnStartTs = null;
+let harnessTurn = null;
+const HS_OUTPUT_MAX_CHARS = 8000;
+const harnessIcons = {
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>',
+  tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5m9 0h5"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  amberStar: '<svg class="hw-badge hw-amber" viewBox="0 0 24 24" fill="none"><path fill="#e09a4f" d="M12 1.8 14.4 6l4.7-1.1-1.1 4.7 4.2 2.4-4.2 2.4 1.1 4.7-4.7-1.1L12 22.2 9.6 18l-4.7 1.1 1.1-4.7-4.2-2.4 4.2-2.4L4.9 4.9 9.6 6Z"/><circle cx="12" cy="12" r="4.2" fill="var(--bg,#18191e)"/><circle cx="12" cy="12" r="2.1" fill="#e09a4f"/></svg>',
+  greenPinwheel: '<svg class="hw-badge hw-green" viewBox="0 0 24 24" fill="none"><path fill="#4bb965" d="M12 2c1.6 0 2.6 2.8 1.8 5.2L12 12 9.5 4.2C9.9 2.8 10.9 2 12 2Zm7.1 2.9c1.1 1.1-.1 3.9-2.4 4.9L12 12l4.2-6.7c1.1-.9 2.2-1.1 2.9-.4ZM22 12c0 1.6-2.8-2.6-5.2 1.8L12 12l7.8-2.5c1.4.4 2.2 1.4 2.2 2.5Zm-2.9 7.1c-1.1 1.1-3.9-.1-4.9-2.4L12 12l6.7 4.2c.9 1.1 1.1 2.2.4 2.9ZM12 22c-1.6 0-2.6-2.8-1.8-5.2L12 12l2.5 7.8c-.4 1.4-1.4 2.2-2.5 2.2Zm-7.1-2.9c-1.1-1.1.1-3.9 2.4-4.9L12 12l-4.2 6.7c-1.1.9-2.2 1.1-2.9.4ZM2 12c0-1.6 2.8-2.6 5.2-1.8L12 12 4.2 14.5C2.8 14.1 2 13.1 2 12Zm2.9-7.1c1.1-1.1 3.9.1 4.9 2.4L12 12 5.3 7.8c-.9-1.1-1.1-2.2-.4-2.9Z"/><circle cx="12" cy="12" r="1.8" fill="var(--bg,#18191e)"/></svg>',
+  goldFlower: '<svg class="hw-badge hw-gold" viewBox="0 0 24 24" fill="none"><g fill="#e4be38"><circle cx="12" cy="5.2" r="3.4"/><circle cx="16.8" cy="7.2" r="3.4"/><circle cx="18.8" cy="12" r="3.4"/><circle cx="16.8" cy="16.8" r="3.4"/><circle cx="12" cy="18.8" r="3.4"/><circle cx="7.2" cy="16.8" r="3.4"/><circle cx="5.2" cy="12" r="3.4"/><circle cx="7.2" cy="7.2" r="3.4"/></g><circle cx="12" cy="12" r="3.2" fill="var(--bg,#18191e)"/></svg>',
+  blueSpark: '<svg class="hw-badge hw-blue" viewBox="0 0 24 24" fill="none"><path fill="#5b7cfa" d="M12 2 14.7 8.3 21 9.2l-4.8 4.4 1.3 6.4L12 16.8 6.5 20l1.3-6.4L3 9.2l6.3-.9Z"/><circle cx="12" cy="12.5" r="2.6" fill="var(--bg,#18191e)"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m8 5 7 7-7 7"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>'
+};
+function stepIconFor(step) {
+  const tool = String(step?.tool || '');
+  const summary = String(step?.summary || step?.path || '');
+  if (['host_file_read', 'project_file_read', 'host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.book;
+  if (tool === 'project_file_write') return harnessIcons.edit;
+  if (step?.verification) return harnessIcons.greenPinwheel;
+  if (tool === 'terminal_run') {
+    if (/^\s*(cat|head|tail|sed|grep|rg|find|ls|tree|less|more)\b/.test(summary)) return harnessIcons.book;
+    return harnessIcons.book;
+  }
+  if (['fingerprint', 'waf_detect', 'discover_params', 'crawl_js', 'subdomain_guess', 'port_scan'].includes(tool)) return harnessIcons.amberStar;
+  if (['headers_analyze', 'cookie_analyze', 'cors_test', 'csrf_check', 'secrets_scan'].includes(tool)) return harnessIcons.greenPinwheel;
+  return harnessIcons.goldFlower;
+}
+function planBadgesFor(step, index) {
+  if (Array.isArray(step?.badges) && step.badges.length) {
+    return step.badges.map(b => harnessIcons[b] || harnessIcons.amberStar).join('');
+  }
+  const text = String(step?.summary || step?.reason || '');
+  if (/\band\b|和|与|、|并行|同时|review.*and|check.*and/i.test(text) || index % 3 === 1) {
+    return harnessIcons.greenPinwheel + harnessIcons.goldFlower;
+  }
+  if (/check|verify|test|audit|验证|检查|测试|审计/i.test(text)) return harnessIcons.greenPinwheel;
+  if (/optim|fix|write|edit|优化|修改|修复|写入/i.test(text)) return harnessIcons.goldFlower;
+  const palette = [harnessIcons.amberStar, harnessIcons.greenPinwheel + harnessIcons.goldFlower, harnessIcons.goldFlower, harnessIcons.blueSpark];
+  return palette[index % palette.length];
+}
+function shortTargetName(raw) {
+  if (globalThis.CCodeUtils?.shortTargetName) return globalThis.CCodeUtils.shortTargetName(raw);
+  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  const parts = clean.split('/');
+  return parts.length > 2 ? parts.slice(-1)[0] : clean;
+}
+function shortDirPath(raw) {
+  if (globalThis.CCodeUtils?.shortDirPath) return globalThis.CCodeUtils.shortDirPath(raw);
+  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  const homeMatch = clean.match(/^\/Users\/[^/]+(\/.*)?$/);
+  if (homeMatch) return '~' + (homeMatch[1] || '');
+  const tmpMatch = clean.match(/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/([^/]+)(.*)$/);
+  if (tmpMatch) return tmpMatch[1] + (tmpMatch[2] || '');
+  return clean;
+}
+function formatStepTitle(merged, running, pending) {
+  const curLang = typeof lang === 'undefined' ? 'zh' : lang;
+  const tool = String(merged?.tool || '');
+  const target = shortTargetName(merged?.path || merged?.summary || '');
+  const reason = String(merged?.reason || merged?.summary || tool).trim();
+  if (['host_file_read', 'project_file_read'].includes(tool)) {
+    const file = target || reason;
+    return running ? `Reading ${file}` : (curLang === 'zh' ? `Reading ${file} · ${reason}` : `Read ${file}`);
+  }
+  if (['host_folder_read', 'host_file_list'].includes(tool)) {
+    const folder = target || reason;
+    return running ? `Reading ${folder}` : `Read files, ran commands · ${folder}`;
+  }
+  if (tool === 'project_file_write') {
+    const file = target || reason;
+    return running ? (curLang === 'zh' ? `正在修改 ${file}` : `Updating ${file}`) : (curLang === 'zh' ? `已修改 ${file} · ${reason}` : `Updated ${file}`);
+  }
+  if (tool === 'terminal_run') {
+    if (merged?.verification) return (curLang === 'zh' ? '自动验证 · ' : 'Verify · ') + (merged.summary || reason);
+    return (running ? (curLang === 'zh' ? '正在运行命令 · ' : 'Running command · ') : 'Read files, ran commands · ') + reason;
+  }
+  const operation = curLang === 'zh' ? '使用工具' : 'Use tool';
+  return operation + ' · ' + reason;
+}
+function formatStageLabel(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  if (/started working|已开始|正在/i.test(clean)) return clean;
+  if (/^[A-Za-z0-9 _.,/-]+$/.test(clean)) return clean.replace(/\.$/, '') + ' started working';
+  return clean;
+}
+function extractStepMeta(merged) {
+  let added = merged?.added, removed = merged?.removed, startLine = merged?.start_line, endLine = merged?.end_line, path = merged?.path;
+  const out = String(merged?.output || '');
+  if ((added == null || !path) && out.includes('{')) {
+    const jsonMatch = out.match(/\{[^\n]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        added ??= parsed.added;
+        removed ??= parsed.removed;
+        startLine ??= parsed.start_line;
+        endLine ??= parsed.end_line;
+        path ||= parsed.path;
+      } catch {}
+    }
+  }
+  if (!startLine && out && ['host_file_read', 'project_file_read'].includes(merged?.tool)) {
+    startLine = (merged?.offset ? Math.floor(merged.offset / 45) : 0) + 1;
+    endLine = startLine + Math.max(1, out.split('\n').length - 1);
+  }
+  return {added, removed, startLine, endLine, path: path || merged?.summary || ''};
+}
+function escapeStepHtml(s) {
+  if (globalThis.CCodeUtils?.esc) return globalThis.CCodeUtils.esc(s);
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function formatStepRichHtml(merged, running, pending) {
+  const curLang = typeof lang === 'undefined' ? 'zh' : lang;
+  const tool = String(merged?.tool || '');
+  const meta = extractStepMeta(merged);
+  const file = shortTargetName(meta.path || merged?.summary || '');
+  if (tool === 'project_file_write' && file) {
+    const verb = running ? 'Editing' : 'Edited';
+    const badge = changeFileIcon(file);
+    const stats = (!running && (meta.added != null || meta.removed != null))
+      ? ` <span class="hc-add">+${meta.added ?? 0}</span> <span class="hc-del">-${meta.removed ?? 0}</span>`
+      : '';
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span></button>${stats}`;
+  }
+  if (['host_file_read', 'project_file_read'].includes(tool) && file) {
+    const verb = running ? 'Analyzing' : 'Analyzed';
+    const badge = changeFileIcon(file);
+    const range = (!running && meta.startLine && meta.endLine)
+      ? ` <span class="hs-line-range">#L${meta.startLine}-${meta.endLine}</span>`
+      : '';
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}" data-start-line="${meta.startLine || 1}" data-end-line="${meta.endLine || ''}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span>${range}</button>`;
+  }
+  if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
+    const verb = running ? 'Reading' : 'Read';
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${escapeStepHtml(file)}</span>`;
+  }
+  if (tool === 'terminal_run') {
+    const cmd = String(merged?.summary || merged?.reason || 'command').trim();
+    const verb = merged?.verification
+      ? (curLang === 'zh' ? '自动验证' : 'Verify')
+      : running
+        ? (curLang === 'zh' ? '正在执行' : 'Running')
+        : (curLang === 'zh' ? '执行命令' : 'Ran');
+    return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(cmd)}</code>`;
+  }
+  return escapeStepHtml(formatStepTitle(merged, running, pending));
+}
+class HarnessTurn {
+  constructor({restored = false, target = ''} = {}) {
+    this.cid = conversationId;
+    this.started = Date.now(); this.steps = new Map(); this.rows = new Map(); this.events = [];
+    this.finished = restored; this.text = ''; this.committed = false; this.lastPlan = ''; this.planCount = 0;
+    this._raf = 0; this._trailingTimer = 0;
+    this.root = document.createElement('article');
+    this.root.className = restored ? 'harness-turn' : 'harness-turn is-streaming';
+    this.root.setAttribute('aria-label', lang === 'zh' ? '助手回复' : 'Assistant response');
+    this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span>' + (lang === 'zh' ? '正在回复' : 'Responding') + '</span></div>' +
+      '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
+      '<div class="harness-answer text" hidden></div>';
+    this.pending = this.root.querySelector('.harness-pending');
+    this.activity = this.root.querySelector('.harness-activity');
+    this.liveFoot = this.root.querySelector('.harness-live-foot');
+    this.answerEl = this.root.querySelector('.harness-answer');
+    const welcome = $('chatMessages').querySelector('.empty-thread');
+    if (welcome) welcome.remove();
+    $('chatMessages').appendChild(this.root);
+    if (restored) this.pending.hidden = true;
+    else this.timer = setInterval(() => this.updateHeading(), 1000);
+    this.updateHeading();
+  }
+  step(step) {
+    if (!step || ['note', 'finish'].includes(step.tool)) return;
+    if (step.type === 'verification') {
+      this.showVerification(step);
+      return;
+    }
+    if (step.type === 'changes') {
+      this.showChanges(step.changes, step.task_id);
+      return;
+    }
+    if (step.type === 'think') {
+      this.lastPlan = step.summary || step.reason || '';
+      const proseText = step.prose || step.text || '';
+      if (!this.lastPlan && !proseText) return;
+      const item=document.createElement('li');item.className='harness-plan';
+      if (proseText && proseText !== this.lastPlan) {
+        const proseEl=document.createElement('p');proseEl.className='hp-prose';proseEl.textContent=proseText;
+        item.append(proseEl);
+      }
+      if (this.lastPlan) {
+        const details=document.createElement('details'), summary=document.createElement('summary');
+        const icon=document.createElement('span');icon.className='hp-icon';icon.innerHTML=planBadgesFor(step, this.planCount++);
+        const label=document.createElement('span');label.className='hp-label';label.textContent=lang==='zh'?'思考摘要':'Plan';
+        const text=document.createElement('span');text.className='hp-text';text.textContent=formatStageLabel(this.lastPlan);
+        summary.append(icon,label,text);details.append(summary);
+        if (step.output && step.output !== this.lastPlan) {
+          const full=document.createElement('p');full.textContent=step.output;
+          details.append(full);
+        }
+        item.append(details);
+      }
+      this.root.querySelector('.harness-steps').append(item);
+      this.events.push({...step});this.pending.hidden=true;this.activity.hidden=false;
+      this.updateHeading();
+      if(!this.finished)scrollDown();
+      return;
+    }
+    const key = step.call_id || ('result-' + this.steps.size);
+    const previous = this.steps.get(key);
+    const merged = {...previous, ...step, reason: step.reason || previous?.reason || this.lastPlan};
+    if (step.type !== 'tool_start') merged.status = step.status || (step.ok ? 'completed' : 'failed');
+    this.steps.set(key, merged);
+    this.pending.hidden = true; this.activity.hidden = false;
+    let item = this.rows.get(key);
+    if (!item) {
+      item = document.createElement('li');
+      item.className = 'harness-step';
+      item.innerHTML = '<details><summary><span class="hs-icon">' + stepIconFor(merged) + '</span><span class="hs-title"></span><span class="hs-status"></span>' + harnessIcons.chevron + '</summary><div class="hs-approval" hidden></div><div class="hs-detail"><p class="hs-reason"></p><div class="hs-output"><button type="button" class="hs-copy" aria-label="复制输出">' + harnessIcons.copy + '</button><pre></pre></div></div></details>';
+      item.querySelector('.hs-copy').addEventListener('click', () => copyText(this.steps.get(key).output || ''));
+      item.querySelector('summary').addEventListener('click', ev => {
+        const pill = ev.target.closest('[data-open-path]');
+        if (pill && typeof window.ccodeOpenFile === 'function') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.ccodeOpenFile(pill.dataset.openPath, {
+            startLine: Number(pill.dataset.startLine || 0) || null,
+            endLine: Number(pill.dataset.endLine || 0) || null
+          });
+        }
+      });
+      this.root.querySelector('.harness-steps').appendChild(item);
+      this.rows.set(key, item);
+      this.events.push({call_id:key});
+    }
+    const running = merged.status === 'running', pending = merged.status === 'pending';
+    const isFileStep = ['project_file_write', 'project_file_read', 'host_file_read'].includes(merged.tool);
+    item.dataset.status = merged.status;
+    item.classList.toggle('is-file-step', isFileStep);
+    item.querySelector('.hs-icon').innerHTML = stepIconFor(merged);
+    item.querySelector('.hs-title').innerHTML = formatStepRichHtml(merged, running, pending);
+    item.querySelector('.hs-title').title = merged.summary || merged.tool;
+    let command=item.querySelector('.hs-command');
+    if(!command){command=document.createElement('div');command.className='hs-command';item.querySelector('.hs-output').prepend(command);}
+    command.textContent='$ ' + (merged.summary || merged.tool);
+    item.querySelector('.hs-status').textContent = running ? (lang === 'zh' ? '运行中' : 'Running') : pending ? (lang === 'zh' ? '等待批准' : 'Needs approval') : merged.status === 'cancelled' ? (lang === 'zh' ? '已停止' : 'Stopped') : merged.status === 'denied' ? (lang === 'zh' ? '已拒绝' : 'Denied') : merged.ok ? (lang === 'zh' ? '完成' : 'Done') : (lang === 'zh' ? '失败' : 'Failed');
+    const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
+    if(!running && !pending && exit!=null && Number(exit)!==0) item.querySelector('.hs-status').textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
+    const reasonEl = item.querySelector('.hs-reason');
+    const showReason = merged.reason && merged.reason !== merged.summary && merged.reason !== merged.tool && merged.reason !== this.lastPlan;
+    reasonEl.textContent = showReason ? merged.reason : '';
+    reasonEl.hidden = !showReason;
+    const outBox = item.querySelector('.hs-output');
+    outBox.hidden = pending;
+    const rawOut = String(merged.output || '');
+    const truncated = rawOut.length > HS_OUTPUT_MAX_CHARS;
+    const shownOut = truncated
+      ? rawOut.slice(0, HS_OUTPUT_MAX_CHARS) + (lang === 'zh' ? `\n… [已截断至 ${HS_OUTPUT_MAX_CHARS} 字符，完整输出共 ${rawOut.length} 字符]` : `\n… [Truncated to ${HS_OUTPUT_MAX_CHARS} of ${rawOut.length} chars]`)
+      : rawOut;
+    outBox.querySelector('pre').textContent = shownOut || (running ? (lang === 'zh' ? '命令正在执行…' : 'Command is running…') : '');
+    let fullBtn = outBox.querySelector('.hs-open-full');
+    if (truncated && typeof openOutputViewer === 'function') {
+      if (!fullBtn) {
+        fullBtn = document.createElement('button');
+        fullBtn.type = 'button';
+        fullBtn.className = 'hs-open-full';
+        fullBtn.textContent = lang === 'zh' ? '查看完整输出' : 'View full output';
+        fullBtn.addEventListener('click', () => {
+          const cur = this.steps.get(key);
+          if (cur) openOutputViewer(cur.summary || cur.tool || 'output', cur.output || '');
+        });
+        outBox.appendChild(fullBtn);
+      }
+      fullBtn.hidden = false;
+    } else if (fullBtn) {
+      fullBtn.hidden = true;
+    }
+    const approvals = item.querySelector('.hs-approval');
+    approvals.hidden = !pending || this.finished || !merged.approval_id;
+    if (!approvals.hidden) item.querySelector('details').open = true;
+    if (!approvals.hidden && !approvals.children.length) {
+      for (const allow of [true, false]) {
+        const button = document.createElement('button'); button.type = 'button';
+        button.className = allow ? 'hs-allow' : 'hs-deny';
+        button.textContent = allow ? (lang === 'zh' ? '允许执行' : 'Allow') : (lang === 'zh' ? '拒绝' : 'Deny');
+        button.addEventListener('click', async () => {
+          approvals.querySelectorAll('button').forEach(b=>b.disabled=true);
+          try {
+            const result = await apiJson('/api/terminal/approve', {method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({id:merged.approval_id,allow,session_id:this.cid})});
+            if (!result.ok && !result.result && allow) throw Error(result.output || 'Approval failed');
+            approvals.hidden = true;
+          } catch (error) {
+            approvals.querySelectorAll('button').forEach(b=>b.disabled=false);
+            toast(error.message,'err');
+          }
+        });
+        approvals.appendChild(button);
+      }
+    }
+    this.updateHeading();
+    if (!this.finished) scrollDown();
+  }
+  resetStream() {
+    if (this._raf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+    if (this._trailingTimer) {
+      clearTimeout(this._trailingTimer);
+      this._trailingTimer = 0;
+    }
+    this.text = '';
+    this.lastRenderAt = 0;
+    this.stableText = '';
+    this.stableNode = null;
+    this.answerEl.textContent = '';
+  }
+  renderAnswerText() {
+    const text = this.text;
+    // Legacy thinking transcripts can reinterpret the entire message at the end.
+    if (/\*\*(?:思考过程|thinking)/i.test(text)) {
+      this.stableText = '';
+      this.stableNode = null;
+      this.answerEl.innerHTML = fmtMsg(text);
+      return;
+    }
+    if (!this.stableText || !text.startsWith(this.stableText)) {
+      this.stableText = '';
+      this.stableNode = null;
+    }
+    while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
+      this.answerEl.lastChild.remove();
+    }
+    const tail = text.slice(this.stableText.length);
+    let boundary = 0;
+    let fenced = false;
+    // Only seal blocks after a complete blank line. Multiline TeX stays in
+    // the editable tail so the Markdown renderer can resolve its delimiters.
+    let start = 0;
+    let end;
+    while ((end = tail.indexOf('\n', start)) !== -1) {
+      const line = tail.slice(start, end);
+      start = end + 1;
+      if (!fenced && /\$\$|\\[[(]/.test(line)) break;
+      if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) fenced = !fenced;
+      if (!fenced && !line.trim()) boundary = start;
+    }
+    if (boundary) {
+      const completed = tail.slice(0, boundary);
+      this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(completed));
+      this.stableText += completed;
+      this.stableNode = this.answerEl.lastChild;
+    }
+    if (boundary < tail.length) this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(tail.slice(boundary)));
+  }
+  _flushStreamRender() {
+    const now = Date.now();
+    const interval = this.text.length > 4000 ? 64 : 0;
+    const remaining = interval - (now - (this.lastRenderAt || 0));
+    if (remaining > 0) {
+      if (!this._trailingTimer) {
+        this._trailingTimer = setTimeout(() => {
+          this._trailingTimer = 0;
+          if (!this.finished) this._flushStreamRender();
+        }, remaining);
+      }
+      return;
+    }
+    const follow = chatNearBottom();
+    this.renderAnswerText();
+    this.lastRenderAt = now;
+    scrollDown(false, follow);
+  }
+  delta(text) {
+    if (!text || this.finished) return;
+    this.pending.hidden = true; this.answerEl.hidden = false;
+    this.text += text;
+    this.answerEl.classList.add('is-streaming');
+    this.root.classList.add('is-streaming');
+    if (this._trailingTimer) return;
+    if (typeof requestAnimationFrame === 'undefined') {
+      this._flushStreamRender();
+      return;
+    }
+    if (!this._raf) {
+      this._raf = requestAnimationFrame(() => {
+        this._raf = 0;
+        if (this.finished) return;
+        this._flushStreamRender();
+      });
+    }
+  }
+  updateHeading() {
+    if (!this.steps.size && !this.events.length) return;
+    const values = [...this.steps.values()];
+    const pending = values.some(s => s.status === 'pending');
+    const failed = values.filter(s => s.status === 'failed').length;
+    const activeStep = [...values].reverse().find(s => s.status === 'running') || values.at(-1);
+    const activeFile = activeStep ? shortTargetName(activeStep.path || activeStep.summary || '') : '';
+    const label = this.activity.querySelector('.ha-label');
+    if (!this.finished && activeStep?.tool === 'project_file_write' && activeFile) {
+      label.textContent = `Editing ${activeFile}`;
+    } else if (!this.finished && ['project_file_read', 'host_file_read'].includes(activeStep?.tool) && activeFile) {
+      label.textContent = `Analyzing ${activeFile}`;
+    } else {
+      label.textContent = this.finished ? 'Worked for' : pending ? (lang === 'zh' ? '等待你的批准 · Working for' : 'Waiting for approval · Working for') : 'Working for';
+    }
+    if (this.finished && values.some(s=>['denied','cancelled'].includes(s.status))) label.textContent = lang === 'zh' ? '已停止或拒绝 · Worked for' : 'Stopped or denied · Worked for';
+    else if (this.finished && failed) label.textContent = (lang === 'zh' ? `${failed} 项失败 · ` : `${failed} failed · `) + 'Worked for';
+    this.activity.querySelector('.ha-duration').textContent = (!this.finished && activeFile && ['project_file_write', 'project_file_read', 'host_file_read'].includes(activeStep?.tool)) ? '' : formatTurnDuration(this.elapsed ?? Date.now() - this.started);
+    this.activity.classList.toggle('is-running', !this.finished);
+    if (this.liveFoot) this.liveFoot.hidden = this.finished;
+  }
+  finish(status, { skipFlush = false } = {}) {
+    status ||= this.activity.dataset.state || 'completed';
+    if (this._raf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+    if (this._trailingTimer) {
+      clearTimeout(this._trailingTimer);
+      this._trailingTimer = 0;
+    }
+    if (this.timer) clearInterval(this.timer);
+    this.finished = true; this.elapsed ??= Date.now() - this.started;
+    this.pending.hidden = true;
+    if (this.liveFoot) this.liveFoot.hidden = true;
+    if (!skipFlush && this.text && !this.answerEl.querySelector('.msg-tools')) {
+      this.renderAnswerText();
+    }
+    for (const [key, step] of this.steps) {
+      if (step.status === 'running' || (step.status === 'pending' && ['cancelled','failed'].includes(status))) this.step({...step, call_id:key, type:undefined, status:'cancelled', ok:false});
+    }
+    this.activity.open = true;
+    this.activity.dataset.state = status;
+    this.updateHeading();
+    this.answerEl.classList.remove('is-streaming');
+    this.root.classList.remove('is-streaming');
+  }
+  snapshot() {
+    if (!this.steps.size && !this.verification && !this.changes?.length && !this.taskId) return null;
+    return {steps:this.events.map(e=>e.type==='think'?e:this.steps.get(e.call_id)).filter(Boolean).slice(-80).map(s=>({...s, output:String(s.output || '').slice(0,6000)})), verification:this.verification, telemetry:this.telemetry, changes:this.changes, task_id:this.taskId, completed_at:this.completedAt, duration_ms:this.elapsed ?? Date.now()-this.started, status:this.activity.dataset.state || 'completed'};
+  }
+  showVerification(value) {
+    if (!value || !['passed','failed','not_verified'].includes(value.status)) return;
+    this.verification = value;
+    if (!this.verificationEl) {
+      this.verificationEl = document.createElement('details');
+      this.verificationEl.className = 'harness-verification';
+    }
+    const result = this.changesEl || this.answerEl;
+    if (this.verificationEl.parentNode !== result) result.append(this.verificationEl);
+    const labels = lang === 'zh' ? {passed:'已通过',failed:'未通过',not_verified:'未验证'} : {passed:'Passed',failed:'Failed',not_verified:'Not verified'};
+    const summary = document.createElement('summary');
+    const checks = value.checks || [];
+    const passed = checks.filter(check => check.ok === true && check.exit_code === 0).length;
+    const failed = checks.filter(check => check.ok === false || (check.exit_code != null && check.exit_code !== 0)).length;
+    const tally = checks.length ? (lang === 'zh' ? ` · ${passed} 项通过 · ${failed} 项失败` : ` · ${passed} passed · ${failed} failed`) : '';
+    summary.textContent = (lang === 'zh' ? '自动验证：' : 'Verification: ') + labels[value.status] + tally;
+    const reason = document.createElement('p'); reason.textContent = value.reason || '';
+    this.verificationEl.dataset.status = value.status;
+    this.verificationEl.replaceChildren(summary, reason);
+    for (const check of value.checks || []) {
+      const output = document.createElement('pre');
+      output.textContent = `${check.command || ''}\nexit ${check.exit_code ?? '—'}\n${check.output || ''}`;
+      this.verificationEl.append(output);
+    }
+  }
+  setChanges(changes, taskId) {
+    this.showChanges(changes, taskId);
+  }
+  showChanges(changes, taskId) {
+    if (!Array.isArray(changes) || (!changes.length && !taskId)) return;
+    this.changes = changes;
+    if (taskId) this.taskId = taskId;
+    if (this.changesEl) this.changesEl.remove();
+    this.changesEl = renderChangesCard(changes, this.taskId);
+    const tools = this.answerEl.querySelector('.msg-tools');
+    if (tools) tools.before(this.changesEl);
+    else this.answerEl.appendChild(this.changesEl);
+  }
+  answer(text, {status = 'completed', persist = true, directory = null, verification = null, changes = null, taskId = null, telemetry = null, completedAt = null, historySeq = null, userSeq = null} = {}) {
+    const follow = !window.__ccodeBulkRender && chatNearBottom();
+    this.text = String(text || '');
+    this.completedAt = completedAt || this.completedAt || Date.now();
+    this.taskId = taskId || this.taskId;
+    this.telemetry = telemetry;
+    this.finish(status, { skipFlush: true });
+    this.answerEl.hidden = false;
+    if (directory) this.answerEl.replaceChildren();
+    else this.renderAnswerText();
+    if(directory) this.answerEl.appendChild(renderDirectory(directory));
+    addMessageTools(this.answerEl, 'agent', this.text, this.completedAt);
+    const tools = this.answerEl.querySelector('.msg-tools');
+    const regen = document.createElement('button');
+    regen.type = 'button'; regen.className = 'msg-tool'; regen.title = t('regenerate'); regen.setAttribute('aria-label', t('regenerate'));
+    regen.innerHTML = regenIcon(); regen.addEventListener('click', regenerateLast);
+    tools?.appendChild(regen);
+    const finalChanges = changes?.length ? changes : this.changes;
+    if (finalChanges?.length || this.taskId) this.showChanges(finalChanges || [], this.taskId);
+    if (verification || this.verification) this.showVerification(verification || this.verification);
+    if (this.verificationEl && !this.changesEl && tools) tools.before(this.verificationEl);
+    if (persist && !this.committed) {
+      chatHistory.push({type:'agent', text:this.text, activity:this.snapshot(), directory, seq:historySeq});
+      const user = [...chatHistory].reverse().find(m => m.type === 'user');
+      if (user && userSeq && !user.seq) user.seq = userSeq;
+      saveChatHistory(); this.committed = true;
+    }
+    if (typeof window !== 'undefined' && window.__ccodeBulkRender) return;
+    if (typeof scheduleUIUpdate === 'function') scheduleUIUpdate({ rail: true });
+    else renderChatRail();
+    scrollDown(false, follow);
+  }
+  error(message) {
+    this.finish('failed');
+    const error = document.createElement('div'); error.className = 'harness-error';
+    error.setAttribute('role','alert'); error.textContent = message;
+    this.root.appendChild(error);
+    chatHistory.push({type:'system', text:message}); saveChatHistory();
+  }
+}
+function changeFileIcon(filename) {
+  const ext = String(filename || '').split('.').pop().toLowerCase();
+  if (ext === 'py') {
+    return '<span class="hc-icon ext-py" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path fill="#38bdf8" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#34d399" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg></span>';
+  }
+  if (ext === 'css') return '<span class="hc-icon ext-css" aria-hidden="true">{ }</span>';
+  if (['cpp', 'cc', 'cxx', 'hpp'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">C++</span>';
+  if (['c', 'h'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">' + ext.toUpperCase() + '</span>';
+  if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return '<span class="hc-icon ext-js" aria-hidden="true">JS</span>';
+  if (['ts', 'tsx'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">TS</span>';
+  if (['html', 'htm'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
+  if (['md', 'markdown'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">M↓</span>';
+  return '<span class="hc-icon ext-cfg" aria-hidden="true">' + (ext.slice(0, 3).toUpperCase() || 'FILE') + '</span>';
+}
+function countDiffLines(change) {
+  if (typeof change.added === 'number' && typeof change.removed === 'number') {
+    return {added: change.added, removed: change.removed};
+  }
+  const lines = String(change.diff || '').split('\n');
+  let added = 0, removed = 0;
+  for (const line of lines) {
+    if (line.startsWith('+') && !line.startsWith('+++')) added++;
+    else if (line.startsWith('-') && !line.startsWith('---')) removed++;
+  }
+  return {added, removed};
+}
+function renderChangesCard(changes, taskId) {
+  const card = document.createElement('section');
+  card.className = 'harness-changes';
+  let totalAdded = 0, totalRemoved = 0;
+  const enriched = changes.map(c => {
+    const counts = countDiffLines(c);
+    totalAdded += counts.added;
+    totalRemoved += counts.removed;
+    const rawPath = String(c.path || '');
+    const name = c.name || rawPath.split('/').pop() || rawPath;
+    const dir = c.dir || (rawPath.includes('/') ? rawPath.slice(0, rawPath.lastIndexOf('/')) : '.');
+    return {...c, name, dir, added: counts.added, removed: counts.removed};
+  });
+  const head = document.createElement('div');
+  head.className = 'hc-header';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'hc-toggle';
+  toggle.setAttribute('aria-expanded', 'true');
+  const countLabel = lang === 'zh' ? `${enriched.length} 个文件有变更` : `${enriched.length} file${enriched.length === 1 ? '' : 's'} changed`;
+  toggle.innerHTML = `<span class="hc-title">${countLabel}</span><span class="hc-add">+${totalAdded}</span><span class="hc-del">-${totalRemoved}</span><span class="hc-caret">⌄</span>`;
+  const reviewBtn = document.createElement('button');
+  reviewBtn.type = 'button';
+  reviewBtn.className = 'hc-review-btn';
+  reviewBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg><span>Review</span>';
+  reviewBtn.querySelector('span').textContent = lang === 'zh' ? '打开审阅' : 'Open review';
+  reviewBtn.addEventListener('click', () => {
+    if (typeof window.ccodeOpenTaskReview === 'function' && taskId) {
+      window.ccodeOpenTaskReview(taskId);
+    } else {
+      card.querySelectorAll('.hc-diff').forEach(pre => { pre.hidden = !pre.hidden; });
+    }
+  });
+  head.append(toggle, reviewBtn);
+  const list = document.createElement('ul');
+  list.className = 'hc-list';
+  for (const item of enriched) {
+    const li = document.createElement('li');
+    li.className = 'hc-item';
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'hc-row';
+    row.innerHTML = changeFileIcon(item.name);
+    const nameEl = document.createElement('strong');
+    nameEl.className = 'hc-file-name';
+    nameEl.textContent = item.name;
+    const dirEl = document.createElement('span');
+    dirEl.className = 'hc-file-dir';
+    dirEl.textContent = shortDirPath(item.dir);
+    dirEl.title = item.dir;
+    const statsEl = document.createElement('span');
+    statsEl.className = 'hc-file-stats';
+    statsEl.innerHTML = `<span class="hc-add">+${item.added}</span><span class="hc-del">-${item.removed}</span>`;
+    row.append(nameEl, dirEl, statsEl);
+    row.addEventListener('click', () => {
+      if (taskId && window.ccodeOpenTaskReview) {
+        window.ccodeOpenTaskReview(taskId, item.path);
+      } else if (typeof window.ccodeOpenFile === 'function' && item.path) {
+        window.ccodeOpenFile(item.path, { diff: item.diff || '' });
+      } else if (item.diff) {
+        const d = li.querySelector('.hc-diff');
+        if (d) d.hidden = !d.hidden;
+      }
+    });
+    li.append(row);
+    if (item.diff) {
+      const diffEl = document.createElement('pre');
+      diffEl.className = 'hc-diff';
+      diffEl.hidden = true;
+      diffEl.textContent = item.diff;
+      li.append(diffEl);
+    }
+    list.append(li);
+  }
+  toggle.addEventListener('click', () => {
+    const collapsed = card.classList.toggle('is-collapsed');
+    list.hidden = collapsed;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+  });
+  card.append(head, list);
+  return card;
+}
+function beginTurn() {
+  turnStartTs = Date.now();
+  harnessTurn = null;
+  if (typeof window !== 'undefined') window.ccodeWakeTerminalPolling?.();
+}
+function startHarness(options) { return harnessTurn ||= new HarnessTurn(options); }
+function liveStepAdd(step) { startHarness().step(step); }
+function finishLiveProcess() { harnessTurn?.finish(); }
+function renderChatSteps(steps) { for (const step of steps || []) liveStepAdd(step); }
+function endTurn(force) {
+  if (!force && activeRunId) return;
+  harnessTurn?.finish(); harnessTurn = null; turnStartTs = null;
+}
+function renderSavedHarness(text, activity, directory) {
+  activity ||= {};
+  directory ||= directoryFromActivity(activity);
+  const view = new HarnessTurn({restored:true});
+  view.elapsed = activity.duration_ms || 0;
+  for (const step of activity.steps || []) view.step(step);
+  view.answer(text, {persist:false, status:activity.status, directory, verification:activity.verification, changes:activity.changes, taskId:activity.task_id, telemetry:activity.telemetry, completedAt:activity.completed_at});
+}
+function formatTurnDuration(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's';
+}
+
+function renderDirectory(data) {
+  const root=document.createElement('section');root.className='directory-result';
+  const header=document.createElement('div');header.className='directory-header';
+  const title=document.createElement('h3');title.textContent=data.title||'目录内容';
+  const counts=document.createElement('p');counts.textContent=lang==='zh'?`${data.total} 项 · ${data.folders.length} 个文件夹 · ${data.files.length} 个文件`:`${data.total} items · ${data.folders.length} folders · ${data.files.length} files`;
+  header.append(title,counts);
+  const search=document.createElement('input');search.className='directory-search';search.type='search';search.placeholder=lang==='zh'?'筛选文件名…':'Filter by name…';search.setAttribute('aria-label',search.placeholder);
+  const grid=document.createElement('div');grid.className='directory-grid';
+  const sections=[];
+  for(const kind of ['folders','files']){
+    const section=document.createElement('section');section.className='directory-section';
+    const heading=document.createElement('h4');heading.textContent=(kind==='folders'?(lang==='zh'?'文件夹':'Folders'):(lang==='zh'?'文件':'Files'))+' · '+data[kind].length;
+    const list=document.createElement('ul');list.className='directory-list';
+    for(const entry of data[kind]){
+      const name=typeof entry==='string'?entry:entry.name;
+      const row=document.createElement('li');row.dataset.name=name.toLocaleLowerCase();
+      const icon=document.createElement('span');icon.className='directory-icon';
+      icon.innerHTML=kind==='folders'?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7V5h6l2 2h10v13H3Z"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 3h9l5 5v13H5Zm9 0v6h5"/></svg>';
+      const label=document.createElement('span');label.className='directory-name';label.textContent=name;label.title=name;
+      row.append(icon,label);
+      if(kind==='files'){const size=document.createElement('span');size.className='directory-size';size.textContent=fmtSize(entry.size);row.append(size);}
+      list.append(row);
+    }
+    section.append(heading,list);grid.append(section);sections.push(list);
+  }
+  search.addEventListener('input',()=>{const query=search.value.trim().toLocaleLowerCase();for(const list of sections)for(const row of list.children)row.hidden=!row.dataset.name.includes(query);});
+  const source=document.createElement('div');source.className='directory-source';source.textContent=data.command;
+  root.append(header,search,grid,source);return root;
+}
+
+function directoryFromActivity(activity) {
+  const step=[...(activity.steps||[])].reverse().find(s=>s.tool==='terminal_run'&&/^ls(?:\s|$)/.test(s.summary||''));
+  if(!step)return null;
+  const folders=[],files=[];
+  for(const line of String(step.output||'').split('\n')){
+    const match=line.trim().match(/^([dlbcps-][rwxStTs-]{9})[@+]?\s+\d+\s+\S+\s+\S+\s+([\d,]+)\s+[A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+(.+)$/);
+    if(!match||['.','..'].includes(match[3]))continue;
+    if(match[1].startsWith('d'))folders.push(match[3]);else files.push({name:match[3],size:Number(match[2].replaceAll(',',''))});
+  }
+  if(!folders.length&&!files.length)return null;
+  return {title:(step.summary||'').includes('Desktop')?'桌面文件':'目录内容',command:step.summary,folders,files,total:folders.length+files.length};
+}
+
+function highlightCodeLine(line, ext) {
+  const raw = String(line ?? '');
+  if (!raw) return ' ';
+  const cLike = ['c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'js', 'jsx', 'mjs', 'ts', 'tsx', 'java', 'go', 'rs'].includes(ext);
+  if (ext === 'css') {
+    const cssRe = /(\/\*[\s\S]*?\*\/)|(&quot;.*?&quot;|&#39;.*?&#39;)|(--[\w-]+|#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|s|ms|%)\b)|([a-z-]+)(?=\s*:)|(^[\s.#@][\w-]+)/g;
+    const escaped = escapeStepHtml(raw);
+    return escaped.replace(cssRe, (m, cmt, str, val, prop, sel) => {
+      if (cmt) return '<span class="tok-comment">' + cmt + '</span>';
+      if (str) return '<span class="tok-str">' + str + '</span>';
+      if (val) return '<span class="tok-val">' + val + '</span>';
+      if (prop) return '<span class="tok-prop">' + prop + '</span>';
+      if (sel) return '<span class="tok-sel">' + sel + '</span>';
+      return m;
+    });
+  }
+  if (cLike && /^\s*#\s*(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b/.test(raw)) {
+    const m = raw.match(/^(\s*#\s*\w+)([\s\S]*)$/);
+    return '<span class="tok-kw">' + escapeStepHtml(m[1]) + '</span><span class="tok-str">' + escapeStepHtml(m[2]) + '</span>';
+  }
+  const tokenRe = cLike
+    ? /(\/\/.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(function|const|let|var|return|if|else|for|while|do|switch|case|default|break|continue|async|await|import|from|export|class|struct|enum|typedef|using|namespace|template|typename|public|private|protected|virtual|override|try|catch|throw|new|delete|sizeof|static|inline|extern|true|false|null|nullptr|undefined|int|long|short|char|float|double|bool|void|auto|unsigned|signed|size_t)\b|\b(\d+(?:\.\d+)?(?:[uUlLfF]+)?)\b/g
+    : /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(def|class|return|if|elif|else|for|while|break|continue|import|from|as|try|except|finally|raise|with|lambda|yield|pass|in|is|not|and|or|True|False|None|async|await)\b|\b(\d+(?:\.\d+)?)\b/g;
+  let out = '';
+  let last = 0;
+  for (const match of raw.matchAll(tokenRe)) {
+    const idx = match.index ?? 0;
+    if (idx > last) out += escapeStepHtml(raw.slice(last, idx));
+    const [, cmt, str, kw, num] = match;
+    const tok = escapeStepHtml(match[0]);
+    if (cmt) out += '<span class="tok-comment">' + tok + '</span>';
+    else if (str) out += '<span class="tok-str">' + tok + '</span>';
+    else if (kw) out += '<span class="tok-kw">' + tok + '</span>';
+    else if (num) out += '<span class="tok-val">' + tok + '</span>';
+    else out += tok;
+    last = idx + match[0].length;
+  }
+  if (last < raw.length) out += escapeStepHtml(raw.slice(last));
+  return out || ' ';
+}
+
+(function setupHarnessTraceAndTelemetry() {
+  if (typeof document === 'undefined' || !document.addEventListener) return;
+  let activeView = 'chat';
+  let traceFilter = 'all';
+  let traceQuery = '';
+  let telemetryScheduled = false;
+
+  function fmtTok(n) {
+    const v = Number(n || 0);
+    if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+    if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 0 : 1) + 'K';
+    return String(v);
+  }
+
+  function renderTelemetry(data) {
+    const ring = document.getElementById('composerInlineRing');
+    if (!ring) return;
+    const history = typeof chatHistory !== 'undefined' ? chatHistory : [];
+    const metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
+    const speed = metrics?.reported_tok_per_sec;
+    const cache = metrics?.reported_cache_hit_rate;
+    const context = metrics?.context_pct;
+    const zh = lang === 'zh';
+    const speedText = Number.isFinite(speed) ? speed.toLocaleString(lang) : '—';
+    const cacheText = Number.isFinite(cache) ? `${cache}%` : '—';
+    const contextText = Number.isFinite(context) ? `≈${context}%` : '—';
+    ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
+    ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
+    ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
+    ring.title = zh
+      ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
+      : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
+    ring.setAttribute('aria-label', ring.title);
+    ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
+  }
+
+  function buildTraceEvents() {
+    const list = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : [];
+    const events = [];
+    let seq = 0;
+    for (const msg of list) {
+      if (!msg) continue;
+      if (msg.type === 'user') {
+        events.push({ id: ++seq, track: 'input', badge: lang === 'zh' ? '输入' : 'Input', title: String(msg.text || '').trim(), detail: String(msg.text || '') });
+      } else if (msg.type === 'agent') {
+        const steps = Array.isArray(msg.activity?.steps) ? msg.activity.steps : [];
+        for (const s of steps) {
+          if (!s) continue;
+          const tool = s.tool || 'tool';
+          const cmd = s.command || s.summary || '';
+          const out = String(s.output || '').trim();
+          events.push({ id: ++seq, track: 'tool', badge: lang === 'zh' ? '工具' : 'Tool', tool, cmd, preview: out.split('\n')[0] || '', detail: out || cmd, ok: s.status !== 'failed' && s.ok !== false });
+        }
+        const reply = String(msg.text || '').trim();
+        events.push({ id: ++seq, track: 'model', badge: lang === 'zh' ? '助手' : 'Assistant', title: reply ? reply.replace(/\s+/g, ' ').slice(0, 160) : (lang === 'zh' ? '（仅工具调用）' : '(tool calls only)'), detail: reply });
+      }
+    }
+    return events;
+  }
+
+  function renderTraceView() {
+    const host = document.getElementById('traceView');
+    if (!host || host.hidden || activeView !== 'trace') return;
+    const all = buildTraceEvents();
+    const q = traceQuery.trim().toLowerCase();
+    const visible = all.filter(ev => {
+      if (traceFilter === 'tool' && ev.track !== 'tool') return false;
+      if (traceFilter === 'model' && ev.track !== 'model') return false;
+      if (!q) return true;
+      return `${ev.tool || ''} ${ev.cmd || ''} ${ev.title || ''} ${ev.preview || ''}`.toLowerCase().includes(q);
+    });
+    const laneEl = host.querySelector('#traceLanes');
+    const feedEl = host.querySelector('#traceFeed');
+    if (laneEl) {
+      const slots = all.slice(-36);
+      const trackHtml = (name, key) =>
+        `<div class="tl-row"><span class="tl-lbl">${name}</span><div class="tl-cells">` +
+        slots.map(ev => ev.track === key
+          ? `<button type="button" class="tl-bar is-${key}" data-trace-id="${ev.id}" title="${escapeStepHtml((ev.tool || ev.badge) + ': ' + (ev.cmd || ev.title || '').slice(0, 60))}"></button>`
+          : `<span class="tl-gap"></span>`).join('') +
+        `</div></div>`;
+      laneEl.innerHTML =
+        trackHtml(lang === 'zh' ? '输入' : 'Input', 'input') +
+        trackHtml(lang === 'zh' ? '模型' : 'Model', 'model') +
+        trackHtml(lang === 'zh' ? '工具' : 'Tools', 'tool');
+      laneEl.querySelectorAll('[data-trace-id]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const row = feedEl?.querySelector(`[data-trace-row="${btn.dataset.traceId}"]`);
+          if (row) {
+            row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            row.classList.add('is-flash');
+            setTimeout(() => row.classList.remove('is-flash'), 900);
+          }
+        });
+      });
+    }
+    if (feedEl) {
+      if (!visible.length) {
+        feedEl.innerHTML = `<div class="trace-empty">${lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.'}</div>`;
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const ev of visible) {
+        const det = document.createElement('details');
+        det.className = 'trace-row is-' + ev.track;
+        det.dataset.traceRow = String(ev.id);
+        const sum = document.createElement('summary');
+        if (ev.track === 'tool') {
+          sum.innerHTML =
+            `<span class="tr-dot ${ev.ok ? '' : 'is-err'}"></span>` +
+            `<span class="tr-badge is-tool">${escapeStepHtml(ev.badge)}</span>` +
+            `<span class="tr-tool">${escapeStepHtml(ev.tool)}</span>` +
+            `<span class="tr-args">${escapeStepHtml(String(ev.cmd || '').slice(0, 90))}</span>` +
+            (ev.preview ? `<span class="tr-arrow">→</span><span class="tr-out">${escapeStepHtml(ev.preview.slice(0, 120))}</span>` : '');
+        } else {
+          sum.innerHTML =
+            `<span class="tr-dot"></span>` +
+            `<span class="tr-badge is-${ev.track}">${escapeStepHtml(ev.badge)}</span>` +
+            `<span class="tr-text">${escapeStepHtml(ev.title || '')}</span>`;
+        }
+        const pre = document.createElement('pre');
+        pre.className = 'trace-detail';
+        pre.textContent = ev.detail || '';
+        det.append(sum, pre);
+        frag.appendChild(det);
+      }
+      feedEl.replaceChildren(frag);
+    }
+  }
+
+  function setChatSubView(next) {
+    activeView = next === 'trace' ? 'trace' : 'chat';
+    const chatScroll = document.getElementById('chatScroll');
+    const traceView = document.getElementById('traceView');
+    const tabs = document.getElementById('chatViewTabs');
+    if (tabs) {
+      tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.chatSubview === activeView);
+      });
+    }
+    if (document.body.dataset.workspaceView === 'chat' || !document.body.dataset.workspaceView) {
+      if (chatScroll) chatScroll.hidden = activeView !== 'chat';
+      if (traceView) traceView.hidden = activeView !== 'trace';
+    }
+    if (activeView === 'trace') renderTraceView();
+  }
+
+  function scheduleTelemetryRefresh() {
+    if (telemetryScheduled || (typeof window !== 'undefined' && window.__ccodeBulkRender)) return;
+    telemetryScheduled = true;
+    queueMicrotask(() => {
+      telemetryScheduled = false;
+      if (typeof window !== 'undefined' && window.__ccodeBulkRender) return;
+      renderTelemetry();
+      if (activeView === 'trace') renderTraceView();
+    });
+  }
+
+  function mountHarnessChrome() {
+    const main = document.querySelector('.main');
+    const chatScroll = document.getElementById('chatScroll');
+    if (main && chatScroll && !document.getElementById('chatViewTabs')) {
+      const tabs = document.createElement('div');
+      tabs.id = 'chatViewTabs';
+      tabs.className = 'chat-view-tabs';
+      tabs.innerHTML =
+        `<button type="button" class="cvt-tab is-active" data-chat-subview="chat">${lang === 'zh' ? '对话' : 'Chat'}</button>` +
+        `<button type="button" class="cvt-tab" data-chat-subview="trace">${lang === 'zh' ? '轨迹' : 'Trace'}</button>` +
+        `<button type="button" class="cvt-more" id="cvtStudioBtn" title="${lang === 'zh' ? '打开任务工作台' : 'Open Task Studio'}">···</button>`;
+      tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
+        btn.addEventListener('click', () => setChatSubView(btn.dataset.chatSubview));
+      });
+      tabs.querySelector('#cvtStudioBtn').addEventListener('click', () => {
+        document.getElementById('openTaskStudio')?.click();
+      });
+      main.insertBefore(tabs, chatScroll);
+
+      const trace = document.createElement('section');
+      trace.id = 'traceView';
+      trace.className = 'trace-view';
+      trace.hidden = true;
+      trace.innerHTML =
+        `<div class="trace-bar">` +
+          `<div class="trace-filters">` +
+            `<button type="button" class="tf-btn is-active" data-tf="all">${lang === 'zh' ? '全部' : 'All'}</button>` +
+            `<button type="button" class="tf-btn" data-tf="model">${lang === 'zh' ? '轮次' : 'Turns'}</button>` +
+            `<button type="button" class="tf-btn" data-tf="tool">${lang === 'zh' ? '调用' : 'Calls'}</button>` +
+          `</div>` +
+          `<input type="search" id="traceSearch" class="trace-search" placeholder="${lang === 'zh' ? '搜索' : 'Search'}" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trace'}" />` +
+        `</div>` +
+        `<div class="trace-lanes" id="traceLanes"></div>` +
+        `<div class="trace-feed" id="traceFeed"></div>`;
+      trace.querySelectorAll('[data-tf]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          traceFilter = btn.dataset.tf;
+          trace.querySelectorAll('[data-tf]').forEach(b => b.classList.toggle('is-active', b === btn));
+          renderTraceView();
+        });
+      });
+      trace.querySelector('#traceSearch').addEventListener('input', ev => {
+        traceQuery = ev.target.value;
+        renderTraceView();
+      });
+      chatScroll.after(trace);
+    }
+
+    const modelBtn = document.getElementById('composerModel');
+    if (modelBtn && !document.getElementById('composerInlineRing')) {
+      const ringBtn = document.createElement('div');
+      ringBtn.id = 'composerInlineRing';
+      ringBtn.className = 'composer-inline-ring';
+      ringBtn.setAttribute('aria-label', lang === 'zh' ? '上下文与缓存命中状态' : 'Context & cache hit status');
+      ringBtn.innerHTML = '<span class="cir-speed"></span><span class="cir-cache"></span><svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="1.8"/><circle class="cir-arc" cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="0 31.4" transform="rotate(-90 7 7)"/></svg><span class="cir-context"></span>';
+      document.getElementById('cpPaletteBtn').before(ringBtn);
+    }
+    renderTelemetry();
+
+    const chatMsgs = document.getElementById('chatMessages');
+    if (chatMsgs && !chatMsgs.__traceObserved) {
+      chatMsgs.__traceObserved = true;
+      new MutationObserver(scheduleTelemetryRefresh).observe(chatMsgs, { childList: true });
+    }
+
+    // Sidebar Usage & Quota Widget (bottom-left above Settings)
+    const wsFooter = document.getElementById('workspaceSettings');
+    if (wsFooter && !document.getElementById('usageWidget')) {
+      let expanded = false;
+      let usageData = null;
+      const widget = document.createElement('section');
+      widget.id = 'usageWidget';
+      widget.className = 'usage-widget';
+      widget.setAttribute('aria-label', lang === 'zh' ? '用量统计' : 'Usage monitor');
+      wsFooter.before(widget);
+
+      const renderWidget = () => {
+        const d = usageData || {
+          today: { turns: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cache_hit_rate: 0 },
+          month: { turns: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cache_hit_rate: 0 },
+          window_5h: { total_tokens: 0 },
+          hourly: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          providers: [],
+        };
+        const quotaMax = 500000;
+        const winPct = Math.min(100, Math.round(((d.window_5h?.total_tokens || 0) / quotaMax) * 100));
+        const warnCls = winPct >= 85 ? ' is-warn' : '';
+        const hourly = Array.isArray(d.hourly) && d.hourly.length ? d.hourly : [0];
+        const peak = Math.max(1, ...hourly);
+        const bars = hourly.map((v, i) => {
+          const h = Math.max(2, Math.round((v / peak) * 26));
+          return `<rect x="${i * 14 + 2}" y="${28 - h}" width="9" height="${h}" rx="2" fill="currentColor" opacity="${v ? 0.85 : 0.18}"></rect>`;
+        }).join('');
+        const provHtml = (d.providers || []).length
+          ? d.providers.map(p => `<div class="uw-prov"><span>${escapeStepHtml(p.provider)}</span><span>${fmtTok(p.total_tokens)} tok · ${p.cache_hit_rate}%</span></div>`).join('')
+          : `<div class="uw-prov is-empty">${lang === 'zh' ? '暂无本月调用记录' : 'No monthly calls yet'}</div>`;
+        widget.classList.toggle('is-expanded', expanded);
+        widget.innerHTML =
+          `<button type="button" class="uw-summary" id="uwToggleBtn" aria-expanded="${expanded}">` +
+            `<div class="uw-row">` +
+              `<span class="uw-label">${lang === 'zh' ? '今日' : 'Today'} <strong>${fmtTok(d.today.total_tokens)}</strong> tok</span>` +
+              `<span class="uw-hit">${lang === 'zh' ? '命中' : 'Hit'} ${d.today.cache_hit_rate}%</span>` +
+            `</div>` +
+            `<div class="uw-bar${warnCls}" title="${lang === 'zh' ? '5 小时滑动窗口配额占用' : '5h sliding window quota'}"><span style="width:${Math.max(winPct, d.today.total_tokens ? 4 : 0)}%"></span></div>` +
+            `<div class="uw-row uw-sub">` +
+              `<span>${lang === 'zh' ? '本月' : 'Month'} ${fmtTok(d.month.total_tokens)} · ${d.month.turns}${lang === 'zh' ? '轮' : 't'}</span>` +
+              `<span class="uw-caret">${expanded ? '▴' : '▾'}</span>` +
+            `</div>` +
+          `</button>` +
+          `<div class="uw-hover" role="tooltip">` +
+            `<div class="uw-h-title">${lang === 'zh' ? '今日明细' : 'Today breakdown'}</div>` +
+            `<div class="uw-h-grid">` +
+              `<span>${lang === 'zh' ? '输入' : 'In'}</span><strong>${fmtTok(d.today.input_tokens)}</strong>` +
+              `<span>${lang === 'zh' ? '输出' : 'Out'}</span><strong>${fmtTok(d.today.output_tokens)}</strong>` +
+              `<span>${lang === 'zh' ? '缓存' : 'Cache'}</span><strong>${fmtTok(d.today.cached_tokens)}</strong>` +
+              `<span>${lang === 'zh' ? '轮次' : 'Turns'}</span><strong>${d.today.turns}</strong>` +
+            `</div>` +
+          `</div>` +
+          `<div class="uw-panel"${expanded ? '' : ' hidden'}>` +
+            `<div class="uw-p-head"><span>${lang === 'zh' ? '本月概览 · 近 12 小时趋势' : 'Monthly · 12h trend'}</span><button type="button" class="uw-refresh" id="uwRefreshBtn" title="${lang === 'zh' ? '刷新用量' : 'Refresh usage'}">↻</button></div>` +
+            `<svg class="uw-chart" viewBox="0 0 ${hourly.length * 14} 30" preserveAspectRatio="none">${bars}</svg>` +
+            `<div class="uw-p-stats">` +
+              `<div><small>${lang === 'zh' ? '输入' : 'Input'}</small><strong>${fmtTok(d.month.input_tokens)}</strong></div>` +
+              `<div><small>${lang === 'zh' ? '输出' : 'Output'}</small><strong>${fmtTok(d.month.output_tokens)}</strong></div>` +
+              `<div><small>${lang === 'zh' ? '命中率' : 'Hit rate'}</small><strong>${d.month.cache_hit_rate}%</strong></div>` +
+            `</div>` +
+            `<div class="uw-provs">${provHtml}</div>` +
+          `</div>`;
+        widget.querySelector('#uwToggleBtn')?.addEventListener('click', () => {
+          expanded = !expanded;
+          renderWidget();
+        });
+        widget.querySelector('#uwRefreshBtn')?.addEventListener('click', ev => {
+          ev.stopPropagation();
+          refreshUsage();
+        });
+      };
+
+      const refreshUsage = async () => {
+        try {
+          const r = await fetch('/api/usage');
+          if (!r.ok) return;
+          usageData = await r.json();
+          renderWidget();
+        } catch {}
+      };
+      window.ccodeRefreshUsage = refreshUsage;
+      renderWidget();
+      refreshUsage();
+    }
+  }
+
+  window.ccodeUpdateTelemetry = data => {
+    renderTelemetry(data);
+    if (activeView === 'trace') renderTraceView();
+  };
+  window.ccodeSetChatSubView = setChatSubView;
+
+  if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', mountHarnessChrome);
+  else mountHarnessChrome();
+})();

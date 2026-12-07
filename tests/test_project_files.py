@@ -1,0 +1,235 @@
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from ccode.project_files import project_root, read_project_file, write_project_file
+
+
+def test_project_writes_and_conflicts(tmp_path):
+    token=project_root.set(str(tmp_path))
+    try:
+        write_project_file('src/main.py','before')
+        original=read_project_file('src/main.py')
+        (tmp_path/'src/main.py').write_text('user edit')
+        with pytest.raises(ValueError,match='发生变化'):
+            write_project_file('src/main.py','agent edit',original['sha256'])
+        assert (tmp_path/'src/main.py').read_text()=='user edit'
+        latest=read_project_file('src/main.py')
+        write_project_file('src/main.py','updated',latest['sha256'])
+        assert (tmp_path/'src/main.py').read_text()=='updated'
+        with pytest.raises(ValueError):
+            write_project_file('../outside','bad')
+        (tmp_path/'link').symlink_to(tmp_path.parent)
+        with pytest.raises(ValueError):
+            write_project_file('link/outside','bad')
+    finally:
+        project_root.reset(token)
+
+
+def test_chat_creates_project_in_selected_folder(tmp_path, monkeypatch):
+    from ccode import web
+    class Model:
+        count=0
+        async def complete_text(self,prompt):
+            self.count+=1
+            if self.count==1:
+                return json.dumps({'tool':'project_file_write','reason':'implement requested project','path':'src/main.py','content':'print("project-created")\n'})
+            return '已创建 src/main.py。'
+    model=Model()
+    monkeypatch.setattr(web,'create_llm',lambda **kwargs:model)
+    result=asyncio.run(web.chat(web.ChatRequest(message='在这个项目里创建 main.py',folder_path=str(tmp_path),conversation_id='project-write-test')))
+    assert (tmp_path/'src/main.py').read_text()=='print("project-created")\n'
+    assert web._terminal('project-write-test').cwd==str(tmp_path)
+    assert web.studio.get(result['task_id'])['root']==str(tmp_path)
+    assert project_root.get() is None
+
+
+def test_edit_recheck_and_review_share_project_root(tmp_path, monkeypatch):
+    import subprocess
+    from ccode import web
+    subprocess.run(['git','init','-q',str(tmp_path)],check=True)
+    (tmp_path/'main.py').write_text('original user content')
+    original_hash=hashlib.sha256(b'original user content').hexdigest()
+    calls=[
+        {'tool':'project_file_read','reason':'inspect','path':'main.py'},
+        {'tool':'project_file_write','reason':'implement','path':'main.py','content':'changed','expected_sha256':original_hash},
+        {'tool':'project_file_read','reason':'verify edit','path':'main.py'},
+    ]
+    class Model:
+        async def complete_text(self,prompt):
+            if calls:
+                return json.dumps(calls.pop(0))
+            return '已写入并重新读取确认修改。'
+    monkeypatch.setattr(web,'create_llm',lambda **kw:Model())
+    result=asyncio.run(web.chat(web.ChatRequest(message='修改目标文件',folder_path=str(tmp_path))))
+    assert len([s for s in result['steps'] if s.get('tool')=='project_file_read'])==2
+    task=web.studio.get(result['task_id'])
+    assert task['changes'][0]['path']=='main.py'
+    web.studio.review(task['id'],'revert')
+    assert (tmp_path/'main.py').read_text()=='original user content'
+
+
+def test_project_write_noop_and_read_pagination(tmp_path):
+    from ccode.tools import Action, ToolRegistry
+    from ccode.scope import Scope
+    token = project_root.set(str(tmp_path))
+    async def check():
+        tools = ToolRegistry(target='http://127.0.0.1/', scope=Scope.from_file(None, allow_private_networks=True))
+        try:
+            content = 'abc\n' * 2500
+            first = write_project_file('long.txt', content)
+            before = (tmp_path / 'long.txt').stat().st_mtime_ns
+            assert write_project_file('long.txt', content, first['sha256'])['changed'] is False
+            assert (tmp_path / 'long.txt').stat().st_mtime_ns == before
+            page = await tools.execute(Action(tool='project_file_read', reason='inspect', path='long.txt'))
+            assert page.metadata['next_offset'] == 4200
+            assert page.metadata['sha256'] == first['sha256']
+            next_page = await tools.execute(Action(tool='project_file_read', reason='continue', path='long.txt', offset=4200))
+            assert next_page.metadata['next_offset'] == 8400
+            outside = await tools.execute(Action(tool='host_folder_read', reason='inspect', path=str(tmp_path.parent)))
+            assert outside.ok is False
+        finally:
+            await tools.close()
+    try:
+        asyncio.run(check())
+    finally:
+        project_root.reset(token)
+
+
+def _seed_validation_project(tmp_path):
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / 'tests/test_value.py').write_text(
+        'import unittest\nfrom pathlib import Path\n\n'
+        'class ValueTest(unittest.TestCase):\n'
+        '    def test_value(self):\n'
+        '        self.assertEqual(Path("value.txt").read_text(), "good")\n')
+
+
+def test_automatic_verification_repairs_from_actual_failure(tmp_path, monkeypatch):
+    from ccode import web
+    _seed_validation_project(tmp_path)
+    replies = [
+        {'tool': 'project_file_write', 'reason': 'implement', 'path': 'value.txt', 'content': 'bad!'},
+        '修改已经完成，测试全部通过。',
+        {'tool': 'project_file_write', 'reason': 'fix actual assertion', 'path': 'value.txt', 'content': 'good',
+         'expected_sha256': hashlib.sha256(b'bad!').hexdigest()},
+        '已按失败断言修复 value.txt。',
+    ]
+    prompts = []
+    class Model:
+        async def complete_text(self, prompt):
+            prompts.append(prompt)
+            reply = replies.pop(0)
+            return json.dumps(reply) if isinstance(reply, dict) else reply
+    monkeypatch.setattr(web, 'create_llm', lambda **kw: Model())
+    result = asyncio.run(web.chat(web.ChatRequest(message='实现这个项目', folder_path=str(tmp_path))))
+    assert (tmp_path / 'value.txt').read_text() == 'good'
+    assert result['verification']['status'] == 'passed'
+    assert result['verification']['repair_attempts'] == 1
+    checks = [s for s in result['steps'] if s.get('verification')]
+    assert [c['exit_code'] for c in checks] == [1, 0]
+    assert 'AssertionError' in checks[0]['output']
+    assert any('Automatic verification FAILED' in prompt for prompt in prompts)
+    assert 'pycache_prefix=' in checks[0]['command']
+    assert checks[0]['command'] != checks[1]['command']
+
+
+def test_verification_failure_is_bounded_and_overrides_model_claim(tmp_path, monkeypatch):
+    from ccode import web
+    _seed_validation_project(tmp_path)
+    replies = []
+    old = None
+    for content in ('bad1', 'bad2', 'bad3'):
+        call = {'tool': 'project_file_write', 'reason': 'implement', 'path': 'value.txt', 'content': content}
+        if old:
+            call['expected_sha256'] = hashlib.sha256(old.encode()).hexdigest()
+        replies.extend([json.dumps(call), '所有测试都通过了。'])
+        old = content
+    class Model:
+        async def complete_text(self, prompt):
+            return replies.pop(0) if replies else '所有测试都通过了。'
+    monkeypatch.setattr(web, 'create_llm', lambda **kw: Model())
+    result = asyncio.run(web.chat(web.ChatRequest(message='实现项目', folder_path=str(tmp_path))))
+    assert result['verification']['status'] == 'failed'
+    assert result['verification']['repair_attempts'] == 2
+    assert len([s for s in result['steps'] if s.get('verification')]) == 3
+    assert result['status'] == 'failed'
+    assert '所有测试都通过了' not in result['response']
+    assert '未通过' in result['response']
+
+
+def test_terminal_changes_trigger_checks_but_printf_is_not_evidence(tmp_path, monkeypatch):
+    from ccode import web
+    _seed_validation_project(tmp_path)
+    replies = [json.dumps({'tool': 'terminal_run', 'reason': 'implement', 'command': 'printf good > value.txt'}),
+               '已完成 value.txt 的修改。']
+    class Model:
+        async def complete_text(self, prompt):
+            return replies.pop(0)
+    monkeypatch.setattr(web, 'create_llm', lambda **kw: Model())
+    result = asyncio.run(web.chat(web.ChatRequest(message='实现项目', folder_path=str(tmp_path))))
+    assert result['verification']['status'] == 'passed'
+    assert len(result['verification']['checks']) == 1
+    assert 'unittest discover' in result['verification']['checks'][0]['command']
+    assert 'printf' not in result['verification']['checks'][0]['command']
+
+
+def test_failed_write_and_noop_do_not_trigger_validation(tmp_path, monkeypatch):
+    from ccode import web
+    _seed_validation_project(tmp_path)
+    (tmp_path / 'value.txt').write_text('good')
+    for sha in ('0' * 64, hashlib.sha256(b'good').hexdigest()):
+        replies = [json.dumps({'tool': 'project_file_write', 'reason': 'write', 'path': 'value.txt',
+                               'content': 'good', 'expected_sha256': sha}), '文件内容无需更新。']
+        class Model:
+            async def complete_text(self, prompt):
+                return replies.pop(0)
+        monkeypatch.setattr(web, 'create_llm', lambda **kw: Model())
+        result = asyncio.run(web.chat(web.ChatRequest(message='修改项目文件', folder_path=str(tmp_path))))
+        assert result['verification']['status'] == 'not_verified'
+        assert not result['verification']['checks']
+        assert not any(s.get('verification') for s in result['steps'])
+
+
+def test_verification_evidence_requires_exit_code_and_latest_revision(tmp_path):
+    from ccode.project_validation import ProjectVerification
+    (tmp_path / 'value.txt').write_text('old')
+    verification = ProjectVerification(str(tmp_path))
+    evidence = verification.record([{'command': 'tests', 'ok': True, 'output': 'tests passed'}], verification.revision)
+    assert evidence['status'] == 'not_verified'
+    evidence = verification.record([{'command': 'tests', 'ok': True, 'exit_code': 0}], verification.revision)
+    assert evidence['status'] == 'passed'
+    (tmp_path / 'value.txt').write_text('new')
+    assert verification.observe()
+    assert verification.evidence['status'] == 'not_verified'
+    before = verification.revision
+    (tmp_path / 'value.txt').write_text('modified during test')
+    assert verification.record([{'command': 'tests', 'ok': True, 'exit_code': 0}], before)['status'] == 'not_verified'
+
+
+def test_named_file_in_folder_bypasses_unrelated_large_files_and_writes_code(tmp_path, monkeypatch):
+    from ccode import web
+    folder = tmp_path / 'C++算法'
+    folder.mkdir()
+    (folder / '1.py').write_text('fig, ax = plt.subplots(figsize=(12, 8))\n' * 150)
+    (folder / 'test.cpp').write_text('')
+    prompts = []
+    class Model:
+        calls = 0
+        async def complete_text(self, prompt):
+            self.calls += 1
+            prompts.append(prompt)
+            if self.calls == 1:
+                return '下面是修改后的阶乘代码：\n\n```cpp\n#include <iostream>\nusing namespace std;\nlong long fact(int n){return n<=1?1:n*fact(n-1);}\nint main(){int n;cin>>n;cout<<fact(n)<<endl;return 0;}\n```'
+            return '已将 `test.cpp` 修改为计算 n 的阶乘。'
+    monkeypatch.setattr(web, 'create_llm', lambda **kw: Model())
+    result = asyncio.run(web.chat(web.ChatRequest(message='修改C++算法里面的test.cpp 改为计算n的阶乘', folder_path=str(folder))))
+    assert 'plt.subplots' not in prompts[0]
+    assert 'plt.subplots' not in result['response']
+    assert 'fact(int n)' in (folder / 'test.cpp').read_text()
+    assert any(s.get('tool') == 'project_file_read' and str(s.get('path', '')).endswith('test.cpp') for s in result['steps'])
+    assert any(s.get('tool') == 'project_file_write' and s.get('ok') for s in result['steps'])
+    assert result['changes'][0]['name'] == 'test.cpp'
+    assert result['changes'][0]['added'] >= 4

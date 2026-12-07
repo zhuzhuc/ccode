@@ -1,0 +1,70 @@
+"""Typed request contracts shared by HTTP routes and chat execution."""
+from __future__ import annotations
+from typing import Literal
+from pydantic import BaseModel, Field, PrivateAttr
+
+class StartRunRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    target: str = Field(min_length=1)
+    model: str = "gemma3:1b"
+    provider: str = "ollama"
+    ollama_url: str = "http://127.0.0.1:11434"
+    api_key: str = ""
+    scope_file: str | None = None
+    max_steps: int = Field(default=20, ge=1, le=100)
+    file_id: str | None = None
+    playbook_id: str = ""
+    plugin_names: list[str] | None = Field(default=None, max_length=100)
+    proxy_url: str = ""
+    rate_limit_ms: int = 0
+    allow_private_networks: bool = True
+
+
+class ChatRequest(BaseModel):
+    resume_task_id: str | None = Field(default=None, max_length=128)
+    resume_digest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    _resume_context: str = PrivateAttr(default='')
+    folder_path: str | None = Field(default=None, max_length=4096)
+    stream: bool = False
+    file_id: str | None = None
+    message: str = Field(min_length=1, max_length=48000)
+    model: str = "gemma3:1b"
+    provider: str = "ollama"
+    ollama_url: str = "http://127.0.0.1:11434"
+    api_key: str = ""
+    conversation_id: str | None = Field(default=None, max_length=128)
+    deep_think: bool = False
+    use_tools: bool = True
+    target: str | None = None
+
+
+class QuickScanRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    target: str = Field(min_length=1)
+    model: str = "gemma3:1b"
+    provider: str = "ollama"
+    ollama_url: str = "http://127.0.0.1:11434"
+    api_key: str = ""
+    plugin_names: list[str] | None = Field(default=None, max_length=100)
+    tool: str = "fingerprint"
+    command: str | None = None
+    timeout: int | None = None
+    file_id: str | None = None
+    allow_private_networks: bool = True
+
+
+class TerminalRunRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    command: str = Field(min_length=1, max_length=4000)
+    timeout: int = 120
+
+
+class TerminalApproveRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    id: int
+    allow: bool = False
+
+
+class TerminalPolicyRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    policy: Literal["off", "safe", "trust"]

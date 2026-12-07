@@ -1,0 +1,140 @@
+/* Conversation navigation: only .card-open reveals a preview. */
+.chat-rail {
+  position: fixed;
+  top: 50%;
+  /* Right gutter of the message column — on the left it read as a stray dash
+     in the middle of the page (user feedback), and it is invisible in the
+     Codex theme anyway. Mirrored to the right; sidebar state is accounted for. */
+  right: calc(max(10px, (100vw - var(--sidebar-w) - 820px) / 2 - 30px));
+  width: 58px;
+  max-height: min(52vh, 380px);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 3px;
+  transform: translateY(-50%);
+  z-index: 12;
+  pointer-events: auto;
+  padding: 8px;
+  margin-right: -8px;
+  visibility: visible;
+  overflow: visible;
+  opacity: 1;
+}
+.app.sidebar-hidden .chat-rail {
+  right: calc(max(10px, (100vw - 820px) / 2 - 30px));
+}
+.chat-rail.is-empty { display: none; }
+.rail-mark {
+  --rail-base: 9px;
+  position: relative;
+  flex: 0 0 auto;
+  width: calc(var(--rail-base) + var(--rail-grow, 0px));
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  opacity: var(--rail-alpha, .56);
+  cursor: pointer;
+  pointer-events: auto;
+  padding: 0;
+  transform: translateX(var(--rail-shift, 0px));
+  transform-origin: left center;
+  transition: background-color .12s, opacity .12s;
+}
+/* Keep hit targets inside each row; the visual mark remains a thin dash. */
+.rail-mark::before {
+  content: "";
+  position: absolute;
+  inset: 2px 0;
+  background: var(--fg3, #8b929b);
+  border-radius: 2px;
+}
+.rail-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0 -5px 0 -8px;
+}
+.rail-mark.active { opacity: var(--rail-alpha, .72); }
+.rail-mark:hover, .rail-mark.pointer-nearest { opacity: .98; }
+.rail-mark.card-open { opacity: 1; }
+.rail-mark.card-open::before { background: var(--fg, #22332a); }
+
+/* Brief highlight when a message is jumped to from the nav rail. */
+.msg.nav-flash {
+  animation: navFlash 1.2s ease;
+}
+@keyframes navFlash {
+  0% { background: rgba(120, 140, 255, .16); }
+  100% { background: transparent; }
+}
+.rail-pop {
+  position: absolute;
+  left: auto;
+  right: 27px;
+  top: 50%;
+  transform: translateY(-50%) translateX(-8px) scale(.985);
+  width: min(430px, calc(100vw - 120px));
+  max-width: calc(100vw - 80px);
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel, #fff);
+  color: var(--fg);
+  box-shadow: 0 12px 40px #10201c26;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .16s var(--ease-out), transform .16s var(--ease-out), visibility .16s;
+  text-align: left;
+  backdrop-filter: none;
+  pointer-events: none;
+}
+.rail-mark.card-open .rail-pop {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(-50%) translateX(0) scale(1);
+}
+.rail-pop-title {
+  display: block;
+  font-size: .88rem;
+  line-height: 1.45;
+  font-weight: 750;
+  color: var(--fg);
+  margin-bottom: 10px;
+}
+.rail-pop-summary {
+  display: block;
+  font-size: .78rem;
+  line-height: 1.6;
+  color: var(--fg3);
+  margin-bottom: 16px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rail-pop-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--fg3);
+  font-size: 0.75rem;
+}
+.rail-pop-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--fg3);
+  color: var(--bg2);
+  font: 700 0.75rem var(--mono);
+}
+body.theme-dark .rail-pop {
+  background: rgba(20,20,20,.96);
+  box-shadow: 0 18px 48px rgba(0,0,0,.38);
+}
+

@@ -4,9 +4,9 @@ import httpx
 import json
 
 
-async def test_model():
+async def run_model_probe():
     # 构建一个简单的提示词来测试
-    prompt = """You are CyberFox, a scoped CTF/lab assistant.
+    prompt = """You are CCode, a scoped CTF/lab assistant.
 Operate only on the provided authorized target. Use the available tools exactly as described.
 
 Return ONLY a single JSON object matching this schema, with no additional text, markdown, or explanations:
@@ -62,4 +62,4 @@ Choose the next single action.
 
 
 if __name__ == "__main__":
-    asyncio.run(test_model())
+    asyncio.run(run_model_probe())

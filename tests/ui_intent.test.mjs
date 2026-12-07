@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../src/ccode/static/intent.js';
+const classify = globalThis.CCodeIntent.classifyMessage;
+for (const phrase of ['不要扫描，先解释一下扫描流程', '扫描是什么？', 'How does a scan work?', 'Do not scan this', '解释弱口令爆破', '怎么解析图片']) {
+  test(`informational: ${phrase}`, () => assert.deepEqual(classify(phrase, 'image'), { action: 'chat', useTools: false }));
+}
+for (const phrase of ['扫描目标', '开始扫描', 'scan target', '扫描 http://127.0.0.1:8080']) {
+  test(`explicit scan: ${phrase}`, () => assert.equal(classify(phrase).action, 'scan'));
+}
+test('document parsing never routes to LSB', () => assert.equal(classify('解析文件', 'doc').action, 'file'));
+test('LSB requires both an explicit request and image', () => {
+  assert.equal(classify('提取LSB', 'image').action, 'lsb');
+  assert.equal(classify('提取LSB', 'doc').action, 'chat');
+  assert.equal(classify('解析图片', 'image').action, 'image');
+});
+test('password keyword alone does not execute a scanner', () => assert.equal(classify('password manager').action, 'chat'));

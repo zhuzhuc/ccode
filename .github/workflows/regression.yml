@@ -1,0 +1,53 @@
+name: Regression
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12']
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: uv sync --locked
+      - run: uv run --locked pytest -q
+      - run: node --test tests/ui_*.test.mjs
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: '3.11'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: uv sync --locked
+      - run: node scripts/ui_regression.mjs
+      - name: Native startup regression
+        run: |
+          mkdir -p build
+          xcrun swiftc -parse-as-library mac/CCode/LaunchState.swift mac/CCode/WebView.swift mac/CCode/StartupView.swift mac/CCode/ServerProcess.swift scripts/native_startup_regression.swift -o build/native-startup-regression
+          build/native-startup-regression
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-regression
+          path: build/ui-regression/
+          if-no-files-found: ignore
