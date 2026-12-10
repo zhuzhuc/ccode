@@ -4,41 +4,40 @@ let harnessTurn = null;
 const HS_OUTPUT_MAX_CHARS = 8000;
 const harnessIcons = {
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>',
   tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5m9 0h5"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
-  amberStar: '<svg class="hw-badge hw-amber" viewBox="0 0 24 24" fill="none"><path fill="#e09a4f" d="M12 1.8 14.4 6l4.7-1.1-1.1 4.7 4.2 2.4-4.2 2.4 1.1 4.7-4.7-1.1L12 22.2 9.6 18l-4.7 1.1 1.1-4.7-4.2-2.4 4.2-2.4L4.9 4.9 9.6 6Z"/><circle cx="12" cy="12" r="4.2" fill="var(--bg,#18191e)"/><circle cx="12" cy="12" r="2.1" fill="#e09a4f"/></svg>',
-  greenPinwheel: '<svg class="hw-badge hw-green" viewBox="0 0 24 24" fill="none"><path fill="#4bb965" d="M12 2c1.6 0 2.6 2.8 1.8 5.2L12 12 9.5 4.2C9.9 2.8 10.9 2 12 2Zm7.1 2.9c1.1 1.1-.1 3.9-2.4 4.9L12 12l4.2-6.7c1.1-.9 2.2-1.1 2.9-.4ZM22 12c0 1.6-2.8-2.6-5.2 1.8L12 12l7.8-2.5c1.4.4 2.2 1.4 2.2 2.5Zm-2.9 7.1c-1.1 1.1-3.9-.1-4.9-2.4L12 12l6.7 4.2c.9 1.1 1.1 2.2.4 2.9ZM12 22c-1.6 0-2.6-2.8-1.8-5.2L12 12l2.5 7.8c-.4 1.4-1.4 2.2-2.5 2.2Zm-7.1-2.9c-1.1-1.1.1-3.9 2.4-4.9L12 12l-4.2 6.7c-1.1.9-2.2 1.1-2.9.4ZM2 12c0-1.6 2.8-2.6 5.2-1.8L12 12 4.2 14.5C2.8 14.1 2 13.1 2 12Zm2.9-7.1c1.1-1.1 3.9.1 4.9 2.4L12 12 5.3 7.8c-.9-1.1-1.1-2.2-.4-2.9Z"/><circle cx="12" cy="12" r="1.8" fill="var(--bg,#18191e)"/></svg>',
-  goldFlower: '<svg class="hw-badge hw-gold" viewBox="0 0 24 24" fill="none"><g fill="#e4be38"><circle cx="12" cy="5.2" r="3.4"/><circle cx="16.8" cy="7.2" r="3.4"/><circle cx="18.8" cy="12" r="3.4"/><circle cx="16.8" cy="16.8" r="3.4"/><circle cx="12" cy="18.8" r="3.4"/><circle cx="7.2" cy="16.8" r="3.4"/><circle cx="5.2" cy="12" r="3.4"/><circle cx="7.2" cy="7.2" r="3.4"/></g><circle cx="12" cy="12" r="3.2" fill="var(--bg,#18191e)"/></svg>',
-  blueSpark: '<svg class="hw-badge hw-blue" viewBox="0 0 24 24" fill="none"><path fill="#5b7cfa" d="M12 2 14.7 8.3 21 9.2l-4.8 4.4 1.3 6.4L12 16.8 6.5 20l1.3-6.4L3 9.2l6.3-.9Z"/><circle cx="12" cy="12.5" r="2.6" fill="var(--bg,#18191e)"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>',
+  plan: '<svg class="hp-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m8 5 7 7-7 7"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>'
 };
 function stepIconFor(step) {
   const tool = String(step?.tool || '');
-  const summary = String(step?.summary || step?.path || '');
-  if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.book;
-  if (['project_file_write', 'project_file_patch'].includes(tool)) return harnessIcons.edit;
-  if (step?.verification) return harnessIcons.greenPinwheel;
-  if (tool === 'terminal_run') {
-    if (/^\s*(cat|head|tail|sed|grep|rg|find|ls|tree|less|more)\b/.test(summary)) return harnessIcons.book;
-    return harnessIcons.book;
+  const meta = extractStepMeta(step);
+  const target = shortTargetName(meta.path || step?.path || step?.summary || '');
+  if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_write', 'project_file_patch', 'analyze_file', 'analyze_document', 'analyze_image'].includes(tool)) {
+    return target ? changeFileIcon(target) : (['project_file_write', 'project_file_patch'].includes(tool) ? harnessIcons.edit : harnessIcons.file);
   }
-  if (['fingerprint', 'waf_detect', 'discover_params', 'crawl_js', 'subdomain_guess', 'port_scan'].includes(tool)) return harnessIcons.amberStar;
-  if (['headers_analyze', 'cookie_analyze', 'cors_test', 'csrf_check', 'secrets_scan'].includes(tool)) return harnessIcons.greenPinwheel;
-  return harnessIcons.goldFlower;
+  if (['host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.folder;
+  if (['project_file_search', 'search_string', 'list_strings'].includes(tool)) return harnessIcons.search;
+  if (step?.verification) return harnessIcons.check;
+  if (tool === 'terminal_run' || tool.startsWith('terminal_')) return harnessIcons.tool;
+  if (['host_info', 'mac_system_info', 'win_system_info'].includes(tool) || tool.startsWith('win_') || tool.startsWith('mac_')) return harnessIcons.system;
+  if (['http_request', 'fingerprint', 'waf_detect', 'discover_params', 'crawl_js', 'subdomain_guess', 'port_scan', 'headers_analyze', 'cookie_analyze', 'cors_test', 'csrf_check', 'secrets_scan'].includes(tool)) return harnessIcons.globe;
+  return harnessIcons.sliders;
 }
 function planBadgesFor(step, index) {
-  if (Array.isArray(step?.badges) && step.badges.length) {
-    return step.badges.map(b => harnessIcons[b] || harnessIcons.amberStar).join('');
-  }
   const text = String(step?.summary || step?.reason || '');
-  if (/\band\b|和|与|、|并行|同时|review.*and|check.*and/i.test(text) || index % 3 === 1) {
-    return harnessIcons.greenPinwheel + harnessIcons.goldFlower;
-  }
-  if (/check|verify|test|audit|验证|检查|测试|审计/i.test(text)) return harnessIcons.greenPinwheel;
-  if (/optim|fix|write|edit|优化|修改|修复|写入/i.test(text)) return harnessIcons.goldFlower;
-  const palette = [harnessIcons.amberStar, harnessIcons.greenPinwheel + harnessIcons.goldFlower, harnessIcons.goldFlower, harnessIcons.blueSpark];
-  return palette[index % palette.length];
+  if (/check|verify|test|audit|验证|检查|测试|审计/i.test(text)) return harnessIcons.check;
+  if (/optim|fix|write|edit|优化|修改|修复|写入/i.test(text)) return harnessIcons.edit;
+  if (/read|analyz|inspect|读取|分析|查看|配置|硬件|系统/i.test(text)) return harnessIcons.system;
+  return harnessIcons.plan;
 }
 function shortTargetName(raw) {
   if (globalThis.CCodeUtils?.shortTargetName) return globalThis.CCodeUtils.shortTargetName(raw);
@@ -123,26 +122,28 @@ function formatStepRichHtml(merged, running, pending) {
   const file = shortTargetName(meta.path || merged?.summary || '');
   if (['project_file_write', 'project_file_patch'].includes(tool) && file) {
     const verb = running ? 'Editing' : 'Edited';
-    const badge = changeFileIcon(file);
     const stats = (!running && (meta.added != null || meta.removed != null))
       ? ` <span class="hc-add">+${meta.added ?? 0}</span> <span class="hc-del">-${meta.removed ?? 0}</span>`
       : '';
-    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span></button>${stats}`;
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}"><span class="hs-file-name">${escapeStepHtml(file)}</span></button>${stats}`;
   }
   if (tool === 'project_file_outline' && file) {
     const verb = running ? 'Outlining' : 'Outlined';
-    const badge = changeFileIcon(file);
     const symMatch = String(merged?.output || '').match(/(\d+)\s+symbols/);
     const symBadge = (!running && symMatch) ? ` <span class="hs-line-range">${symMatch[1]} symbols</span>` : '';
-    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span>${symBadge}</button>`;
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}"><span class="hs-file-name">${escapeStepHtml(file)}</span>${symBadge}</button>`;
   }
   if (['host_file_read', 'project_file_read'].includes(tool) && file) {
     const verb = running ? 'Analyzing' : 'Analyzed';
-    const badge = changeFileIcon(file);
     const range = (!running && meta.startLine && meta.endLine)
       ? ` <span class="hs-line-range">#L${meta.startLine}-${meta.endLine}</span>`
       : '';
-    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}" data-start-line="${meta.startLine || 1}" data-end-line="${meta.endLine || ''}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span>${range}</button>`;
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}" data-start-line="${meta.startLine || 1}" data-end-line="${meta.endLine || ''}">${''}<span class="hs-file-name">${escapeStepHtml(file)}</span>${range}</button>`;
+  }
+  if (['host_info', 'mac_system_info', 'win_system_info'].includes(tool)) {
+    const verb = running ? (curLang === 'zh' ? '正在读取' : 'Reading') : (curLang === 'zh' ? '已读取' : 'Read');
+    const detail = String(merged?.reason || (curLang === 'zh' ? '本机系统与硬件配置' : 'System & hardware specs')).trim();
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${escapeStepHtml(detail)}</span>`;
   }
   if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
     const verb = running ? 'Reading' : 'Read';
@@ -902,13 +903,18 @@ function changeFileIcon(filename) {
   if (ext === 'py') {
     return '<span class="hc-icon ext-py" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path fill="#38bdf8" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#34d399" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg></span>';
   }
-  if (ext === 'css') return '<span class="hc-icon ext-css" aria-hidden="true">{ }</span>';
+  if (ext === 'css' || ext === 'scss' || ext === 'less') return '<span class="hc-icon ext-css" aria-hidden="true">{ }</span>';
   if (['cpp', 'cc', 'cxx', 'hpp'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">C++</span>';
   if (['c', 'h'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">' + ext.toUpperCase() + '</span>';
   if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return '<span class="hc-icon ext-js" aria-hidden="true">JS</span>';
   if (['ts', 'tsx'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">TS</span>';
-  if (['html', 'htm'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
+  if (['html', 'htm', 'xml', 'svg'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
   if (['md', 'markdown'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">M↓</span>';
+  if (ext === 'json') return '<span class="hc-icon ext-js" aria-hidden="true">{}</span>';
+  if (ext === 'rs') return '<span class="hc-icon ext-html" aria-hidden="true">RS</span>';
+  if (ext === 'go') return '<span class="hc-icon ext-css" aria-hidden="true">GO</span>';
+  if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return '<span class="hc-icon ext-sh" aria-hidden="true">&gt;_</span>';
+  if (['toml', 'yaml', 'yml', 'ini', 'cfg', 'env'].includes(ext)) return '<span class="hc-icon ext-cfg" aria-hidden="true">' + ext.slice(0, 3).toUpperCase() + '</span>';
   return '<span class="hc-icon ext-cfg" aria-hidden="true">' + (ext.slice(0, 3).toUpperCase() || 'FILE') + '</span>';
 }
 function countDiffLines(change) {

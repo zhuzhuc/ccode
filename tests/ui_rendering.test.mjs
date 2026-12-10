@@ -72,14 +72,18 @@ test('execution history preserves explanation and tool ordering across reloads',
  assert.equal(snapshot.steps[3].output,'second');
 });
 
-test('workflow steps render book icons for file/command steps and colorful badges for review stages',()=>{
+test('workflow steps use language file icons for file read/edit steps and monochrome icons without flower badges',()=>{
  const c=vm.createContext({Date,Map,window:{},lang:'zh'});
  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js',import.meta.url),'utf8'),c);
- assert.ok(c.stepIconFor({tool:'project_file_read',path:'pyproject.toml'}).includes('<svg'));
+ assert.ok(c.stepIconFor({tool:'project_file_read',path:'chat_agent.py'}).includes('ext-py'));
+ assert.ok(c.stepIconFor({tool:'project_file_write',path:'win-ui.css'}).includes('ext-css'));
+ assert.ok(c.stepIconFor({tool:'project_file_patch',path:'intent.js'}).includes('ext-js'));
  assert.ok(c.stepIconFor({tool:'terminal_run',summary:'ls -la'}).includes('<svg'));
- assert.ok(c.planBadgesFor({summary:'Project review'},0).includes('hw-amber'));
- const multi=c.planBadgesFor({summary:'Check rail behavior and Optimization review'},1);
- assert.ok(multi.includes('hw-green') && multi.includes('hw-gold'));
+ assert.ok(c.stepIconFor({tool:'win_system_info',reason:'读取本机系统与硬件配置信息'}).includes('<svg'));
+ assert.ok(!c.stepIconFor({tool:'win_system_info'}).includes('hw-badge'));
+ assert.ok(!c.planBadgesFor({summary:'Project review'},0).includes('hw-badge'));
+ assert.ok(c.planBadgesFor({summary:'Check rail behavior and Optimization review'},1).includes('<svg'));
+ assert.ok(!c.planBadgesFor({summary:'Check rail behavior and Optimization review'},1).includes('hw-gold'));
  assert.equal(c.formatStepTitle({tool:'project_file_read',path:'/repo/pyproject.toml'},true,false),'Reading pyproject.toml');
  assert.equal(c.formatStageLabel('Project review'),'Project review started working');
  assert.deepEqual({...c.countDiffLines({diff:'--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n-old\n+new\n+more\n'})},{added:2,removed:1});

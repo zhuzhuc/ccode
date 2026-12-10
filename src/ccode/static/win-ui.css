@@ -7016,6 +7016,34 @@ body .app .harness-plan .hp-text {
   color: var(--h-muted);
 }
 
+body .app .harness-plan .hp-icon {
+  color: var(--h-muted);
+  opacity: 0.72;
+}
+
+body .app .harness-plan .hp-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+body .app .harness-step .hs-icon:has(.hc-icon) {
+  opacity: 1 !important;
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+}
+
+body .app .harness-step .hs-icon .hc-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+body .app .harness-step .hs-icon .hc-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
 body .app .harness-step {
   padding: 0 !important;
 }
