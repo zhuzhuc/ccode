@@ -15,3 +15,16 @@ test('LSB requires both an explicit request and image', () => {
   assert.equal(classify('解析图片', 'image').action, 'image');
 });
 test('password keyword alone does not execute a scanner', () => assert.equal(classify('password manager').action, 'chat'));
+for (const phrase of [
+  '我的电脑配置是什么？',
+  '我电脑是什么配置？',
+  '我的显卡是什么型号？',
+  '桌面上有哪些文件？',
+  '8080 端口被哪个进程占用了？',
+  'What is my PC hardware?',
+]) {
+  test(`live local inspection uses tools: ${phrase}`, () => assert.deepEqual(classify(phrase), { action: 'chat', useTools: true }));
+}
+test('explicit refusal still disables tools on local query', () => {
+  assert.deepEqual(classify('不要查我电脑配置，只解释一下什么是 CPU'), { action: 'chat', useTools: false });
+});

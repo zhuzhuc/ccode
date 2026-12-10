@@ -58,10 +58,12 @@ def may_need_tools(message: str, has_file: bool = False) -> bool:
         return True
     return bool(re.search(
         r"执行|运行|命令|终端|控制台|文件|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"电脑|机器|主机|设备|硬件|配置|参数|规格|型号|显卡|显存|处理器|主板|硬盘|版本|占用|"
         r"窗口|进程|截屏|截图|剪贴板|通知|系统|内存|磁盘|关闭|最小化|最大化|切换|启动|结束|杀死|点击|按键|快捷键|服务|网络|"
         r"扫描|审计|测试|抓包|端口|目标|漏洞|项目|仓库|读取|写入|修复|列出|列举|跑|解码|解密|提取|重放|探测|本地|联网|搜索|"
         r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|powershell|cmd|files?|directory|"
-        r"desktop|open|launch|window|process|kill|focus|minimize|maximize|screenshot|clipboard|notify|hotkey|"
+        r"cpu|gpu|ram|vram|disk|storage|hardware|specs?|version|ports?|"
+        r"desktop|open|launch|window|process(?:es)?|kill|focus|minimize|maximize|screenshot|clipboard|notify|hotkey|"
         r"list|inspect|analy[sz]e|scan|audit|test|target|repository|repo|"
         r"command|read|write|fix|capture|ctf|flag|solve|exploit|recon|attack|discover|decrypt|extract)\b", message, re.I))
 

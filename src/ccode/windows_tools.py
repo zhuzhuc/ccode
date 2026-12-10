@@ -82,6 +82,73 @@ def _ft_to_int(ft: _FILETIME) -> int:
 _CPU_LOCK = threading.Lock()
 _LAST_CPU_SAMPLE: tuple[int, int, int, float] | None = None
 _IPV4_CACHE: tuple[float, str, list[str]] | None = None
+_HW_SPEC_CACHE: tuple[str, list[dict[str, Any]]] | None = None
+
+
+def _cached_hardware_specs() -> tuple[str, list[dict[str, Any]]]:
+    """Read CPU model and GPU adapters from Windows registry in <1ms (cached once)."""
+    global _HW_SPEC_CACHE
+    if _HW_SPEC_CACHE is not None:
+        return _HW_SPEC_CACHE
+    cpu_model = ""
+    gpus: list[dict[str, Any]] = []
+    if IS_WINDOWS:
+        try:
+            import winreg
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                ) as k:
+                    cpu_model = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+            except OSError:
+                pass
+
+            seen_gpu: set[str] = set()
+            base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+                    idx = 0
+                    while idx < 32:
+                        try:
+                            sub = winreg.EnumKey(root, idx)
+                            idx += 1
+                        except OSError:
+                            break
+                        if not sub.isdigit():
+                            continue
+                        try:
+                            with winreg.OpenKey(root, sub) as k:
+                                desc = str(winreg.QueryValueEx(k, "DriverDesc")[0]).strip()
+                                if not desc or desc in seen_gpu:
+                                    continue
+                                seen_gpu.add(desc)
+                                vram_bytes = 0
+                                for vname in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
+                                    try:
+                                        raw = winreg.QueryValueEx(k, vname)[0]
+                                        if isinstance(raw, bytes):
+                                            vram_bytes = int.from_bytes(raw, "little")
+                                        elif isinstance(raw, int):
+                                            vram_bytes = raw if raw >= 0 else (raw & 0xFFFFFFFF)
+                                        if vram_bytes > 0:
+                                            break
+                                    except OSError:
+                                        pass
+                                gpus.append({
+                                    "name": desc,
+                                    "vram_gb": round(vram_bytes / (1024 ** 3), 1) if vram_bytes > 0 else None,
+                                })
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+            # Show discrete / larger VRAM GPUs first
+            gpus.sort(key=lambda g: float(g.get("vram_gb") or 0.0), reverse=True)
+        except Exception:
+            pass
+    _HW_SPEC_CACHE = (cpu_model, gpus[:4])
+    return _HW_SPEC_CACHE
 _NET_SVC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
@@ -273,6 +340,7 @@ def get_system_overview() -> dict[str, Any]:
 
     # Local IPv4 addresses (cached 15s to avoid repeated DNS stalls)
     hostname, ips = _cached_host_ipv4()
+    cpu_model, gpus = _cached_hardware_specs()
 
     cpu_pct = _sample_cpu_percent(0.06)
     net_io = _sample_network_throughput()
@@ -282,8 +350,10 @@ def get_system_overview() -> dict[str, Any]:
         "arch": platform.machine(),
         "hostname": hostname,
         "user": os.environ.get("USERNAME", ""),
+        "cpu_model": cpu_model,
         "cpu_cores": os.cpu_count() or 1,
         "cpu_percent": cpu_pct,
+        "gpus": gpus,
         "memory": {
             "total_gb": total_gb,
             "used_gb": used_gb,
@@ -302,14 +372,30 @@ def format_system_overview(info: dict[str, Any]) -> str:
     up = int(info["uptime_seconds"])
     h, rem = divmod(up, 3600)
     mins, _ = divmod(rem, 60)
+    cpu_model = str(info.get("cpu_model") or "").strip()
+    cpu_line = (
+        f"{cpu_model} ({info['cpu_cores']} 逻辑核心 · 当前占用 {info['cpu_percent']}%)"
+        if cpu_model else
+        f"{info['cpu_cores']} 核心 · 当前占用 {info['cpu_percent']}%"
+    )
     lines = [
         f"系统   : {info['os']} ({info['arch']})",
         f"主机   : {info['hostname']}  用户: {info['user']}",
         f"运行   : {h} 小时 {mins} 分钟",
-        f"CPU    : {info['cpu_cores']} 核心 · 当前占用 {info['cpu_percent']}%",
+        f"CPU    : {cpu_line}",
+    ]
+    gpus = info.get("gpus") or []
+    if gpus:
+        gpu_parts = [
+            f"{g['name']} ({g['vram_gb']} GiB)" if g.get("vram_gb") else str(g.get("name") or "")
+            for g in gpus if g.get("name")
+        ]
+        if gpu_parts:
+            lines.append(f"GPU    : {' | '.join(gpu_parts)}")
+    lines.extend([
         f"内存   : {m['used_gb']} / {m['total_gb']} GiB ({m['percent']}%)",
         f"IPv4   : {', '.join(info['ipv4']) or '127.0.0.1'}",
-    ]
+    ])
     if info["drives"]:
         drive_str = " | ".join(
             f"{d['drive']} {d['used_gb']}/{d['total_gb']}G ({d['percent']}%)"

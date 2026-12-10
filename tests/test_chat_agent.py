@@ -478,3 +478,38 @@ def test_source_view_reports_missing_and_empty_file(tmp_path, monkeypatch):
             conversations={}, files={}, create_llm=lambda **kw: FakeLlm([])))
         assert ('该文件为空' if exists else 'No such file') in result['response']
         assert result['steps'][0]['ok'] is exists
+
+
+def test_host_machine_query_runs_system_info_and_prunes_schemas():
+    from ccode import chat_agent
+    from ccode.chat_support import may_need_tools
+
+    assert chat_agent._is_host_machine_query('我的电脑配置是什么？')
+    assert chat_agent._is_host_machine_query('我电脑是什么配置？')
+    assert chat_agent._is_host_machine_query('What GPU do I have?')
+    assert not chat_agent._is_host_machine_query('不要查我电脑配置，只解释一下什么是 CPU')
+    assert may_need_tools('我的电脑配置是什么？')
+
+    seen_schemas = []
+    seen_messages = []
+
+    class SpecLlm:
+        async def chat_tools(self, messages, schemas):
+            seen_schemas.append([s['function']['name'] for s in schemas])
+            seen_messages.extend(messages)
+            return {'content': '你的电脑配备已读取完成，包含 CPU 与内存信息。', 'tool_calls': []}
+
+    result = asyncio.run(chat_agent.run_chat_turn(
+        webmod.ChatRequest(message='我的电脑配置是什么？', model='fake', use_tools=True, stream=False),
+        conversations={},
+        files={},
+        create_llm=lambda **kw: SpecLlm(),
+    ))
+    tool_names = [s.get('tool') for s in result['steps'] if s.get('type') != 'think']
+    assert any(t in {'win_system_info', 'mac_system_info', 'host_info'} for t in tool_names)
+    assert result['tool_calls'] >= 1
+    assert seen_schemas and len(seen_schemas[0]) <= 5
+    assert 'project_file_read' not in seen_schemas[0]
+    assert 'analyze_image' not in seen_schemas[0]
+    joined_obs = '\n'.join(str(m.get('content', '')) for m in seen_messages)
+    assert 'CPU' in joined_obs or '内存' in joined_obs or 'OS' in joined_obs

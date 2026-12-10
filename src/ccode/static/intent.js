@@ -3,7 +3,12 @@
   function classifyMessage(message, fileKind) {
     const text = String(message || '').trim();
     if (/^(?:hello|hi|hey|你好|您好|嗨|哈喽|谢谢|感谢|thanks|thank you|你是谁|你能做什么)[!！。.?？\s]*$/i.test(text)) return { action: 'chat', useTools: false };
-    const informational = /不要|不用|别(?:执行|扫描|运行)|先别|仅(?:解释|说明)|只(?:解释|说明)|解释|介绍|原理|是什么|如何|怎么|为什么|[?？]|\b(?:explain|describe|what|how|why|don't|do not|without running)\b/i.test(text);
+    const explicitNoTools = /不要|不用|别(?:执行|扫描|运行|查|读|改)|先别|仅(?:解释|说明)|只(?:解释|说明)|\b(?:don't|do not|without running)\b/i.test(text);
+    if (explicitNoTools) return { action: 'chat', useTools: false };
+    const liveLocalQuery =
+      /(?:我的?|本机|这台|当前)(?:的)?(?:电脑|机器|主机|设备|系统|显卡|显存|处理器|内存|硬盘|磁盘|配置|硬件|目录|文件夹|桌面|下载|文档|进程|端口|网络|窗口|剪贴板|项目|仓库|环境|版本)|(?:电脑|本机|机器|主机|系统|硬件)(?:的)?(?:配置|参数|规格|型号|信息|状态)|(?:显卡|显存|处理器|CPU|GPU|RAM|VRAM|主板|硬盘|磁盘|内存|端口|进程).{0,8}(?:是什么|型号|多少|多大|占用|情况|列表|有哪些|哪个|被谁)|(?:桌面|下载|文档|主目录|当前目录|文件夹).{0,6}(?:有|有哪些|什么|列出|列表)|\b(?:my|this)\s+(?:pc|computer|mac|machine|laptop|system|os|cpu|gpu|ram|vram|disk|storage|hardware|specs?|desktop|files?|folder|directory|ports?|process(?:es)?|env(?:ironment)?)\b|\b(?:system\s+info|hardware\s+(?:info|specs?)|host\s+info|listening\s+ports?|running\s+process(?:es)?)\b/i.test(text);
+    if (liveLocalQuery) return { action: 'chat', useTools: true };
+    const informational = /解释|介绍|原理|是什么|如何|怎么|为什么|[?？]|\b(?:explain|describe|what|how|why)\b/i.test(text);
     if (informational) return { action: 'chat', useTools: false };
     const clean = text.replace(/[。！!]+$/, '');
     if (/^(?:(?:请|帮我)\s*)?(?:开始扫描|扫描目标|扫描当前目标|扫描\s+https?:\/\/\S+|scan(?: the)? target|start scan|scan\s+https?:\/\/\S+)$/i.test(clean)) {

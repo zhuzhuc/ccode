@@ -152,6 +152,12 @@ def test_windows_control_tools_and_registry(tmp_path: Path) -> None:
     res = _run(reg.execute(Action(tool="win_system_info", reason="check windows host")))
     assert res.ok is True
     assert "CPU" in res.output and "内存" in res.output
+    ov = get_system_overview()
+    assert "cpu_model" in ov and isinstance(ov["gpus"], list)
+    if ov["cpu_model"]:
+        assert ov["cpu_model"] in res.output
+    if ov["gpus"]:
+        assert "GPU" in res.output
 
 
 def test_windows_control_http_api_and_static_assets() -> None:
@@ -172,6 +178,7 @@ def test_windows_control_http_api_and_static_assets() -> None:
         r_css = client.get("/static/win-ui.css")
         assert r_css.status_code == 200
         assert "wcc-modal" in r_css.text
+        assert ".harness-pending[hidden]" in r_css.text
 
         r_js = client.get("/static/win-control.js")
         assert r_js.status_code == 200

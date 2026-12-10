@@ -199,17 +199,78 @@ def _is_host_machine_query(message: str) -> bool:
     text = (message or "").strip()
     if not text:
         return False
-    # Exclude specific dotfiles like .vimrc / .zshrc which have their own reader.
+    # Exclude explicit refusals and specific dotfiles like .vimrc / .zshrc.
+    if re.search(r"不要|不用|别(?:执行|扫描|运行|查|读)|先别|仅(?:解释|说明)|只(?:解释|说明)|\b(?:don't|do not|without running)\b", text, re.I):
+        return False
     if requested_home_file(text):
         return False
     return bool(re.search(
-        r"(?:本机|电脑|机器|主机|设备|系统|mac|windows|pc)(?:的)?(?:配置|信息|参数|规格|硬件|状态)|"
-        r"(?:硬件|系统)(?:配置|信息|参数|规格)|"
-        r"(?:查看|读取|获取|看看).{0,6}(?:本机|电脑|系统|硬件).{0,4}(?:配置|信息|参数)|"
-        r"\b(?:system\s+info|machine\s+specs?|hardware\s+(?:info|specs?)|host\s+info|my\s+(?:mac|pc|computer)\s+specs?)\b",
+        r"(?:本机|电脑|机器|主机|设备|mac|windows|pc).{0,6}(?:配置|信息|参数|规格|硬件|型号|状态)|"
+        r"(?:系统|硬件)(?:配置|信息|参数|规格)|"
+        r"(?:我的?|本机|这台|当前).{0,6}(?:cpu|gpu|显卡|显存|处理器|内存|硬盘|磁盘|主板|硬件|配置|规格|系统信息|系统版本)|"
+        r"(?:查看|读取|获取|看看|查一下).{0,6}(?:本机|电脑|系统|硬件|显卡|内存|cpu|gpu).{0,6}(?:配置|信息|参数|型号|占用|情况)?|"
+        r"\b(?:system\s+info|machine\s+specs?|hardware\s+(?:info|specs?)|host\s+info|"
+        r"(?:my|this)\s+(?:mac|pc|computer|laptop|machine|system)\s+(?:specs?|config|hardware|info)|"
+        r"what\s+(?:cpu|gpu|ram|hardware|specs?)\s+(?:do\s+i\s+have|is\s+(?:in\s+)?my))\b",
         text,
         re.I,
     ))
+
+
+def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object]],
+                       host_machine_query: bool) -> list[dict[str, object]]:
+    """Keep host-mode tool schemas compact so local models (e.g. Ollama 4K ctx) stay fast and accurate."""
+    avail = {str(d.get("tool") or "") for d in descriptions}
+    msg = request.message or ""
+    sys_tool = (
+        "win_system_info" if "win_system_info" in avail
+        else "mac_system_info" if "mac_system_info" in avail
+        else "host_info"
+    )
+    os_prefix = "win_" if "win_system_info" in avail else ("mac_" if "mac_system_info" in avail else "")
+
+    selected: set[str] = set()
+    if request.file_id:
+        selected.update({"analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string"})
+
+    wants_process = bool(re.search(r"进程|任务管理器|杀死|结束|占用前|process(?:es)?|pid|kill|top\s+\d", msg, re.I))
+    wants_network = bool(re.search(r"端口|监听|网络|连接|服务|port|listen|netstat|network|socket", msg, re.I))
+    wants_window = bool(re.search(r"窗口|最小化|最大化|置顶|切换|关闭窗口|打开|启动|截图|截屏|剪贴板|通知|点击|按键|快捷键|window|screenshot|clipboard|notify|hotkey|click|launch|open", msg, re.I))
+    wants_files = bool(re.search(r"文件|目录|桌面|下载|文档|主目录|文件夹|路径|列出|读取|file|dir|folder|desktop|downloads|documents|home|list|read", msg, re.I))
+    wants_bg_term = bool(re.search(r"后台|日志|已安装|有哪些工具|background|logs?|installed tools", msg, re.I))
+    wants_http = bool(re.search(r"https?://|\b(?:http|curl|api|request|fetch|url)\b", msg, re.I))
+
+    if host_machine_query:
+        selected.update({sys_tool, "host_info", "terminal_run"})
+    if wants_process and os_prefix:
+        selected.update({f"{os_prefix}process_list", f"{os_prefix}process_kill", sys_tool, "terminal_run"})
+    if wants_network and os_prefix:
+        selected.update({f"{os_prefix}network_services", f"{os_prefix}process_list", "terminal_run"})
+    if wants_window and os_prefix:
+        selected.update({
+            f"{os_prefix}window_list", f"{os_prefix}window_control",
+            f"{os_prefix}open", f"{os_prefix}clipboard",
+            f"{os_prefix}screenshot", f"{os_prefix}notify",
+        })
+        if os_prefix == "win_":
+            selected.add("win_input")
+    if wants_files:
+        selected.update({"host_file_list", "host_file_read", "host_folder_read", "terminal_run"})
+    if wants_bg_term:
+        selected.update({"terminal_run", "terminal_start", "terminal_logs", "terminal_stop", "terminal_list", "terminal_tools", "tool_output_read"})
+    if wants_http:
+        selected.add("http_request")
+
+    if not selected:
+        selected.update({sys_tool, "terminal_run", "host_file_list", "host_file_read", "host_folder_read"})
+        if os_prefix:
+            selected.update({f"{os_prefix}process_list", f"{os_prefix}network_services"})
+
+    return [
+        d for d in descriptions
+        if (str(d.get("tool") or "") in selected and str(d.get("tool") or "") in _HOST_CORE_TOOLS)
+        or str(d.get("tool") or "").startswith("mcp__")
+    ]
 
 
 def _find_named_project_file(root_p: Path, message: str) -> str | None:
@@ -350,10 +411,7 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         elif config_path:
             descriptions = [d for d in descriptions if d.get("tool") in {"host_file_read", "host_file_list", "terminal_run"}]
         elif not _needs_web_tools(request):
-            descriptions = [
-                d for d in descriptions
-                if d.get("tool") in _HOST_CORE_TOOLS or str(d.get("tool") or "").startswith("mcp__")
-            ]
+            descriptions = _select_host_tools(request, descriptions, host_machine_query)
         if is_plan_mode:
             # Plan mode stays strictly read-only: inspect files/status, never mutate files or run write commands.
             _mutating = {"project_file_write", "project_file_patch", "terminal_run"}
@@ -415,6 +473,7 @@ answers in JSON, observation logs, task lists or completion banners.
 
         behavioral_rules = """
 Rules:
+- You are running directly on the user's local machine with real tools (e.g. win_system_info / mac_system_info / host_info, terminal_run, host_file_list, project_file_*). Whenever the user asks about their computer's specs/hardware/OS, local files, running processes, ports, or workspace, ALWAYS call the appropriate tool to inspect real live data — NEVER tell the user to run `systeminfo`, `uname`, `ls`, or other commands manually.
 - Prefer terminal_* tools for hands-on work (probe targets, run installed CLI tools, process files). Use terminal_tools first to see what is installed.
 - To read a folder/project recursively, use host_folder_read; follow next_offset for more pages. A directory listing alone does not read file contents.
 - One tool call per reply. The shell belongs to this conversation and is persistent: `cd` sticks.
@@ -1067,8 +1126,8 @@ with legal, authorized security research and CTFs!
                 if host_machine_query and turn == 0 and action.tool in _host_info_tools:
                     observation += (
                         f"\n\n[User task]: {request.message}\n"
-                        "You already have the real machine configuration above. "
-                        "Summarize the key hardware, OS, memory, disk, and runtime specs clearly in plain text now. Do not call additional tools unless essential."
+                        "You already have the real machine configuration above (CPU, GPU, OS, memory, disk, network). "
+                        "Summarize these real specs clearly in plain text now. Do NOT tell the user to run systeminfo/uname, and do not call additional tools unless essential."
                     )
                 elif request.folder_path and turn == 0:
                     sha_val = meta.get("sha256")

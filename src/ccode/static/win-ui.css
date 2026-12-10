@@ -6859,6 +6859,13 @@ body .app .harness-pending {
   color: var(--h-muted) !important;
 }
 
+body .app .harness-pending[hidden],
+body .app .harness-activity[hidden],
+body .app .harness-live-foot[hidden],
+body .app .harness-answer[hidden] {
+  display: none !important;
+}
+
 body .app .harness-orbit {
   width: 13px !important;
   height: 13px !important;
