@@ -513,3 +513,53 @@ def test_host_machine_query_runs_system_info_and_prunes_schemas():
     assert 'analyze_image' not in seen_schemas[0]
     joined_obs = '\n'.join(str(m.get('content', '')) for m in seen_messages)
     assert 'CPU' in joined_obs or '内存' in joined_obs or 'OS' in joined_obs
+
+
+def test_advice_deflection_guard_forces_tool_execution_instead_of_diy_commands():
+    import json
+    from ccode import chat_agent
+    from ccode.chat_support import may_need_tools, _is_advice_deflection
+
+    assert may_need_tools('帮我建一个文件夹叫 test')
+    assert may_need_tools('把微信关掉')
+    assert may_need_tools('帮我 ping 一下百度')
+    assert not may_need_tools('今天心情不错，想聊聊天')
+
+    assert _is_advice_deflection('请打开命令提示符并输入 echo ok', '帮我测一下输出 ok', [])
+    assert _is_advice_deflection('我无法直接访问您的电脑，建议您运行以下命令：mkdir test', '帮我建一个文件夹', [])
+    assert not _is_advice_deflection('请打开命令提示符并输入 echo ok', '怎么在终端打印 ok？', [])
+    assert not _is_advice_deflection('请打开命令提示符并输入 echo ok', '帮我测一下输出 ok', [{'tool': 'terminal_run', 'ok': True}])
+
+    class StubbornThenActsLlm:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat_tools(self, messages, schemas):
+            self.calls += 1
+            if self.calls == 1:
+                return {'content': '要完成此操作，您可以打开终端并运行以下命令：\n```bash\necho executed-ok\n```', 'tool_calls': []}
+            if self.calls == 2:
+                assert any('Answer rejected' in str(m.get('content', '')) for m in messages)
+                return {
+                    'content': '',
+                    'tool_calls': [{
+                        'id': 'call_act_1',
+                        'type': 'function',
+                        'function': {
+                            'name': 'terminal_run',
+                            'arguments': json.dumps({'reason': '直接执行输出验证', 'command': 'echo executed-ok'}),
+                        },
+                    }],
+                }
+            return {'content': '已直接执行完成，输出为 `executed-ok`。', 'tool_calls': []}
+
+    llm = StubbornThenActsLlm()
+    result = asyncio.run(chat_agent.run_chat_turn(
+        webmod.ChatRequest(message='帮我运行一下输出 executed-ok', model='fake', use_tools=True, stream=False),
+        conversations={},
+        files={},
+        create_llm=lambda **kw: llm,
+    ))
+    assert llm.calls == 3
+    assert result['tool_calls'] == 1
+    assert 'executed-ok' in result['response']

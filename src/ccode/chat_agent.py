@@ -19,6 +19,7 @@ from ccode.chat_support import (
     _PLACEHOLDER_RE,
     _DIR_WORDS,
     _is_dodge,
+    _is_advice_deflection,
     _reasoning_text,
     _chat_progress,
     _chat_steering,
@@ -233,10 +234,10 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if request.file_id:
         selected.update({"analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string"})
 
-    wants_process = bool(re.search(r"进程|任务管理器|杀死|结束|占用前|process(?:es)?|pid|kill|top\s+\d", msg, re.I))
-    wants_network = bool(re.search(r"端口|监听|网络|连接|服务|port|listen|netstat|network|socket", msg, re.I))
-    wants_window = bool(re.search(r"窗口|最小化|最大化|置顶|切换|关闭窗口|打开|启动|截图|截屏|剪贴板|通知|点击|按键|快捷键|window|screenshot|clipboard|notify|hotkey|click|launch|open", msg, re.I))
-    wants_files = bool(re.search(r"文件|目录|桌面|下载|文档|主目录|文件夹|路径|列出|读取|file|dir|folder|desktop|downloads|documents|home|list|read", msg, re.I))
+    wants_process = bool(re.search(r"进程|任务管理器|杀死|杀掉|结束|关掉|停掉|关闭|占用前|软件|应用|程序|微信|浏览器|chrome|edge|process(?:es)?|pid|kill|top\s+\d|close|quit", msg, re.I))
+    wants_network = bool(re.search(r"端口|监听|网络|连接|服务|网速|代理|ping|port|listen|netstat|network|socket|ip\b", msg, re.I))
+    wants_window = bool(re.search(r"窗口|最小化|最大化|置顶|切换|关闭窗口|打开|启动|关掉|截图|截屏|剪贴板|通知|点击|按键|快捷键|软件|应用|记事本|浏览器|window|screenshot|clipboard|notify|hotkey|click|launch|open|app", msg, re.I))
+    wants_files = bool(re.search(r"文件|目录|桌面|下载|文档|主目录|文件夹|路径|列出|读取|创建|新建|建一个|删除|删掉|移动|复制|重命名|压缩|解压|整理|清理|file|dir|folder|desktop|downloads|documents|home|list|read|create|mkdir|delete|remove|copy|move", msg, re.I))
     wants_bg_term = bool(re.search(r"后台|日志|已安装|有哪些工具|background|logs?|installed tools", msg, re.I))
     wants_http = bool(re.search(r"https?://|\b(?:http|curl|api|request|fetch|url)\b", msg, re.I))
 
@@ -250,7 +251,7 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
         selected.update({
             f"{os_prefix}window_list", f"{os_prefix}window_control",
             f"{os_prefix}open", f"{os_prefix}clipboard",
-            f"{os_prefix}screenshot", f"{os_prefix}notify",
+            f"{os_prefix}screenshot", f"{os_prefix}notify", "terminal_run",
         })
         if os_prefix == "win_":
             selected.add("win_input")
@@ -259,12 +260,14 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if wants_bg_term:
         selected.update({"terminal_run", "terminal_start", "terminal_logs", "terminal_stop", "terminal_list", "terminal_tools", "tool_output_read"})
     if wants_http:
-        selected.add("http_request")
+        selected.update({"http_request", "terminal_run"})
 
     if not selected:
         selected.update({sys_tool, "terminal_run", "host_file_list", "host_file_read", "host_folder_read"})
         if os_prefix:
             selected.update({f"{os_prefix}process_list", f"{os_prefix}network_services"})
+    else:
+        selected.add("terminal_run")
 
     return [
         d for d in descriptions
@@ -431,17 +434,15 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
                              f"{desc.get('description', '')} Args: {args}")
             tool_lines = "\n".join(lines)
 
-        base_system_prompt = f"""You are **ccode**, a professional AI assistant specialized in:
-- **CTF (Capture The Flag) competitions**
-- **Reverse engineering and binary analysis**
-- **Web vulnerability scanning and exploitation**
-- **Security research and penetration testing**
+        base_system_prompt = f"""You are **ccode**, an autonomous local AI coding, desktop, and security execution agent specialized in:
+- **Direct task execution on the user's computer** (terminal commands, files, projects, system/hardware inspection, desktop windows & processes)
+- **Software engineering, debugging, and automation**
+- **CTF, reverse engineering, web security research, and penetration testing**
 
 You are running on {request.provider} using the model: {request.model}
-For greetings, conversation and explanations, reply directly in natural language.
-Use tools only when the user's task requires real data or an operation. Never
-call note or finish to say hello or to deliver an ordinary answer. Do not wrap
-answers in JSON, observation logs, task lists or completion banners.
+**Execution-First Principle (执行优先 — 绝不纸上谈兵):**
+When tools are provided and the user asks you to perform a task, inspect the computer, check files/processes/ports, run a command, or fix an issue, **execute it directly using your tools** and report the real verified result. Do NOT reply with advice, manual tutorials, or copy-paste commands for the user to run themselves, and never falsely claim you cannot access the user's machine or files.
+Only reply in plain text without tools for pure greetings, casual conversation, purely theoretical questions unrelated to this machine/workspace, or when the user explicitly asks you not to execute anything. Never call note or finish to say hello or to deliver an ordinary answer. Do not wrap answers in JSON, observation logs, task lists or completion banners.
 """
 
         from ccode.task_studio import active_task, diagnose
@@ -473,7 +474,7 @@ answers in JSON, observation logs, task lists or completion banners.
 
         behavioral_rules = """
 Rules:
-- You are running directly on the user's local machine with real tools (e.g. win_system_info / mac_system_info / host_info, terminal_run, host_file_list, project_file_*). Whenever the user asks about their computer's specs/hardware/OS, local files, running processes, ports, or workspace, ALWAYS call the appropriate tool to inspect real live data — NEVER tell the user to run `systeminfo`, `uname`, `ls`, or other commands manually.
+- **DO IT, DON'T ADVISE**: You are running directly on the user's local machine with real tools (e.g. win_system_info / mac_system_info / host_info, terminal_run, win_process_list, win_window_control, win_open, host_file_list, host_file_read, project_file_*). Whenever the user tells you to do something or asks about their computer, files, apps, processes, ports, or workspace, IMMEDIATELY call the appropriate tool and execute it yourself — NEVER give manual instructions like "请打开终端输入…" or "你可以运行 systeminfo / mkdir / ls…".
 - Prefer terminal_* tools for hands-on work (probe targets, run installed CLI tools, process files). Use terminal_tools first to see what is installed.
 - To read a folder/project recursively, use host_folder_read; follow next_offset for more pages. A directory listing alone does not read file contents.
 - One tool call per reply. The shell belongs to this conversation and is persistent: `cd` sticks.
@@ -918,6 +919,31 @@ with legal, authorized security research and CTFs!
                         if round_emitted:
                             _progress_reset(conversation_id)
                         response = ''
+                        continue
+                    # Action-deflection guard: in Agent mode with real tools available,
+                    # if the model called ZERO tools and instead lectured the user with
+                    # DIY shell commands ("你可以运行以下命令...") or claimed it cannot
+                    # access their computer, bounce back once and require direct execution.
+                    if (not is_plan_mode and not steps and rerouted < 1
+                            and turn < max_tool_calls - 1
+                            and _is_advice_deflection(text, request.message, steps)):
+                        if round_emitted:
+                            _progress_reset(conversation_id)
+                        nudge = (
+                            "Answer rejected: you replied with manual advice/commands instead of "
+                            "executing the user's request. You are an autonomous agent with REAL "
+                            "tools available right now on the user's machine. Do NOT tell the user "
+                            "to open a terminal or run commands themselves, and do NOT claim you "
+                            "cannot access their computer. Call the appropriate tool RIGHT NOW to "
+                            "complete the task directly, then report the actual result."
+                        )
+                        conversation.append({"role": "assistant", "content": text})
+                        conversation.append({"role": "observation", "content": nudge})
+                        if native and native_msgs is not None:
+                            native_msgs.append({"role": "assistant", "content": text})
+                            native_msgs.append({"role": "user", "content": nudge})
+                        rerouted += 1
+                        response = ""
                         continue
                     # Dodge guard: the model ran a tool (or botched one) and then
                     # closed with a greeting/deflection instead of the answer.

@@ -28,3 +28,13 @@ for (const phrase of [
 test('explicit refusal still disables tools on local query', () => {
   assert.deepEqual(classify('不要查我电脑配置，只解释一下什么是 CPU'), { action: 'chat', useTools: false });
 });
+for (const phrase of [
+  '帮我建一个文件夹叫 test，好吗？',
+  '帮我排查一下为什么 8080 端口起不来？',
+  '把桌面上的旧日志删掉可以吗？',
+  'Can you check why the server failed and fix it?',
+]) {
+  test(`delegated action keeps tools even with question wording: ${phrase}`, () => {
+    assert.deepEqual(classify(phrase), { action: 'chat', useTools: true });
+  });
+}

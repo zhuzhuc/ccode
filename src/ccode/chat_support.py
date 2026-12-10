@@ -57,11 +57,18 @@ def may_need_tools(message: str, has_file: bool = False) -> bool:
     if has_file or requested_home_file(message) or re.search(r"vimdc", message, re.I):
         return True
     return bool(re.search(
-        r"执行|运行|命令|终端|控制台|文件|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"帮我|替我|给我(?:查|找|看|建|写|改|删|装|开|关|测|跑|拉|推|清|打|发|做)|"
+        r"把.{1,24}(?:改|修|删|移|放|写|关|开|停|重启|打包|压缩|清|换|置顶|提交|推送)|"
+        r"执行|运行|命令|终端|控制台|文件|文件夹|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"创建|新建|建一个|建立|删除|删掉|移除|清理|清空|整理|修改|编辑|替换|重命名|复制|拷贝|移动|压缩|解压|打包|"
+        r"编译|构建|部署|安装|卸载|升级|更新|重启|关掉|杀掉|停掉|停止|置顶|排查|调试|诊断|验证|查一下|找一下|搜一下|测一下|统计|监控|同步|推送|提交|拉取|克隆|"
         r"电脑|机器|主机|设备|硬件|配置|参数|规格|型号|显卡|显存|处理器|主板|硬盘|版本|占用|"
         r"窗口|进程|截屏|截图|剪贴板|通知|系统|内存|磁盘|关闭|最小化|最大化|切换|启动|结束|杀死|点击|按键|快捷键|服务|网络|"
         r"扫描|审计|测试|抓包|端口|目标|漏洞|项目|仓库|读取|写入|修复|列出|列举|跑|解码|解密|提取|重放|探测|本地|联网|搜索|"
-        r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|powershell|cmd|files?|directory|"
+        r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|powershell|cmd|bash|files?|folder|directory|"
+        r"create|make|mkdir|delete|remove|rm|rename|copy|move|mv|edit|modify|update|patch|replace|install|uninstall|upgrade|"
+        r"restart|stop|close|shutdown|clean|zip|unzip|compress|build|compile|deploy|sync|push|pull|commit|clone|"
+        r"debug|troubleshoot|diagnose|check|verify|find|search|grep|ping|curl|wget|git|npm|pip|uv|cargo|python|node|docker|ollama|"
         r"cpu|gpu|ram|vram|disk|storage|hardware|specs?|version|ports?|"
         r"desktop|open|launch|window|process(?:es)?|kill|focus|minimize|maximize|screenshot|clipboard|notify|hotkey|"
         r"list|inspect|analy[sz]e|scan|audit|test|target|repository|repo|"
@@ -105,6 +112,46 @@ def _is_dodge(answer: str) -> bool:
         r"你好[！!。]?|请问你需要|需要我(做|帮)什么|请告诉我你需要|"
         r"我能(帮|为)你(做|做点)什么|请提供|怎么(才|可)以帮|hello[!。]? *$",
         text, re.I))
+
+
+def _is_advice_deflection(answer: str, user_message: str, steps: list[dict]) -> bool:
+    """True when an agent with tools refuses to act and instead tells the user to run commands manually."""
+    if steps:
+        return False
+    reply = (answer or "").strip()
+    msg = (user_message or "").strip()
+    if not reply or not msg:
+        return False
+    # Never interfere when the user explicitly asked for an explanation, guide, or no execution.
+    if re.search(
+        r"不要|不用|先别|仅(?:解释|说明)|只(?:解释|说明)|原理|概念|教程|给(?:我)?(?:个)?建议|有什么建议|"
+        r"\b(?:explain|how\s+to|tutorial|guide|suggest|recommend|don't|do\s+not|without\s+running)\b",
+        msg, re.I,
+    ):
+        return False
+    if re.search(r"怎么|如何", msg) and not re.search(r"帮我|替我|给我|请(?:你)?(?:帮|执行|运行|查|修|改|排查|解决|建|删|开|关)", msg):
+        return False
+    # Pattern 1: false incapability ("I cannot directly access your computer / files / terminal...")
+    if re.search(
+        r"(?:我无法|我不能|没办法|无法直接|没有权限)(?:直接)?(?:访问|查看|读取|操作|执行|运行|修改|控制|获取|检查|删除|创建)(?:您|你)?的?"
+        r"(?:电脑|本机|系统|文件|文件夹|本地|终端|窗口|进程|硬件|配置|环境|设备)|"
+        r"\b(?:i\s+cannot|i\s+can't|unable\s+to|do\s+not\s+have\s+access\s+to|don't\s+have\s+access\s+to)"
+        r"\s+(?:directly\s+)?(?:access|read|view|inspect|run|execute|modify|control|delete|create)"
+        r"\s+(?:your\s+)?(?:computer|machine|system|local|files?|folders?|terminal|hardware|pc)\b",
+        reply, re.I,
+    ):
+        return True
+    # Pattern 2: DIY shell / manual-steps deflection instead of executing the task
+    if re.search(
+        r"(?:您?可以|请|建议您?)(?:运行|执行|输入)以下命令|"
+        r"(?:请|您?可以|建议您?)(?:打开|在).{0,16}(?:命令提示符|终端|PowerShell|CMD|控制台|任务管理器|资源管理器).{0,20}(?:输入|运行|执行|查看|点击)|"
+        r"(?:要|想要|如需|为了)(?:查看|获取|检查|完成|创建|新建|删除|关闭|修改|排查|解决|打开|重启).{0,24}(?:您?可以|请|建议).{0,12}(?:运行|执行|输入|使用|打开)|"
+        r"(?:您?可以|请)按以下步骤(?:操作|执行|手动)|"
+        r"\b(?:you\s+can|please)\s+(?:run|execute|type|open)\s+(?:the\s+following\s+)?(?:command|commands|terminal|cmd|powershell|command\s+prompt)\b",
+        reply, re.I,
+    ):
+        return True
+    return False
 
 
 def _reasoning_text(text: str) -> str:
