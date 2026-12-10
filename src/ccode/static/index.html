@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ccode</title>
 <link rel="icon" type="image/png" href="/static/favicon.png">
-<script>if (new URLSearchParams(location.search).get('client') === 'macos') document.documentElement.classList.add('mac-client');</script>
+<script>(function(){var p=new URLSearchParams(location.search);var c=p.get('client');if(c==='macos')document.documentElement.classList.add('mac-client');else if(c==='windows')document.documentElement.classList.add('win-client');if(p.has('token')){p.delete('token');var q=p.toString();try{history.replaceState(null,'',location.pathname+(q?'?'+q:'')+location.hash);}catch(_){}}})();</script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
 <link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/styles.css?v=20261117-ui3">
@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
+<link rel="stylesheet" href="/static/win-ui.css?v=20261210-win36">
 </head>
 <body class="theme-dark">
 <div class="app">
@@ -142,7 +143,16 @@
       </button><button class="tb-btn" id="tbSettings" type="button" title="设置" aria-label="设置">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button></div></div>
-    <div class="conversation-project" id="conversationProject" aria-label="项目、分支与工作目录" hidden></div>
+    <div class="workspace-subbar" id="workspaceSubbar">
+      <div class="conversation-project" id="conversationProject" aria-label="项目、分支与工作目录" hidden></div>
+      <div class="ws-session-tools" id="wsSessionTools" role="group" aria-label="会话快捷工具">
+        <button class="ws-tool-pill" id="wsCodeBtn" type="button" title="打开 / 收起分屏代码与文件视图"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span>代码</span></button>
+        <button class="ws-tool-pill" id="wsFindBtn" type="button" data-chat-only title="在当前对话中搜索 (Ctrl+Shift+F)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>搜索</span></button>
+        <button class="ws-tool-pill" id="wsCompactBtn" type="button" data-chat-only title="压缩整理较早对话记忆"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg><span>压缩</span></button>
+        <button class="ws-tool-pill" id="wsExportBtn" type="button" data-chat-only title="导出完整对话为 Markdown (Ctrl+Shift+E)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>导出</span></button>
+        <button class="ws-tool-pill" id="wsShortcutsBtn" type="button" title="快捷键指南 (Ctrl+/)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg><span>快捷键</span></button>
+      </div>
+    </div>
     <section class="extension-view" id="extensionView" aria-label="扩展管理" hidden></section>
     <!-- Chat messages -->
     <div class="chat" id="chatScroll">
@@ -151,17 +161,31 @@
       </div>
     </div>
 
-    <!-- Jump to latest (appears only when new content arrives while scrolled up) -->
-    <button class="jump-latest" id="jumpLatest" type="button" aria-label="跳到最新">
+    <!-- Jump to top / latest (floating quick nav for long conversations) -->
+    <button class="jump-top" id="jumpTop" type="button" title="回到顶部" aria-label="回到顶部">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+    </button>
+    <button class="jump-latest" id="jumpLatest" type="button" title="跳到最新" aria-label="跳到最新">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
 
     <!-- ═══ Terminal drawer — sits between the chat and the composer ═══ -->
     <section class="terminal-drawer" id="terminalDrawer" hidden aria-label="终端">
+      <div class="term-resizer" id="termResizer" title="拖动调整控制台高度" aria-hidden="true"></div>
       <div class="term-hdr">
         <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="term-title" data-i18n="terminal">终端</span>
-        <button class="term-cwd" id="termCwd" type="button" title="复制当前目录">~</button>
+        <span class="term-title" data-i18n="terminal">控制台</span>
+        <label class="term-shell-wrap" id="termShellWrap" title="切换 Windows Shell" hidden>
+          <select id="termShell" aria-label="选择终端 Shell">
+            <option value="powershell">PowerShell</option>
+            <option value="pwsh">PS 7</option>
+            <option value="cmd">CMD</option>
+          </select>
+        </label>
+        <button class="term-cwd" id="termCwd" type="button" title="点击复制当前目录">~</button>
+        <button class="term-act term-win-only" id="termPtyToggle" type="button" title="切换 Windows 原生 ConPTY 真交互终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
+        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在资源管理器中打开当前目录" hidden>目录</button>
+        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开 Windows Terminal / PowerShell" hidden>外部窗口</button>
         <span class="term-spacer"></span>
         <span class="term-jobs" id="termJobs"></span>
         <label class="term-policy" title="命令权限策略">
@@ -174,15 +198,39 @@
         </label>
         <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
         <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
-        <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (⌘J)" aria-label="关闭终端">&times;</button>
+        <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (Ctrl+J)" aria-label="关闭终端">&times;</button>
+      </div>
+      <div class="term-quickbar" id="termQuickbar" hidden>
+        <button class="term-qchip" type="button" data-qcmd="Get-ChildItem -Force | Select-Object Mode,Length,Name" data-qcmd-cmd="dir /a">目录列表</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-Process | Sort-Object WorkingSet64 -Desc | Select-Object -First 12 Id,ProcessName,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB,1)}}" data-qcmd-cmd="tasklist /FI &quot;STATUS eq RUNNING&quot;">高占用进程</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-NetTCPConnection -State Listen | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize" data-qcmd-cmd="netstat -ano | findstr LISTENING">监听端口</button>
+        <button class="term-qchip" type="button" data-qcmd="ipconfig | Select-String 'IPv4|适配器|adapter'" data-qcmd-cmd="ipconfig">网络 IP</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,@{n='FreeGB';e={[math]::Round($_.FreePhysicalMemory/1MB,2)}},@{n='TotalGB';e={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}" data-qcmd-cmd="systeminfo | findstr /B /C:&quot;OS&quot; /C:&quot;物理内存&quot;">系统摘要</button>
       </div>
       <div class="term-body" id="termBody">
         <div class="term-pending" id="termPending"></div>
         <div class="term-log" id="termLog"></div>
+        <div class="term-pty-wrap" id="termPtyWrap" hidden>
+          <div class="term-pty-bar" id="termPtyBar">
+            <div class="term-pty-search-box">
+              <input id="termPtySearch" type="search" placeholder="搜索终端输出 (Ctrl+F)…" autocomplete="off" spellcheck="false" aria-label="搜索终端输出">
+              <span class="term-pty-match" id="termPtyMatchCount"></span>
+              <button class="term-pty-nav" id="termPtyMatchPrev" type="button" title="上一个匹配 (Shift+Enter)" aria-label="上一个匹配" hidden>↑</button>
+              <button class="term-pty-nav" id="termPtyMatchNext" type="button" title="下一个匹配 (Enter)" aria-label="下一个匹配" hidden>↓</button>
+            </div>
+            <div class="term-pty-tools">
+              <button class="term-pty-btn" id="termPtyCopyBtn" type="button" title="复制选中或当前输出 (Ctrl+Shift+C)">复制</button>
+              <button class="term-pty-btn" id="termPtySigintBtn" type="button" title="发送中断信号 Ctrl+C">Ctrl+C</button>
+              <button class="term-pty-btn" id="termPtyFontDown" type="button" title="缩小终端字号">A-</button>
+              <button class="term-pty-btn" id="termPtyFontUp" type="button" title="放大终端字号">A+</button>
+            </div>
+          </div>
+          <pre class="term-pty-screen" id="termPtyScreen" tabindex="0" aria-label="交互式 ConPTY 终端（点击后直接键入命令，右键复制/粘贴，Ctrl+F 搜索）"></pre>
+        </div>
       </div>
       <div class="term-input-row">
-        <span class="term-prompt" aria-hidden="true">$</span>
-        <input id="termInput" type="text" placeholder="输入命令，Enter 运行" autocomplete="off" spellcheck="false">
+        <span class="term-prompt" id="termPrompt" aria-hidden="true">$</span>
+        <input id="termInput" type="text" placeholder="输入命令，Enter 运行（↑↓ 历史，Ctrl+C 停止）" autocomplete="off" spellcheck="false">
         <button class="term-run" id="termCancelBtn" type="button" hidden data-i18n="stop">停止</button>
         <button class="term-run" id="termRunBtn" type="button" data-i18n="term_run">运行</button>
       </div>
@@ -197,6 +245,7 @@
       </div>
       <div class="input-wrap">
         <div class="slash-menu" id="slashMenu" role="listbox" aria-label="斜杠命令" hidden></div>
+        <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="引用项目文件" hidden></div>
         <div class="target-pop" id="targetPop" hidden>
           <div class="tp-input-row">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
@@ -206,7 +255,11 @@
           <div class="tp-recent" id="tpRecent"></div>
           <button class="tp-more" id="tpMore" type="button" data-i18n="tp_more">扫描参数与代理设置 →</button>
         </div>
-        <div class="composer-main">
+        <div class="composer-main" id="composerMain" data-mode="agent">
+          <div class="composer-steer-bar" id="composerSteerBar" hidden>
+            <span class="csb-dot" aria-hidden="true"></span>
+            <span class="csb-text" id="composerSteerText">任务执行中 · Enter 排队下一轮 · Ctrl+Enter 立即插话引导</span>
+          </div>
           <textarea aria-label="向 ccode 发送消息" id="userInput" data-i18n-placeholder="input_placeholder" placeholder="向 ccode 发送消息..." autocomplete="off" rows="1"></textarea>
           <div class="composer-extensions">
             <button class="composer-ext cp-deep" id="composerDeep" type="button" aria-pressed="false" title="深度思考：让模型提供关键依据摘要与回答"><span class="cp-deep-glyph" aria-hidden="true"></span><span id="composerDeepLabel">深度思考</span></button>
@@ -218,6 +271,7 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
             <button class="cp-model" id="composerModel" type="button" title="模型配置">--</button>
+            <button class="cp-mode" id="composerMode" type="button" data-mode="agent" title="切换对话模式 (Shift+Tab)：自动执行 / 规划模式 / 快速问答"><span class="cp-mode-dot" aria-hidden="true"></span><span id="composerModeLabel">自动</span></button>
             <span class="cp-chip" id="composerStatus" hidden>Ready</span>
             <span class="cp-spacer"></span>
             <button class="cp-kbd" id="cpPaletteBtn" type="button" title="命令面板 ⌘K">
@@ -227,6 +281,7 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
               <span id="composerTargetLabel">未设置目标</span>
             </button>
+            <button class="composer-steer-btn" id="composerSteerBtn" type="button" title="立即中途引导当前任务 (Ctrl+Enter)" hidden>⚡ 引导</button>
             <button class="composer-stop" id="composerStopBtn" type="button" aria-label="停止当前回复" title="停止当前回复" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
             <button class="cp-send" id="sendBtn" type="button" title="发送" aria-label="发送消息">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
@@ -370,6 +425,7 @@
     <button type="button" data-settings-section="appearance" aria-controls="settings-appearance" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="appearance">外观与语言</span></button>
     <button type="button" data-settings-section="mcp" aria-controls="settings-mcp" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="puzzle" aria-hidden="true"></span><span data-i18n="cmd_plugins">插件</span></button>
     <button type="button" data-settings-section="scan" aria-controls="settings-scan" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="target" aria-hidden="true"></span><span data-i18n="scan_target">扫描目标</span></button>
+    <button type="button" id="settingsNavWindows" data-settings-section="windows" aria-controls="settings-windows" aria-pressed="false" hidden><span class="settings-nav-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg></span><span>Windows 桌面</span></button>
   </nav>
   <div class="settings-body">
     <div class="block settings-card" id="settings-appearance" hidden>
@@ -457,6 +513,12 @@
         <button class="btn btn-d" id="stopBtn" style="display:none;margin-top:6px"><span class="settings-action-stop" aria-hidden="true"></span> <span data-i18n="stop">停止</span></button>
       </div>
     </div>
+
+    <div class="block settings-card" id="settings-windows" hidden>
+      <div class="block-body" id="settingsWindowsBody">
+        <h4 class="settings-section-title">Windows 桌面与系统集成</h4>
+      </div>
+    </div>
   </div>
   </div>
 </aside>
@@ -530,16 +592,18 @@
 <input type="file" id="skillImportInput" accept=".json,application/json" hidden>
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
-<script src="/static/markdown.js?v=20261117-ui3"></script>
-<script src="/static/harness.js?v=20261121-ui22"></script>
-<script src="/static/chat.js?v=20261121-ui22"></script>
-<script src="/static/terminal.js?v=20261117-ui9"></script>
-<script src="/static/files.js?v=20261117-ui3"></script>
-<script src="/static/history-rail.js?v=20261118-ui16"></script>
-<script src="/static/app.js?v=20261205-ui2"></script>
-<script src="/static/history.js?v=20261118-history1"></script>
-<script src="/static/longform.js?v=20261119-ui19"></script>
-<script src="/static/artifacts.js?v=20261118-ui17"></script>
+<script src="/static/markdown.js?v=20261210-win35"></script>
+<script src="/static/harness.js?v=20261210-win37"></script>
+<script src="/static/code-viewer.js?v=20261210-win36"></script>
+<script src="/static/chat.js?v=20261210-win33"></script>
+<script src="/static/vt-screen.js?v=20261209-win32"></script>
+<script src="/static/terminal.js?v=20261209-win32"></script>
+<script src="/static/files.js?v=20261209-win32"></script>
+<script src="/static/history-rail.js?v=20261209-win32"></script>
+<script src="/static/app.js?v=20261210-win35"></script>
+<script src="/static/history.js?v=20261209-win32"></script>
+<script src="/static/longform.js?v=20261210-win33"></script>
+<script src="/static/artifacts.js?v=20261208-win2"></script>
 <script src="/static/workspace.js?v=20261205-ui1"></script>
   <!-- File drop overlay -->
   <div class="file-drop-overlay" id="fileDropOverlay">
@@ -552,6 +616,7 @@
     </div>
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
-<script src="/static/folders.js?v=20261117-ui11"></script>
+<script src="/static/folders.js?v=20261208-opt1"></script>
+<script src="/static/win-control.js?v=20261209-win32"></script>
 </body>
 </html>

@@ -30,9 +30,11 @@ class Workspaces:
             options['GIT_INDEX_FILE'] = env['GIT_INDEX_FILE']
         options['GIT_TERMINAL_PROMPT'] = '0'
         # Spool stdout so a large binary diff is not captured unbounded in RAM.
+        hooks_path = 'NUL' if os.name == 'nt' else '/dev/null'
+        extra = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)} if os.name == 'nt' else {}
         with tempfile.TemporaryFile() as output:
-            process = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'color.ui=false', '-C', str(root), *args],
-                                     input=input, stdout=output, stderr=subprocess.PIPE, env=options, timeout=30)
+            process = subprocess.run(['git', '-c', f'core.hooksPath={hooks_path}', '-c', 'color.ui=false', '-C', str(root), *args],
+                                     input=input, stdout=output, stderr=subprocess.PIPE, env=options, timeout=30, **extra)
             if process.returncode:
                 raise ValueError(process.stderr.decode('utf-8', 'replace').strip() or 'Git 操作失败')
             if output.tell() > 32 * 1024 * 1024:
@@ -59,7 +61,8 @@ class Workspaces:
         source = Path(source).resolve()
         if self.get(source):
             raise ValueError('当前已经是隔离工作区，请先切换到原项目')
-        if self._git(source, 'rev-parse', '--show-toplevel').decode().strip() != str(source):
+        toplevel = self._git(source, 'rev-parse', '--show-toplevel').decode('utf-8', 'replace').strip()
+        if Path(toplevel).resolve() != source:
             raise ValueError('请选择 Git 仓库根目录')
         if self._git(source, 'status', '--porcelain', '--untracked-files=all').strip():
             raise ValueError('原项目有未提交修改；请先提交或自行保存后再创建隔离工作区')

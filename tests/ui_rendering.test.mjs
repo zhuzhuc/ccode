@@ -279,3 +279,339 @@ test('snapshot save recovers after quota failures and renders the stored list', 
   assert.equal(c.savingThreadSnapshot, false);
   assert.equal(c.snapshotSaveWarned, false);
 });
+
+test('long code blocks render collapsible chrome, wrap toggle, and shell run button', () => {
+  const longPy = Array.from({length: 30}, (_, i) => `print("line ${i + 1}")`).join('\n');
+  const html = render('```python\n' + longPy + '\n```\n\n```powershell\nGet-Process | Select-Object -First 5\n```');
+  assert.ok(html.includes('is-long-code is-code-collapsed'));
+  assert.ok(html.includes('30 行'));
+  assert.ok(html.includes('data-fold-code'));
+  assert.ok(html.includes('data-wrap-code'));
+  assert.ok(html.includes('md-code-expand-bar'));
+  assert.ok(html.includes('data-run-code'));
+});
+
+test('adaptive streaming throttle scales intervals for very long replies', () => {
+  let now = 2000;
+  let lastDelay = null;
+  const context = vm.createContext({
+    window: {}, Date: {now: () => now},
+    chatNearBottom: () => true,
+    scrollDown: () => {},
+    fmtMsg: text => text,
+    setTimeout: (_cb, delay) => { lastDelay = delay; return 1; }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), context);
+  const turn = vm.runInContext('Object.create(HarnessTurn.prototype)', context);
+  turn.answerEl = {insertAdjacentHTML() {}};
+  turn.text = 'x'.repeat(20000);
+  turn._flushStreamRender();
+  now += 10;
+  turn.text += 'y';
+  turn._flushStreamRender();
+  assert.equal(lastDelay, 100); // 110ms - 10ms
+  turn._trailingTimer = 0;
+  turn.text = 'x'.repeat(45000);
+  turn._flushStreamRender();
+  assert.equal(lastDelay, 150); // 160ms - 10ms
+});
+
+test('syntax highlighting tokenizes multi-language code safely with pure-CSS line numbers', () => {
+  const sample = [
+    '# comment',
+    'def greet(name: str, count: int = 3) -> str:',
+    '    return f"hi {name} <script>" * count',
+    'print(greet("ccode", 2))',
+    'x = 42',
+    'y = True',
+  ].join('\n');
+  const html = render('```python\n' + sample + '\n```');
+  assert.ok(html.includes('has-linenos'));
+  assert.ok(html.includes('data-linenos-code'));
+  assert.ok(html.includes('class="md-cl"'));
+  assert.ok(html.includes('class="tok-kw">def</span>'));
+  assert.ok(html.includes('class="tok-fn">greet</span>'));
+  assert.ok(html.includes('class="tok-com"># comment</span>'));
+  assert.ok(html.includes('class="tok-num">42</span>'));
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(!html.includes('<script>'));
+});
+
+test('giant plain-text paste automatically converts to a .txt attachment while short text pastes inline', () => {
+  const received = [];
+  const c = vm.createContext({File: globalThis.File, Date, toast() {}, lang: 'zh'});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8'), c);
+  c.enqueueUploads = files => received.push(...files);
+  let preventedShort = false;
+  c.pasteComposerAttachments({
+    clipboardData: {files: [], items: [], getData: () => 'hello short paste'},
+    preventDefault() { preventedShort = true; }
+  });
+  assert.equal(preventedShort, false);
+  assert.equal(received.length, 0);
+
+  let preventedGiant = false;
+  const giant = Array.from({length: 140}, (_, i) => `log line ${i}: ccode diagnostic payload`).join('\n');
+  c.pasteComposerAttachments({
+    clipboardData: {files: [], items: [], getData: () => giant},
+    preventDefault() { preventedGiant = true; }
+  });
+  assert.equal(preventedGiant, true);
+  assert.equal(received.length, 1);
+  assert.match(received[0].name, /^pasted-\d{6}\.txt$/);
+  assert.equal(received[0].size, Buffer.byteLength(giant, 'utf8'));
+});
+
+test('diff code blocks color added/removed/hunk lines and tables include copy actions', () => {
+  const md = [
+    '```diff',
+    '--- a/app.py',
+    '+++ b/app.py',
+    '@@ -1,2 +1,2 @@',
+    '-old_call()',
+    '+new_call()',
+    '```',
+    '',
+    '| 项 | 状态 |',
+    '| --- | --- |',
+    '| FTS5 | 启用 |',
+  ].join('\n');
+  const html = render(md);
+  assert.ok(html.includes('tok-diff-hdr'));
+  assert.ok(html.includes('tok-diff-hunk'));
+  assert.ok(html.includes('tok-diff-del'));
+  assert.ok(html.includes('tok-diff-add'));
+  assert.ok(html.includes('data-copy-table="tsv"'));
+  assert.ok(html.includes('data-copy-table="md"'));
+});
+
+test('chat mode cycles agent -> plan -> ask and live steer posts only while active', async () => {
+  const posted = [];
+  const modeBtn = {dataset: {}};
+  const modeLabel = {textContent: ''};
+  const input = {value: '改用 SQLite FTS5', placeholder: '', focus() {}};
+  const store = new Map();
+  const c = vm.createContext({
+    console, queueMicrotask, crypto: globalThis.crypto,
+    localStorage: {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v)},
+    uploadPumping: false, activeRunId: null, conversationId: 'cid-steer', selectedFileId: null, lang: 'zh',
+    termInputBusy: false, termApprovalsBusy: new Set(), lastUserMsg: '',
+    CCodeIntent: {classifyMessage: () => ({action: 'chat', useTools: false})},
+    $: id => id === 'composerMode' ? modeBtn : id === 'composerModeLabel' ? modeLabel : input,
+    fetch: async (url, opts) => {
+      posted.push({url, body: JSON.parse(opts.body)});
+      return {ok: true, status: 200, text: async () => JSON.stringify({queued: 1})};
+    },
+    readResponseJson: async r => JSON.parse(await r.text()),
+    autosizeComposer() {}, hideSlashMenu() {}, saveChatHistory() {}, updateComposerStatus() {},
+    beginTurn() {}, endTurn() {}, toast() {}, addChat() {}, runSlashText() { return false; }, openSettings() {}, t: s => s
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8'), c);
+  assert.equal(c.getChatMode(), 'agent');
+  c.cycleChatMode();
+  assert.equal(c.getChatMode(), 'plan');
+  assert.equal(modeBtn.dataset.mode, 'plan');
+  assert.equal(modeLabel.textContent, '规划');
+  assert.equal(store.get('ccode.chat_mode'), 'plan');
+  c.cycleChatMode();
+  assert.equal(c.getChatMode(), 'ask');
+  assert.equal(modeLabel.textContent, '问答');
+  c.cycleChatMode();
+  assert.equal(c.getChatMode(), 'agent');
+
+  // Idle turn ignores live steer; active turn posts immediately to /steer and clears composer
+  assert.equal(await c.steerActiveNow(), false);
+  assert.equal(posted.length, 0);
+  vm.runInContext('chatRequestActive = true;', c);
+  assert.equal(await c.steerActiveNow(), true);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].url, '/api/chat/cid-steer/steer');
+  assert.equal(posted[0].body.message, '改用 SQLite FTS5');
+  assert.equal(input.value, '');
+});
+
+test('harness formats colored inline diffs, auto-collapses healthy turns, and preserves plan/reasoning/steer snapshots', () => {
+  const c = vm.createContext({Date, Map, window: {}, lang: 'zh'});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), c);
+  const diffHtml = c.renderColoredDiffHtml('--- a/web.py\n+++ b/web.py\n@@ -10,2 +10,2 @@\n-old <tag>\n+new <tag>');
+  assert.ok(diffHtml.includes('hc-dl is-hdr'));
+  assert.ok(diffHtml.includes('hc-dl is-hunk'));
+  assert.ok(diffHtml.includes('hc-dl is-del') && diffHtml.includes('&lt;tag&gt;'));
+  assert.ok(diffHtml.includes('hc-dl is-add'));
+  assert.ok(!diffHtml.includes('<tag>'));
+
+  const result = vm.runInContext(`(() => {
+    const labelEl = {textContent: '', classList: {cls: new Set(), add(x){this.cls.add(x)}, remove(x){this.cls.delete(x)}}};
+    const metaEl = {textContent: '', hidden: true};
+    const durEl = {textContent: ''};
+    const turn = Object.create(HarnessTurn.prototype);
+    turn.mode = 'plan';
+    turn.started = Date.now() - 4000;
+    turn.elapsed = 4000;
+    turn.finished = false;
+    turn._userToggledActivity = false;
+    turn.steps = new Map([['r1', {call_id: 'r1', tool: 'project_file_read', path: 'src/app.py', status: 'completed'}]]);
+    turn.events = [
+      {type: 'reasoning', content: '先分析依赖再写计划'},
+      {call_id: 'r1'},
+      {type: 'steer', message: '注意兼容 Windows'}
+    ];
+    turn.pending = {hidden: false};
+    turn.liveFoot = {hidden: false, textContent: ''};
+    turn.answerEl = {classList: {remove(){}}, querySelector(){return null;}};
+    turn.root = {classList: {remove(){}}};
+    turn.activity = {
+      open: true,
+      dataset: {state: 'running'},
+      classList: {toggle(){}},
+      querySelector(sel) { return sel === '.ha-label' ? labelEl : sel === '.ha-meta' ? metaEl : durEl; }
+    };
+    turn.finish('completed', {skipFlush: true});
+    const snap = turn.snapshot();
+    return {
+      openAfterOk: turn.activity.open,
+      label: labelEl.textContent,
+      meta: metaEl.textContent,
+      shimmerRemoved: !labelEl.classList.cls.has('is-shimmer'),
+      snap
+    };
+  })()`, c);
+  assert.equal(result.openAfterOk, false);
+  assert.equal(result.label, '方案规划完成');
+  assert.equal(result.meta, '读取 1');
+  assert.equal(result.shimmerRemoved, true);
+  assert.equal(result.snap.mode, 'plan');
+  assert.deepEqual(Array.from(result.snap.steps, s => s.type || s.call_id), ['reasoning', 'r1', 'steer']);
+});
+
+test('mention trigger parser detects @file queries and diffstat bar scales 5 proportional blocks', () => {
+  const appSrc = readFileSync(new URL('../src/ccode/static/app.js', import.meta.url), 'utf8');
+  const start = appSrc.indexOf('function parseMentionTrigger(');
+  const end = appSrc.indexOf('\nfunction hideMentionMenu(');
+  const mc = vm.createContext({});
+  vm.runInContext(appSrc.slice(start, end), mc);
+
+  assert.deepEqual({...mc.parseMentionTrigger('@har', 4)}, {start: 0, end: 4, query: 'har'});
+  assert.deepEqual({...mc.parseMentionTrigger('检查一下 @src/web.py', 16)}, {start: 5, end: 16, query: 'src/web.py'});
+  assert.deepEqual({...mc.parseMentionTrigger('修改，@app', 7)}, {start: 3, end: 7, query: 'app'});
+  // Emails must not trigger @ file mentions
+  assert.equal(mc.parseMentionTrigger('contact user@example.com', 24), null);
+  assert.equal(mc.parseMentionTrigger('hello @file done', 16), null);
+
+  const hc = vm.createContext({Date, Map, window: {}, lang: 'zh'});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), hc);
+  assert.equal(hc.renderDiffStatBar(0, 0), '');
+  const mixed = hc.renderDiffStatBar(40, 10);
+  assert.equal((mixed.match(/is-add/g) || []).length, 4);
+  assert.equal((mixed.match(/is-del/g) || []).length, 1);
+  const allAdd = hc.renderDiffStatBar(12, 0);
+  assert.equal((allAdd.match(/is-add/g) || []).length, 5);
+  assert.equal((allAdd.match(/is-del/g) || []).length, 0);
+});
+
+test('user @file mentions render clickable escaped chips and live reasoning replace deduplicates slots', () => {
+  const appSrc = readFileSync(new URL('../src/ccode/static/app.js', import.meta.url), 'utf8');
+  const start = appSrc.indexOf('function formatUserMessageHtml(');
+  const end = appSrc.indexOf('\nfunction addChatDOM(');
+  const uc = vm.createContext({
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
+  });
+  vm.runInContext(appSrc.slice(start, end), uc);
+  const html = uc.formatUserMessageHtml('检查 @src/ccode/web.py 和 @README.md，联系 dev@example.com <script>');
+  assert.ok(html.includes('class="user-mention-chip" data-open-path="src/ccode/web.py"'));
+  assert.ok(html.includes('<span>web.py</span>'));
+  assert.ok(html.includes('data-open-path="README.md"'));
+  assert.ok(!html.includes('data-open-path="example.com"'));
+  assert.ok(!html.includes('<script>') && html.includes('&lt;script&gt;'));
+
+  const hc = vm.createContext({
+    Date, Map, window: {}, lang: 'zh',
+    scrollDown() {},
+    document: {
+      createElement: () => ({
+        className: '', innerHTML: '',
+        classList: {toggle() {}, remove() {}},
+        querySelector: () => ({textContent: ''}),
+      })
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), hc);
+  const snap = vm.runInContext(`(() => {
+    const turn = Object.create(HarnessTurn.prototype);
+    turn.mode = 'agent';
+    turn.steps = new Map();
+    turn.events = [];
+    turn.pending = {hidden: false};
+    turn.answerEl = {before() {}};
+    turn.activity = {dataset: {state: 'completed'}};
+    turn.elapsed = 1000;
+    turn.step({type: 'reasoning', id: 'r1', replace: true, output: '第一步草稿'});
+    turn.step({type: 'reasoning', id: 'r1', replace: true, output: '第一步完整思考'});
+    turn.step({type: 'reasoning', id: 'r2', replace: true, output: '第二步思考'});
+    return {
+      chunks: turn._reasoningChunks,
+      snap: turn.snapshot()
+    };
+  })()`, hc);
+  assert.deepEqual(Array.from(snap.chunks), ['第一步完整思考', '第二步思考']);
+  assert.equal(snap.snap.steps.length, 2);
+  assert.equal(snap.snap.steps[0].output, '第一步完整思考');
+});
+
+test('Markdown renders semantic Callout alerts, Task list checkboxes, and Windows-aware file run commands', () => {
+  const md = [
+    '> [!TIP] 直接按 `Shift+Tab` 切换模式',
+    '> 支持自动 / 规划 / 问答三种模式。',
+    '',
+    '> [!WARNING]',
+    '> 生产环境执行变更前请先在 Plan 模式核对范围。',
+    '',
+    '> 普通引用段落',
+    '',
+    '- [x] 打通实时流式思考管道',
+    '- [ ] 补充端到端视觉回归',
+  ].join('\n');
+  const html = render(md);
+  assert.ok(html.includes('md-callout is-tip') && html.includes('提示'));
+  assert.ok(html.includes('md-callout is-warning') && html.includes('注意'));
+  assert.ok(html.includes('<blockquote><p>普通引用段落</p></blockquote>'));
+  assert.ok(html.includes('class="md-task-list"'));
+  assert.ok(html.includes('class="md-task is-checked"'));
+  assert.ok(html.includes('class="md-task is-unchecked"'));
+
+  const cvSrc = readFileSync(new URL('../src/ccode/static/code-viewer.js', import.meta.url), 'utf8');
+  const start = cvSrc.indexOf('function runCommandForFile(');
+  const end = cvSrc.indexOf('\n  function ensurePane(');
+  const winCtx = vm.createContext({navigator: {platform: 'Win32', userAgent: 'Windows NT 10.0'}});
+  vm.runInContext(cvSrc.slice(start, end), winCtx);
+  assert.equal(winCtx.runCommandForFile({path: 'src/app.py', name: 'app.py'}), 'python "src/app.py"');
+  assert.ok(winCtx.runCommandForFile({path: 'scripts/build.ps1', name: 'build.ps1'}).includes('powershell -ExecutionPolicy Bypass'));
+  assert.ok(winCtx.runCommandForFile({path: 'main.cpp', name: 'main.cpp'}).includes('ccode_run.exe'));
+
+  const macCtx = vm.createContext({navigator: {platform: 'MacIntel', userAgent: 'Macintosh'}});
+  vm.runInContext(cvSrc.slice(start, end), macCtx);
+  assert.equal(macCtx.runCommandForFile({path: 'src/app.py', name: 'app.py'}), 'python3 "src/app.py"');
+
+  const nStart = cvSrc.indexOf('function normalizeTreeRelPath(');
+  const nEnd = cvSrc.indexOf('\n  function invalidateReviewCache(');
+  const tc = vm.createContext({});
+  vm.runInContext(cvSrc.slice(nStart, nEnd), tc);
+  assert.equal(
+    tc.normalizeTreeRelPath('C:\\Users\\demo\\repo\\src\\ccode\\web.py', 'c:/Users/demo/repo'),
+    'src/ccode/web.py'
+  );
+  assert.deepEqual(
+    Array.from(tc.ancestorDirsOf('src/ccode/static/harness.js')),
+    ['src', 'src/ccode', 'src/ccode/static']
+  );
+  assert.deepEqual(Array.from(tc.ancestorDirsOf('README.md')), []);
+
+  const hc = vm.createContext({Date, Map, window: {}, lang: 'zh'});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), hc);
+  const outlineHtml = hc.formatStepRichHtml({
+    tool: 'project_file_outline',
+    path: 'src/ccode/web.py',
+    output: 'Outline: src/ccode/web.py (python · 2800 lines · 42 symbols)'
+  }, false, false);
+  assert.ok(outlineHtml.includes('Outlined') && outlineHtml.includes('web.py') && outlineHtml.includes('42 symbols'));
+});

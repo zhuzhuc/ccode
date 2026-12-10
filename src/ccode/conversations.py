@@ -21,6 +21,51 @@ class ConversationStore:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._schema_ready = False
+        self._fts_ready = False
+
+    @staticmethod
+    def _extract_visible_text(body: str, ui: str | None) -> str:
+        if ui:
+            try:
+                return str(json.loads(ui).get('text', ''))
+            except Exception:
+                pass
+        try:
+            return str(json.loads(body).get('content', ''))
+        except Exception:
+            return ''
+
+    def _fts_upsert(self, db, cid: str, seq: int, text: str) -> None:
+        if not self._fts_ready:
+            return
+        db.execute('DELETE FROM conversation_fts WHERE cid=? AND seq=?', (cid, int(seq)))
+        if text:
+            db.execute('INSERT INTO conversation_fts(cid, seq, body) VALUES (?,?,?)', (cid, int(seq), text))
+
+    def _fts_delete_row(self, db, cid: str, seq: int) -> None:
+        if self._fts_ready:
+            db.execute('DELETE FROM conversation_fts WHERE cid=? AND seq=?', (cid, int(seq)))
+
+    def _fts_delete_cid(self, db, cid: str) -> None:
+        if self._fts_ready:
+            db.execute('DELETE FROM conversation_fts WHERE cid=?', (cid,))
+
+    def _fts_backfill(self, db) -> None:
+        if not self._fts_ready:
+            return
+        done = db.execute("SELECT v FROM conversation_meta WHERE k='fts_backfilled'").fetchone()
+        if done and done[0] == '1':
+            return
+        db.execute('DELETE FROM conversation_fts')
+        rows = db.execute('SELECT cid, seq, body, ui FROM conversation_messages WHERE visible=1').fetchall()
+        batch = []
+        for cid, seq, body, ui in rows:
+            txt = self._extract_visible_text(body, ui)
+            if txt:
+                batch.append((cid, int(seq), txt))
+        if batch:
+            db.executemany('INSERT INTO conversation_fts(cid, seq, body) VALUES (?,?,?)', batch)
+        db.execute("INSERT INTO conversation_meta VALUES ('fts_backfilled','1') ON CONFLICT(k) DO UPDATE SET v='1'")
 
     @contextmanager
     def _connect(self):
@@ -36,6 +81,14 @@ class ConversationStore:
                     db.execute('CREATE TABLE IF NOT EXISTS conversation_heads(id TEXT PRIMARY KEY, count INTEGER NOT NULL, revision INTEGER NOT NULL, visible_count INTEGER NOT NULL)')
                     db.execute('CREATE TABLE IF NOT EXISTS conversation_messages(cid TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, visible INTEGER NOT NULL, ui TEXT, PRIMARY KEY(cid,seq))')
                     db.execute('CREATE INDEX IF NOT EXISTS conversation_visible ON conversation_messages(cid,visible,seq)')
+                    db.execute('CREATE TABLE IF NOT EXISTS conversation_meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)')
+                    try:
+                        db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS conversation_fts USING fts5(cid UNINDEXED, seq UNINDEXED, body, tokenize='trigram')")
+                        self._fts_ready = True
+                        self._fts_backfill(db)
+                    except Exception:
+                        self._fts_ready = False
+                    db.commit()
                     self._schema_ready = True
                 yield db
         finally:
@@ -78,6 +131,8 @@ class ConversationStore:
             visible += public
             db.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,?,NULL)',
                        (cid, i + 1, message.get('role', ''), json.dumps(message, ensure_ascii=False), public))
+            if public:
+                self._fts_upsert(db, cid, i + 1, str(message.get('content', '')))
         db.execute('INSERT INTO conversation_heads VALUES (?,?,?,?)', (cid, len(messages), 0, visible))
         if legacy:
             db.execute('DELETE FROM conversations WHERE id=?', (cid,))
@@ -103,11 +158,15 @@ class ConversationStore:
             if messages[0].get('role') in {'observation', 'tool'}:
                 hidden = db.execute("UPDATE conversation_messages SET visible=0 WHERE cid=? AND seq=? AND role='assistant' AND visible=1 AND ui IS NULL", (cid, count)).rowcount
                 visible -= hidden
+                if hidden:
+                    self._fts_delete_row(db, cid, count)
             for i, message in enumerate(messages):
                 public = self._visible(messages, i)
                 visible += public
                 db.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,?,NULL)',
                            (cid, count + i + 1, message.get('role', ''), json.dumps(message, ensure_ascii=False), public))
+                if public:
+                    self._fts_upsert(db, cid, count + i + 1, str(message.get('content', '')))
             count += len(messages)
             db.execute('UPDATE conversation_heads SET count=?,visible_count=? WHERE id=?', (count, visible, cid))
             return count
@@ -140,6 +199,7 @@ class ConversationStore:
                 if covered > len(messages) or any(json.loads(body) != messages[seq-1] for seq, body in old):
                     db.execute('DELETE FROM memories WHERE id=?', (cid,))
             db.execute('DELETE FROM conversation_messages WHERE cid=? AND seq>?', (cid, len(messages)))
+            self._fts_delete_cid(db, cid)
             visible = 0
             for i, message in enumerate(messages):
                 public = self._visible(messages, i)
@@ -147,6 +207,8 @@ class ConversationStore:
                 raw = json.dumps(message, ensure_ascii=False)
                 db.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,?,NULL) ON CONFLICT(cid,seq) DO UPDATE SET role=excluded.role, ui=CASE WHEN body=excluded.body THEN ui ELSE NULL END, body=excluded.body, visible=excluded.visible',
                            (cid, i + 1, message.get('role', ''), raw, public))
+                if public:
+                    self._fts_upsert(db, cid, i + 1, str(message.get('content', '')))
             db.execute('UPDATE conversation_heads SET count=?,visible_count=?,revision=revision+1 WHERE id=?', (len(messages), visible, cid))
 
     def decorate(self, cid, seq, result):
@@ -156,8 +218,10 @@ class ConversationStore:
                   'verification': result.get('verification'), 'changes': [{k:v for k,v in c.items() if k != 'diff'} for c in result.get('changes', [])],
                   'task_id': result.get('task_id'), 'completed_at': round(time.time() * 1000)}}
         with self._connect() as db:
-            db.execute("UPDATE conversation_messages SET ui=? WHERE cid=? AND seq=? AND role='assistant'",
-                       (json.dumps(ui, ensure_ascii=False), cid, seq))
+            updated = db.execute("UPDATE conversation_messages SET ui=? WHERE cid=? AND seq=? AND role='assistant'",
+                                 (json.dumps(ui, ensure_ascii=False), cid, seq)).rowcount
+            if updated:
+                self._fts_upsert(db, cid, seq, ui['text'])
 
     def history(self, cid, *, before=None, limit=40, anchor_type=None, anchor_text=None, same_after=0):
         limit = max(1, min(int(limit), 100))
@@ -181,8 +245,182 @@ class ConversationStore:
                                              'text': str(json.loads(body).get('content', ''))}
             messages.append({**value, 'seq': seq})
         has_more = len(rows) > limit
-        return {'messages': messages, 'has_more': has_more, 'before': selected[-1][0] if has_more and selected else None,
-                'anchor_seq': anchor, 'total': total, 'revision': revision}
+        oldest_seq = selected[-1][0] if selected else None
+        remaining = 0
+        if has_more and oldest_seq is not None:
+            with self._connect() as db:
+                remaining = int(db.execute(
+                    'SELECT count(*) FROM conversation_messages WHERE cid=? AND visible=1 AND seq<?',
+                    (cid, oldest_seq),
+                ).fetchone()[0] or 0)
+        return {'messages': messages, 'has_more': has_more, 'before': oldest_seq if has_more else None,
+                'remaining': remaining, 'anchor_seq': anchor, 'total': total, 'revision': revision}
+
+    @staticmethod
+    def _fts_phrase(needle: str) -> str:
+        return '"' + needle.replace('"', '""') + '"'
+
+    def search(self, cid: str, query: str, *, limit: int = 30) -> dict[str, object]:
+        """Search all visible messages in a conversation using FTS5 trigram index when possible."""
+        needle = str(query or '').strip()
+        limit = max(1, min(int(limit), 100))
+        if not needle:
+            return {'query': '', 'matches': [], 'total_matches': 0, 'total_visible': 0}
+        low_needle = needle.lower()
+        with self._connect() as db:
+            _, _, total_visible = self._head(db, cid)
+            rows = None
+            if self._fts_ready and len(needle) >= 3:
+                try:
+                    rows = db.execute(
+                        'SELECT m.seq, m.role, m.body, m.ui FROM conversation_fts f '
+                        'JOIN conversation_messages m ON m.cid = f.cid AND m.seq = f.seq '
+                        'WHERE f.cid=? AND m.visible=1 AND f.body MATCH ? ORDER BY m.seq ASC',
+                        (cid, self._fts_phrase(needle)),
+                    ).fetchall()
+                except Exception:
+                    rows = None
+            if rows is None:
+                rows = db.execute(
+                    'SELECT seq, role, body, ui FROM conversation_messages WHERE cid=? AND visible=1 ORDER BY seq ASC',
+                    (cid,),
+                ).fetchall()
+        matches = []
+        total_matches = 0
+        for seq, role, body, ui in rows:
+            if ui:
+                parsed = json.loads(ui)
+                msg_type = parsed.get('type', 'user' if role == 'user' else 'agent')
+                text = str(parsed.get('text', ''))
+            else:
+                msg_type = 'user' if role == 'user' else 'agent'
+                text = str(json.loads(body).get('content', ''))
+            low_text = text.lower()
+            pos = low_text.find(low_needle)
+            if pos < 0:
+                continue
+            count = low_text.count(low_needle)
+            total_matches += 1
+            if len(matches) < limit:
+                start = max(0, pos - 48)
+                end = min(len(text), pos + len(needle) + 84)
+                snippet = ('…' if start > 0 else '') + ' '.join(text[start:end].split()) + ('…' if end < len(text) else '')
+                matches.append({'seq': int(seq), 'type': msg_type, 'snippet': snippet, 'hits': count})
+        return {
+            'query': needle,
+            'matches': matches,
+            'total_matches': total_matches,
+            'total_visible': int(total_visible),
+        }
+
+    def search_all(self, query: str, *, limit: int = 30) -> dict[str, object]:
+        """Search across all saved conversations in SQLite (FTS5 trigram indexed for >=3 chars)."""
+        needle = str(query or '').strip()
+        limit = max(1, min(int(limit), 60))
+        if not needle:
+            return {'query': '', 'matches': [], 'total_matches': 0}
+        low_needle = needle.lower()
+        with self._connect() as db:
+            rows = None
+            if self._fts_ready and len(needle) >= 3:
+                try:
+                    rows = db.execute(
+                        'SELECT m.cid, m.seq, m.role, m.body, m.ui FROM conversation_fts f '
+                        'JOIN conversation_messages m ON m.cid = f.cid AND m.seq = f.seq '
+                        'WHERE m.visible=1 AND f.body MATCH ? ORDER BY m.rowid DESC LIMIT ?',
+                        (self._fts_phrase(needle), max(limit * 4, 200)),
+                    ).fetchall()
+                except Exception:
+                    rows = None
+            if rows is None:
+                rows = db.execute(
+                    'SELECT cid, seq, role, body, ui FROM conversation_messages WHERE visible=1 ORDER BY rowid DESC LIMIT 8000'
+                ).fetchall()
+            matches = []
+            seen_cids: set[str] = set()
+            total_matches = 0
+            for cid, seq, role, body, ui in rows:
+                if ui:
+                    parsed = json.loads(ui)
+                    msg_type = parsed.get('type', 'user' if role == 'user' else 'agent')
+                    text = str(parsed.get('text', ''))
+                else:
+                    msg_type = 'user' if role == 'user' else 'agent'
+                    text = str(json.loads(body).get('content', ''))
+                low_text = text.lower()
+                pos = low_text.find(low_needle)
+                if pos < 0:
+                    continue
+                total_matches += 1
+                if len(matches) < limit:
+                    start = max(0, pos - 42)
+                    end = min(len(text), pos + len(needle) + 84)
+                    snippet = ('…' if start > 0 else '') + ' '.join(text[start:end].split()) + ('…' if end < len(text) else '')
+                    seen_cids.add(cid)
+                    matches.append({
+                        'cid': cid,
+                        'seq': int(seq),
+                        'type': msg_type,
+                        'snippet': snippet,
+                        'hits': low_text.count(low_needle),
+                        'title': '',
+                    })
+            if seen_cids:
+                placeholders = ','.join('?' for _ in seen_cids)
+                title_rows = db.execute(
+                    f"SELECT cid, body FROM conversation_messages WHERE cid IN ({placeholders}) AND visible=1 AND role='user' GROUP BY cid HAVING seq=MIN(seq)",
+                    tuple(seen_cids),
+                ).fetchall()
+                titles = {}
+                for tcid, tbody in title_rows:
+                    raw_t = ' '.join(str(json.loads(tbody).get('content', '')).split())
+                    titles[tcid] = raw_t[:44] or tcid
+                for m in matches:
+                    m['title'] = titles.get(m['cid'], m['cid'])
+        return {'query': needle, 'matches': matches, 'total_matches': total_matches}
+
+    def export_markdown(self, cid: str, *, title: str | None = None, lang: str = 'zh') -> dict[str, object]:
+        """Export the complete SQLite history for a conversation as clean Markdown."""
+        with self._connect() as db:
+            _, _, total_visible = self._head(db, cid)
+            rows = db.execute(
+                'SELECT seq, role, body, ui FROM conversation_messages WHERE cid=? AND visible=1 ORDER BY seq ASC',
+                (cid,),
+            ).fetchall()
+            mem_row = db.execute('SELECT summary, covers FROM memories WHERE id=?', (cid,)).fetchone()
+        items = []
+        for seq, role, body, ui in rows:
+            if ui:
+                parsed = json.loads(ui)
+                msg_type = parsed.get('type', 'user' if role == 'user' else 'agent')
+                text = str(parsed.get('text', '')).strip()
+            else:
+                msg_type = 'user' if role == 'user' else 'agent'
+                text = str(json.loads(body).get('content', '')).strip()
+            if text:
+                items.append((int(seq), msg_type, text))
+        first_user = next((txt for _, t, txt in items if t == 'user'), '')
+        clean_title = (title or '').strip() or (' '.join(first_user.split())[:48] if first_user else 'ccode-chat')
+        is_zh = str(lang).lower().startswith('zh')
+        lines = [f'# {clean_title}', '']
+        if mem_row and mem_row[0]:
+            lines.extend([
+                '## ' + ('对话记忆摘要' if is_zh else 'Conversation Memory Summary'),
+                '',
+                str(mem_row[0]).strip(),
+                '',
+                '---',
+                '',
+            ])
+        for _, msg_type, text in items:
+            heading = ('## 用户' if is_zh else '## User') if msg_type == 'user' else '## ccode'
+            lines.extend([heading, '', text, ''])
+        return {
+            'title': clean_title,
+            'count': len(items),
+            'total_visible': int(total_visible),
+            'markdown': '\n'.join(lines),
+        }
 
     def fork(self, source, target, cut):
         with self._connect() as db:
@@ -193,6 +431,8 @@ class ConversationStore:
             if self._head(db, target)[0]:
                 raise ValueError('Branch already exists')
             db.execute('INSERT INTO conversation_messages SELECT ?,seq,role,body,visible,ui FROM conversation_messages WHERE cid=? AND seq<=?', (target, source, cut))
+            if self._fts_ready:
+                db.execute('INSERT INTO conversation_fts(cid, seq, body) SELECT ?, seq, body FROM conversation_fts WHERE cid=? AND seq<=?', (target, source, cut))
             visible = db.execute('SELECT count(*) FROM conversation_messages WHERE cid=? AND visible=1', (target,)).fetchone()[0]
             db.execute('UPDATE conversation_heads SET count=?,visible_count=?,revision=revision+1 WHERE id=?', (cut, visible, target))
 
@@ -200,6 +440,7 @@ class ConversationStore:
         with self._connect() as db:
             for table, key in [('conversation_messages', 'cid'), ('conversation_heads', 'id'), ('conversations', 'id'), ('memories', 'id')]:
                 db.execute(f'DELETE FROM {table} WHERE {key}=?', (cid,))
+            self._fts_delete_cid(db, cid)
 
     def load_memory(self, cid):
         with self._connect() as db:
@@ -270,23 +511,58 @@ class StoredConversation(HistorySlice):
             self.pending.clear()
 
 
-def context_window(messages: list[dict[str, str]], budget: int = 48000) -> list[dict[str, str]]:
-    """Bound both native and text prompts without deleting the durable history."""
+def model_context_budget(model: str | None = None) -> tuple[int, int]:
+    """Return adaptive (char_budget, max_messages) matched to the active model's context size."""
+    m = (model or "").strip().lower()
+    if not m:
+        return 48000, 40
+    if any(k in m for k in ("claude-3.5", "claude-3.7", "claude-4", "claude-sonnet", "claude-opus",
+                            "gemini-1.5", "gemini-2", "gemini-3", "gpt-4.1", "gpt-5", "o3", "o4",
+                            "qwen-long", "kimi")):
+        return 140000, 80
+    if any(k in m for k in ("gpt-4o", "deepseek", "qwen2.5", "qwen3", "glm-4", "llama-3.3", "mistral-large")):
+        return 96000, 64
+    if any(k in m for k in (":1.5b", ":3b", ":7b", ":8b", "phi", "gemma2:2b", "gemma3:4b", "tinyllama")):
+        return 24000, 24
+    return 48000, 40
+
+
+def _compact_old_tool_output(content: str, limit: int = 1800) -> str:
+    if len(content) <= limit:
+        return content
+    head = content[:900].rstrip()
+    tail = content[-700:].lstrip()
+    omitted = len(content) - len(head) - len(tail)
+    return f"{head}\n…[已压缩 {omitted} 字符历史工具输出]…\n{tail}"
+
+
+def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
+                   model: str | None = None, max_messages: int | None = None) -> list[dict[str, str]]:
+    """Bound both native and text prompts with model-aware budgets and tool-noise trimming."""
+    default_budget, default_max = model_context_budget(model)
+    eff_budget = default_budget if budget is None else int(budget)
+    eff_max = default_max if max_messages is None else int(max_messages)
+    tail_slice = messages[-eff_max:] if eff_max > 0 else []
     result = []
-    for message in reversed(messages[-40:]):
+    for rev_idx, message in enumerate(reversed(tail_slice)):
+        role = message.get("role", "")
         content = message.get("content", "")
-        if len(content) > budget:
+        # Trim verbose older tool outputs before letting them evict real user/assistant turns.
+        if rev_idx >= 4 and role in {"observation", "tool"} and len(content) > 2200:
+            content = _compact_old_tool_output(content)
+            message = {**message, "content": content}
+        if len(content) > eff_budget:
             if not result:
-                result.append({**message, "content": content[-budget:]})
+                result.append({**message, "content": content[-eff_budget:]})
             break
         result.append(message)
-        budget -= len(content)
+        eff_budget -= len(content)
     return list(reversed(result))
 
 
-def overflow_count(messages: list[dict[str, str]]) -> int:
+def overflow_count(messages: list[dict[str, str]], *, model: str | None = None) -> int:
     """How many leading messages are no longer sent verbatim to the model."""
-    return max(0, len(messages) - len(context_window(messages)))
+    return max(0, len(messages) - len(context_window(messages, model=model)))
 
 
 def fork_cut(messages: list[dict[str, str]], user_text: str, same_after: int = 0,
@@ -396,7 +672,7 @@ def _summary_prompt(previous: str, messages: list[dict[str, str]]) -> str:
 
 async def refresh_memory(store: ConversationStore | None, cid: str,
                          messages: list[dict[str, str]], client, *,
-                         timeout: float = 45.0) -> dict | None:
+                         timeout: float = 45.0, model: str | None = None) -> dict | None:
     """Fold messages that left the context window into the rolling summary."""
     if store is None or not cid:
         return None
@@ -405,7 +681,7 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
         # History was rewritten (fork/truncation); the old summary is stale.
         store.clear_memory(cid)
         memory = {"summary": "", "covers": 0}
-    dropped = overflow_count(messages)
+    dropped = overflow_count(messages, model=model)
     pending = dropped - memory["covers"]
     if pending <= 0:
         return memory if memory["summary"] else None
@@ -435,6 +711,46 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
     summary = _render_memory(evidence)
     store.save_memory(cid, summary, dropped)
     return {"summary": summary, "covers": dropped}
+
+
+async def compact_memory(store: ConversationStore | None, cid: str,
+                         messages: list[dict[str, str]], client=None, *,
+                         keep_recent: int = 8, timeout: float = 30.0) -> dict | None:
+    """Manually compact earlier turns into rolling memory even before overflow occurs."""
+    if store is None or not cid:
+        return None
+    total = len(messages)
+    keep = max(2, min(int(keep_recent), 20))
+    target_covers = max(overflow_count(messages), max(0, total - keep))
+    if target_covers <= 0:
+        existing = store.load_memory(cid)
+        return existing if existing and existing.get("summary") else None
+    memory = store.load_memory(cid) or {"summary": "", "covers": 0}
+    if memory["covers"] > total:
+        store.clear_memory(cid)
+        memory = {"summary": "", "covers": 0}
+    start = min(memory["covers"], target_covers)
+    batch = list(messages[start:target_covers])
+    if not batch and memory["summary"]:
+        return {"summary": memory["summary"], "covers": memory["covers"]}
+    summary = ""
+    complete = getattr(client, "complete_text", None) if client is not None else None
+    if complete is not None and batch:
+        try:
+            from ccode.llm import generation_mode
+            with generation_mode('summary'):
+                summary = str(await asyncio.wait_for(
+                    complete(_summary_prompt(memory["summary"], batch)), timeout) or "").strip()
+        except Exception:
+            summary = ""
+    evidence = _memory_sections(extractive_summary(memory["summary"], batch))
+    if summary and len(summary) >= 8:
+        generated = _memory_sections(summary)
+        for category in MEMORY_SECTIONS:
+            evidence[category].extend('- Summary: ' + line for line in generated[category])
+    merged = _render_memory(evidence)
+    store.save_memory(cid, merged, target_covers)
+    return {"summary": merged, "covers": target_covers}
 
 
 def memory_prompt(memory: dict | None) -> str:

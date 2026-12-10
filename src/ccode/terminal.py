@@ -25,10 +25,14 @@ from __future__ import annotations
 import asyncio
 import codecs
 import json
+import locale
 import os
+import platform
 import re
 import shutil
 import signal
+import subprocess
+import tempfile
 import time
 import uuid
 import hashlib
@@ -54,6 +58,13 @@ HARD_DENY: list[str] = [
     r"\bchown\s+-R\b.{0,40}\s+/(?:\s|$)",
     r"\bdiskutil\s+(?:erase|partition|unmount)",
     r"\bcsrutil\s+disable",
+    # Windows destructive commands
+    r"\bformat\s+[a-z]:",
+    r"\bdiskpart\b",
+    r"\b(?:rd|rmdir)\s+/(?:s|q)\s+/(?:s|q)\s+[a-z]:\\(?:\s|$|\"|\*)",
+    r"\bRemove-Item\b.{0,80}-Recurse.{0,40}[a-z]:\\(?:\s|$|\"|')",
+    r"\b(?:Stop-Computer|Restart-Computer)\b",
+    r"\bbcdedit\b.{0,40}/delete",
 ]
 
 # Commands that need explicit approval in ``safe`` mode: they can destroy data,
@@ -67,7 +78,7 @@ APPROVAL_PATTERNS: list[str] = [
     r"\bmv\s+[^|]*\s/(?:\s|$)",
     r"\b(?:kill|pkill|killall)\b",
     r"\b(?:launchctl|systemctl|service)\b",
-    r"\b(?:brew|apt|apt-get|yum|dnf|pacman|port)\s+(?:install|remove|upgrade)",
+    r"\b(?:brew|apt|apt-get|yum|dnf|pacman|port|winget|choco|scoop)\s+(?:install|remove|uninstall|upgrade)",
     r"\b(?:pip|pip3|npm|yarn|pnpm)\s+(?:install|uninstall|add|remove)\b",
     r"\bchmod\b",
     r"\bchown\b",
@@ -81,14 +92,24 @@ APPROVAL_PATTERNS: list[str] = [
     r"\bgit\s+push\b",
     r"\b(?:docker|kubectl|terraform)\b",
     r"\b(?:defaults\s+write|osascript)\b",
+    # Windows high-impact commands
+    r"\b(?:Remove-Item|ri|del|erase)\b",
+    r"\btaskkill\b",
+    r"\bStop-Process\b",
+    r"\b(?:reg\s+(?:add|delete|import)|Set-ItemProperty\s+HK(?:LM|CU):)\b",
+    r"\b(?:sc\s+(?:delete|stop|config)|Stop-Service|Set-Service)\b",
+    r"\bnetsh\b.{0,40}\b(?:advfirewall|interface|wlan)\b",
+    r"\b(?:iex|Invoke-Expression)\b",
 ]
 
 # Tools the agent may want to know about before it plans a command.
 INVENTORY_TOOLS: list[str] = [
-    "bash", "zsh", "sh", "curl", "wget", "nc", "socat", "nmap", "masscan",
-    "sqlmap", "nuclei", "ffuf", "gobuster", "dirb", "nikto", "hydra", "john",
-    "hashcat", "tcpdump", "openssl", "ssh", "scp", "rsync", "git", "docker",
-    "python3", "pip3", "node", "npm", "go", "gcc", "java", "php", "ruby",
+    "powershell", "pwsh", "cmd", "bash", "zsh", "sh", "curl", "wget", "nc", "socat",
+    "nmap", "masscan", "sqlmap", "nuclei", "ffuf", "gobuster", "dirb", "nikto",
+    "hydra", "john", "hashcat", "tcpdump", "openssl", "ssh", "scp", "rsync", "git",
+    "docker", "python", "python3", "pip", "pip3", "node", "npm", "go", "cargo", "rustc",
+    "gcc", "java", "php", "ruby", "winget", "choco", "scoop",
+    "tasklist", "taskkill", "netstat", "ipconfig", "sc", "reg", "where", "findstr",
     "jq", "rg", "grep", "awk", "sed", "xxd", "base64", "strings", "file",
     "binwalk", "exiftool", "tar", "unzip", "zip", "7z", "make", "ps", "lsof",
 ]
@@ -98,11 +119,85 @@ MAX_OUTPUT = 24_000        # bytes kept per command
 POLL_OUTPUT = 8_000        # chars returned per poll entry
 
 
+def _windows_fallback_encodings() -> list[str]:
+    encs: list[str] = []
+    try:
+        import ctypes
+        for getter in ("GetOEMCP", "GetACP"):
+            cp = getattr(ctypes.windll.kernel32, getter)()
+            if cp and cp != 65001:
+                name = f"cp{cp}"
+                if name not in encs:
+                    encs.append(name)
+    except Exception:
+        pass
+    pref = locale.getpreferredencoding(False)
+    if pref and pref.lower().replace("-", "") != "utf8" and pref not in encs:
+        encs.append(pref)
+    if "gb18030" not in encs:
+        encs.append("gb18030")
+    return encs
+
+
+def _decode_bytes(raw: bytes) -> str:
+    """Decode terminal output cleanly: UTF-8 first, then Windows OEM/ANSI codepage fallback."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if os.name == "nt":
+            for enc in _windows_fallback_encodings():
+                try:
+                    return raw.decode(enc)
+                except (UnicodeDecodeError, LookupError):
+                    continue
+            return raw.decode(_windows_fallback_encodings()[0], "replace")
+        return raw.decode("utf-8", "replace")
+
+
 def _clean(text: str) -> str:
     """Strip ANSI escapes and normalise carriage returns for display."""
     text = ANSI_RE.sub("", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text
+
+
+def _subprocess_group_kwargs() -> dict[str, Any]:
+    """Return platform-appropriate process-group isolation kwargs."""
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return {"creationflags": flags}
+    return {"start_new_session": True}
+
+
+def _kill_process_tree(proc: asyncio.subprocess.Process, signum: int | None = None) -> None:
+    """Terminate a child process and its descendants cross-platform."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                timeout=5,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return
+    sig = signum if signum is not None else getattr(signal, "SIGKILL", signal.SIGTERM)
+    try:
+        os.killpg(os.getpgid(proc.pid), sig)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 @dataclass
@@ -166,23 +261,51 @@ class Job:
         }
 
 
+def _available_windows_shells() -> list[str]:
+    shells: list[str] = []
+    if shutil.which("pwsh") or shutil.which("pwsh.exe"):
+        shells.append("pwsh")
+    if shutil.which("powershell.exe") or shutil.which("powershell"):
+        shells.append("powershell")
+    if os.environ.get("COMSPEC") or shutil.which("cmd.exe"):
+        shells.append("cmd")
+    return shells or ["powershell", "cmd"]
+
+
+def _default_shell_name() -> str:
+    if os.name == "nt":
+        avail = _available_windows_shells()
+        return "powershell" if "powershell" in avail else avail[0]
+    return Path(os.environ.get("SHELL", "/bin/sh")).name or "sh"
+
+
 class TerminalSession:
     """Persistent, policy-gated shell for one ccode server process."""
 
     def __init__(self, cwd: str | None = None, policy: str = "safe",
-                 session_id: str = "default", state_path: Path | None = None) -> None:
+                 session_id: str = "default", state_path: Path | None = None,
+                 shell: str | None = None) -> None:
         self.session_id = session_id
         self.state_path = state_path
+        saved_shell: str | None = None
         if state_path and state_path.exists():
             try:
-                saved = json.loads(state_path.read_text())
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
                 if os.path.isdir(saved.get("cwd", "")):
                     cwd = saved["cwd"]
                 policy = saved.get("policy", policy)
+                saved_shell = saved.get("shell")
             except (OSError, ValueError, TypeError):
                 pass
         self.cwd = str(Path(cwd or os.getcwd()).expanduser())
         self.policy = policy if policy in ("off", "safe", "trust") else "safe"
+        default_shell = _default_shell_name()
+        chosen_shell = shell or saved_shell or default_shell
+        if os.name == "nt":
+            valid = set(_available_windows_shells())
+            self.shell = chosen_shell if chosen_shell in valid else default_shell
+        else:
+            self.shell = chosen_shell
         self.history: list[TermEntry] = []
         self.pending: dict[int, TermEntry] = {}
         self._approval_results: dict[int, dict] = {}
@@ -211,10 +334,25 @@ class TerminalSession:
                 raise
         return self.policy
 
+    def set_shell(self, shell: str) -> str:
+        if os.name != "nt":
+            return self.shell
+        valid = _available_windows_shells()
+        candidate = (shell or "").strip().lower()
+        if candidate in valid:
+            previous = self.shell
+            self.shell = candidate
+            try:
+                self._persist_policy()
+            except OSError:
+                self.shell = previous
+                raise
+        return self.shell
+
     def _persist_policy(self) -> None:
-        # Policy belongs to this session, just like cwd.
+        # Policy and active shell belong to this session, just like cwd.
         if self.state_path:
-            write_json_atomic(self.state_path, {"cwd": self.cwd, "policy": self.policy})
+            write_json_atomic(self.state_path, {"cwd": self.cwd, "policy": self.policy, "shell": self.shell})
 
     @classmethod
     def load_policy(cls, default: str = "safe") -> str:
@@ -316,22 +454,82 @@ class TerminalSession:
             started = time.time()
             env = self._build_env()
             marker = f"__CF_DONE_{uuid.uuid4().hex[:10]}__"
-            script = (
-                f"{command}\n"
-                f"__cf_rc=$?\n"
-                f"printf '\\n{marker}%s|%s\\n' \"$__cf_rc\" \"$PWD\"\n"
-            )
+            run_cwd = self.cwd if os.path.isdir(self.cwd) else str(Path.home())
+            temp_cmd_script: str | None = None
             try:
-                proc = await asyncio.create_subprocess_shell(
-                    script,
-                    cwd=self.cwd if os.path.isdir(self.cwd) else str(Path.home()),
-                    env=env,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    start_new_session=True,
-                )
+                if os.name == "nt":
+                    if self.shell == "cmd":
+                        cmd_exe = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+                        # Execute via a temporary .cmd file so each line is parsed separately:
+                        # %ERRORLEVEL% and %CD% reflect post-command state, `!` is untouched,
+                        # and multi-line commands/pipes work without cmd /C caret-escaping bugs.
+                        fd, temp_cmd_script = tempfile.mkstemp(prefix="ccode_cmd_", suffix=".cmd")
+                        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n") as fh:
+                            fh.write(
+                                "@echo off\n"
+                                "chcp 65001 >nul\n"
+                                f"{command}\n"
+                                "set __cf_rc=%ERRORLEVEL%\n"
+                                "echo.\n"
+                                f"echo {marker}%__cf_rc%^|%CD%\n"
+                                "exit /b %__cf_rc%\n"
+                            )
+                        proc = await asyncio.create_subprocess_exec(
+                            cmd_exe, "/D", "/Q", "/C", temp_cmd_script,
+                            cwd=run_cwd,
+                            env=env,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.STDOUT,
+                            stdin=asyncio.subprocess.DEVNULL,
+                            **_subprocess_group_kwargs(),
+                        )
+                    else:
+                        ps_exe = (
+                            (shutil.which("pwsh") or shutil.which("pwsh.exe"))
+                            if self.shell == "pwsh"
+                            else (shutil.which("powershell.exe") or shutil.which("powershell"))
+                        ) or "powershell.exe"
+                        ps_script = (
+                            "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                            "$ProgressPreference = 'SilentlyContinue'\n"
+                            "$global:LASTEXITCODE = 0\n"
+                            f"{command}\n"
+                            "$__cf_ok = $?\n"
+                            "$__cf_rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } "
+                            "elseif ($__cf_ok) { 0 } else { 1 }\n"
+                            f"Write-Output \"`n{marker}$__cf_rc|$((Get-Location).ProviderPath)\"\n"
+                        )
+                        proc = await asyncio.create_subprocess_exec(
+                            ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-Command", ps_script,
+                            cwd=run_cwd,
+                            env=env,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.STDOUT,
+                            stdin=asyncio.subprocess.DEVNULL,
+                            **_subprocess_group_kwargs(),
+                        )
+                else:
+                    script = (
+                        f"{command}\n"
+                        f"__cf_rc=$?\n"
+                        f"printf '\\n{marker}%s|%s\\n' \"$__cf_rc\" \"$PWD\"\n"
+                    )
+                    proc = await asyncio.create_subprocess_shell(
+                        script,
+                        cwd=run_cwd,
+                        env=env,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        **_subprocess_group_kwargs(),
+                    )
             except Exception as exc:
+                if temp_cmd_script:
+                    try:
+                        os.unlink(temp_cmd_script)
+                    except OSError:
+                        pass
                 entry.status = "error"
                 entry.output = f"failed to start shell: {exc}"
                 entry.duration_ms = int((time.time() - started) * 1000)
@@ -356,6 +554,8 @@ class TerminalSession:
                     suffix = archive.read()
                     position = suffix.rfind(b'\n' + marker.encode())
                     if position >= 0:
+                        if position > 0 and suffix[position - 1:position] == b'\r':
+                            position -= 1
                         archive.truncate(start + position)
             except asyncio.CancelledError:
                 entry.status = "cancelled"
@@ -368,6 +568,11 @@ class TerminalSession:
                 raise
             finally:
                 self._foreground_proc = None
+                if temp_cmd_script:
+                    try:
+                        os.unlink(temp_cmd_script)
+                    except OSError:
+                        pass
             entry.duration_ms = int((time.time() - started) * 1000)
             text, exit_code, new_cwd = self._parse(raw, marker)
             # `exit N` / `exec` never reach the marker line — fall back to the
@@ -416,16 +621,36 @@ class TerminalSession:
         async def _read() -> None:
             nonlocal total
             decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+            win_utf8 = codecs.getincrementaldecoder('utf-8')(errors='strict')
+            win_use_utf8 = True
             while chunk := await proc.stdout.read(65536):
                 total += len(chunk)
                 if archive is not None:
-                    archive.write(decoder.decode(chunk))
+                    if os.name == "nt":
+                        if win_use_utf8:
+                            try:
+                                archive.write(win_utf8.decode(chunk))
+                            except UnicodeDecodeError:
+                                leftover = win_utf8.getstate()[0]
+                                win_use_utf8 = False
+                                archive.write(_decode_bytes(leftover + chunk))
+                        else:
+                            archive.write(_decode_bytes(chunk))
+                    else:
+                        archive.write(decoder.decode(chunk))
                 remaining = max(0, self.max_output - len(buf))
                 buf.extend(chunk[:remaining])
                 tail.extend(chunk)
                 del tail[:-8192]
             if archive is not None:
-                archive.write(decoder.decode(b'', final=True))
+                if os.name == "nt":
+                    if win_use_utf8:
+                        try:
+                            archive.write(win_utf8.decode(b'', final=True))
+                        except UnicodeDecodeError:
+                            archive.write(_decode_bytes(win_utf8.getstate()[0]))
+                else:
+                    archive.write(decoder.decode(b'', final=True))
 
         try:
             await asyncio.wait_for(_read(), timeout=max(1, timeout))
@@ -449,16 +674,10 @@ class TerminalSession:
 
     @staticmethod
     def _kill(proc: asyncio.subprocess.Process) -> None:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        _kill_process_tree(proc)
 
     def _parse(self, raw: bytes, marker: str) -> tuple[str, int | None, str]:
-        text = _clean(raw.decode("utf-8", "replace"))
+        text = _clean(_decode_bytes(raw))
         exit_code: int | None = None
         new_cwd = ""
         m = re.search(rf"{re.escape(marker)}(\d+)\|(.*)", text)
@@ -489,15 +708,46 @@ class TerminalSession:
                     "approval_id": entry.id if verdict == "approval" else None,
                     "output": entry.output, "cwd": self.cwd}
         try:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                cwd=self.cwd if os.path.isdir(self.cwd) else str(Path.home()),
-                env=self._build_env(),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                stdin=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
+            run_cwd = self.cwd if os.path.isdir(self.cwd) else str(Path.home())
+            if os.name == "nt":
+                if self.shell == "cmd":
+                    cmd_exe = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+                    proc = await asyncio.create_subprocess_exec(
+                        cmd_exe, "/D", "/C", f"chcp 65001 >nul & {command}",
+                        cwd=run_cwd,
+                        env=self._build_env(),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
+                        stdin=asyncio.subprocess.PIPE,
+                        **_subprocess_group_kwargs(),
+                    )
+                else:
+                    ps_exe = (
+                        (shutil.which("pwsh") or shutil.which("pwsh.exe"))
+                        if self.shell == "pwsh"
+                        else (shutil.which("powershell.exe") or shutil.which("powershell"))
+                    ) or "powershell.exe"
+                    proc = await asyncio.create_subprocess_exec(
+                        ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-Command",
+                        "[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" + command,
+                        cwd=run_cwd,
+                        env=self._build_env(),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
+                        stdin=asyncio.subprocess.PIPE,
+                        **_subprocess_group_kwargs(),
+                    )
+            else:
+                proc = await asyncio.create_subprocess_shell(
+                    command,
+                    cwd=run_cwd,
+                    env=self._build_env(),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    stdin=asyncio.subprocess.PIPE,
+                    **_subprocess_group_kwargs(),
+                )
         except Exception as exc:
             return {"ok": False, "status": "error", "output": f"failed to start: {exc}"}
         job = Job(id=uuid.uuid4().hex[:8], command=command, proc=proc, started=time.time())
@@ -521,7 +771,7 @@ class TerminalSession:
             # read() tolerates long lines/binary producers; readline() raises
             # on lines larger than the asyncio stream limit.
             while chunk := await job.proc.stdout.read(4096):
-                new_lines = _clean(chunk.decode("utf-8", "replace")).splitlines()
+                new_lines = _clean(_decode_bytes(chunk)).splitlines()
                 for ln in new_lines:
                     job.lines.append(ln)
                     job.char_count += len(ln)
@@ -553,21 +803,13 @@ class TerminalSession:
         job = self.jobs.get(job_id)
         if not job:
             return {"ok": False, "output": f"unknown job: {job_id}"}
-        signum = {"TERM": signal.SIGTERM, "KILL": signal.SIGKILL, "INT": signal.SIGINT}.get(sig.upper(), signal.SIGTERM)
-        try:
-            os.killpg(os.getpgid(job.proc.pid), signum)
-        except Exception:
-            try:
-                job.proc.kill()
-            except Exception:
-                pass
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        signum = {"TERM": signal.SIGTERM, "KILL": sigkill, "INT": signal.SIGINT}.get(sig.upper(), signal.SIGTERM)
+        _kill_process_tree(job.proc, signum)
         try:
             await asyncio.wait_for(job.proc.wait(), timeout=5)
         except asyncio.TimeoutError:
-            try:
-                os.killpg(os.getpgid(job.proc.pid), signal.SIGKILL)
-            except Exception:
-                pass
+            _kill_process_tree(job.proc, sigkill)
         job.status = "stopped"
         return {"ok": True, "output": f"stopped job {job_id}", "job": job.brief()}
 
@@ -585,11 +827,16 @@ class TerminalSession:
             available = [n for n, p in found.items() if p]
             missing = [n for n, p in found.items() if not p]
             TerminalSession._INVENTORY_CACHE = (now, available, missing)
+        shell_label = (
+            self.shell
+            if os.name == "nt"
+            else os.environ.get("SHELL", "/bin/sh")
+        )
         lines = [
             f"cwd     : {self.cwd}",
-            f"shell   : {os.environ.get('SHELL', '/bin/sh')}",
+            f"shell   : {shell_label}",
             f"policy  : {self.policy}",
-            f"platform: {os.uname().sysname} {os.uname().machine}",
+            f"platform: {platform.system()} {platform.machine()}",
             "",
             f"available ({len(available)}): " + " ".join(available),
             f"missing   ({len(missing)}): " + " ".join(missing),
@@ -607,6 +854,9 @@ class TerminalSession:
             recent_map[e.id] = e
         return {
             "policy": self.policy,
+            "shell": self.shell,
+            "shells": _available_windows_shells() if os.name == "nt" else [self.shell],
+            "platform": "windows" if os.name == "nt" else platform.system().lower(),
             "running": bool(self._foreground_proc and self._foreground_proc.returncode is None),
             "cwd": self.cwd,
             "last_id": self._seq,

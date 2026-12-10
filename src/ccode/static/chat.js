@@ -2,6 +2,75 @@
 const pendingMessages = [];
 let queueDraining = false;
 let dispatchBusy = false, chatRequestActive = false, scanStarting = false, quickToolBusy = false;
+let chatMode = 'agent';
+try {
+  const savedMode = typeof localStorage !== 'undefined' ? localStorage.getItem('ccode.chat_mode') : null;
+  if (savedMode && ['agent', 'plan', 'ask'].includes(savedMode)) chatMode = savedMode;
+} catch {}
+
+function getChatMode() { return chatMode; }
+function setChatMode(next, silent = false) {
+  if (!['agent', 'plan', 'ask'].includes(next)) return;
+  chatMode = next;
+  try { localStorage.setItem('ccode.chat_mode', chatMode); } catch {}
+  const btn = typeof $ === 'function' ? $('composerMode') : null;
+  const lbl = typeof $ === 'function' ? $('composerModeLabel') : null;
+  const inp = typeof $ === 'function' ? $('userInput') : null;
+  const mainBox = typeof $ === 'function' ? $('composerMain') : null;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const labels = {
+    agent: zh ? '自动' : 'Agent',
+    plan: zh ? '规划' : 'Plan',
+    ask: zh ? '问答' : 'Ask',
+  };
+  const placeholders = {
+    agent: zh ? '向 ccode 发送消息…（@ 引用文件 · / 命令 · Shift+Tab 切模式）' : 'Message ccode… (@ files · / commands · Shift+Tab mode)',
+    plan: zh ? '规划模式：描述需求，ccode 先只读调研并输出方案，批准后再执行…' : 'Plan mode: describe your task for a read-only plan before editing…',
+    ask: zh ? '快速问答：直接交流与解释，不调用本地工具…' : 'Ask mode: fast direct chat without tool calls…',
+  };
+  if (btn) btn.dataset.mode = chatMode;
+  if (mainBox && mainBox.dataset) mainBox.dataset.mode = chatMode;
+  if (lbl) lbl.textContent = labels[chatMode];
+  if (inp && !inp.value) inp.placeholder = placeholders[chatMode];
+  if (!silent && typeof toast === 'function') {
+    const tips = {
+      agent: zh ? '已切换至自动执行模式 (Agent)' : 'Switched to Agent mode',
+      plan: zh ? '已切换至规划模式 (Plan · 只读调研，批准后执行)' : 'Switched to Plan mode (read-only)',
+      ask: zh ? '已切换至快速问答模式 (Ask · 纯对话)' : 'Switched to Ask mode',
+    };
+    toast(tips[chatMode], 'inf');
+  }
+}
+function cycleChatMode() {
+  const order = ['agent', 'plan', 'ask'];
+  setChatMode(order[(order.indexOf(chatMode) + 1) % order.length]);
+}
+async function steerActiveNow(rawText) {
+  const inp = typeof $ === 'function' ? $('userInput') : null;
+  const msg = String(rawText ?? inp?.value ?? '').trim();
+  if (!msg || !chatRequestActive || !conversationId) return false;
+  try {
+    await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/steer', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg})
+    });
+    if (inp && rawText == null) { inp.value = ''; autosizeComposer(); hideSlashMenu(); }
+    updateComposerStatus();
+    if (typeof toast === 'function') toast((typeof lang === 'undefined' || lang === 'zh') ? '⚡ 已实时引导当前任务' : '⚡ Steered active turn', 'ok');
+    return true;
+  } catch (error) {
+    if (typeof toast === 'function') toast(error.message, 'err');
+    return false;
+  }
+}
+globalThis.ccodeSetChatMode = setChatMode;
+globalThis.ccodeCycleChatMode = cycleChatMode;
+globalThis.ccodeSteerActiveNow = steerActiveNow;
+globalThis.ccodeApprovePlan = () => {
+  if (isChatBusy()) { toast(busyMessage(), 'inf'); return; }
+  setChatMode('agent', true);
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  submitMessage(zh ? '批准上述计划，请立即按步骤开始实施并完成验证。' : 'Approved. Proceed with the plan step by step and verify your changes.');
+};
 function isChatBusy() { return uploadPumping || dispatchBusy || chatRequestActive || scanStarting || quickToolBusy || !!activeRunId; }
 function busyMessage() { return lang === 'zh' ? '任务正在运行，请先停止或等待完成。' : 'A task is running. Stop it or wait for it to finish.'; }
 function blockThreadChange() { if (!isChatBusy() && !pendingMessages.length && !termInputBusy && !termApprovalsBusy.size) return false; toast(busyMessage(), 'inf'); return true; }
@@ -172,7 +241,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   renderFollowups();
   setRunControls(false);
   globalThis.CcodeHistoryPages?.returnLatest();
-  const view = startHarness();
+  const effectiveMode = options.mode || chatMode || 'agent';
+  const view = startHarness({ mode: effectiveMode });
   const cid = ensureConversationId();
   saveChatHistory();
   let completed = false;
@@ -181,7 +251,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
         ollama_url:getBaseUrl(), api_key:$('apiKey').value, conversation_id:cid,
-        deep_think:!!deepThink, use_tools:useTools || !!window.ccodeFolderPath?.(), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId,
+        mode: effectiveMode,
+        deep_think:!!deepThink, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId,
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     });
@@ -203,7 +274,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
         window.ccodeRefreshUsage?.();
         if (!view.steps.size && event.steps?.length) for (const step of event.steps) view.step(step);
-        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
+        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
         completed = true;
       }
     };

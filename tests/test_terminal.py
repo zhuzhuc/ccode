@@ -34,12 +34,14 @@ def test_run_returns_output_cwd_and_exit_code() -> None:
     assert res["cwd"] == t.cwd
 
 
-def test_working_directory_persists_between_commands() -> None:
+def test_working_directory_persists_between_commands(tmp_path: Path) -> None:
     t = TerminalSession(policy="trust")
-    _run(t.run("cd /tmp", source="user"))
+    target = tmp_path / "persist_dir"
+    target.mkdir()
+    _run(t.run(f'cd "{target}"', source="user"))
     res = _run(t.run("pwd", source="user"))
-    assert res["cwd"].rstrip("/").endswith("tmp")
-    assert res["output"].strip().rstrip("/").endswith("tmp")
+    assert Path(res["cwd"]).resolve() == target.resolve()
+    assert target.name in res["output"]
 
 
 def test_failing_command_reports_exit_code() -> None:
@@ -150,7 +152,7 @@ def test_registry_executes_terminal_run() -> None:
     term.policy = "trust"          # in-memory only: no persistence side effect
     try:
         res = _run(reg.execute(Action(tool="terminal_run", reason="test",
-                                      command="printf 'registry-ok'", timeout=30)))
+                                      command="echo registry-ok", timeout=30)))
     finally:
         term.policy = previous
     assert res.ok is True

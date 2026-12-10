@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -21,9 +22,14 @@ def test_project_writes_and_conflicts(tmp_path):
         assert (tmp_path/'src/main.py').read_text()=='updated'
         with pytest.raises(ValueError):
             write_project_file('../outside','bad')
-        (tmp_path/'link').symlink_to(tmp_path.parent)
-        with pytest.raises(ValueError):
-            write_project_file('link/outside','bad')
+        try:
+            (tmp_path/'link').symlink_to(tmp_path.parent)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 1314:
+                raise
+        else:
+            with pytest.raises(ValueError):
+                write_project_file('link/outside','bad')
     finally:
         project_root.reset(token)
 
@@ -163,7 +169,8 @@ def test_verification_failure_is_bounded_and_overrides_model_claim(tmp_path, mon
 def test_terminal_changes_trigger_checks_but_printf_is_not_evidence(tmp_path, monkeypatch):
     from ccode import web
     _seed_validation_project(tmp_path)
-    replies = [json.dumps({'tool': 'terminal_run', 'reason': 'implement', 'command': 'printf good > value.txt'}),
+    cmd = "[IO.File]::WriteAllText('value.txt', 'good')" if os.name == 'nt' else 'printf good > value.txt'
+    replies = [json.dumps({'tool': 'terminal_run', 'reason': 'implement', 'command': cmd}),
                '已完成 value.txt 的修改。']
     class Model:
         async def complete_text(self, prompt):
@@ -174,6 +181,7 @@ def test_terminal_changes_trigger_checks_but_printf_is_not_evidence(tmp_path, mo
     assert len(result['verification']['checks']) == 1
     assert 'unittest discover' in result['verification']['checks'][0]['command']
     assert 'printf' not in result['verification']['checks'][0]['command']
+    assert 'WriteAllText' not in result['verification']['checks'][0]['command']
 
 
 def test_failed_write_and_noop_do_not_trigger_validation(tmp_path, monkeypatch):
@@ -233,3 +241,83 @@ def test_named_file_in_folder_bypasses_unrelated_large_files_and_writes_code(tmp
     assert any(s.get('tool') == 'project_file_write' and s.get('ok') for s in result['steps'])
     assert result['changes'][0]['name'] == 'test.cpp'
     assert result['changes'][0]['added'] >= 4
+
+
+def test_streaming_line_range_read_over_1mb_symbol_outline_and_large_mention_card(tmp_path):
+    from ccode.tools import Action, ToolRegistry
+    from ccode.scope import Scope
+    from ccode.chat_agent import _load_mentioned_project_files
+
+    # Create a >1.4 MiB Python file (over legacy 1 MiB LIMIT) with real symbols
+    big_py = tmp_path / 'huge_module.py'
+    header = (
+        'class DataEngine:\n'
+        '    def boot(self):\n'
+        '        return True\n\n'
+        'async def process_batch(items):\n'
+        '    return len(items)\n\n'
+    )
+    filler = ''.join(f'LINE_{i:05d} = "{("x" * 72)}"\n' for i in range(1, 18000))
+    tail = '\ndef final_hook():\n    return "END_MARKER"\n'
+    big_py.write_text(header + filler + tail, encoding='utf-8')
+    assert big_py.stat().st_size > 1_400_000
+
+    # Also test JS and Rust outlines
+    (tmp_path / 'ui.js').write_text('export class Panel {\n  render() {}\n}\nexport async function initApp() {}\n', encoding='utf-8')
+    (tmp_path / 'lib.rs').write_text('pub struct Engine {}\npub async fn start_engine() {}\n', encoding='utf-8')
+
+    token = project_root.set(str(tmp_path))
+
+    async def check():
+        tools = ToolRegistry(target='http://127.0.0.1/', scope=Scope.from_file(None, allow_private_networks=True))
+        try:
+            # 1. Outline extracts Python AST symbols with exact line spans even on >1.4 MiB file
+            out_py = await tools.execute(Action(tool='project_file_outline', reason='inspect map', path='huge_module.py'))
+            assert out_py.ok
+            assert 'DataEngine' in out_py.output
+            assert 'DataEngine.boot' in out_py.output
+            assert 'process_batch' in out_py.output
+            assert 'final_hook' in out_py.output
+            assert out_py.metadata['total_lines'] > 17900
+
+            out_js = await tools.execute(Action(tool='project_file_outline', reason='inspect js', path='ui.js'))
+            assert out_js.ok and 'Panel' in out_js.output and 'initApp' in out_js.output
+            out_rs = await tools.execute(Action(tool='project_file_outline', reason='inspect rs', path='lib.rs'))
+            assert out_rs.ok and 'Engine' in out_rs.output and 'start_engine' in out_rs.output
+
+            # 2. Streaming line-range read jumps directly to the end of the >1.4 MiB file without hitting 1 MiB cap
+            total_lines = out_py.metadata['total_lines']
+            tail_read = await tools.execute(Action(
+                tool='project_file_read', reason='read tail',
+                path='huge_module.py', start_line=total_lines - 5, end_line=total_lines,
+            ))
+            assert tail_read.ok
+            assert 'END_MARKER' in tail_read.output
+            assert tail_read.metadata['mode'] == 'lines'
+            assert tail_read.metadata['has_more'] is False
+            assert len(tail_read.metadata['sha256']) == 64
+
+            # 3. Reading >1 MiB file without explicit start_line auto-switches to bounded line streaming
+            head_read = await tools.execute(Action(tool='project_file_read', reason='read head', path='huge_module.py'))
+            assert head_read.ok
+            assert head_read.metadata['mode'] == 'lines'
+            assert head_read.metadata['start_line'] == 1
+            assert head_read.metadata['has_more'] is True
+            assert head_read.metadata['next_start_line'] > 1
+        finally:
+            await tools.close()
+
+    try:
+        asyncio.run(check())
+    finally:
+        project_root.reset(token)
+
+    # 4. @large-file mention returns a compact lightweight outline index card instead of skipping or dumping 1.4 MiB
+    cards = _load_mentioned_project_files(str(tmp_path), '帮我优化 @huge_module.py 的 final_hook')
+    assert len(cards) == 1
+    rel, body = cards[0]
+    assert rel == 'huge_module.py'
+    assert len(body) <= 4000
+    assert 'Large file index' in body
+    assert 'final_hook' in body
+    assert 'start_line' in body

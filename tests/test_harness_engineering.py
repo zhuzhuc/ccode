@@ -152,7 +152,9 @@ def test_followup_list_uses_prior_directory_and_replaces_schema_dump(monkeypatch
     monkeypatch.setattr(tools_mod.ToolRegistry, "execute", fake_execute)
 
     res = asyncio.run(web.chat(web.ChatRequest(message="你列出来", conversation_id=cid, use_tools=True)))
-    assert any(a.tool == "terminal_run" and "ls -la ~/Desktop" in (a.command or "") for a in executed)
+    import os
+    expected_ls = "ls -Force ~/Desktop" if os.name == "nt" else "ls -la ~/Desktop"
+    assert any(a.tool == "terminal_run" and expected_ls in (a.command or "") for a in executed)
     assert "CyberFox" in res["response"]
     assert "report.pdf" in res["response"]
     assert "terminal_logs" not in res["response"]

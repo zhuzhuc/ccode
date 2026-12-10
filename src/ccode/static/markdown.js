@@ -139,11 +139,155 @@
     return {text,restore:html=>html.replace(new RegExp(prefix+'(\\d+)\uE001','g'),(_,n)=>formulas[Number(n)])};
   }
 
-  // Single code-block renderer: shared markup guarantees one dedicated copy control.
+  const SHELL_LANGS = new Set(['powershell', 'ps1', 'pwsh', 'cmd', 'bat', 'dos', 'bash', 'sh', 'shell', 'zsh']);
+  const LONG_CODE_LINES = 24;
+
+  const SYNTAX_KW = {
+    py: new Set(['def','class','return','if','elif','else','for','while','try','except','finally','with','as','import','from','pass','break','continue','yield','async','await','lambda','raise','in','not','and','or','is','None','True','False','self','global','nonlocal']),
+    js: new Set(['function','const','let','var','return','if','else','for','while','do','switch','case','default','try','catch','finally','throw','new','class','extends','import','export','from','async','await','yield','typeof','instanceof','in','of','null','undefined','true','false','this','super','interface','type','enum','implements','public','private','readonly']),
+    rs: new Set(['fn','let','mut','pub','struct','enum','impl','trait','for','in','while','loop','if','else','match','return','use','mod','crate','super','self','Self','where','async','await','move','unsafe','const','static','type','ref','as','true','false','Some','None','Ok','Err']),
+    ps: new Set(['function','param','return','if','elseif','else','foreach','for','while','switch','try','catch','finally','throw','in','true','false','null','begin','process','end','filter','select','where']),
+    sh: new Set(['if','then','else','elif','fi','for','in','do','done','while','case','esac','function','return','local','export','set','unset','echo','exit','true','false']),
+    sql: new Set(['select','from','where','join','left','right','inner','outer','on','group','by','order','limit','offset','insert','into','values','update','update','set','delete','create','table','index','if','not','exists','primary','key','and','or','as','distinct','count','sum','avg','max','min','null','asc','desc','having','union','all']),
+    clike: new Set(['int','long','float','double','char','void','bool','auto','const','static','struct','class','enum','public','private','protected','virtual','override','return','if','else','for','while','switch','case','break','continue','namespace','using','template','typename','new','delete','nullptr','true','false','func','package','defer','go','chan','range','var','type','interface','map','string']),
+    json: new Set(['true','false','null']),
+  };
+
+  function syntaxFamily(lang) {
+    const l = String(lang || '').toLowerCase();
+    if (l === 'python' || l === 'py') return 'py';
+    if (['js','javascript','mjs','cjs','ts','typescript','jsx','tsx'].includes(l)) return 'js';
+    if (l === 'rust' || l === 'rs') return 'rs';
+    if (['powershell','ps1','pwsh'].includes(l)) return 'ps';
+    if (['bash','sh','shell','zsh','cmd','bat','dos'].includes(l)) return 'sh';
+    if (l === 'sql' || l === 'sqlite' || l === 'postgres') return 'sql';
+    if (['c','cpp','c++','cc','h','hpp','java','go','golang','cs','csharp'].includes(l)) return 'clike';
+    if (l === 'json' || l === 'jsonc') return 'json';
+    if (['yaml','yml','toml','ini'].includes(l)) return 'cfg';
+    if (['css','scss'].includes(l)) return 'css';
+    if (['html','xml','svg'].includes(l)) return 'html';
+    if (['diff','patch'].includes(l)) return 'diff';
+    return '';
+  }
+
+  function highlightLine(line, family) {
+    if (!line || !family) return escape(line);
+    const kw = SYNTAX_KW[family] || null;
+    const isHashCom = family === 'py' || family === 'sh' || family === 'ps' || family === 'cfg';
+    const isSlashCom = family === 'js' || family === 'rs' || family === 'clike' || family === 'css' || family === 'json';
+    const isDashCom = family === 'sql';
+    const re = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/.*$|#.*$|--\s.*$|\/\*.*?\*\/|\$[A-Za-z_][\w.:]*|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|-[A-Za-z][A-Za-z0-9-]*|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Za-z_][A-Za-z0-9_-]*\b)/g;
+    let out = '', last = 0, m;
+    while ((m = re.exec(line))) {
+      if (m.index > last) out += escape(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if ((tok.startsWith('//') && isSlashCom) || (tok.startsWith('#') && isHashCom) || (tok.startsWith('--') && isDashCom) || tok.startsWith('/*')) {
+        cls = 'tok-com';
+      } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
+        if (family === 'json' && /^\s*:/.test(line.slice(re.lastIndex))) cls = 'tok-attr';
+        else cls = 'tok-str';
+      } else if (tok.startsWith('$') && (family === 'ps' || family === 'sh')) {
+        cls = 'tok-var';
+      } else if (/^(?:0x[0-9a-fA-F]+|\d)/.test(tok)) {
+        cls = 'tok-num';
+      } else if (tok.startsWith('-') && (family === 'ps' || family === 'sh')) {
+        cls = 'tok-attr';
+      } else if (family === 'ps' && /^[A-Z][a-z]+-[A-Z][A-Za-z0-9]+$/.test(tok)) {
+        cls = 'tok-fn';
+      } else if (family === 'cfg' && /^\s*[:=]/.test(line.slice(re.lastIndex))) {
+        cls = 'tok-attr';
+      } else if (kw && kw.has(family === 'sql' || family === 'ps' ? tok.toLowerCase() : tok)) {
+        cls = 'tok-kw';
+      } else if (/^\s*\(/.test(line.slice(re.lastIndex)) && /^[A-Za-z_]/.test(tok)) {
+        cls = 'tok-fn';
+      } else if (/^[A-Z][A-Za-z0-9_]+$/.test(tok) && (family === 'py' || family === 'js' || family === 'rs' || family === 'clike')) {
+        cls = 'tok-type';
+      }
+      out += cls ? '<span class="' + cls + '">' + escape(tok) + '</span>' : escape(tok);
+      last = re.lastIndex;
+    }
+    if (last < line.length) out += escape(line.slice(last));
+    return out;
+  }
+
+  function highlightHtmlLine(line) {
+    const re = /(<!--[\s\S]*?-->|<\/?[a-zA-Z][\w:-]*|\/?>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[a-zA-Z_:][\w:.-]*(?=\s*=))/g;
+    let out = '', last = 0, m;
+    while ((m = re.exec(line))) {
+      if (m.index > last) out += escape(line.slice(last, m.index));
+      const tok = m[0];
+      const cls = tok.startsWith('<!--') ? 'tok-com'
+        : (tok.startsWith('<') || tok === '>' || tok === '/>') ? 'tok-kw'
+        : (tok.startsWith('"') || tok.startsWith("'")) ? 'tok-str'
+        : 'tok-attr';
+      out += '<span class="' + cls + '">' + escape(tok) + '</span>';
+      last = re.lastIndex;
+    }
+    if (last < line.length) out += escape(line.slice(last));
+    return out;
+  }
+
+  function diffLineClass(line) {
+    if (/^(?:diff --git|index [0-9a-f]|--- |\+\+\+ )/.test(line)) return 'tok-diff-hdr';
+    if (line.startsWith('@@')) return 'tok-diff-hunk';
+    if (line.startsWith('+')) return 'tok-diff-add';
+    if (line.startsWith('-')) return 'tok-diff-del';
+    return '';
+  }
+
+  function renderHighlightedCode(body, langRaw) {
+    const lines = body ? body.split('\n') : [''];
+    const family = syntaxFamily(langRaw);
+    const canHighlight = Boolean(family) && lines.length <= 400 && body.length <= 45000;
+    if (family === 'diff' && canHighlight) {
+      return lines.map(ln => {
+        const cls = diffLineClass(ln);
+        return '<span class="md-cl' + (cls ? ' ' + cls : '') + '">' + escape(ln) + '</span>';
+      }).join('\n');
+    }
+    const renderLine = (ln) => !canHighlight ? escape(ln)
+      : (family === 'html' ? highlightHtmlLine(ln) : highlightLine(ln, family));
+    if (lines.length <= 1) return renderLine(body);
+    return lines.map(ln => '<span class="md-cl">' + renderLine(ln) + '</span>').join('\n');
+  }
+
+  // Single code-block renderer: shared markup guarantees one dedicated copy control,
+  // syntax highlighting, pure-CSS line numbers, run-in-terminal for shell blocks,
+  // and fold/word-wrap controls for long blocks.
   function codeBlock(language, code) {
-    return '<div class="md-code"><div class="md-code-head"><span>' + escape(String(language || '').trim() || 'code') +
-      '</span><button type="button" data-copy-code aria-label="复制代码">复制</button></div><pre><code>' +
-      escape(code) + '</code></pre></div>';
+    const langRaw = String(language || '').trim();
+    const langLow = langRaw.toLowerCase();
+    const body = String(code || '');
+    const lines = body ? body.split('\n') : [];
+    const lineCount = lines.length;
+    const isLong = lineCount >= LONG_CODE_LINES;
+    const hasWideLine = lines.some(l => l.length >= 100);
+    const isDiff = langLow === 'diff' || langLow === 'patch';
+    const defaultLinenos = !isDiff && lineCount >= 6;
+    const runBtn = SHELL_LANGS.has(langLow)
+      ? '<button type="button" data-run-code data-lang="' + escape(langLow) + '" title="填入内嵌终端，按 Enter 执行" aria-label="发送到终端">终端运行</button>'
+      : '';
+    const lineNoBtn = lineCount >= 3
+      ? '<button type="button" data-linenos-code class="' + (defaultLinenos ? 'is-on' : '') + '" aria-pressed="' + String(defaultLinenos) + '" title="切换行号">行号</button>'
+      : '';
+    const wrapBtn = (isLong || hasWideLine)
+      ? '<button type="button" data-wrap-code aria-pressed="false" title="切换自动换行">换行</button>'
+      : '';
+    const foldBtn = isLong
+      ? '<button type="button" data-fold-code aria-expanded="false" title="展开或折叠长代码块">展开</button>'
+      : '';
+    const lineBadge = lineCount >= 8
+      ? '<span class="md-code-lines">' + lineCount + ' 行</span>'
+      : '';
+    const foldBar = isLong
+      ? '<button type="button" class="md-code-expand-bar" data-fold-code>展开完整代码（共 ' + lineCount + ' 行）</button>'
+      : '';
+    const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : ''].filter(Boolean).join(' ');
+    return '<div class="' + cls + '" data-lines="' + lineCount + '"><div class="md-code-head"><span class="md-code-lang">' +
+      escape(langRaw || 'code') + lineBadge + '</span><span class="md-code-actions">' + runBtn + lineNoBtn + wrapBtn + foldBtn +
+      '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div><pre><code>' +
+      renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }
 
   function renderBlocks(normalized) {
@@ -165,21 +309,48 @@
       if(divider(lines[i+1])){
         const headers=cells(line);i+=2;let rows='';
         while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){const row=cells(lines[i++]);rows+='<tr>'+headers.map((_,n)=>'<td>'+inline(row[n]||'')+'</td>').join('')+'</tr>';}
-        html+='<div class="md-table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+inline(h)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';continue;
+        html+='<div class="md-table-wrap"><div class="md-table-tools"><button type="button" data-copy-table="tsv" title="复制为制表符表格（可直接粘贴到 Excel）">复制表格</button><button type="button" data-copy-table="md" title="复制为 Markdown 表格">复制 MD</button></div><table><thead><tr>'+headers.map(h=>'<th>'+inline(h)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';continue;
       }
-      if(/^>\s?/.test(line)){const quote=[];while(i<lines.length&&/^>\s?/.test(lines[i]))quote.push(lines[i++].replace(/^>\s?/,''));html+='<blockquote>'+renderBlocks(quote.join('\n'))+'</blockquote>';continue;}
+      if(/^>\s?/.test(line)){
+        const quote=[];while(i<lines.length&&/^>\s?/.test(lines[i]))quote.push(lines[i++].replace(/^>\s?/,''));
+        const calloutMatch=(quote[0]||'').trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+        if(calloutMatch){
+          const kind=calloutMatch[1].toLowerCase();
+          const meta={
+            note:{label:'备注',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'},
+            tip:{label:'提示',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2Z"/></svg>'},
+            important:{label:'重要',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="7" x2="12" y2="11"/><line x1="12" y1="14" x2="12.01" y2="14"/></svg>'},
+            warning:{label:'注意',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'},
+            caution:{label:'警告',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'},
+          }[kind];
+          const titleHtml=calloutMatch[2]?meta.label+' · '+inline(calloutMatch[2]):meta.label;
+          const bodyLines=quote.slice(1);
+          const bodyHtml=bodyLines.length?'<div class="md-callout-body">'+renderBlocks(bodyLines.join('\n'))+'</div>':'';
+          html+='<div class="md-callout is-'+kind+'"><div class="md-callout-head"><span class="md-callout-ico" aria-hidden="true">'+meta.ico+'</span><span class="md-callout-title">'+titleHtml+'</span></div>'+bodyHtml+'</div>';
+          continue;
+        }
+        html+='<blockquote>'+renderBlocks(quote.join('\n'))+'</blockquote>';continue;
+      }
       const list=line.match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
       if(list){
-        const indent=list[1].length,ordered=/\d/.test(list[2]),tag=ordered?'ol':'ul';let items='';
+        const indent=list[1].length,ordered=/\d/.test(list[2]),tag=ordered?'ol':'ul';let items='',hasTask=false;
         while(i<lines.length){
           const item=lines[i].match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
           if(!item||item[1].length!==indent||/\d/.test(item[2])!==ordered)break;
-          let body=inline(item[3]);i++;const nested=[];
+          const taskMatch=!ordered?item[3].match(/^\[([ xX])\]\s+(.+)$/):null;
+          let body=taskMatch?inline(taskMatch[2]):inline(item[3]);
+          i++;const nested=[];
           while(i<lines.length&&lines[i].trim()&&(lines[i].match(/^\s*/)[0].length>indent)){nested.push(lines[i++].slice(indent+2));}
           if(nested.length)body+=renderBlocks(nested.join('\n'));
-          items+='<li>'+body+'</li>';
+          if(taskMatch){
+            hasTask=true;
+            const checked=taskMatch[1].toLowerCase()==='x';
+            items+='<li class="md-task '+(checked?'is-checked':'is-unchecked')+'"><span class="md-task-box" aria-hidden="true">'+(checked?'✓':'')+'</span><span class="md-task-body">'+body+'</span></li>';
+          }else{
+            items+='<li>'+body+'</li>';
+          }
         }
-        html+='<'+tag+'>'+items+'</'+tag+'>';continue;
+        html+='<'+tag+(hasTask?' class="md-task-list"':'')+'>'+items+'</'+tag+'>';continue;
       }
       const paragraph=[line];i++;
       while(i<lines.length&&lines[i].trim()&&!starts(i))paragraph.push(lines[i++]);

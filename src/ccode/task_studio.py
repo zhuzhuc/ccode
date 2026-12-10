@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ccode.configuration import connect_sqlite
+from ccode.configuration import connect_sqlite, replace_file_atomic
 
 active_task = contextvars.ContextVar('ccode_task', default=None)
 MAX_FILE = 512 * 1024
@@ -41,7 +41,8 @@ def snapshot(root):
     if not root.is_dir():
         return {}, ['*']
     try:
-        proc = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], capture_output=True, timeout=5, check=True)
+        extra = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)} if os.name == 'nt' else {}
+        proc = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], capture_output=True, timeout=5, check=True, **extra)
         names = sorted(set(os.fsdecode(proc.stdout).split('\0')) - {''})
     except (OSError, subprocess.SubprocessError):
         names = []
@@ -116,8 +117,9 @@ def atomic_restore(path, data, mode):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
+        if os.name != 'nt':
+            os.chmod(temporary, mode)
+        replace_file_atomic(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

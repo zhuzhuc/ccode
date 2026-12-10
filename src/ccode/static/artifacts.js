@@ -23,7 +23,7 @@
         const p=String(change?.path || '');
         if(!p || seenPaths.has(p)) continue;
         seenPaths.add(p);
-        const name=change.name || p.split('/').pop() || p;
+        const name=change.name || p.split(/[\\/]/).pop() || p;
         const ext=name.includes('.') ? name.split('.').pop().toLowerCase() : 'file';
         result.push({id:'file:'+p, name, path:p, dir:change.dir || '', added:change.added, removed:change.removed, diff:change.diff || '', kind:ext, isFile:true});
       }
@@ -33,7 +33,7 @@
         const language=match[2].toLowerCase(), ext=extensions[language] || 'txt';
         if(isInternalToolJson(language, match[3])) return;
         const source=message.text.match(/^`([^`\n]+)` 的内容：/);
-        const name=source && n===0 ? source[1].split('/').pop() : `代码 ${index+1}-${n+1}.${ext}`;
+        const name=source && n===0 ? source[1].split(/[\\/]/).pop() : `代码 ${index+1}-${n+1}.${ext}`;
         result.push({id:index+':'+n,name,text:match[3],kind:language || 'text'});
       });
       if(message.text.length>=200 && !message.directory) result.push({id:index+':md',name:`回复 ${index+1}.md`,text:message.text,kind:'markdown'});

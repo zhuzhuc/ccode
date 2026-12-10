@@ -12,6 +12,40 @@ function clipboardName(file) {
   return 'clipboard-' + Date.now() + '.' + ext;
 }
 
+function showLargePasteUndoToast(name, chars, lines, rawText) {
+  const container = typeof document !== 'undefined' ? document.getElementById('toastContainer') : null;
+  const label = (typeof lang === 'undefined' || lang === 'zh')
+    ? `已将超长文本（${chars.toLocaleString()} 字 · ${lines} 行）转为附件 ${name}`
+    : `Converted large paste (${chars.toLocaleString()} chars · ${lines} lines) to ${name}`;
+  if (!container) {
+    if (typeof toast === 'function') toast(label, 'ok');
+    return;
+  }
+  const el = document.createElement('div');
+  el.className = 'toast ok toast-with-action';
+  const msg = document.createElement('span');
+  msg.textContent = label;
+  const undo = document.createElement('button');
+  undo.type = 'button';
+  undo.className = 'toast-act-btn';
+  undo.textContent = (typeof lang === 'undefined' || lang === 'zh') ? '改为纯文本粘贴' : 'Paste as text';
+  undo.addEventListener('click', () => {
+    const inp = document.getElementById('userInput');
+    if (inp) {
+      const start = inp.selectionStart ?? inp.value.length;
+      const end = inp.selectionEnd ?? inp.value.length;
+      inp.value = inp.value.slice(0, start) + rawText + inp.value.slice(end);
+      if (typeof autosizeComposer === 'function') autosizeComposer();
+      if (typeof updateComposerStatus === 'function') updateComposerStatus();
+      inp.focus();
+    }
+    el.remove();
+  });
+  el.append(msg, undo);
+  container.appendChild(el);
+  setTimeout(() => { if (el.isConnected) el.remove(); }, 7000);
+}
+
 function pasteComposerAttachments(event) {
   const data = event.clipboardData;
   if (!data) return;
@@ -20,9 +54,26 @@ function pasteComposerAttachments(event) {
   const files = data.files?.length ? Array.from(data.files) :
     Array.from(data.items || []).filter(item => item.kind === 'file')
       .map(item => item.getAsFile()).filter(Boolean);
-  if (!files.length) return;
-  if (!data.getData('text/plain')) event.preventDefault();
-  enqueueUploads(files);
+  if (files.length) {
+    if (!data.getData('text/plain')) event.preventDefault();
+    enqueueUploads(files);
+    return;
+  }
+  // Auto-convert giant plain-text pastes (>=8,000 chars or >=120 lines) into a .txt attachment
+  // so massive logs or full source files keep the composer clean and searchable.
+  if (typeof File === 'function') {
+    const plain = String(data.getData?.('text/plain') || '');
+    const lineCount = plain ? plain.split(/\r?\n/).length : 0;
+    if (plain.length >= 8000 || lineCount >= 120) {
+      event.preventDefault();
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const name = `pasted-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`;
+      const file = new File([plain], name, { type: 'text/plain;charset=utf-8' });
+      enqueueUploads([file]);
+      showLargePasteUndoToast(name, plain.length, lineCount, plain);
+    }
+  }
 }
 
 function enqueueUploads(fileList) {

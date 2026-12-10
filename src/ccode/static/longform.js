@@ -81,6 +81,37 @@
     const all = readThreads();
     const cur = currentThread(all);
     box.querySelectorAll('.msg.u').forEach((el, k) => {
+      // Auto-fold overly long user pastes (>520 chars or >9 lines) so they don't dominate the viewport.
+      if (!el.dataset.longUserReady) {
+        const raw = el.dataset.rawText || el.querySelector(':scope > .b')?.textContent || '';
+        const lineCount = raw ? raw.split('\n').length : 0;
+        if (raw.length > 520 || lineCount > 9) {
+          el.dataset.longUserReady = '1';
+          el.classList.add('is-long-user', 'is-user-collapsed');
+          const foldBar = document.createElement('div');
+          foldBar.className = 'msg-u-fold-bar';
+          const meta = document.createElement('span');
+          meta.className = 'msg-u-fold-meta';
+          meta.textContent = isZh()
+            ? `共 ${lineCount} 行 · ${raw.length.toLocaleString()} 字`
+            : `${lineCount} lines · ${raw.length.toLocaleString()} chars`;
+          const toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'msg-u-fold-btn';
+          toggleBtn.textContent = isZh() ? '展开全文' : 'Expand';
+          toggleBtn.setAttribute('aria-expanded', 'false');
+          toggleBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            const collapsed = el.classList.toggle('is-user-collapsed');
+            toggleBtn.textContent = collapsed ? (isZh() ? '展开全文' : 'Expand') : (isZh() ? '收起' : 'Collapse');
+            toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+          });
+          foldBar.append(meta, toggleBtn);
+          const bubble = el.querySelector(':scope > .b');
+          if (bubble) bubble.after(foldBar);
+          else el.appendChild(foldBar);
+        }
+      }
       let bar = el.querySelector(':scope > .msg-u-actions');
       if (!bar) {
         bar = document.createElement('div');
@@ -129,12 +160,14 @@
     el.classList.add('is-editing');
     const editor = document.createElement('div');
     editor.className = 'msg-edit';
+    const isWin = /win/i.test(navigator.platform || navigator.userAgent || '');
+    const sendKbd = isWin ? 'Ctrl+↩' : '⌘↩';
     editor.innerHTML =
       '<textarea class="msg-edit-input" rows="2" spellcheck="false"></textarea>' +
       '<div class="msg-edit-bar">' +
         '<span class="msg-edit-hint">' + ICON_BRANCH + '<span>' + (isZh() ? '将从这里创建新分支，原对话保留' : 'Creates a new branch here; the original is kept') + '</span></span>' +
         '<button type="button" class="msg-edit-cancel">' + (isZh() ? '取消' : 'Cancel') + '</button>' +
-        '<button type="button" class="msg-edit-send">' + (isZh() ? '分支并发送' : 'Branch & send') + ' <kbd>⌘↩</kbd></button>' +
+        '<button type="button" class="msg-edit-send">' + (isZh() ? '分支并发送' : 'Branch & send') + ' <kbd>' + sendKbd + '</kbd></button>' +
       '</div>';
     const input = editor.querySelector('textarea');
     input.value = original;
@@ -262,16 +295,63 @@
     memoryState = status || null;
     const pill = ensurePill();
     if (!pill) return;
-    const label = memoryLabel(memoryState);
+    const memLbl = memoryLabel(memoryState);
+    const total = Number(memoryState?.total || 0);
+    const label = memLbl || (total >= 12 ? (isZh() ? `长对话 · ${total} 条` : `Long chat · ${total}`) : '');
     pill.hidden = !label;
     if (label) {
       pill.innerHTML = ICON_MEMORY + '<span>' + esc(label) + '</span>';
-      pill.title = isZh()
-        ? `较早的 ${memoryState.covers} 条消息已压缩为记忆摘要，模型仍可引用其中的事实`
-        : `${memoryState.covers} earlier messages are summarized into memory the model can still use`;
+      pill.title = memLbl
+        ? (isZh()
+          ? `较早的 ${memoryState.covers} 条消息已压缩为记忆摘要，模型仍可引用其中的事实`
+          : `${memoryState.covers} earlier messages are summarized into memory the model can still use`)
+        : (isZh()
+          ? `当前共 ${total} 条消息，点击查看上下文窗口并可手动压缩记忆`
+          : `${total} messages in this conversation; click to inspect context window or compact memory`);
     }
     const pop = document.getElementById('memoryPop');
     if (pop && !label) pop.hidden = true;
+  }
+
+  function renderMemoryPop(pop, data) {
+    const stats = isZh()
+      ? `共 ${data.total} 条 · 上下文窗口 ${data.in_window} 条 · 已压缩 ${data.covers} 条`
+      : `${data.total} messages · ${data.in_window} in context · ${data.covers} summarized`;
+    const pct = data.total ? Math.round((data.covers / data.total) * 100) : 0;
+    const canCompact = (data.total || 0) >= 8;
+    pop.innerHTML =
+      '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (isZh() ? '对话记忆与上下文' : 'Conversation memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
+      '<div class="mem-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div>' +
+      '<pre class="mem-summary"></pre>' +
+      '<div class="mem-actions">' +
+        '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (canCompact ? '' : ' disabled') + '>' + (isZh() ? '立即压缩整理' : 'Compact now') + '</button>' +
+        '<button type="button" class="mem-act-btn" id="memCopyBtn"' + (data.summary ? '' : ' disabled') + '>' + (isZh() ? '复制摘要' : 'Copy summary') + '</button>' +
+      '</div>' +
+      '<p class="mem-note">' + (isZh() ? '较早的消息不再逐字发送给模型，而是以此摘要形式保留。长对话可随时手动压缩整理以降低上下文噪声。' : 'Older messages are kept as this rolling summary instead of verbatim text. Compact anytime to keep long chats crisp.') + '</p>';
+    pop.querySelector('.mem-summary').textContent = data.summary || (isZh() ? '（尚未压缩；点击“立即压缩整理”可提炼早期对话要点）' : '(not compacted yet; click "Compact now" to summarize earlier turns)');
+    pop.querySelector('#memCompactBtn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = isZh() ? '正在压缩…' : 'Compacting…';
+      try {
+        const updated = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/memory/compact', { method: 'POST' });
+        setMemory(updated);
+        renderMemoryPop(pop, updated);
+        if (typeof toast === 'function') toast(isZh() ? `已压缩前 ${updated.covers} 条对话记忆` : `Compacted ${updated.covers} messages`, 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = isZh() ? '立即压缩整理' : 'Compact now';
+        if (typeof toast === 'function') toast(err?.message || 'Compact failed', 'err');
+      }
+    });
+    pop.querySelector('#memCopyBtn')?.addEventListener('click', async () => {
+      if (!data.summary) return;
+      try {
+        await navigator.clipboard.writeText(data.summary);
+        if (typeof toast === 'function') toast(isZh() ? '已复制对话记忆摘要' : 'Copied memory summary', 'ok');
+      } catch (_) {}
+    });
   }
 
   async function togglePop() {
@@ -283,16 +363,7 @@
     try {
       const data = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/memory');
       setMemory(data);
-      const stats = isZh()
-        ? `共 ${data.total} 条 · 上下文窗口 ${data.in_window} 条 · 已压缩 ${data.covers} 条`
-        : `${data.total} messages · ${data.in_window} in context · ${data.covers} summarized`;
-      const pct = data.total ? Math.round((data.covers / data.total) * 100) : 0;
-      pop.innerHTML =
-        '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (isZh() ? '对话记忆' : 'Conversation memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
-        '<div class="mem-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div>' +
-        '<pre class="mem-summary"></pre>' +
-        '<p class="mem-note">' + (isZh() ? '较早的消息不再逐字发送给模型，而是以此摘要形式保留。每新增若干轮会自动更新。' : 'Older messages are no longer sent verbatim; this summary keeps their facts. It updates automatically every few turns.') + '</p>';
-      pop.querySelector('.mem-summary').textContent = data.summary || (isZh() ? '（暂无摘要）' : '(no summary yet)');
+      renderMemoryPop(pop, data);
     } catch (err) {
       pop.innerHTML = '<div class="mem-loading">' + esc(err?.message || 'Error') + '</div>';
     }
@@ -311,9 +382,11 @@
     } catch (e) {}
   }
 
-  // ---- In-conversation search (⌘⇧F) & Markdown export (⌘⇧E) -----------------
+  // ---- In-conversation search (⌘⇧F) & Full Markdown export (⌘⇧E) -----------------
   let chatSearchMatches = [];
   let chatSearchIdx = -1;
+  let chatRemoteSearchTimer = 0;
+  let chatRemoteSearchSeq = 0;
 
   function ensureSearchBar() {
     let bar = document.getElementById('chatSearchBar');
@@ -326,10 +399,11 @@
     bar.hidden = true;
     bar.setAttribute('role', 'search');
     bar.innerHTML =
-      '<input type="search" id="chatSearchInput" class="cs-input" placeholder="' + (isZh() ? '在当前对话中查找…' : 'Find in conversation…') + '" aria-label="' + (isZh() ? '在当前对话中查找' : 'Find in conversation') + '" />' +
+      '<input type="search" id="chatSearchInput" class="cs-input" placeholder="' + (isZh() ? '在当前对话中查找（支持全历史）…' : 'Find in conversation…') + '" aria-label="' + (isZh() ? '在当前对话中查找' : 'Find in conversation') + '" />' +
       '<span class="cs-count" id="chatSearchCount">0/0</span>' +
-      '<button type="button" class="cs-btn" id="chatSearchPrev" title="上一个">↑</button>' +
-      '<button type="button" class="cs-btn" id="chatSearchNext" title="下一个">↓</button>' +
+      '<button type="button" class="cs-deep-hint" id="chatSearchDeep" hidden></button>' +
+      '<button type="button" class="cs-btn" id="chatSearchPrev" title="上一个 (Shift+Enter)">↑</button>' +
+      '<button type="button" class="cs-btn" id="chatSearchNext" title="下一个 (Enter)">↓</button>' +
       '<button type="button" class="cs-btn" id="chatSearchClose" title="关闭 (Esc)">×</button>';
     main.prepend(bar);
     const inp = bar.querySelector('#chatSearchInput');
@@ -341,42 +415,140 @@
     bar.querySelector('#chatSearchPrev').addEventListener('click', () => stepChatSearch(-1));
     bar.querySelector('#chatSearchNext').addEventListener('click', () => stepChatSearch(1));
     bar.querySelector('#chatSearchClose').addEventListener('click', () => toggleSearch(false));
+    bar.querySelector('#chatSearchDeep').addEventListener('click', () => {
+      document.getElementById('loadEarlierHistory')?.click();
+    });
     return bar;
+  }
+
+  function clearChatSearchMarks(box) {
+    if (!box) return;
+    box.querySelectorAll('mark.chat-find-hit').forEach(mark => {
+      const parent = mark.parentNode;
+      mark.replaceWith(document.createTextNode(mark.textContent || ''));
+      parent?.normalize();
+    });
+    box.querySelectorAll('.is-chat-match, .is-chat-match-current').forEach(el => {
+      el.classList.remove('is-chat-match', 'is-chat-match-current');
+    });
+  }
+
+  function revealMatchContainer(mark) {
+    if (!mark) return;
+    const longUser = mark.closest('.msg.u.is-user-collapsed');
+    if (longUser) {
+      longUser.classList.remove('is-user-collapsed');
+      const btn = longUser.querySelector('.msg-u-fold-btn');
+      if (btn) { btn.textContent = isZh() ? '收起' : 'Collapse'; btn.setAttribute('aria-expanded', 'true'); }
+    }
+    const longCode = mark.closest('.md-code.is-code-collapsed');
+    if (longCode) {
+      longCode.classList.remove('is-code-collapsed');
+      const btn = longCode.querySelector('.md-code-head [data-fold-code]');
+      if (btn) { btn.textContent = isZh() ? '收起' : 'Collapse'; btn.setAttribute('aria-expanded', 'true'); }
+    }
+  }
+
+  function highlightMatchesInNode(root, query) {
+    const marks = [];
+    const lowQ = query.toLowerCase();
+    const qLen = query.length;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_SKIP;
+        const p = node.parentElement;
+        if (!p || p.closest('.msg-tools, .msg-u-actions, .msg-u-fold-bar, .md-code-head, .md-code-expand-bar, button, script, style')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) nodes.push(cur);
+    for (const node of nodes) {
+      const val = node.nodeValue || '';
+      const low = val.toLowerCase();
+      let pos = low.indexOf(lowQ);
+      if (pos === -1) continue;
+      const frag = document.createDocumentFragment();
+      let idx = 0;
+      while (pos !== -1) {
+        if (pos > idx) frag.appendChild(document.createTextNode(val.slice(idx, pos)));
+        const mark = document.createElement('mark');
+        mark.className = 'chat-find-hit';
+        mark.textContent = val.slice(pos, pos + qLen);
+        frag.appendChild(mark);
+        marks.push(mark);
+        idx = pos + qLen;
+        pos = low.indexOf(lowQ, idx);
+      }
+      if (idx < val.length) frag.appendChild(document.createTextNode(val.slice(idx)));
+      node.parentNode?.replaceChild(frag, node);
+    }
+    return marks;
   }
 
   function runChatSearch(query) {
     const box = document.getElementById('chatMessages');
     const count = document.getElementById('chatSearchCount');
+    const deepBtn = document.getElementById('chatSearchDeep');
     if (!box) return;
-    box.querySelectorAll('.is-chat-match, .is-chat-match-current').forEach(el => {
-      el.classList.remove('is-chat-match', 'is-chat-match-current');
-    });
+    clearChatSearchMarks(box);
     chatSearchMatches = [];
     chatSearchIdx = -1;
-    const q = String(query || '').trim().toLowerCase();
+    clearTimeout(chatRemoteSearchTimer);
+    if (deepBtn) { deepBtn.hidden = true; deepBtn.textContent = ''; }
+    const q = String(query || '').trim();
     if (!q) { if (count) count.textContent = '0/0'; return; }
+    let matchedMsgCount = 0;
     box.querySelectorAll('.msg, .harness-turn').forEach(el => {
-      const txt = (el.dataset.rawText || el.textContent || '').toLowerCase();
-      if (txt.includes(q)) {
+      const hits = highlightMatchesInNode(el, q);
+      if (hits.length) {
+        matchedMsgCount++;
         el.classList.add('is-chat-match');
-        chatSearchMatches.push(el);
+        chatSearchMatches.push(...hits);
       }
     });
     if (chatSearchMatches.length) {
       chatSearchIdx = 0;
-      chatSearchMatches[0].classList.add('is-chat-match-current');
-      chatSearchMatches[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const first = chatSearchMatches[0];
+      revealMatchContainer(first);
+      first.classList.add('is-current');
+      first.closest('.msg, .harness-turn')?.classList.add('is-chat-match-current');
+      first.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
     if (count) count.textContent = chatSearchMatches.length ? `${chatSearchIdx + 1}/${chatSearchMatches.length}` : '0/0';
+    // Also check SQLite full history for older unloaded turns
+    const cid = typeof conversationId === 'string' ? conversationId : '';
+    if (cid && q.length >= 2) {
+      const seq = ++chatRemoteSearchSeq;
+      chatRemoteSearchTimer = setTimeout(async () => {
+        try {
+          const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/search?q=' + encodeURIComponent(q) + '&limit=50');
+          if (!r.ok || seq !== chatRemoteSearchSeq) return;
+          const data = await r.json();
+          const earlierExtra = Math.max(0, Number(data.total_matches || 0) - matchedMsgCount);
+          if (deepBtn && earlierExtra > 0 && !document.getElementById('loadEarlierHistory')?.hidden) {
+            deepBtn.textContent = isZh() ? `更早历史 +${earlierExtra} 条` : `+${earlierExtra} earlier`;
+            deepBtn.hidden = false;
+          }
+        } catch (_) {}
+      }, 220);
+    }
   }
 
   function stepChatSearch(delta) {
     const count = document.getElementById('chatSearchCount');
     if (!chatSearchMatches.length) return;
-    chatSearchMatches[chatSearchIdx]?.classList.remove('is-chat-match-current');
+    const prev = chatSearchMatches[chatSearchIdx];
+    prev?.classList.remove('is-current');
+    prev?.closest('.msg, .harness-turn')?.classList.remove('is-chat-match-current');
     chatSearchIdx = (chatSearchIdx + delta + chatSearchMatches.length) % chatSearchMatches.length;
     const target = chatSearchMatches[chatSearchIdx];
-    target.classList.add('is-chat-match-current');
+    revealMatchContainer(target);
+    target.classList.add('is-current');
+    target.closest('.msg, .harness-turn')?.classList.add('is-chat-match-current');
     target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (count) count.textContent = `${chatSearchIdx + 1}/${chatSearchMatches.length}`;
   }
@@ -395,27 +567,45 @@
     }
   }
 
-  function exportMarkdown() {
+  async function exportMarkdown() {
     const items = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : [];
-    if (!items.length) {
-      if (typeof toast === 'function') toast(isZh() ? '当前对话暂无内容可导出' : 'Nothing to export yet', 'inf');
-      return;
-    }
+    const cid = typeof conversationId === 'string' ? conversationId : '';
     const title = typeof threadTitle === 'function' ? threadTitle(items) : 'ccode-chat';
-    const lines = [`# ${title}`, ''];
-    for (const m of items) {
-      if (!m || !m.text) continue;
-      const role = m.type === 'user' ? (isZh() ? '## 用户' : '## User')
-        : m.type === 'agent' ? '## ccode'
-        : (isZh() ? '## 系统' : '## System');
-      lines.push(role, '', String(m.text).trim(), '');
+    let mdText = '';
+    let exportCount = items.length;
+    if (cid) {
+      try {
+        const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/export?title=' + encodeURIComponent(title) + '&lang=' + (isZh() ? 'zh' : 'en'));
+        if (r.ok) {
+          const data = await r.json();
+          if (data && data.markdown && data.count > 0) {
+            mdText = data.markdown;
+            exportCount = data.count;
+          }
+        }
+      } catch (_) {}
+    }
+    if (!mdText) {
+      if (!items.length) {
+        if (typeof toast === 'function') toast(isZh() ? '当前对话暂无内容可导出' : 'Nothing to export yet', 'inf');
+        return;
+      }
+      const lines = [`# ${title}`, ''];
+      for (const m of items) {
+        if (!m || !m.text) continue;
+        const role = m.type === 'user' ? (isZh() ? '## 用户' : '## User')
+          : m.type === 'agent' ? '## ccode'
+          : (isZh() ? '## 系统' : '## System');
+        lines.push(role, '', String(m.text).trim(), '');
+      }
+      mdText = lines.join('\n');
     }
     const safeName = String(title).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 48) || 'ccode-chat';
-    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }));
+    const url = URL.createObjectURL(new Blob([mdText], { type: 'text/markdown;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url; a.download = `${safeName}.md`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (typeof toast === 'function') toast(isZh() ? `已导出 ${safeName}.md` : `Exported ${safeName}.md`, 'ok');
+    if (typeof toast === 'function') toast(isZh() ? `已导出完整对话 ${safeName}.md（${exportCount} 条）` : `Exported ${safeName}.md (${exportCount} messages)`, 'ok');
   }
 
   document.addEventListener('keydown', ev => {
@@ -428,7 +618,32 @@
     }
   });
 
-  g.CcodeLongform = { decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, get memory() { return memoryState; } };
+  async function compactNow() {
+    const cid = typeof conversationId === 'string' ? conversationId : '';
+    if (!cid) {
+      if (typeof toast === 'function') toast(isZh() ? '当前对话尚无已保存记录可压缩' : 'No saved messages to compact yet', 'inf');
+      return null;
+    }
+    try {
+      const updated = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory/compact', { method: 'POST' });
+      setMemory(updated);
+      const pop = document.getElementById('memoryPop');
+      if (pop && !pop.hidden) renderMemoryPop(pop, updated);
+      if (typeof toast === 'function') {
+        if (updated.covers > 0) {
+          toast(isZh() ? `已压缩整理前 ${updated.covers} 条对话记忆` : `Compacted first ${updated.covers} messages`, 'ok');
+        } else {
+          toast(isZh() ? '当前对话轮次较少，暂无需压缩' : 'Conversation is still short; no compaction needed', 'inf');
+        }
+      }
+      return updated;
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || 'Compact failed', 'err');
+      return null;
+    }
+  }
+
+  g.CcodeLongform = { decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, compactNow, get memory() { return memoryState; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

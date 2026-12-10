@@ -84,10 +84,96 @@ _HOST_CORE_TOOLS = {
     "terminal_run", "terminal_start", "terminal_logs", "terminal_stop",
     "terminal_list", "terminal_tools", "tool_output_read",
     "host_info", "host_file_read", "host_file_list", "host_folder_read", "host_control",
-    "project_file_search", "project_file_read", "project_file_patch", "project_file_write",
+    "win_system_info", "win_window_list", "win_window_control",
+    "win_process_list", "win_process_kill", "win_open", "win_clipboard",
+    "win_screenshot", "win_notify", "win_input", "win_network_services",
+    "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
     "http_request", "note", "finish",
 }
+
+
+_MENTION_FILE_RE = re.compile(r"(?:^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})")
+
+
+def _load_mentioned_project_files(folder_path: str, message: str, *,
+                                  max_files: int = 4, per_file_chars: int = 4000,
+                                  total_chars: int = 12000) -> list[tuple[str, str]]:
+    """Safely resolve @mentioned project files: small files inline, large files as lightweight outline index cards."""
+    if not folder_path or "@" not in (message or ""):
+        return []
+    try:
+        root = Path(folder_path).resolve()
+    except OSError:
+        return []
+    if not root.is_dir():
+        return []
+    from ccode.project_files import STREAM_READ_MAX_BYTES, _is_binary_file, extract_outline_from_path
+    loaded: list[tuple[str, str]] = []
+    seen: set[Path] = set()
+    budget = total_chars
+    for match in _MENTION_FILE_RE.finditer(message):
+        if len(loaded) >= max_files or budget <= 200:
+            break
+        raw = match.group(1).strip().rstrip(".,;:!?)]}\"'")
+        if not raw or raw.startswith(("/", "\\")):
+            continue
+        try:
+            candidate = (root / raw).resolve()
+        except OSError:
+            continue
+        if candidate in seen or not candidate.is_relative_to(root) or not candidate.is_file():
+            continue
+        try:
+            size = candidate.stat().st_size
+            if size == 0 or size > STREAM_READ_MAX_BYTES or _is_binary_file(candidate):
+                continue
+        except OSError:
+            continue
+        seen.add(candidate)
+        rel = candidate.relative_to(root).as_posix()
+        cap = min(per_file_chars, budget)
+        if size <= 64 * 1024:
+            try:
+                text = candidate.read_bytes().decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            if len(text) <= cap:
+                loaded.append((rel, text))
+                budget -= len(text)
+                continue
+
+        # Large file (> cap or > 64 KiB): build a Codex/Antigravity lightweight outline index card
+        try:
+            outline = extract_outline_from_path(candidate, max_symbols=40)
+            head_lines: list[str] = []
+            with candidate.open("r", encoding="utf-8", errors="replace") as stream:
+                for idx in range(1, 21):
+                    ln = stream.readline()
+                    if not ln:
+                        break
+                    head_lines.append(f"{idx}: {ln.rstrip()[:160]}")
+        except OSError:
+            continue
+        size_kb = size / 1024.0
+        size_label = f"{size_kb / 1024.0:.2f} MiB" if size_kb >= 1024 else f"{size_kb:.1f} KiB"
+        card_lines = [
+            f"[Large file index · {size_label} · {outline['total_lines']} lines · {outline['language']}]",
+            f"Do NOT load full file. Use project_file_read(path={rel!r}, start_line=..., end_line=...) or project_file_search(query=..., path={rel!r}).",
+        ]
+        syms = outline.get("symbols") or []
+        if syms:
+            card_lines.append("Outline:")
+            for sym in syms[:36]:
+                span = f"L{sym['start_line']}-L{sym['end_line']}" if sym.get("end_line") and sym["end_line"] != sym["start_line"] else f"L{sym['start_line']}"
+                card_lines.append(f"  {span} [{sym['kind']}] {sym['name']}")
+        if head_lines:
+            card_lines.append("Head (L1-L20):")
+            card_lines.extend(head_lines)
+        card = "\n".join(card_lines)[:cap]
+        loaded.append((rel, card))
+        budget -= len(card)
+    return loaded
 
 
 def _needs_web_tools(request: ChatRequest) -> bool:
@@ -141,8 +227,13 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
     from ccode.project_validation import ProjectVerification, MAX_REPAIRS, project_revision
 
     conversation_id = request.conversation_id or uuid.uuid4().hex[:12]
+    chat_mode = str(getattr(request, "mode", "agent") or "agent").strip().lower()
+    if chat_mode not in {"agent", "plan", "ask"}:
+        chat_mode = "agent"
+    is_plan_mode = chat_mode == "plan"
+    is_ask_mode = chat_mode == "ask"
     conversation = conversations.setdefault(conversation_id, [])
-    if request.use_tools and not request.folder_path:
+    if request.use_tools and not is_ask_mode and not request.folder_path:
         from ccode.folders import requested_folder
         from ccode.terminal import get_terminal
         folder = requested_folder(request.message, conversation, get_terminal(conversation_id).cwd)
@@ -157,7 +248,7 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
                             base_url=base, api_key=request.api_key)
 
         tools = None
-        if request.use_tools and (request.folder_path or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and request.use_tools and (request.folder_path or is_plan_mode or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
@@ -199,7 +290,7 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
             try:
                 result = await tools.execute(Action(tool="host_file_read", path=config_path,
                                                     reason="查看配置文件原文"))
-                content = result.output or ""
+                content = (result.output or "").replace("\r\n", "\n")
                 metadata = result.metadata or {}
                 step.update(ok=bool(result.ok), status="completed" if result.ok else "failed",
                             output=content, duration_ms=int((time.monotonic()-started)*1000))
@@ -235,6 +326,10 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
                 d for d in descriptions
                 if d.get("tool") in _HOST_CORE_TOOLS or str(d.get("tool") or "").startswith("mcp__")
             ]
+        if is_plan_mode:
+            # Plan mode stays strictly read-only: inspect files/status, never mutate files or run write commands.
+            _mutating = {"project_file_write", "project_file_patch", "terminal_run"}
+            descriptions = [d for d in descriptions if d.get("tool") not in _mutating]
 
         schemas = (project_tool_schemas(descriptions) if request.folder_path else _tool_schemas(descriptions)) if tools is not None else []
         native = bool(schemas) and hasattr(client, "chat_tools") and not config_path
@@ -274,8 +369,16 @@ answers in JSON, observation logs, task lists or completion banners.
 
         if request.folder_path:
             base_system_prompt += ("\nUser attached folder: " + repr(request.folder_path) +
-                                   ". This is the selected PROJECT ROOT and the terminal working directory. Use project_file_read to inspect, project_file_patch for small exact replacements in existing files, and project_file_write to create or replace entire files; run tests with terminal_run. Existing-file writes require the sha256 returned by project_file_read. Do not merely return suggested code when asked to implement a project. Read it recursively using host_folder_read. Follow next_offset to continue, "
+                                   ". This is the selected PROJECT ROOT and the terminal working directory. For large files, prefer project_file_outline or project_file_search first, then project_file_read with start_line/end_line to inspect exact slices (streams files >1 MiB); use project_file_patch for small exact replacements and project_file_write to create or replace entire files; run tests with terminal_run. Existing-file writes require the sha256 returned by project_file_read. Do not merely return suggested code when asked to implement a project. Read it recursively using host_folder_read. Follow next_offset to continue, "
                                    "or read particular files for the task. Never claim to have read omitted pages or excluded files.\n")
+            mentioned_files = await asyncio.to_thread(_load_mentioned_project_files, request.folder_path, request.message)
+            if mentioned_files:
+                blocks = [f"--- @{rel} ---\n{body}" for rel, body in mentioned_files]
+                base_system_prompt += (
+                    "\nUser explicitly referenced project files via @mentions (read-only snapshot; "
+                    "call project_file_read to get sha256 before patching):\n"
+                    + "\n\n".join(blocks) + "\n"
+                )
 
         if request.file_id:
             attached = files.get(request.file_id)
@@ -318,6 +421,16 @@ as NORMAL TEXT with NO JSON block.{behavioral_rules}"""
         ) if tool_lines else ""
 
         tail_prompt = ""
+        if is_plan_mode:
+            tail_prompt += """
+**规划模式（Plan Mode · 只读探索）** — Do NOT modify files or execute mutating commands in this turn.
+Inspect relevant files/structure as needed, then present a crisp, actionable Markdown implementation plan with:
+1. **目标与范围** (Goal & scope)
+2. **涉及文件与改造点** (Files & exact changes)
+3. **分步实施计划** (Ordered numbered steps)
+4. **验证标准** (How we will test/verify)
+Wait for the user to approve before implementing.
+"""
         if request.deep_think:
             tail_prompt += """
 **深度思考模式已开启** — your FINAL text answer must follow this structure:
@@ -335,7 +448,7 @@ with legal, authorized security research and CTFs!
         tail_prompt += _model_prompt_hint(request.provider, request.model)
         if request._resume_context:
             tail_prompt += '\n\n## Recovery checkpoint\n' + request._resume_context
-        memory = await refresh_memory(memory_store, conversation_id, conversation[:-1], client)
+        memory = await refresh_memory(memory_store, conversation_id, conversation[:-1], client, model=request.model)
         tail_prompt += memory_prompt(memory)
 
         # Native tool callers already receive tool schemas out-of-band; avoid sending 5k-8k duplicate prose tokens.
@@ -344,7 +457,7 @@ with legal, authorized security research and CTFs!
 
         def _history_text() -> str:
             parts = []
-            for msg in context_window(conversation):
+            for msg in context_window(conversation, model=request.model):
                 role, content = msg.get("role"), msg.get("content", "")
                 if role == "user":
                     parts.append(f"User: {content}")
@@ -355,10 +468,15 @@ with legal, authorized security research and CTFs!
                     parts.append(f"Tool result:\n{text}")
             return "\n\n".join(parts)
 
+        steps: list[dict[str, object]] = []
+
         def take_steering():
             messages = _chat_steering.pop(conversation_id, [])
             for message in messages:
                 conversation.append({"role": "user", "content": message})
+                steer_step = {"type": "steer", "tool": "steer", "summary": str(message)[:160], "output": str(message), "ok": True}
+                steps.append(steer_step)
+                _progress_add(conversation_id, steer_step)
             return messages
 
         async def guided_complete(prompt):
@@ -379,14 +497,37 @@ with legal, authorized security research and CTFs!
                     messages.append({"role": "user", "content": message})
                 if request.stream and hasattr(client, "stream_chat_tools"):
                     content_parts: list[str] = []
+                    reasoning_parts: list[str] = []
                     tool_calls: list[dict[str, Any]] = []
                     buffered = False
                     emitted = False
+                    r_id = uuid.uuid4().hex[:8]
+                    last_r_emit = 0.0
+                    last_r_len = 0
                     async for chunk in client.stream_chat_tools(messages, schemas):
                         if _chat_steering.get(conversation_id):
                             break
                         if chunk.get("tool_calls"):
                             tool_calls.extend(chunk["tool_calls"])
+                        r_delta = chunk.get("reasoning_delta") or ""
+                        if r_delta:
+                            reasoning_parts.append(str(r_delta))
+                            joined_r = "".join(reasoning_parts)
+                            now_ts = time.monotonic()
+                            if (now_ts - last_r_emit) >= 0.12 or (len(joined_r) - last_r_len) >= 64:
+                                last_r_emit = now_ts
+                                last_r_len = len(joined_r)
+                                _progress_add(conversation_id, {
+                                    "type": "reasoning",
+                                    "id": r_id,
+                                    "replace": True,
+                                    "tool": "reasoning",
+                                    "summary": joined_r.strip().splitlines()[0][:120] if joined_r.strip() else "",
+                                    "output": joined_r[:6000],
+                                    "ok": True,
+                                })
+                        elif chunk.get("reasoning_content") and not reasoning_parts:
+                            reasoning_parts.append(str(chunk["reasoning_content"]))
                         delta = chunk.get("delta") or ""
                         if delta:
                             content_parts.append(delta)
@@ -400,9 +541,14 @@ with legal, authorized security research and CTFs!
                         _chat_progress.setdefault(conversation_id, {}).setdefault("deltas", []).append({"reset": True})
                         continue
                     full_content = "".join(content_parts).strip()
+                    full_reasoning = "".join(reasoning_parts).strip()
                     if buffered and full_content and not tool_calls:
                         _progress_delta(conversation_id, full_content)
-                    return {"content": full_content, "tool_calls": tool_calls}
+                    out_dict: dict[str, Any] = {"content": full_content, "tool_calls": tool_calls}
+                    if full_reasoning:
+                        out_dict["reasoning_content"] = full_reasoning
+                        out_dict["reasoning_id"] = r_id
+                    return out_dict
                 result = await client.chat_tools(messages, schemas)
                 if not _chat_steering.get(conversation_id):
                     return result
@@ -439,12 +585,12 @@ with legal, authorized security research and CTFs!
                 response = clean_reply(await guided_complete(prompt))
             conversation.append({"role": "assistant", "content": response})
             return {"response": response, "conversation_id": conversation_id,
-                    "steps": [], "tool_calls": 0, "usage": getattr(client, "usage", None)}
+                    "mode": chat_mode,
+                    "steps": steps, "tool_calls": 0, "usage": getattr(client, "usage", None)}
 
-        steps: list[dict[str, object]] = []
         response = ""
         recovery_attempts = 0
-        verification = await asyncio.to_thread(ProjectVerification, request.folder_path) if request.folder_path else None
+        verification = await asyncio.to_thread(ProjectVerification, request.folder_path) if (request.folder_path and not is_plan_mode) else None
         rerouted = 0
         max_tool_calls = 20 if request.folder_path else 6
         cjk = any("\u4e00" <= ch <= "\u9fff" for ch in request.message)
@@ -455,7 +601,7 @@ with legal, authorized security research and CTFs!
         if native:
             native_msgs = [{"role": "system", "content": native_system_prompt +
                             ("\n\n【重要】你必须用简体中文回答，包括列表项。" if cjk else "")}]
-            for past in context_window(conversation[:-1]):
+            for past in context_window(conversation[:-1], model=request.model):
                 role = past.get("role")
                 if role == "user":
                     native_msgs.append({"role": "user", "content": past.get("content", "")})
@@ -550,7 +696,7 @@ with legal, authorized security research and CTFs!
             named_file = None
             if request.folder_path:
                 named_file = await asyncio.to_thread(_find_named_project_file, Path(request.folder_path).resolve(), request.message)
-            wants_file_edit = bool(named_file and re.search(
+            wants_file_edit = bool(not is_plan_mode and named_file and re.search(
                 r'修改|编辑|改为|改成|写入|实现|更新|重写|添加|补充|edit|modify|update|implement|rewrite|write',
                 request.message, re.I))
             last_read_sha: dict[str, str] = {}
@@ -588,6 +734,21 @@ with legal, authorized security research and CTFs!
                     else:
                         text = str(out.get("content") or "").strip()
                         pending_reasoning = out.get("reasoning_content")
+                        if pending_reasoning and str(pending_reasoning).strip():
+                            r_text = str(pending_reasoning).strip()
+                            r_id = str(out.get("reasoning_id") or "")
+                            r_step = {
+                                "type": "reasoning",
+                                "tool": "reasoning",
+                                "summary": r_text.splitlines()[0][:120],
+                                "output": r_text[:6000],
+                                "ok": True,
+                            }
+                            if r_id:
+                                r_step["id"] = r_id
+                                r_step["replace"] = True
+                            steps.append(r_step)
+                            _progress_add(conversation_id, r_step)
                         calls = out.get("tool_calls") or []
                         if calls and not final_round:
                             call = calls[0] if isinstance(calls[0], dict) else {}
@@ -727,7 +888,7 @@ with legal, authorized security research and CTFs!
                 if action.tool in {'project_file_write', 'project_file_patch'}:
                     signature += '|' + str(hash((action.content, json.dumps(action.edits, sort_keys=True), action.expected_sha256)))
                 elif action.tool == 'project_file_read':
-                    signature += '|' + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
+                    signature += f"|{action.start_line or ''}:{action.end_line or ''}|" + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
                 if any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
                     repeat_note = ("You already ran exactly this call — its output is above. "
                                    "Do not repeat it. Read that output and either continue with "
@@ -887,9 +1048,10 @@ with legal, authorized security research and CTFs!
                     and not list_ok):
                 dirpath = _DIR_WORDS[dir_match.group(0).lower()]
                 try:
+                    list_cmd = f"ls -Force {dirpath}" if os.name == "nt" else f"ls -la {dirpath}"
                     action = Action(tool="terminal_run",
                                     reason="deterministic listing fallback",
-                                    command=f"ls -la {dirpath}")
+                                    command=list_cmd)
                     started = time.monotonic()
                     result = await tools.execute(action)
                     ok, output = bool(result.ok), result.output or ""
@@ -973,6 +1135,7 @@ with legal, authorized security research and CTFs!
                     response = ('已写入：' + '、'.join(dict.fromkeys(changed_paths)) if changed_paths else '已执行项目操作。') + '\n\n未验证：' + evidence['reason']
         conversation.append({"role": "assistant", "content": response})
         return {"response": response, "conversation_id": conversation_id,
+                "mode": chat_mode,
                 "status": "failed" if recovery_attempts >= 2 or (verification and verification.evidence['status'] == 'failed') else "completed",
                 "verification": verification.evidence if verification else {'status': 'not_verified', 'checks': [], 'repair_attempts': 0, 'reason': '本轮未验证项目修改。'},
                 "steps": steps, "directory": directory_result(steps),

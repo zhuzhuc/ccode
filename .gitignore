@@ -8,6 +8,7 @@ ccode_runs/
 
 build/
 DerivedData/
+win/target/
 
 # Local uploads, credentials, editors and generated artifacts
 cyberfox_uploads/

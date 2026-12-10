@@ -16,8 +16,8 @@ const harnessIcons = {
 function stepIconFor(step) {
   const tool = String(step?.tool || '');
   const summary = String(step?.summary || step?.path || '');
-  if (['host_file_read', 'project_file_read', 'host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.book;
-  if (tool === 'project_file_write') return harnessIcons.edit;
+  if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.book;
+  if (['project_file_write', 'project_file_patch'].includes(tool)) return harnessIcons.edit;
   if (step?.verification) return harnessIcons.greenPinwheel;
   if (tool === 'terminal_run') {
     if (/^\s*(cat|head|tail|sed|grep|rg|find|ls|tree|less|more)\b/.test(summary)) return harnessIcons.book;
@@ -42,15 +42,17 @@ function planBadgesFor(step, index) {
 }
 function shortTargetName(raw) {
   if (globalThis.CCodeUtils?.shortTargetName) return globalThis.CCodeUtils.shortTargetName(raw);
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  const clean = String(raw || '').trim().replace(/[\\/]+$/, '');
   if (!clean) return '';
-  const parts = clean.split('/');
+  const parts = clean.split(/[\\/]/);
   return parts.length > 2 ? parts.slice(-1)[0] : clean;
 }
 function shortDirPath(raw) {
   if (globalThis.CCodeUtils?.shortDirPath) return globalThis.CCodeUtils.shortDirPath(raw);
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  const clean = String(raw || '').trim().replace(/[\\/]+$/, '');
   if (!clean) return '';
+  const winHomeMatch = clean.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+([\\/].*)?$/i);
+  if (winHomeMatch) return '~' + (winHomeMatch[1] || '');
   const homeMatch = clean.match(/^\/Users\/[^/]+(\/.*)?$/);
   if (homeMatch) return '~' + (homeMatch[1] || '');
   const tmpMatch = clean.match(/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/([^/]+)(.*)$/);
@@ -119,13 +121,20 @@ function formatStepRichHtml(merged, running, pending) {
   const tool = String(merged?.tool || '');
   const meta = extractStepMeta(merged);
   const file = shortTargetName(meta.path || merged?.summary || '');
-  if (tool === 'project_file_write' && file) {
+  if (['project_file_write', 'project_file_patch'].includes(tool) && file) {
     const verb = running ? 'Editing' : 'Edited';
     const badge = changeFileIcon(file);
     const stats = (!running && (meta.added != null || meta.removed != null))
       ? ` <span class="hc-add">+${meta.added ?? 0}</span> <span class="hc-del">-${meta.removed ?? 0}</span>`
       : '';
     return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span></button>${stats}`;
+  }
+  if (tool === 'project_file_outline' && file) {
+    const verb = running ? 'Outlining' : 'Outlined';
+    const badge = changeFileIcon(file);
+    const symMatch = String(merged?.output || '').match(/(\d+)\s+symbols/);
+    const symBadge = (!running && symMatch) ? ` <span class="hs-line-range">${symMatch[1]} symbols</span>` : '';
+    return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}">${badge}<span class="hs-file-name">${escapeStepHtml(file)}</span>${symBadge}</button>`;
   }
   if (['host_file_read', 'project_file_read'].includes(tool) && file) {
     const verb = running ? 'Analyzing' : 'Analyzed';
@@ -151,27 +160,69 @@ function formatStepRichHtml(merged, running, pending) {
   return escapeStepHtml(formatStepTitle(merged, running, pending));
 }
 class HarnessTurn {
-  constructor({restored = false, target = ''} = {}) {
+  constructor({restored = false, target = '', mode = 'agent'} = {}) {
     this.cid = conversationId;
+    this.mode = mode || 'agent';
     this.started = Date.now(); this.steps = new Map(); this.rows = new Map(); this.events = [];
     this.finished = restored; this.text = ''; this.committed = false; this.lastPlan = ''; this.planCount = 0;
     this._raf = 0; this._trailingTimer = 0;
+    this._userToggledActivity = false;
+    this._reasoningEl = null;
+    this._reasoningChunks = [];
     this.root = document.createElement('article');
     this.root.className = restored ? 'harness-turn' : 'harness-turn is-streaming';
+    this.root.dataset.mode = this.mode;
     this.root.setAttribute('aria-label', lang === 'zh' ? '助手回复' : 'Assistant response');
-    this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span>' + (lang === 'zh' ? '正在回复' : 'Responding') + '</span></div>' +
-      '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
+    const pendingText = this.mode === 'plan'
+      ? (lang === 'zh' ? '正在只读分析并制定方案…' : 'Exploring and planning…')
+      : this.mode === 'ask'
+        ? (lang === 'zh' ? '正在思考回复…' : 'Thinking…')
+        : (lang === 'zh' ? '正在思考与准备执行…' : 'Thinking…');
+    this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span class="hp-shimmer">' + pendingText + '</span></div>' +
+      '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-meta"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
       '<div class="harness-answer text" hidden></div>';
     this.pending = this.root.querySelector('.harness-pending');
     this.activity = this.root.querySelector('.harness-activity');
     this.liveFoot = this.root.querySelector('.harness-live-foot');
     this.answerEl = this.root.querySelector('.harness-answer');
+    this.activity.querySelector('summary')?.addEventListener('click', () => { this._userToggledActivity = true; });
     const welcome = $('chatMessages').querySelector('.empty-thread');
     if (welcome) welcome.remove();
     $('chatMessages').appendChild(this.root);
     if (restored) this.pending.hidden = true;
     else this.timer = setInterval(() => this.updateHeading(), 1000);
     this.updateHeading();
+  }
+  showReasoning(text, { id = '', replace = false } = {}) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    if (!this._reasoningSlots) this._reasoningSlots = new Map();
+    const slotKey = id ? String(id) : (replace && this._lastReasoningKey ? this._lastReasoningKey : ('r-' + this._reasoningSlots.size));
+    this._lastReasoningKey = slotKey;
+    if (replace || this._reasoningSlots.has(slotKey)) {
+      this._reasoningSlots.set(slotKey, clean);
+    } else {
+      this._reasoningSlots.set(slotKey, clean);
+    }
+    this._reasoningChunks = [...this._reasoningSlots.values()];
+    if (!this._reasoningEl) {
+      this._reasoningEl = document.createElement('details');
+      this._reasoningEl.className = 'harness-thinking';
+      this._reasoningEl.innerHTML = '<summary><span class="ht-dot" aria-hidden="true"></span><span class="ht-title"></span><span class="ht-meta"></span>' + harnessIcons.chevron + '</summary><div class="ht-body"></div>';
+      this.answerEl.before(this._reasoningEl);
+    }
+    this._reasoningEl.classList.toggle('is-thinking', !this.finished);
+    const combined = this._reasoningChunks.join('\n\n');
+    const titleEl = this._reasoningEl.querySelector('.ht-title');
+    const metaEl = this._reasoningEl.querySelector('.ht-meta');
+    const bodyEl = this._reasoningEl.querySelector('.ht-body');
+    if (titleEl) titleEl.textContent = this.finished
+      ? (lang === 'zh' ? '深度思考过程' : 'Thought process')
+      : (lang === 'zh' ? '正在深度思考…' : 'Thinking…');
+    if (metaEl) metaEl.textContent = lang === 'zh' ? `${combined.length.toLocaleString()} 字` : `${combined.length.toLocaleString()} chars`;
+    if (bodyEl) bodyEl.textContent = combined;
+    this.pending.hidden = true;
+    if (!this.finished) scrollDown();
   }
   step(step) {
     if (!step || ['note', 'finish'].includes(step.tool)) return;
@@ -181,6 +232,32 @@ class HarnessTurn {
     }
     if (step.type === 'changes') {
       this.showChanges(step.changes, step.task_id);
+      return;
+    }
+    if (step.type === 'reasoning') {
+      this.showReasoning(step.output || step.content || step.summary || '', { id: step.id || '', replace: Boolean(step.replace) });
+      if (step.id) {
+        const idx = this.events.findIndex(e => e.type === 'reasoning' && e.id === step.id);
+        if (idx >= 0) this.events[idx] = {...step};
+        else this.events.push({...step});
+      } else {
+        this.events.push({...step});
+      }
+      return;
+    }
+    if (step.type === 'steer') {
+      const text = String(step.output || step.message || step.summary || '').trim();
+      if (!text) return;
+      const item = document.createElement('li');
+      item.className = 'harness-steer';
+      item.innerHTML = '<span class="hst-badge">⚡ ' + (lang === 'zh' ? '中途引导' : 'Steered') + '</span><span class="hst-text"></span>';
+      item.querySelector('.hst-text').textContent = text;
+      this.root.querySelector('.harness-steps').append(item);
+      this.events.push({...step});
+      this.pending.hidden = true;
+      this.activity.hidden = false;
+      this.updateHeading();
+      if (!this.finished) scrollDown();
       return;
     }
     if (step.type === 'think') {
@@ -318,6 +395,8 @@ class HarnessTurn {
     this.lastRenderAt = 0;
     this.stableText = '';
     this.stableNode = null;
+    this._liveCodePre = null;
+    this._liveCodeNode = null;
     this.answerEl.textContent = '';
   }
   renderAnswerText() {
@@ -326,41 +405,99 @@ class HarnessTurn {
     if (/\*\*(?:思考过程|thinking)/i.test(text)) {
       this.stableText = '';
       this.stableNode = null;
+      this._liveCodePre = null;
+      this._liveCodeNode = null;
       this.answerEl.innerHTML = fmtMsg(text);
       return;
     }
     if (!this.stableText || !text.startsWith(this.stableText)) {
       this.stableText = '';
       this.stableNode = null;
-    }
-    while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
-      this.answerEl.lastChild.remove();
+      this._liveCodePre = null;
+      this._liveCodeNode = null;
     }
     const tail = text.slice(this.stableText.length);
     let boundary = 0;
     let fenced = false;
+    let openFenceStart = -1;
+    let openFenceLang = '';
     // Only seal blocks after a complete blank line. Multiline TeX stays in
     // the editable tail so the Markdown renderer can resolve its delimiters.
     let start = 0;
     let end;
     while ((end = tail.indexOf('\n', start)) !== -1) {
       const line = tail.slice(start, end);
-      start = end + 1;
       if (!fenced && /\$\$|\\[[(]/.test(line)) break;
-      if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) fenced = !fenced;
+      if (fenced ? /^\s*```\s*$/.test(line) : /^\s*```[^`]*$/.test(line)) {
+        fenced = !fenced;
+        if (fenced) {
+          openFenceStart = start;
+          openFenceLang = line.replace(/^\s*```/, '').trim();
+        } else {
+          openFenceStart = -1;
+        }
+      }
+      start = end + 1;
       if (!fenced && !line.trim()) boundary = start;
     }
     if (boundary) {
+      while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
+        this.answerEl.lastChild.remove();
+      }
+      this._liveCodePre = null;
+      this._liveCodeNode = null;
       const completed = tail.slice(0, boundary);
       this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(completed));
       this.stableText += completed;
       this.stableNode = this.answerEl.lastChild;
+      const rest = tail.slice(boundary);
+      if (rest) this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(rest));
+      return;
     }
-    if (boundary < tail.length) this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(tail.slice(boundary)));
+    // Fast path for a long unclosed fenced code block while streaming: reuse the
+    // live <code> node via textContent instead of rebuilding the entire HTML block.
+    if (
+      fenced && openFenceStart === 0 && tail.length > 1200 &&
+      typeof document !== 'undefined' && typeof this.answerEl.appendChild === 'function'
+    ) {
+      const firstNl = tail.indexOf('\n');
+      const codeBody = firstNl >= 0 ? tail.slice(firstNl + 1) : '';
+      if (this._liveCodeNode && this._liveCodePre && this._liveCodePre.parentNode === this.answerEl) {
+        this._liveCodeNode.textContent = codeBody;
+        return;
+      }
+      while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
+        this.answerEl.lastChild.remove();
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'md-code is-streaming-code';
+      const head = document.createElement('div');
+      head.className = 'md-code-head';
+      const langSpan = document.createElement('span');
+      langSpan.className = 'md-code-lang';
+      langSpan.textContent = openFenceLang || 'code';
+      head.appendChild(langSpan);
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = codeBody;
+      pre.appendChild(code);
+      wrap.append(head, pre);
+      this.answerEl.appendChild(wrap);
+      this._liveCodePre = wrap;
+      this._liveCodeNode = code;
+      return;
+    }
+    while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
+      this.answerEl.lastChild.remove();
+    }
+    this._liveCodePre = null;
+    this._liveCodeNode = null;
+    if (tail) this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(tail));
   }
   _flushStreamRender() {
     const now = Date.now();
-    const interval = this.text.length > 4000 ? 64 : 0;
+    const len = this.text.length;
+    const interval = len > 40000 ? 160 : len > 16000 ? 110 : len > 4000 ? 64 : 0;
     const remaining = interval - (now - (this.lastRenderAt || 0));
     if (remaining > 0) {
       if (!this._trailingTimer) {
@@ -397,24 +534,72 @@ class HarnessTurn {
   }
   updateHeading() {
     if (!this.steps.size && !this.events.length) return;
+    const zh = typeof lang === 'undefined' || lang === 'zh';
     const values = [...this.steps.values()];
     const pending = values.some(s => s.status === 'pending');
     const failed = values.filter(s => s.status === 'failed').length;
     const activeStep = [...values].reverse().find(s => s.status === 'running') || values.at(-1);
     const activeFile = activeStep ? shortTargetName(activeStep.path || activeStep.summary || '') : '';
     const label = this.activity.querySelector('.ha-label');
-    if (!this.finished && activeStep?.tool === 'project_file_write' && activeFile) {
-      label.textContent = `Editing ${activeFile}`;
-    } else if (!this.finished && ['project_file_read', 'host_file_read'].includes(activeStep?.tool) && activeFile) {
-      label.textContent = `Analyzing ${activeFile}`;
-    } else {
-      label.textContent = this.finished ? 'Worked for' : pending ? (lang === 'zh' ? '等待你的批准 · Working for' : 'Waiting for approval · Working for') : 'Working for';
+    const metaEl = this.activity.querySelector('.ha-meta');
+
+    let reads = 0, edits = 0, cmds = 0;
+    for (const s of values) {
+      const tool = String(s.tool || '');
+      if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list'].includes(tool)) reads++;
+      else if (['project_file_write', 'project_file_patch'].includes(tool)) edits++;
+      else if (tool === 'terminal_run') cmds++;
     }
-    if (this.finished && values.some(s=>['denied','cancelled'].includes(s.status))) label.textContent = lang === 'zh' ? '已停止或拒绝 · Worked for' : 'Stopped or denied · Worked for';
-    else if (this.finished && failed) label.textContent = (lang === 'zh' ? `${failed} 项失败 · ` : `${failed} failed · `) + 'Worked for';
-    this.activity.querySelector('.ha-duration').textContent = (!this.finished && activeFile && ['project_file_write', 'project_file_read', 'host_file_read'].includes(activeStep?.tool)) ? '' : formatTurnDuration(this.elapsed ?? Date.now() - this.started);
+
+    if (!this.finished) {
+      if (pending) {
+        label.textContent = zh ? '等待你的批准' : 'Waiting for approval';
+      } else if (['project_file_write', 'project_file_patch'].includes(activeStep?.tool) && activeFile) {
+        label.textContent = zh ? `正在编辑 ${activeFile}` : `Editing ${activeFile}`;
+      } else if (activeStep?.tool === 'project_file_outline' && activeFile) {
+        label.textContent = zh ? `正在提取 ${activeFile} 大纲` : `Outlining ${activeFile}`;
+      } else if (['project_file_read', 'host_file_read'].includes(activeStep?.tool) && activeFile) {
+        label.textContent = zh ? `正在分析 ${activeFile}` : `Analyzing ${activeFile}`;
+      } else if (activeStep?.tool === 'terminal_run') {
+        const shortCmd = String(activeStep.summary || '').trim().slice(0, 34);
+        label.textContent = zh ? `正在执行 ${shortCmd || '命令'}` : `Running ${shortCmd || 'command'}`;
+      } else if (this.mode === 'plan') {
+        label.textContent = zh ? '正在只读调研并规划方案' : 'Exploring and planning';
+      } else {
+        label.textContent = zh ? '正在执行任务' : 'Working';
+      }
+      label.classList.add('is-shimmer');
+    } else {
+      label.classList.remove('is-shimmer');
+      if (values.some(s => ['denied', 'cancelled'].includes(s.status))) {
+        label.textContent = zh ? '已停止或拒绝' : 'Stopped or denied';
+      } else if (failed) {
+        label.textContent = zh ? `${failed} 项失败` : `${failed} failed`;
+      } else if (this.mode === 'plan') {
+        label.textContent = zh ? '方案规划完成' : 'Plan ready';
+      } else {
+        label.textContent = zh ? '执行完成' : 'Worked for';
+      }
+    }
+
+    if (metaEl) {
+      const bits = [];
+      if (reads) bits.push(zh ? `读取 ${reads}` : `${reads} read`);
+      if (edits) bits.push(zh ? `编辑 ${edits}` : `${edits} edit`);
+      if (cmds) bits.push(zh ? `命令 ${cmds}` : `${cmds} cmd`);
+      if (!bits.length && values.length) bits.push(zh ? `${values.length} 步` : `${values.length} steps`);
+      metaEl.textContent = bits.join(' · ');
+      metaEl.hidden = !bits.length;
+    }
+
+    this.activity.querySelector('.ha-duration').textContent = formatTurnDuration(this.elapsed ?? Date.now() - this.started);
     this.activity.classList.toggle('is-running', !this.finished);
-    if (this.liveFoot) this.liveFoot.hidden = this.finished;
+    if (this.liveFoot) {
+      this.liveFoot.hidden = this.finished;
+      if (!this.finished) {
+        this.liveFoot.textContent = zh ? `已进行 ${values.length} 个步骤…` : `${values.length} step(s) in progress…`;
+      }
+    }
   }
   finish(status, { skipFlush = false } = {}) {
     status ||= this.activity.dataset.state || 'completed';
@@ -430,21 +615,42 @@ class HarnessTurn {
     this.finished = true; this.elapsed ??= Date.now() - this.started;
     this.pending.hidden = true;
     if (this.liveFoot) this.liveFoot.hidden = true;
+    if (this._reasoningEl) {
+      this._reasoningEl.classList.remove('is-thinking');
+      const tEl = this._reasoningEl.querySelector('.ht-title');
+      if (tEl) tEl.textContent = (typeof lang === 'undefined' || lang === 'zh') ? '深度思考过程' : 'Thought process';
+    }
     if (!skipFlush && this.text && !this.answerEl.querySelector('.msg-tools')) {
       this.renderAnswerText();
     }
     for (const [key, step] of this.steps) {
       if (step.status === 'running' || (step.status === 'pending' && ['cancelled','failed'].includes(status))) this.step({...step, call_id:key, type:undefined, status:'cancelled', ok:false});
     }
-    this.activity.open = true;
+    const values = [...this.steps.values()];
+    const hasProblem = status !== 'completed' || values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
+    // Antigravity + Claude + Codex ergonomics: cleanly auto-collapse a healthy trace
+    // into one summary pill on completion so the final answer & diff card take focus.
+    if (!this._userToggledActivity) {
+      this.activity.open = hasProblem;
+    }
     this.activity.dataset.state = status;
     this.updateHeading();
     this.answerEl.classList.remove('is-streaming');
     this.root.classList.remove('is-streaming');
   }
   snapshot() {
-    if (!this.steps.size && !this.verification && !this.changes?.length && !this.taskId) return null;
-    return {steps:this.events.map(e=>e.type==='think'?e:this.steps.get(e.call_id)).filter(Boolean).slice(-80).map(s=>({...s, output:String(s.output || '').slice(0,6000)})), verification:this.verification, telemetry:this.telemetry, changes:this.changes, task_id:this.taskId, completed_at:this.completedAt, duration_ms:this.elapsed ?? Date.now()-this.started, status:this.activity.dataset.state || 'completed'};
+    if (!this.steps.size && !this.verification && !this.changes?.length && !this.taskId && !this.events?.length && (this.mode || 'agent') === 'agent') return null;
+    return {
+      mode: this.mode,
+      steps: this.events.map(e => (e.type === 'think' || e.type === 'reasoning' || e.type === 'steer') ? e : this.steps.get(e.call_id)).filter(Boolean).slice(-80).map(s => ({...s, output: String(s.output || '').slice(0, 6000)})),
+      verification: this.verification,
+      telemetry: this.telemetry,
+      changes: this.changes,
+      task_id: this.taskId,
+      completed_at: this.completedAt,
+      duration_ms: this.elapsed ?? Date.now() - this.started,
+      status: this.activity.dataset.state || 'completed'
+    };
   }
   showVerification(value) {
     if (!value || !['passed','failed','not_verified'].includes(value.status)) return;
@@ -484,8 +690,75 @@ class HarnessTurn {
     if (tools) tools.before(this.changesEl);
     else this.answerEl.appendChild(this.changesEl);
   }
-  answer(text, {status = 'completed', persist = true, directory = null, verification = null, changes = null, taskId = null, telemetry = null, completedAt = null, historySeq = null, userSeq = null} = {}) {
+  renderNextActions(finalChanges, verification) {
+    this.root.querySelector('.harness-next-bar')?.remove();
+    if (typeof document === 'undefined') return;
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    if (this.mode === 'plan' && !['cancelled', 'failed'].includes(this.activity?.dataset?.state)) {
+      const bar = document.createElement('div');
+      bar.className = 'harness-next-bar is-plan-cta';
+      bar.innerHTML =
+        '<div class="hnb-info"><span class="hnb-badge">Plan</span><span>' + (zh ? '规划已就绪 · 本轮未修改任何文件' : 'Plan ready · No files modified yet') + '</span></div>' +
+        '<div class="hnb-actions">' +
+          '<button type="button" class="hnb-btn is-primary" data-hnb="approve-plan">▶ ' + (zh ? '批准并开始执行' : 'Approve & Execute') + '</button>' +
+          '<button type="button" class="hnb-btn" data-hnb="revise-plan">✎ ' + (zh ? '补充修改意见' : 'Revise plan') + '</button>' +
+        '</div>';
+      bar.querySelector('[data-hnb="approve-plan"]')?.addEventListener('click', () => window.ccodeApprovePlan?.());
+      bar.querySelector('[data-hnb="revise-plan"]')?.addEventListener('click', () => {
+        const inp = $('userInput');
+        if (inp) {
+          inp.placeholder = zh ? '输入对上述计划的调整意见…' : 'Describe adjustments to the plan…';
+          inp.focus();
+        }
+      });
+      this.root.appendChild(bar);
+      return;
+    }
+    const chips = [];
+    if (verification?.status === 'failed') {
+      chips.push({
+        label: zh ? '🔧 自动修复失败项' : '🔧 Fix verification errors',
+        primary: true,
+        run: () => submitMessage(zh ? '请根据以上未通过的验证报错修复问题，并重新运行验证。' : 'Fix the failing verification checks above and re-verify.'),
+      });
+    }
+    if (Array.isArray(finalChanges) && finalChanges.length) {
+      chips.push({
+        label: zh ? '✓ 运行测试验证' : '✓ Run tests & verify',
+        primary: false,
+        run: () => submitMessage(zh ? '请运行相关测试并验证以上改动是否全部通过。' : 'Run relevant tests to verify the changes above.'),
+      });
+      chips.push({
+        label: zh ? '👁 展开内联 Diff' : '👁 Toggle inline diffs',
+        primary: false,
+        run: () => {
+          const diffs = this.changesEl?.querySelectorAll('.hc-diff');
+          if (diffs?.length) {
+            const anyHidden = [...diffs].some(d => d.hidden);
+            diffs.forEach(d => { d.hidden = !anyHidden; });
+            if (anyHidden) this.changesEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } else if (this.taskId && window.ccodeOpenTaskReview) {
+            window.ccodeOpenTaskReview(this.taskId);
+          }
+        },
+      });
+    }
+    if (!chips.length) return;
+    const bar = document.createElement('div');
+    bar.className = 'harness-next-bar is-chips';
+    for (const chip of chips) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hnb-btn' + (chip.primary ? ' is-primary' : '');
+      btn.textContent = chip.label;
+      btn.addEventListener('click', chip.run);
+      bar.appendChild(btn);
+    }
+    this.root.appendChild(bar);
+  }
+  answer(text, {mode = null, status = 'completed', persist = true, directory = null, verification = null, changes = null, taskId = null, telemetry = null, completedAt = null, historySeq = null, userSeq = null} = {}) {
     const follow = !window.__ccodeBulkRender && chatNearBottom();
+    if (mode) { this.mode = mode; this.root.dataset.mode = mode; }
     this.text = String(text || '');
     this.completedAt = completedAt || this.completedAt || Date.now();
     this.taskId = taskId || this.taskId;
@@ -497,14 +770,34 @@ class HarnessTurn {
     if(directory) this.answerEl.appendChild(renderDirectory(directory));
     addMessageTools(this.answerEl, 'agent', this.text, this.completedAt);
     const tools = this.answerEl.querySelector('.msg-tools');
+    if (tools) {
+      const metaBits = [];
+      const zh = typeof lang === 'undefined' || lang === 'zh';
+      if (this.mode === 'plan') metaBits.push(zh ? '规划模式' : 'Plan');
+      else if (this.mode === 'ask') metaBits.push(zh ? '问答模式' : 'Ask');
+      if ((this.elapsed || 0) >= 1000) metaBits.push(formatTurnDuration(this.elapsed));
+      const tel = this.telemetry || {};
+      const outTok = Number(tel.output_tokens || tel.completion_tokens || 0);
+      const tps = Number(tel.tok_per_s || tel.tokens_per_second || 0);
+      if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
+      if (tps > 0) metaBits.push(Math.round(tps) + ' tok/s');
+      if (metaBits.length) {
+        const pill = document.createElement('span');
+        pill.className = 'turn-meta-pill';
+        pill.textContent = metaBits.join(' · ');
+        tools.prepend(pill);
+      }
+    }
     const regen = document.createElement('button');
     regen.type = 'button'; regen.className = 'msg-tool'; regen.title = t('regenerate'); regen.setAttribute('aria-label', t('regenerate'));
     regen.innerHTML = regenIcon(); regen.addEventListener('click', regenerateLast);
     tools?.appendChild(regen);
     const finalChanges = changes?.length ? changes : this.changes;
     if (finalChanges?.length || this.taskId) this.showChanges(finalChanges || [], this.taskId);
-    if (verification || this.verification) this.showVerification(verification || this.verification);
+    const finalVer = verification || this.verification;
+    if (finalVer) this.showVerification(finalVer);
     if (this.verificationEl && !this.changesEl && tools) tools.before(this.verificationEl);
+    this.renderNextActions(finalChanges, finalVer);
     if (persist && !this.committed) {
       chatHistory.push({type:'agent', text:this.text, activity:this.snapshot(), directory, seq:historySeq});
       const user = [...chatHistory].reverse().find(m => m.type === 'user');
@@ -550,6 +843,36 @@ function countDiffLines(change) {
   }
   return {added, removed};
 }
+function renderColoredDiffHtml(rawDiff) {
+  return String(rawDiff || '').split('\n').map(line => {
+    let cls = 'hc-dl';
+    if (/^(?:diff --git|index [0-9a-f]|--- |\+\+\+ )/.test(line)) cls += ' is-hdr';
+    else if (line.startsWith('@@')) cls += ' is-hunk';
+    else if (line.startsWith('+')) cls += ' is-add';
+    else if (line.startsWith('-')) cls += ' is-del';
+    return '<span class="' + cls + '">' + escapeStepHtml(line) + '</span>';
+  }).join('\n');
+}
+
+function renderDiffStatBar(added, removed) {
+  const a = Math.max(0, Number(added || 0));
+  const r = Math.max(0, Number(removed || 0));
+  const total = a + r;
+  if (!total) return '';
+  let addN = a ? Math.max(1, Math.round((a / total) * 5)) : 0;
+  let delN = r ? Math.max(1, Math.round((r / total) * 5)) : 0;
+  if (a && r && addN + delN > 5) {
+    if (addN >= delN) addN = 5 - delN;
+    else delN = 5 - addN;
+  }
+  const neuN = Math.max(0, 5 - addN - delN);
+  return '<span class="hc-stat-bar" aria-hidden="true">' +
+    '<i class="is-add"></i>'.repeat(addN) +
+    '<i class="is-del"></i>'.repeat(delN) +
+    '<i class="is-neu"></i>'.repeat(neuN) +
+    '</span>';
+}
+
 function renderChangesCard(changes, taskId) {
   const card = document.createElement('section');
   card.className = 'harness-changes';
@@ -559,8 +882,9 @@ function renderChangesCard(changes, taskId) {
     totalAdded += counts.added;
     totalRemoved += counts.removed;
     const rawPath = String(c.path || '');
-    const name = c.name || rawPath.split('/').pop() || rawPath;
-    const dir = c.dir || (rawPath.includes('/') ? rawPath.slice(0, rawPath.lastIndexOf('/')) : '.');
+    const name = c.name || rawPath.split(/[\\/]/).pop() || rawPath;
+    const lastSep = Math.max(rawPath.lastIndexOf('/'), rawPath.lastIndexOf('\\'));
+    const dir = c.dir || (lastSep >= 0 ? rawPath.slice(0, lastSep) : '.');
     return {...c, name, dir, added: counts.added, removed: counts.removed};
   });
   const head = document.createElement('div');
@@ -569,30 +893,52 @@ function renderChangesCard(changes, taskId) {
   toggle.type = 'button';
   toggle.className = 'hc-toggle';
   toggle.setAttribute('aria-expanded', 'true');
-  const countLabel = lang === 'zh' ? `${enriched.length} 个文件有变更` : `${enriched.length} file${enriched.length === 1 ? '' : 's'} changed`;
-  toggle.innerHTML = `<span class="hc-title">${countLabel}</span><span class="hc-add">+${totalAdded}</span><span class="hc-del">-${totalRemoved}</span><span class="hc-caret">⌄</span>`;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const countLabel = zh ? `${enriched.length} 个文件有变更` : `${enriched.length} file${enriched.length === 1 ? '' : 's'} changed`;
+  toggle.innerHTML = `<span class="hc-title">${countLabel}</span><span class="hc-add">+${totalAdded}</span><span class="hc-del">-${totalRemoved}</span>${renderDiffStatBar(totalAdded, totalRemoved)}<span class="hc-caret">⌄</span>`;
+  const headActions = document.createElement('div');
+  headActions.className = 'hc-head-actions';
+  const combinedPatch = enriched.map(c => c.diff).filter(Boolean).join('\n\n');
+  if (combinedPatch) {
+    const copyPatchBtn = document.createElement('button');
+    copyPatchBtn.type = 'button';
+    copyPatchBtn.className = 'hc-review-btn hc-copy-patch';
+    copyPatchBtn.textContent = zh ? '复制补丁' : 'Copy patch';
+    copyPatchBtn.addEventListener('click', async () => {
+      if (typeof copyText === 'function') await copyText(combinedPatch);
+      const prev = copyPatchBtn.textContent;
+      copyPatchBtn.textContent = zh ? '已复制' : 'Copied';
+      setTimeout(() => { copyPatchBtn.textContent = prev; }, 1100);
+    });
+    headActions.appendChild(copyPatchBtn);
+  }
   const reviewBtn = document.createElement('button');
   reviewBtn.type = 'button';
   reviewBtn.className = 'hc-review-btn';
   reviewBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg><span>Review</span>';
-  reviewBtn.querySelector('span').textContent = lang === 'zh' ? '打开审阅' : 'Open review';
+  reviewBtn.querySelector('span').textContent = taskId ? (zh ? '打开审阅' : 'Open review') : (zh ? '展开 Diff' : 'Toggle diff');
   reviewBtn.addEventListener('click', () => {
     if (typeof window.ccodeOpenTaskReview === 'function' && taskId) {
       window.ccodeOpenTaskReview(taskId);
     } else {
-      card.querySelectorAll('.hc-diff').forEach(pre => { pre.hidden = !pre.hidden; });
+      const diffs = [...card.querySelectorAll('.hc-diff')];
+      const anyHidden = diffs.some(d => d.hidden);
+      diffs.forEach(pre => { pre.hidden = !anyHidden; });
     }
   });
-  head.append(toggle, reviewBtn);
+  headActions.appendChild(reviewBtn);
+  head.append(toggle, headActions);
   const list = document.createElement('ul');
   list.className = 'hc-list';
   for (const item of enriched) {
     const li = document.createElement('li');
     li.className = 'hc-item';
-    const row = document.createElement('button');
-    row.type = 'button';
+    const row = document.createElement('div');
     row.className = 'hc-row';
-    row.innerHTML = changeFileIcon(item.name);
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'hc-row-main';
+    mainBtn.innerHTML = changeFileIcon(item.name);
     const nameEl = document.createElement('strong');
     nameEl.className = 'hc-file-name';
     nameEl.textContent = item.name;
@@ -600,26 +946,43 @@ function renderChangesCard(changes, taskId) {
     dirEl.className = 'hc-file-dir';
     dirEl.textContent = shortDirPath(item.dir);
     dirEl.title = item.dir;
-    const statsEl = document.createElement('span');
-    statsEl.className = 'hc-file-stats';
-    statsEl.innerHTML = `<span class="hc-add">+${item.added}</span><span class="hc-del">-${item.removed}</span>`;
-    row.append(nameEl, dirEl, statsEl);
-    row.addEventListener('click', () => {
+    mainBtn.append(nameEl, dirEl);
+    mainBtn.addEventListener('click', () => {
       if (taskId && window.ccodeOpenTaskReview) {
         window.ccodeOpenTaskReview(taskId, item.path);
-      } else if (typeof window.ccodeOpenFile === 'function' && item.path) {
-        window.ccodeOpenFile(item.path, { diff: item.diff || '' });
       } else if (item.diff) {
         const d = li.querySelector('.hc-diff');
         if (d) d.hidden = !d.hidden;
+      } else if (typeof window.ccodeOpenFile === 'function' && item.path) {
+        window.ccodeOpenFile(item.path, { diff: item.diff || '' });
       }
     });
+    const statsEl = document.createElement('span');
+    statsEl.className = 'hc-file-stats';
+    statsEl.innerHTML = `<span class="hc-add">+${item.added}</span><span class="hc-del">-${item.removed}</span>${renderDiffStatBar(item.added, item.removed)}`;
+    row.append(mainBtn, statsEl);
+    if (item.diff) {
+      const diffToggle = document.createElement('button');
+      diffToggle.type = 'button';
+      diffToggle.className = 'hc-diff-toggle';
+      diffToggle.textContent = 'Diff';
+      diffToggle.title = zh ? '展开/收起内联 Diff' : 'Toggle inline diff';
+      diffToggle.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const d = li.querySelector('.hc-diff');
+        if (d) {
+          d.hidden = !d.hidden;
+          diffToggle.classList.toggle('is-open', !d.hidden);
+        }
+      });
+      row.appendChild(diffToggle);
+    }
     li.append(row);
     if (item.diff) {
       const diffEl = document.createElement('pre');
       diffEl.className = 'hc-diff';
       diffEl.hidden = true;
-      diffEl.textContent = item.diff;
+      diffEl.innerHTML = renderColoredDiffHtml(item.diff);
       li.append(diffEl);
     }
     list.append(li);
@@ -648,10 +1011,10 @@ function endTurn(force) {
 function renderSavedHarness(text, activity, directory) {
   activity ||= {};
   directory ||= directoryFromActivity(activity);
-  const view = new HarnessTurn({restored:true});
+  const view = new HarnessTurn({restored:true, mode:activity.mode || 'agent'});
   view.elapsed = activity.duration_ms || 0;
   for (const step of activity.steps || []) view.step(step);
-  view.answer(text, {persist:false, status:activity.status, directory, verification:activity.verification, changes:activity.changes, taskId:activity.task_id, telemetry:activity.telemetry, completedAt:activity.completed_at});
+  view.answer(text, {mode:activity.mode || 'agent', persist:false, status:activity.status, directory, verification:activity.verification, changes:activity.changes, taskId:activity.task_id, telemetry:activity.telemetry, completedAt:activity.completed_at});
 }
 function formatTurnDuration(ms) {
   const seconds = Math.max(1, Math.round(ms / 1000));

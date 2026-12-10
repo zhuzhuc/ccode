@@ -78,7 +78,7 @@ async def grade_code(case_id, root):
     # Avoid stale same-second/same-size bytecode after a repair, and don't trust
     # caches generated inside the evaluated workspace.
     with tempfile.TemporaryDirectory(prefix='ccode-eval-cache-') as cache:
-        proc = await asyncio.create_subprocess_exec(sys.executable, '-I', '-B', '-X', 'pycache_prefix=' + cache,
+        proc = await asyncio.create_subprocess_exec(sys.executable, '-I', '-B', '-X', 'utf8', '-X', 'pycache_prefix=' + cache,
                                                    '-c', source, cwd=root, stdout=asyncio.subprocess.PIPE,
                                                    stderr=asyncio.subprocess.STDOUT)
         try:

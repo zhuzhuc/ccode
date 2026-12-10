@@ -1,12 +1,20 @@
-"""Scoped project file tools with optimistic conflict checks and atomic writes."""
+"""Scoped project file tools with optimistic conflict checks, streaming slices, and symbol outlines."""
+import ast
 import contextvars
 import hashlib
 import os
+import re
 import tempfile
 from pathlib import Path
 
+from ccode.configuration import replace_file_atomic
+
 project_root = contextvars.ContextVar('ccode_project_root', default=None)
 LIMIT = 1024 * 1024
+STREAM_READ_MAX_BYTES = 100 * 1024 * 1024
+SHA_HASH_MAX_BYTES = 4 * 1024 * 1024
+LINE_SLICE_MAX_LINES = 400
+LINE_SLICE_MAX_CHARS = 18000
 
 
 def target_path(relative):
@@ -62,14 +70,15 @@ def write_project_file(relative, content, expected_sha256=None):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.chmod(temporary, mode)
+        if os.name != 'nt':
+            os.chmod(temporary, mode)
         # Recheck immediately before replacement as writing/fsyncing a large file
         # gives an editor time to change the destination after the initial read.
         target_path(relative)
         latest = path.read_bytes() if path.exists() else None
         if latest != before_data:
             raise ValueError('文件发生变化；请重新读取后提交修改')
-        os.replace(temporary, path)
+        replace_file_atomic(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -165,7 +174,7 @@ def search_project_files(query, relative='.', max_results=40):
         except OSError:
             continue
         files_scanned += 1
-        rel = str(fp.resolve().relative_to(root))
+        rel = fp.resolve().relative_to(root).as_posix()
         for line_no, line in enumerate(text.splitlines(), 1):
             if needle_lower in line.lower():
                 total_matches += 1
@@ -179,3 +188,251 @@ def search_project_files(query, relative='.', max_results=40):
         'truncated': total_matches > len(matches),
         'matches': matches,
     }
+
+
+def _stream_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_binary_file(path: Path) -> bool:
+    with path.open('rb') as stream:
+        sample = stream.read(4096)
+    return b'\x00' in sample
+
+
+def read_project_file_slice(relative, *, start_line=None, end_line=None, offset=0,
+                            page_chars=4200, max_lines=LINE_SLICE_MAX_LINES,
+                            max_chars=LINE_SLICE_MAX_CHARS):
+    """Read a project file via legacy offset paging OR streaming line-range slicing (>1 MiB supported)."""
+    path = target_path(relative)
+    if not path.is_file():
+        raise ValueError('文件不存在或不是普通文件')
+    size = path.stat().st_size
+    if size > STREAM_READ_MAX_BYTES:
+        raise ValueError(f'文件过大（{size:,} 字节），超过 100 MiB 流式读取上限')
+    if _is_binary_file(path):
+        raise ValueError('目标文件为二进制文件，请改用二进制分析工具')
+
+    use_line_mode = (start_line is not None) or (end_line is not None) or (size > LIMIT)
+    if not use_line_mode:
+        current = read_project_file(relative)
+        content = current['content']
+        if offset > len(content):
+            raise ValueError('分页位置已失效，请从 offset=0 重新读取')
+        page = content[offset:offset + page_chars]
+        s_line = content[:offset].count('\n') + 1
+        e_line = s_line + max(0, page.count('\n') - (1 if page.endswith('\n') else 0))
+        next_off = offset + len(page) if offset + len(page) < len(content) else None
+        return {
+            'path': current['path'],
+            'sha256': current['sha256'],
+            'size_bytes': size,
+            'offset': offset,
+            'total_chars': len(content),
+            'start_line': s_line,
+            'end_line': e_line,
+            'next_offset': next_off,
+            'mode': 'offset',
+            'page': page,
+        }
+
+    req_start = max(1, int(start_line or 1))
+    if end_line is not None:
+        req_end = max(req_start, int(end_line))
+        req_end = min(req_end, req_start + max_lines - 1)
+    else:
+        req_end = req_start + min(max_lines, 200) - 1
+
+    collected: list[str] = []
+    char_count = 0
+    truncated_by_chars = False
+    actual_end = req_start - 1
+    total_lines = 0
+    with path.open('r', encoding='utf-8', errors='replace') as stream:
+        for line_no, raw_line in enumerate(stream, 1):
+            total_lines = line_no
+            if line_no < req_start or line_no > req_end:
+                continue
+            if truncated_by_chars:
+                continue
+            clean = raw_line.rstrip('\r\n')
+            formatted = f'{line_no}: {clean}'
+            if collected and (char_count + len(formatted) + 1) > max_chars:
+                truncated_by_chars = True
+                continue
+            if not collected and len(formatted) > max_chars:
+                formatted = formatted[:max_chars] + ' …(line truncated)'
+                truncated_by_chars = True
+            collected.append(formatted)
+            char_count += len(formatted) + 1
+            actual_end = line_no
+
+    if total_lines > 0 and req_start > total_lines:
+        raise ValueError(f'start_line ({req_start}) 超出文件总行数（共 {total_lines} 行）')
+
+    has_more = actual_end < total_lines
+    meta: dict[str, object] = {
+        'path': str(path),
+        'size_bytes': size,
+        'total_lines': total_lines,
+        'start_line': req_start if collected else min(req_start, total_lines),
+        'end_line': actual_end if collected else min(req_start, total_lines),
+        'has_more': has_more,
+        'next_start_line': (actual_end + 1) if has_more else None,
+        'truncated_by_chars': truncated_by_chars,
+        'mode': 'lines',
+        'page': '\n'.join(collected),
+    }
+    if size <= SHA_HASH_MAX_BYTES:
+        meta['sha256'] = _stream_sha256(path)
+    else:
+        meta['read_only_large'] = True
+    return meta
+
+
+_OUTLINE_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    'js': [
+        ('class', re.compile(r'^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)')),
+        ('fn', re.compile(r'^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)\s*\(')),
+        ('type', re.compile(r'^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)')),
+        ('const_fn', re.compile(r'^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>')),
+        ('method', re.compile(r'^  (?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^;]*\)\s*\{')),
+    ],
+    'rs': [
+        ('mod', re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][\w]*)')),
+        ('struct', re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z_][\w]*)')),
+        ('impl', re.compile(r'^\s*impl(?:<[^>]+>)?\s+([A-Za-z_][\w:<>,\s]{1,60})')),
+        ('fn', re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][\w]*)')),
+    ],
+    'go': [
+        ('type', re.compile(r'^\s*type\s+([A-Za-z_][\w]*)\s+(?:struct|interface)')),
+        ('fn', re.compile(r'^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(')),
+    ],
+    'clike': [
+        ('class', re.compile(r'^\s*(?:public|private|protected|internal|final|abstract|static\s+)*(?:class|struct|interface|enum|namespace)\s+([A-Za-z_][\w]*)')),
+        ('fn', re.compile(r'^(?:[A-Za-z_][\w:<>*&\s]{1,60})\s+([A-Za-z_][\w:]*)\s*\([^;]*\)\s*(?:const\s*)?\{')),
+    ],
+    'md': [
+        ('heading', re.compile(r'^(#{1,4})\s+(.+?)\s*#*$')),
+    ],
+    'css': [
+        ('section', re.compile(r'^/\*\s*[─═\-*]+\s*(.+?)\s*[─═\-*]*\s*\*/')),
+        ('at', re.compile(r'^@(?:keyframes|media)\s+([^{]{1,60})')),
+    ],
+    'sh': [
+        ('fn', re.compile(r'^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{|^\s*function\s+([A-Za-z_][\w-]*)', re.I)),
+    ],
+}
+
+_EXT_TO_OUTLINE_FAMILY = {
+    'py': 'py',
+    'js': 'js', 'mjs': 'js', 'cjs': 'js', 'jsx': 'js', 'ts': 'js', 'tsx': 'js',
+    'rs': 'rs',
+    'go': 'go',
+    'c': 'clike', 'h': 'clike', 'cpp': 'clike', 'cc': 'clike', 'hpp': 'clike',
+    'java': 'clike', 'cs': 'clike', 'swift': 'clike',
+    'md': 'md', 'markdown': 'md',
+    'css': 'css', 'scss': 'css',
+    'ps1': 'sh', 'psm1': 'sh', 'sh': 'sh', 'bash': 'sh', 'zsh': 'sh',
+}
+
+
+def extract_outline_from_path(path: Path, *, max_symbols: int = 120) -> dict[str, object]:
+    """Fast, bounded symbol outline extractor (Python AST + streaming regex for other languages)."""
+    ext = path.suffix.lstrip('.').lower()
+    family = _EXT_TO_OUTLINE_FAMILY.get(ext, '')
+    size = path.stat().st_size
+    symbols: list[dict[str, object]] = []
+    total_lines = 0
+
+    if family == 'py' and size <= SHA_HASH_MAX_BYTES:
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+            total_lines = text.count('\n') + (0 if text.endswith('\n') or not text else 1)
+            tree = ast.parse(text)
+            for node in tree.body:
+                if len(symbols) >= max_symbols:
+                    break
+                if isinstance(node, ast.ClassDef):
+                    symbols.append({
+                        'kind': 'class',
+                        'name': node.name,
+                        'start_line': node.lineno,
+                        'end_line': getattr(node, 'end_lineno', node.lineno),
+                    })
+                    for child in node.body:
+                        if len(symbols) >= max_symbols:
+                            break
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            symbols.append({
+                                'kind': 'method',
+                                'name': f'{node.name}.{child.name}',
+                                'start_line': child.lineno,
+                                'end_line': getattr(child, 'end_lineno', child.lineno),
+                            })
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    symbols.append({
+                        'kind': 'async_fn' if isinstance(node, ast.AsyncFunctionDef) else 'fn',
+                        'name': node.name,
+                        'start_line': node.lineno,
+                        'end_line': getattr(node, 'end_lineno', node.lineno),
+                    })
+            return {'language': 'python', 'total_lines': total_lines, 'size_bytes': size, 'symbols': symbols}
+        except SyntaxError:
+            # Fall back to streaming regex if file currently has partial/invalid Python syntax.
+            symbols = []
+
+    patterns = _OUTLINE_PATTERNS.get(family) or [
+        ('def', re.compile(r'^\s*(?:async\s+)?(?:def|class|function|fn|func)\s+([A-Za-z_][\w]*)')),
+    ]
+    skip_js = {'if', 'for', 'while', 'switch', 'catch', 'return', 'else', 'try'}
+    with path.open('r', encoding='utf-8', errors='replace') as stream:
+        for line_no, raw_line in enumerate(stream, 1):
+            total_lines = line_no
+            if len(symbols) >= max_symbols:
+                continue
+            line = raw_line.rstrip('\r\n')
+            if not line.strip():
+                continue
+            for kind, pat in patterns:
+                m = pat.match(line)
+                if not m:
+                    continue
+                if family == 'md':
+                    name = f"{m.group(1)} {m.group(2).strip()}"
+                else:
+                    name = next((g for g in m.groups() if g), '').strip()
+                if not name or (family == 'js' and kind == 'method' and name in skip_js):
+                    break
+                symbols.append({'kind': kind, 'name': name[:90], 'start_line': line_no})
+                break
+
+    return {
+        'language': family or ext or 'text',
+        'total_lines': total_lines,
+        'size_bytes': size,
+        'symbols': symbols,
+    }
+
+
+def outline_project_file(relative, *, max_symbols: int = 120) -> dict[str, object]:
+    """Return symbol outline and line map for any scoped UTF-8 project file."""
+    path = target_path(relative)
+    if not path.is_file():
+        raise ValueError('文件不存在或不是普通文件')
+    size = path.stat().st_size
+    if size > STREAM_READ_MAX_BYTES:
+        raise ValueError(f'文件过大（{size:,} 字节），超过 100 MiB 上限')
+    if _is_binary_file(path):
+        raise ValueError('目标文件为二进制文件，无法提取符号大纲')
+    out = extract_outline_from_path(path, max_symbols=max_symbols)
+    out['path'] = str(path)
+    out['truncated'] = len(out['symbols']) >= max_symbols
+    return out

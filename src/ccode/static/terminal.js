@@ -26,15 +26,56 @@ let termHistIdx = 0;
 let termDraft = '';
 let termReturnFocus = null;
 let termPlaceholder = null;
+let termPlatform = '';
+let termCurrentShell = '';
+let termRawCwd = '';
 
 function shortCwd(p) {
   if (!p) return '~';
+  const winUser = p.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+([\\/].*)?$/i);
+  if (winUser) return '~' + (winUser[1] || '');
   const home = '/Users/';
   if (p.startsWith(home)) {
     const parts = p.split('/');
     if (parts.length > 2) return '~' + p.slice(('/' + parts[1] + '/' + parts[2]).length);
   }
   return p;
+}
+
+function updateTermPromptSign() {
+  const prompt = $('termPrompt');
+  if (!prompt) return;
+  if (termPlatform === 'windows') {
+    prompt.textContent = termCurrentShell === 'cmd' ? 'CMD>' : 'PS>';
+  } else {
+    prompt.textContent = '$';
+  }
+}
+
+function setupTerminalResizer(drawer) {
+  const handle = $('termResizer');
+  if (!handle || !drawer) return;
+  const saved = parseInt(localStorage.getItem('ccode_term_height') || '', 10);
+  if (saved >= 160 && saved <= 640) drawer.style.height = saved + 'px';
+  handle.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = drawer.getBoundingClientRect().height;
+    drawer.classList.add('is-resizing');
+    const onMove = ev => {
+      const next = Math.max(160, Math.min(Math.floor(window.innerHeight * 0.72), startH + (startY - ev.clientY)));
+      drawer.style.height = next + 'px';
+    };
+    const onUp = () => {
+      drawer.classList.remove('is-resizing');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const finalH = Math.round(drawer.getBoundingClientRect().height);
+      if (finalH >= 160) localStorage.setItem('ccode_term_height', String(finalH));
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
 }
 
 function setupTerminal() {
@@ -55,9 +96,61 @@ function setupTerminal() {
       if (e.key === 'Enter') { e.preventDefault(); runTerminalInput(); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); navigateTermHist(-1); return; }
       if (e.key === 'ArrowDown') { e.preventDefault(); navigateTermHist(1); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && input.selectionStart === input.selectionEnd && $('termCancelBtn') && !$('termCancelBtn').hidden) {
+        e.preventDefault();
+        $('termCancelBtn').click();
+        return;
+      }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleTerminal(false); }
     });
   }
+  if ($('termShell')) {
+    $('termShell').addEventListener('change', async e => {
+      try {
+        const res = await apiJson('/api/terminal/shell', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shell: e.target.value, session_id: ensureConversationId() })
+        });
+        termCurrentShell = res.shell || e.target.value;
+        updateTermPromptSign();
+        toast('已切换控制台 Shell：' + termCurrentShell.toUpperCase(), 'inf');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+  if ($('termOpenExplorerBtn')) {
+    $('termOpenExplorerBtn').addEventListener('click', async () => {
+      const dir = termRawCwd || '.';
+      try {
+        await apiJson('/api/windows/open', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: dir, reveal: true })
+        });
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+  if ($('termLaunchExtBtn')) {
+    $('termLaunchExtBtn').addEventListener('click', async () => {
+      try {
+        const r = await apiJson('/api/windows/launch-terminal', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: ensureConversationId(), shell: termCurrentShell || undefined })
+        });
+        toast('已打开外部控制台（' + (r.launcher || 'Terminal') + '）', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+  const qbar = $('termQuickbar');
+  if (qbar) {
+    qbar.addEventListener('click', e => {
+      const chip = e.target.closest('.term-qchip');
+      if (!chip || !input) return;
+      const cmd = termCurrentShell === 'cmd' ? (chip.dataset.qcmdCmd || chip.dataset.qcmd) : chip.dataset.qcmd;
+      if (!cmd) return;
+      input.value = cmd;
+      runTerminalInput();
+    });
+  }
+  setupTerminalResizer(drawer);
   if ($('termPolicy')) {
     $('termPolicy').addEventListener('change', async e => {
       try {
@@ -71,7 +164,7 @@ function setupTerminal() {
     });
   }
   if ($('termClearBtn')) $('termClearBtn').addEventListener('click', () => { if ($('termLog')) $('termLog').innerHTML = ''; });
-  if ($('termCwd')) $('termCwd').addEventListener('click', async () => { await copyText($('termCwd').textContent); toast(t('copied'), 'ok'); });
+  if ($('termCwd')) $('termCwd').addEventListener('click', async () => { await copyText(termRawCwd || $('termCwd').textContent); toast(t('copied'), 'ok'); });
   if ($('termToolsBtn')) $('termToolsBtn').addEventListener('click', showTerminalTools);
   const body = $('termBody');
   if (body) {
@@ -93,10 +186,37 @@ function setupTerminal() {
   }
 }
 
+let termVisBound = false;
+function nextTermPollDelay() {
+  if (typeof document !== 'undefined' && document.hidden) return 0;
+  const busy = (typeof isChatBusy === 'function' && isChatBusy()) || (typeof activeRunId !== 'undefined' && !!activeRunId);
+  return (termOpen || busy) ? 1200 : 5000;
+}
+
+function scheduleTermPoll(immediate = false) {
+  if (termTimer) { clearTimeout(termTimer); termTimer = null; }
+  const delay = immediate ? 0 : nextTermPollDelay();
+  if (!immediate && delay === 0) return; // Paused while window/tab is hidden
+  termTimer = setTimeout(async () => {
+    termTimer = null;
+    if (typeof document === 'undefined' || !document.hidden) {
+      await pollTerminal(false);
+    }
+    scheduleTermPoll(false);
+  }, delay);
+}
+
 function ensureTermPolling() {
-  // Poll the shared terminal at all times — the agent may run commands
-  // while the drawer is closed, and the ⌘J button should light up for it.
-  if (!termTimer) termTimer = setInterval(() => pollTerminal(false), 1200);
+  // Adaptive polling: fast (1.2s) when drawer open or agent active, relaxed (5s) when idle,
+  // and completely paused while the window is hidden/minimized.
+  if (!termVisBound && typeof document !== 'undefined') {
+    termVisBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) scheduleTermPoll(true);
+      else if (termTimer) { clearTimeout(termTimer); termTimer = null; }
+    });
+  }
+  if (!termTimer) scheduleTermPoll(false);
 }
 
 function toggleTerminal(force) {
@@ -177,8 +297,26 @@ async function pollTerminal(reset) {
     renderTermJobs(d.jobs || []);
     renderTermPending(d.pending || []);
     if ($('termCwd') && d.cwd) {
+      termRawCwd = d.cwd;
       $('termCwd').textContent = shortCwd(d.cwd);
       $('termCwd').title = d.project_root ? '项目：' + d.project_root + '\n当前目录：' + d.cwd : d.cwd;
+    }
+    if (d.platform) {
+      termPlatform = d.platform;
+      const isWin = d.platform === 'windows';
+      if ($('termShellWrap')) $('termShellWrap').hidden = !isWin;
+      if ($('termQuickbar')) $('termQuickbar').hidden = !isWin;
+      drawer.querySelectorAll('.term-win-only').forEach(el => { el.hidden = !isWin; });
+      if (isWin && $('termShell') && Array.isArray(d.shells) && d.shells.length) {
+        const sel = $('termShell');
+        Array.from(sel.options).forEach(opt => {
+          const allowed = d.shells.includes(opt.value);
+          opt.hidden = !allowed;
+          opt.disabled = !allowed;
+        });
+        if (d.shell) { sel.value = d.shell; termCurrentShell = d.shell; }
+      }
+      updateTermPromptSign();
     }
     if ($('termPolicy') && d.policy) $('termPolicy').value = d.policy;
     if (body && follow) body.scrollTop = body.scrollHeight;
@@ -203,16 +341,20 @@ function renderTermEntry(e) {
   else badge = '<span class="term-code' + (e.exit_code === 0 ? '' : ' bad') + '">exit ' + (e.exit_code == null ? '—' : e.exit_code) + '</span>';
   const src = e.source === 'user' ? t('term_badge_user') : e.source === 'agent-approved' ? t('term_badge_approved') : t('term_badge_agent');
   const dur = e.duration_ms ? ' · ' + (e.duration_ms < 1000 ? e.duration_ms + 'ms' : (e.duration_ms / 1000).toFixed(1) + 's') : '';
+  const sign = termPlatform === 'windows' ? (termCurrentShell === 'cmd' ? 'CMD>' : 'PS>') : '$';
   div.innerHTML =
     '<div class="term-cmd">' +
       '<span class="term-src ' + esc(e.source || 'agent') + '">' + esc(src) + '</span>' +
-      '<span class="term-sign" aria-hidden="true">$</span>' +
-      '<code class="term-cmd-text" title="点击复制">' + esc(e.command) + '</code>' +
+      '<span class="term-sign" aria-hidden="true">' + esc(sign) + '</span>' +
+      '<code class="term-cmd-text" title="点击复制命令">' + esc(e.command) + '</code>' +
       '<span class="term-time">' + esc(dur) + '</span>' + badge +
+      (e.output ? '<button type="button" class="term-copy-out" title="复制输出">复制</button>' : '') +
     '</div>' +
     (e.output ? '<pre class="term-out">' + esc(e.output) + '</pre>' : '');
   const code = div.querySelector('.term-cmd-text');
   if (code) code.addEventListener('click', async () => { await copyText(e.command); toast(t('copied'), 'ok'); });
+  const copyOut = div.querySelector('.term-copy-out');
+  if (copyOut) copyOut.addEventListener('click', async () => { await copyText(e.output || ''); toast(t('copied'), 'ok'); });
   return div;
 }
 
@@ -260,10 +402,11 @@ async function runTerminalInput() {
     const hint = log.querySelector('.term-hint');
     if (hint) hint.remove();
     if (termPlaceholder) termPlaceholder.remove();
+    const runningSign = termPlatform === 'windows' ? (termCurrentShell === 'cmd' ? 'CMD>' : 'PS>') : '$';
     termPlaceholder = document.createElement('div');
     termPlaceholder.className = 'term-entry is-running';
     termPlaceholder.innerHTML = '<div class="term-cmd"><span class="term-src user">' + esc(t('term_badge_user')) + '</span>' +
-      '<span class="term-sign">$</span><code class="term-cmd-text">' + esc(cmd) + '</code>' +
+      '<span class="term-sign">' + esc(runningSign) + '</span><code class="term-cmd-text">' + esc(cmd) + '</code>' +
       '<span class="term-badge">' + esc(t('term_running')) + '</span></div>';
     log.appendChild(termPlaceholder);
     const body = $('termBody');
@@ -333,3 +476,478 @@ async function showTerminalTools() {
     log.scrollTop = log.scrollHeight;
   } catch (e) { toast(t('connection_failed'), 'err'); }
 }
+
+// ─── Native Windows ConPTY Interactive Terminal Mode (VT100 Grid + Auto-Resize) ───
+let termPtyMode = false;
+let termPtyWs = null;
+let termPtyVt = null;
+let termPtyResizeTimer = null;
+let termPtyLastSize = '';
+let termPtyRefreshSearch = null;
+
+function ensurePtyVt(cols = 100, rows = 24) {
+  if (!termPtyVt && typeof window !== 'undefined' && typeof window.CcodeVtScreen === 'function') {
+    termPtyVt = new window.CcodeVtScreen(cols, rows, 400);
+  }
+  return termPtyVt;
+}
+
+function appendPtyOutput(raw) {
+  const screen = $('termPtyScreen');
+  if (!screen || !raw) return;
+  const vt = ensurePtyVt();
+  if (vt) {
+    vt.write(String(raw));
+    vt.renderTo(screen);
+  } else {
+    screen.textContent += String(raw);
+  }
+  if (typeof termPtyRefreshSearch === 'function') {
+    termPtyRefreshSearch(true);
+  }
+  screen.scrollTop = screen.scrollHeight;
+}
+
+function measurePtyGrid() {
+  const screen = $('termPtyScreen');
+  const body = $('termBody');
+  const w = screen && screen.clientWidth > 120
+    ? Math.max(320, screen.clientWidth - 22)
+    : (body ? Math.max(320, body.clientWidth - 32) : 820);
+  const h = screen && screen.clientHeight > 60
+    ? Math.max(90, screen.clientHeight - 16)
+    : (body ? Math.max(90, body.clientHeight - 56) : 200);
+  const fs = parseFloat((screen && getComputedStyle(screen).fontSize) || '12.5') || 12.5;
+  const chW = Math.max(6, fs * 0.6);
+  const lineH = Math.max(14, fs * 1.55);
+  return {
+    cols: Math.max(40, Math.min(240, Math.floor(w / chW))),
+    rows: Math.max(6, Math.min(80, Math.floor(h / lineH))),
+  };
+}
+
+function sendPtyResize() {
+  if (!termPtyMode || !termPtyWs || termPtyWs.readyState !== WebSocket.OPEN) return;
+  const { cols, rows } = measurePtyGrid();
+  const key = `${cols}x${rows}`;
+  if (key === termPtyLastSize) return;
+  termPtyLastSize = key;
+  if (termPtyVt) {
+    termPtyVt.resize(cols, rows);
+    const screen = $('termPtyScreen');
+    if (screen) termPtyVt.renderTo(screen);
+  }
+  termPtyWs.send(JSON.stringify({ type: 'resize', cols, rows }));
+}
+
+function disconnectPty() {
+  if (termPtyWs) {
+    try { termPtyWs.close(); } catch (_) {}
+    termPtyWs = null;
+  }
+  termPtyLastSize = '';
+}
+
+function sendPtyInput(data) {
+  if (termPtyWs && termPtyWs.readyState === WebSocket.OPEN) {
+    termPtyWs.send(JSON.stringify({ type: 'input', data }));
+  }
+}
+
+function connectPty() {
+  disconnectPty();
+  const screen = $('termPtyScreen');
+  const { cols, rows } = measurePtyGrid();
+  termPtyVt = typeof window !== 'undefined' && typeof window.CcodeVtScreen === 'function'
+    ? new window.CcodeVtScreen(cols, rows, 400)
+    : null;
+  termPtyLastSize = `${cols}x${rows}`;
+  if (screen) {
+    appendPtyOutput('\x1b[90m正在连接 Windows 原生 ConPTY 交互终端…\x1b[0m\r\n');
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sid = typeof ensureConversationId === 'function' ? ensureConversationId() : '';
+  const sh = $('termShell')?.value || termCurrentShell || 'powershell';
+  const url = `${proto}//${location.host}/ws/terminal/pty?session_id=${encodeURIComponent(sid)}&shell=${encodeURIComponent(sh)}&cols=${cols}&rows=${rows}`;
+  try {
+    const ws = new WebSocket(url);
+    termPtyWs = ws;
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'ready') {
+          if (termPtyVt) termPtyVt.reset();
+          appendPtyOutput(`\x1b[32m[ConPTY 已连接 · ${msg.shell} · PID ${msg.pid} · ${msg.cwd}]\x1b[0m\r\n`);
+        } else if (msg.type === 'output') {
+          appendPtyOutput(msg.data);
+        } else if (msg.type === 'error') {
+          appendPtyOutput(`\r\n\x1b[31m[ConPTY 错误] ${msg.message}\x1b[0m\r\n`);
+        } else if (msg.type === 'exit') {
+          appendPtyOutput(`\r\n\x1b[33m[Shell 已退出，exit=${msg.code ?? 0}]\x1b[0m\r\n`);
+        }
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      if (termPtyWs === ws) termPtyWs = null;
+    };
+  } catch (err) {
+    appendPtyOutput(`\r\n\x1b[31m[连接失败] ${err.message}\x1b[0m\r\n`);
+  }
+}
+
+function setTermPtyMode(enabled) {
+  termPtyMode = Boolean(enabled);
+  const btn = $('termPtyToggle');
+  const drawer = $('terminalDrawer');
+  const body = $('termBody');
+  const ptyWrap = $('termPtyWrap');
+  const log = $('termLog');
+  const pending = $('termPending');
+  const input = $('termInput');
+  if (btn) {
+    btn.classList.toggle('is-on', termPtyMode);
+    btn.setAttribute('aria-pressed', String(termPtyMode));
+  }
+  if (drawer) drawer.classList.toggle('is-pty-active', termPtyMode);
+  if (body) {
+    body.classList.toggle('is-pty-mode', termPtyMode);
+    if (termPtyMode) body.scrollTop = 0;
+  }
+  if (ptyWrap) ptyWrap.hidden = !termPtyMode;
+  if (log) log.hidden = termPtyMode;
+  if (pending) pending.hidden = termPtyMode;
+  if (input) {
+    input.placeholder = termPtyMode
+      ? 'ConPTY 交互模式：输入后按 Enter 发送（或点击上方终端区直接按键 / Ctrl+C）'
+      : '输入命令，Enter 运行（↑↓ 历史，Ctrl+C 停止）';
+  }
+  if (termPtyMode) {
+    connectPty();
+    $('termPtyScreen')?.focus();
+  } else {
+    disconnectPty();
+  }
+}
+
+(function bindPtyUi() {
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+  document.addEventListener('DOMContentLoaded', () => {
+    const ptyBtn = $('termPtyToggle');
+    if (ptyBtn) {
+      ptyBtn.addEventListener('click', () => setTermPtyMode(!termPtyMode));
+    }
+    const termBody = $('termBody');
+    if (termBody && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (!termPtyMode) return;
+        if (termPtyResizeTimer) clearTimeout(termPtyResizeTimer);
+        termPtyResizeTimer = setTimeout(sendPtyResize, 120);
+      }).observe(termBody);
+    }
+    // Route quick chips directly into ConPTY when interactive mode is active
+    const quickbar = $('termQuickbar');
+    if (quickbar) {
+      quickbar.addEventListener('click', (e) => {
+        if (!termPtyMode) return;
+        const chip = e.target.closest('.term-qchip');
+        if (!chip) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const sh = $('termShell')?.value || termCurrentShell || 'powershell';
+        const cmd = sh === 'cmd' ? (chip.dataset.qcmdCmd || chip.dataset.qcmd) : chip.dataset.qcmd;
+        if (cmd) sendPtyInput(cmd + '\r');
+      }, true);
+    }
+    const screen = $('termPtyScreen');
+    const searchInput = $('termPtySearch');
+    const matchCountEl = $('termPtyMatchCount');
+    const matchPrevBtn = $('termPtyMatchPrev');
+    const matchNextBtn = $('termPtyMatchNext');
+    let ptyMatchIdx = -1;
+    let ptyMatchTotal = 0;
+    let ptyFontSize = 12.5;
+    try {
+      const savedFs = parseFloat(localStorage.getItem('ccode.pty.fontSize') || '');
+      if (Number.isFinite(savedFs) && savedFs >= 10 && savedFs <= 18) ptyFontSize = savedFs;
+    } catch (_) {}
+
+    function applyPtyFontSize(nextSize) {
+      ptyFontSize = Math.max(10, Math.min(18, Math.round(nextSize * 2) / 2));
+      if (screen) screen.style.fontSize = `${ptyFontSize}px`;
+      try { localStorage.setItem('ccode.pty.fontSize', String(ptyFontSize)); } catch (_) {}
+      if (termPtyMode) setTimeout(sendPtyResize, 60);
+    }
+    if (screen) screen.style.fontSize = `${ptyFontSize}px`;
+
+    function unwrapPtyMarks(root) {
+      if (!root) return;
+      root.querySelectorAll('mark.vt-match').forEach((m) => {
+        const txt = document.createTextNode(m.textContent || '');
+        m.replaceWith(txt);
+      });
+      root.normalize();
+    }
+
+    function applyPtyHighlight(q) {
+      if (!screen) return [];
+      if (termPtyVt) {
+        termPtyVt.renderTo(screen);
+      } else {
+        unwrapPtyMarks(screen);
+      }
+      if (!q) return [];
+      const marks = [];
+      const lowQ = q.toLowerCase();
+      const qLen = q.length;
+      const walker = document.createTreeWalker(screen, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_SKIP;
+          if (node.parentElement?.classList.contains('vt-cursor')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      const textNodes = [];
+      let n;
+      while ((n = walker.nextNode())) textNodes.push(n);
+      for (const node of textNodes) {
+        const val = node.nodeValue || '';
+        const low = val.toLowerCase();
+        let pos = low.indexOf(lowQ);
+        if (pos === -1) continue;
+        const frag = document.createDocumentFragment();
+        let cursor = 0;
+        while (pos !== -1) {
+          if (pos > cursor) frag.appendChild(document.createTextNode(val.slice(cursor, pos)));
+          const mark = document.createElement('mark');
+          mark.className = 'vt-match';
+          mark.textContent = val.slice(pos, pos + qLen);
+          frag.appendChild(mark);
+          marks.push(mark);
+          cursor = pos + qLen;
+          pos = low.indexOf(lowQ, cursor);
+        }
+        if (cursor < val.length) frag.appendChild(document.createTextNode(val.slice(cursor)));
+        node.parentNode?.replaceChild(frag, node);
+      }
+      return marks;
+    }
+
+    function focusPtyMatch(marks, preserveScroll) {
+      marks.forEach((m, i) => m.classList.toggle('is-active', i === ptyMatchIdx));
+      if (!preserveScroll && marks[ptyMatchIdx]) {
+        marks[ptyMatchIdx].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+
+    function updatePtySearch(fromOutput = false) {
+      if (!searchInput || !matchCountEl) return;
+      const q = (searchInput.value || '').trim();
+      if (!q) {
+        ptyMatchIdx = -1;
+        ptyMatchTotal = 0;
+        matchCountEl.textContent = '';
+        if (matchPrevBtn) matchPrevBtn.hidden = true;
+        if (matchNextBtn) matchNextBtn.hidden = true;
+        if (!fromOutput) applyPtyHighlight('');
+        return;
+      }
+      const marks = applyPtyHighlight(q);
+      ptyMatchTotal = marks.length;
+      if (ptyMatchTotal === 0) {
+        ptyMatchIdx = -1;
+        matchCountEl.textContent = '无匹配';
+        if (matchPrevBtn) matchPrevBtn.hidden = true;
+        if (matchNextBtn) matchNextBtn.hidden = true;
+        return;
+      }
+      if (ptyMatchIdx < 0 || ptyMatchIdx >= ptyMatchTotal) {
+        ptyMatchIdx = ptyMatchTotal - 1;
+      }
+      matchCountEl.textContent = `${ptyMatchIdx + 1}/${ptyMatchTotal} 处匹配`;
+      if (matchPrevBtn) matchPrevBtn.hidden = ptyMatchTotal <= 1;
+      if (matchNextBtn) matchNextBtn.hidden = ptyMatchTotal <= 1;
+      focusPtyMatch(marks, fromOutput);
+    }
+
+    function stepPtyMatch(delta) {
+      if (!screen || ptyMatchTotal <= 0) return;
+      const marks = Array.from(screen.querySelectorAll('mark.vt-match'));
+      if (!marks.length) return;
+      ptyMatchIdx = (ptyMatchIdx + delta + marks.length) % marks.length;
+      if (matchCountEl) matchCountEl.textContent = `${ptyMatchIdx + 1}/${marks.length} 处匹配`;
+      focusPtyMatch(marks, false);
+    }
+
+    termPtyRefreshSearch = (fromOutput) => {
+      if (searchInput && searchInput.value.trim()) updatePtySearch(Boolean(fromOutput));
+    };
+
+    async function copyPtyText(onlySelection) {
+      const sel = window.getSelection?.()?.toString() || '';
+      const text = sel || (onlySelection ? '' : (termPtyVt ? termPtyVt.getLines().join('\n') : (screen?.textContent || '')));
+      if (!text) return false;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (typeof toast === 'function') toast(sel ? '已复制终端选中文本' : '已复制终端输出', 'ok');
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        ptyMatchIdx = -1;
+        updatePtySearch(false);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          stepPtyMatch(e.shiftKey ? -1 : 1);
+          return;
+        }
+        if (e.key === 'Escape') {
+          searchInput.value = '';
+          updatePtySearch(false);
+          screen?.focus();
+        }
+      });
+    }
+    matchPrevBtn?.addEventListener('click', () => stepPtyMatch(-1));
+    matchNextBtn?.addEventListener('click', () => stepPtyMatch(1));
+    $('termPtyCopyBtn')?.addEventListener('click', () => copyPtyText(false));
+    $('termPtySigintBtn')?.addEventListener('click', () => {
+      if (termPtyMode) sendPtyInput('\x03');
+      screen?.focus();
+    });
+    $('termPtyFontDown')?.addEventListener('click', () => applyPtyFontSize(ptyFontSize - 1));
+    $('termPtyFontUp')?.addEventListener('click', () => applyPtyFontSize(ptyFontSize + 1));
+
+    if (screen) {
+      screen.addEventListener('keydown', (e) => {
+        if (!termPtyMode) return;
+        const low = e.key.toLowerCase();
+        if (e.ctrlKey && !e.shiftKey && low === 'f') {
+          e.preventDefault();
+          searchInput?.focus();
+          searchInput?.select();
+          return;
+        }
+        if (e.ctrlKey && e.shiftKey && low === 'c') {
+          e.preventDefault();
+          copyPtyText(true);
+          return;
+        }
+        if (e.ctrlKey && !e.shiftKey && low === 'c') {
+          const sel = window.getSelection?.()?.toString();
+          if (sel) {
+            e.preventDefault();
+            copyPtyText(true);
+            return;
+          }
+          e.preventDefault();
+          sendPtyInput('\x03');
+          return;
+        }
+        if (e.ctrlKey && low === 'v') return;
+        if (e.ctrlKey && !e.shiftKey && !e.altKey) {
+          const ctrlMap = { l: '\x0c', d: '\x04', z: '\x1a', a: '\x01', e: '\x05', u: '\x15', w: '\x17' };
+          if (ctrlMap[low]) {
+            e.preventDefault();
+            sendPtyInput(ctrlMap[low]);
+            return;
+          }
+        }
+        e.preventDefault();
+        if (e.key === 'Enter') sendPtyInput('\r');
+        else if (e.key === 'Backspace') sendPtyInput('\x7f');
+        else if (e.key === 'Tab') sendPtyInput('\t');
+        else if (e.key === 'ArrowUp') sendPtyInput('\x1b[A');
+        else if (e.key === 'ArrowDown') sendPtyInput('\x1b[B');
+        else if (e.key === 'ArrowRight') sendPtyInput('\x1b[C');
+        else if (e.key === 'ArrowLeft') sendPtyInput('\x1b[D');
+        else if (e.key === 'Home') sendPtyInput('\x1b[H');
+        else if (e.key === 'End') sendPtyInput('\x1b[F');
+        else if (e.key === 'Delete') sendPtyInput('\x1b[3~');
+        else if (e.key === 'PageUp') sendPtyInput('\x1b[5~');
+        else if (e.key === 'PageDown') sendPtyInput('\x1b[6~');
+        else if (e.key === 'Escape') sendPtyInput('\x1b');
+        else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) sendPtyInput(e.key);
+      });
+      screen.addEventListener('paste', (e) => {
+        if (!termPtyMode) return;
+        e.preventDefault();
+        const txt = (e.clipboardData?.getData('text') || '').replace(/\r?\n/g, '\r');
+        if (txt) sendPtyInput(txt);
+      });
+      // Windows Terminal ergonomics: right-click copies active selection or pastes clipboard
+      screen.addEventListener('contextmenu', async (e) => {
+        if (!termPtyMode) return;
+        e.preventDefault();
+        const sel = window.getSelection?.()?.toString();
+        if (sel) {
+          await copyPtyText(true);
+          window.getSelection?.()?.removeAllRanges();
+        } else if (navigator.clipboard?.readText) {
+          try {
+            const clip = (await navigator.clipboard.readText()) || '';
+            if (clip) sendPtyInput(clip.replace(/\r?\n/g, '\r'));
+          } catch (_) {}
+        }
+      });
+    }
+    const termInput = $('termInput');
+    if (termInput) {
+      termInput.addEventListener('keydown', (e) => {
+        if (!termPtyMode) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          sendPtyInput(termInput.value + '\r');
+          termInput.value = '';
+        } else if (e.ctrlKey && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          sendPtyInput('\x03');
+        }
+      }, true);
+    }
+    const runBtn = $('termRunBtn');
+    if (runBtn) {
+      runBtn.addEventListener('click', (e) => {
+        if (!termPtyMode) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const inp = $('termInput');
+        if (inp) {
+          sendPtyInput(inp.value + '\r');
+          inp.value = '';
+        }
+      }, true);
+    }
+    const clearBtn = $('termClearBtn');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        if (!termPtyMode) return;
+        if (termPtyVt) {
+          termPtyVt.reset();
+          if (screen) termPtyVt.renderTo(screen);
+        } else if (screen) {
+          screen.textContent = '';
+        }
+      });
+    }
+    const shellSel = $('termShell');
+    if (shellSel) {
+      shellSel.addEventListener('change', () => {
+        if (termPtyMode) setTimeout(connectPty, 120);
+      });
+    }
+    const closeBtn = $('termCloseBtn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        if (termPtyMode) setTermPtyMode(false);
+      });
+    }
+  }, { once: true });
+})();

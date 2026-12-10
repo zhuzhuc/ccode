@@ -35,6 +35,7 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=128)
     deep_think: bool = False
     use_tools: bool = True
+    mode: Literal["agent", "plan", "ask"] = "agent"
     target: str | None = None
 
 
@@ -68,3 +69,8 @@ class TerminalApproveRequest(BaseModel):
 class TerminalPolicyRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     policy: Literal["off", "safe", "trust"]
+
+
+class TerminalShellRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    shell: Literal["powershell", "pwsh", "cmd"]

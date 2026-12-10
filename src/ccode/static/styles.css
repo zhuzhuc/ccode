@@ -4266,6 +4266,11 @@ html.mac-client :is(button, input, select, textarea):focus-visible {
 /* The composer's own :focus-within already draws a neutral ring on the
    input-wrap — don't double-box the textarea with its own outline. */
 html.mac-client .input-wrap textarea:focus-visible { outline: none; }
+/* Windows native WebView2 client: keeps the unified topbar and adds desktop scroll/focus polish. */
+html.win-client .app { height: 100vh; }
+html.win-client .chat { overscroll-behavior: contain; }
+html.win-client .input-area { padding-bottom: 18px; }
+html.win-client .input-wrap textarea:focus-visible { outline: none; }
 @media (max-width: 1100px) {
   html.mac-client .rightbar { top: 0; height: 100vh; }
 }

@@ -24,7 +24,7 @@ def _scan_folder(root: Path):
         kept = []
         for name in sorted(dirs):
             p = Path(parent)/name
-            rel = str(p.relative_to(root))
+            rel = p.relative_to(root).as_posix()
             count += 1
             if count > MAX_ENTRIES:
                 limited = True
@@ -43,7 +43,7 @@ def _scan_folder(root: Path):
                 limited = True
                 break
             p = Path(parent)/name
-            rel = str(p.relative_to(root))
+            rel = p.relative_to(root).as_posix()
             if p.is_symlink() or not p.resolve().is_relative_to(root):
                 skipped.append({'path': rel, 'reason': '符号链接'})
                 continue
@@ -147,7 +147,10 @@ def requested_folder(message, history, cwd):
         if not command:
             continue
         try:
-            tokens = shlex.split(command.group(1))
+            tokens = [
+                tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {"'", '"'} else tok
+                for tok in shlex.split(command.group(1), posix=(os.name != 'nt'))
+            ]
         except ValueError:
             continue
         paths = [part for part in tokens[1:] if not part.startswith('-')]

@@ -14,7 +14,7 @@
   }
   g.CcodeHistoryCore = {anchorFor, prependPage};
   if (typeof document === 'undefined') return;
-  let state = {cid:null, key:null, before:null, canRestore:false, latest:null, browsing:false, busy:false, generation:0};
+  let state = {cid:null, key:null, before:null, remaining:0, canRestore:false, latest:null, browsing:false, busy:false, generation:0};
   let rendering = false;
   const bar = document.createElement('div'); bar.className = 'history-pager'; bar.id = 'historyPager'; bar.hidden = true;
   const earlier = document.createElement('button'); earlier.type = 'button'; earlier.id = 'loadEarlierHistory';
@@ -27,7 +27,8 @@
   function draw() {
     const box = document.getElementById('chatMessages');
     if (box && !bar.isConnected) box.before(bar);
-    earlier.textContent = state.busy ? (zh() ? '正在读取…' : 'Loading…') : (zh() ? '加载更早消息' : 'Load earlier messages');
+    const rem = state.remaining > 0 ? (zh() ? `（还有 ${state.remaining} 条）` : ` (${state.remaining} more)`) : '';
+    earlier.textContent = state.busy ? (zh() ? '正在读取…' : 'Loading…') : ((zh() ? '加载更早消息' : 'Load earlier messages') + rem);
     earlier.hidden = state.before === null;
     earlier.disabled = state.busy || busy();
     latest.textContent = state.browsing ? (zh() ? '返回最新消息' : 'Back to latest') : (zh() ? '读取已保存消息' : 'Read saved messages');
@@ -60,7 +61,7 @@
     if (rendering) return;
     const id = cid();
     if (id !== state.cid) {
-      state = {cid:id, key:null, before:null, canRestore:false, latest:null, browsing:false, busy:false, generation:state.generation + 1};
+      state = {cid:id, key:null, before:null, remaining:0, canRestore:false, latest:null, browsing:false, busy:false, generation:state.generation + 1};
       notice.textContent = '';
     }
     draw();
@@ -81,6 +82,7 @@
       const boundary = anchor.seq || result.anchor_seq;
       if (boundary && !anchor.item.seq) anchor.item.seq = boundary;
       state.before = result.messages.length ? boundary : null;
+      state.remaining = result.messages.length ? Math.max(Number(result.remaining || 0) + result.messages.length, result.messages.length) : 0;
       state.canRestore = !boundary && result.total > 0;
       draw();
     } catch (error) {
@@ -105,6 +107,7 @@
       if (!state.browsing) state.latest = [...original];
       state.browsing = true;
       state.before = page.before;
+      state.remaining = Number(page.remaining || 0);
       render(prependPage(page.messages, original), original);
       if (scroll && oldTop !== undefined) {
         const node = oldNode.isConnected ? oldNode : box.querySelector('[data-history-seq="' + anchor.seq + '"]');
@@ -126,7 +129,7 @@
     try {
       const page = await request(new URLSearchParams({limit:'100'}), id);
       if (!sameThread(id, generation) || busy() || original !== chatHistory || tail !== chatHistory.at(-1)) return;
-      state.latest = [...original]; state.browsing = true; state.before = page.before;
+      state.latest = [...original]; state.browsing = true; state.before = page.before; state.remaining = Number(page.remaining || 0);
       render(page.messages);
       notice.textContent = zh() ? '已读取已保存消息，浏览器缓存已保留' : 'Saved history loaded; browser cache is preserved';
     } catch (error) {

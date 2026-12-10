@@ -1,4 +1,5 @@
 import asyncio
+import os
 import shlex
 import sys
 
@@ -35,7 +36,10 @@ def test_foreground_archive_retains_middle_tail_and_exit_state(tmp_path):
         session = TerminalSession(cwd=str(tmp_path), policy='trust', session_id='archive-test')
         session.audit_path = tmp_path / 'terminal_audit.jsonl'
         script = "print('HEAD'); print('中' * 30000); print('MIDDLE'); print('x' * 30000); print('TAIL'); raise SystemExit(7)"
-        command = shlex.quote(sys.executable) + ' -c ' + shlex.quote(script)
+        if os.name == 'nt':
+            command = f'& "{sys.executable}" -c "{script}"'
+        else:
+            command = shlex.quote(sys.executable) + ' -c ' + shlex.quote(script)
         result = await session.run(command)
         assert result['exit_code'] == 7
         assert 'TAIL' in result['output']
@@ -47,7 +51,7 @@ def test_foreground_archive_retains_middle_tail_and_exit_state(tmp_path):
             offset = page['next_offset']
             if offset is None:
                 break
-        output = ''.join(pages)
+        output = ''.join(pages).replace('\r\n', '\n')
         assert '中' * 30000 in output and 'MIDDLE' in output and output.endswith('TAIL\n')
         assert '__CF_DONE_' not in output
     asyncio.run(run())

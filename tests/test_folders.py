@@ -40,9 +40,14 @@ def test_pagination_preserves_text(tmp_path):
 
 def test_symlink_loop_and_external_file(tmp_path):
     root = tmp_path/'root';root.mkdir()
-    (root/'loop').symlink_to(root)
-    (tmp_path/'outside').write_text('private-outside')
-    (root/'external').symlink_to(tmp_path/'outside')
+    try:
+        (root/'loop').symlink_to(root)
+        (tmp_path/'outside').write_text('private-outside')
+        (root/'external').symlink_to(tmp_path/'outside')
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            pytest.skip('Windows symlink privilege not enabled')
+        raise
     data = read_folder(root)
     assert data['file_count'] == 0
     assert len(data['skipped']) == 2

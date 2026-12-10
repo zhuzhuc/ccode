@@ -12,13 +12,51 @@
   let diffMode = false;
   let splitDiff = false;
   let editMode = false;
-  let fileBrowserOpen = false;
+  let fileBrowserOpen = (() => {
+    try {
+      const saved = localStorage.getItem('ccode.cv.tree_open');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {}
+    return typeof window === 'undefined' ? true : window.innerWidth >= 1060;
+  })();
   let inspectOpen = false;
   let searchOpen = false;
   let searchMatches = [];
   let searchIndex = -1;
   let pendingReviewCache = null;
   let reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
+  const treeCache = new Map();
+  const expandedDirs = new Set();
+  let treeRoot = '';
+  let treeRootName = '';
+  let treeFilterQuery = '';
+  let treeFilterResults = null;
+  let treeFilterTimer = 0;
+  let treeFilterSeq = 0;
+
+  function normalizeTreeRelPath(fullOrRel, rootPath) {
+    const norm = s => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const p = norm(fullOrRel);
+    const r = norm(rootPath);
+    if (!p) return '';
+    if (r) {
+      const pLow = p.toLowerCase();
+      const rLow = r.toLowerCase();
+      if (pLow === rLow) return '';
+      if (pLow.startsWith(rLow + '/')) return p.slice(r.length + 1);
+    }
+    return p.replace(/^\/+/, '');
+  }
+
+  function ancestorDirsOf(relPath) {
+    const parts = String(relPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+    const out = [];
+    for (let i = 0; i < parts.length - 1; i++) {
+      out.push(parts.slice(0, i + 1).join('/'));
+    }
+    return out;
+  }
 
   function invalidateReviewCache() {
     reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
@@ -69,10 +107,20 @@
     if (!tab?.path) return '';
     const ext = String(tab.name || '').split('.').pop().toLowerCase();
     const quoted = '"' + String(tab.path).replace(/"/g, '\\"') + '"';
-    if (['cpp', 'cc', 'cxx'].includes(ext)) return `g++ -std=c++17 ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
-    if (ext === 'c') return `cc ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
-    if (ext === 'py') return `python3 ${quoted}`;
+    const isWin = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+    if (['cpp', 'cc', 'cxx'].includes(ext)) {
+      return isWin
+        ? `g++ -std=c++17 ${quoted} -o "$env:TEMP\\ccode_run.exe"; if ($LASTEXITCODE -eq 0) { & "$env:TEMP\\ccode_run.exe" }`
+        : `g++ -std=c++17 ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
+    }
+    if (ext === 'c') {
+      return isWin
+        ? `cc ${quoted} -o "$env:TEMP\\ccode_run.exe"; if ($LASTEXITCODE -eq 0) { & "$env:TEMP\\ccode_run.exe" }`
+        : `cc ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
+    }
+    if (ext === 'py') return isWin ? `python ${quoted}` : `python3 ${quoted}`;
     if (['js', 'mjs'].includes(ext)) return `node ${quoted}`;
+    if (ext === 'ps1') return `powershell -ExecutionPolicy Bypass -File ${quoted}`;
     if (ext === 'sh') return `bash ${quoted}`;
     return '';
   }
@@ -89,44 +137,70 @@
     pane.hidden = true;
     const savedWidth = (() => { try { return localStorage.getItem('ccode.cv.width'); } catch { return ''; } })();
     if (savedWidth) pane.style.setProperty('--cv-w', savedWidth);
+    const savedTreeW = (() => { try { return localStorage.getItem('ccode.cv.tree_w'); } catch { return ''; } })();
+    if (savedTreeW) pane.style.setProperty('--cv-tree-w', savedTreeW);
+    const isWinMod = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+    const modKey = isWinMod ? 'Ctrl+' : '⌘';
+    const zh = typeof lang === 'undefined' || lang === 'zh';
     pane.innerHTML =
       '<div class="cv-resizer-x" id="cvResizerX" title="拖动调整宽度"></div>' +
-      '<div class="cv-tabbar">' +
-        '<div class="cv-tabs" id="cvTabs" role="tablist"></div>' +
-        '<div class="cv-win-actions">' +
-          '<button type="button" class="cv-btn" id="cvFilesBtn" title="浏览项目文件" aria-label="浏览项目文件"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvInspectBtn" title="产物与来源" aria-label="产物与来源"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvSearchBtn" title="查找 / 跳转行 (⌘F)" aria-label="查找"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvTermToggleBtn" title="切换终端 (⌘J)" aria-label="切换终端"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvExpandBtn" title="切换宽屏视图" aria-label="切换宽屏视图"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvCloseBtn" title="关闭代码视图" aria-label="关闭代码视图">×</button>' +
+      '<div class="cv-workbench">' +
+        '<aside class="cv-tree-pane" id="cvFileDrawer" aria-label="' + (zh ? '项目文件树' : 'Project file explorer') + '"' + (fileBrowserOpen ? '' : ' hidden') + '>' +
+          '<div class="cvt-head">' +
+            '<span class="cvt-root-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>' +
+            '<span class="cvt-root-name" id="cvtRootName">' + (zh ? '项目文件' : 'EXPLORER') + '</span>' +
+            '<div class="cvt-actions">' +
+              '<button type="button" class="cvt-act" id="cvtRevealBtn" title="' + (zh ? '定位当前打开的文件' : 'Reveal active file') + '" aria-label="定位当前文件"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>' +
+              '<button type="button" class="cvt-act" id="cvtCollapseBtn" title="' + (zh ? '全部折叠' : 'Collapse all folders') + '" aria-label="全部折叠"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>' +
+              '<button type="button" class="cvt-act" id="cvtRefreshBtn" title="' + (zh ? '刷新文件树' : 'Refresh tree') + '" aria-label="刷新文件树"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cvt-search-wrap">' +
+            '<svg class="cvt-search-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+            '<input type="search" class="cvt-search" id="cvtSearchInput" placeholder="' + (zh ? '筛选文件…' : 'Filter files…') + '" autocomplete="off" spellcheck="false" aria-label="筛选项目文件" />' +
+          '</div>' +
+          '<div class="cvt-tree" id="cvtTree" role="tree"></div>' +
+          '<div class="cvt-resizer-x" id="cvtResizerX" title="拖动调整文件树宽度"></div>' +
+        '</aside>' +
+        '<div class="cv-editor-col">' +
+          '<div class="cv-tabbar">' +
+            '<div class="cv-tabs" id="cvTabs" role="tablist"></div>' +
+            '<div class="cv-win-actions">' +
+              '<button type="button" class="cv-btn' + (fileBrowserOpen ? ' is-on' : '') + '" id="cvFilesBtn" title="' + (zh ? '显示 / 隐藏文件树' : 'Toggle file tree') + '" aria-label="切换文件树"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvInspectBtn" title="产物与来源" aria-label="产物与来源"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvSearchBtn" title="查找 / 跳转行 (' + modKey + 'F)" aria-label="查找"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvTermToggleBtn" title="切换终端 (' + modKey + 'J)" aria-label="切换终端"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvExpandBtn" title="切换宽屏视图" aria-label="切换宽屏视图"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvCloseBtn" title="关闭代码视图" aria-label="关闭代码视图">×</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-inspect-drawer" id="cvInspectDrawer" hidden></div>' +
+          '<div class="cv-search-bar" id="cvSearchBar" hidden>' +
+            '<input type="text" class="cv-search-input" id="cvSearchInput" placeholder="查找文本，或输入 :行号 跳转…" aria-label="查找或跳转行" />' +
+            '<span class="cv-search-count" id="cvSearchCount">0/0</span>' +
+            '<button type="button" class="cv-btn" id="cvSearchPrev" title="上一个">↑</button>' +
+            '<button type="button" class="cv-btn" id="cvSearchNext" title="下一个">↓</button>' +
+            '<button type="button" class="cv-btn" id="cvSearchClose" title="关闭查找">×</button>' +
+          '</div>' +
+          '<div class="cv-subbar">' +
+            '<div class="cv-breadcrumbs" id="cvBreadcrumbs"></div>' +
+            '<div class="cv-toolbar">' +
+              '<button type="button" class="cv-pill-btn" id="cvRunBtn" hidden title="在终端运行" aria-label="在终端运行">▶ 运行</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvDiffBtn" hidden title="查看变更 Diff" aria-label="查看变更 Diff">Diff</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
+              '<button type="button" class="cv-pill-btn is-accept" id="cvAcceptBtn" hidden title="接受此文件变更" aria-label="接受此文件变更">采用</button>' +
+              '<button type="button" class="cv-pill-btn is-revert" id="cvRevertBtn" hidden title="撤销此文件变更" aria-label="撤销此文件变更">撤销</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="编辑文件" aria-label="编辑文件">编辑</button>' +
+              '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="保存 (' + modKey + 'S)" aria-label="保存">保存</button>' +
+              '<button type="button" class="cv-btn" id="cvCopyBtn" title="复制文件内容" aria-label="复制文件内容">' + copyIconSvg + '</button>' +
+              '<button type="button" class="cv-btn" id="cvReloadBtn" title="刷新文件" aria-label="刷新文件"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvWrapBtn" title="自动换行" aria-label="自动换行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-code-scroll" id="cvCodeScroll"><div class="cv-lines" id="cvLines"></div><textarea class="cv-editor" id="cvEditor" spellcheck="false" hidden></textarea></div>' +
         '</div>' +
-      '</div>' +
-      '<div class="cv-file-drawer" id="cvFileDrawer" hidden></div>' +
-      '<div class="cv-inspect-drawer" id="cvInspectDrawer" hidden></div>' +
-      '<div class="cv-search-bar" id="cvSearchBar" hidden>' +
-        '<input type="text" class="cv-search-input" id="cvSearchInput" placeholder="查找文本，或输入 :行号 跳转…" aria-label="查找或跳转行" />' +
-        '<span class="cv-search-count" id="cvSearchCount">0/0</span>' +
-        '<button type="button" class="cv-btn" id="cvSearchPrev" title="上一个">↑</button>' +
-        '<button type="button" class="cv-btn" id="cvSearchNext" title="下一个">↓</button>' +
-        '<button type="button" class="cv-btn" id="cvSearchClose" title="关闭查找">×</button>' +
-      '</div>' +
-      '<div class="cv-subbar">' +
-        '<div class="cv-breadcrumbs" id="cvBreadcrumbs"></div>' +
-        '<div class="cv-toolbar">' +
-          '<button type="button" class="cv-pill-btn" id="cvRunBtn" hidden title="在终端运行" aria-label="在终端运行">▶ 运行</button>' +
-          '<button type="button" class="cv-pill-btn" id="cvDiffBtn" hidden title="查看变更 Diff" aria-label="查看变更 Diff">Diff</button>' +
-          '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
-          '<button type="button" class="cv-pill-btn is-accept" id="cvAcceptBtn" hidden title="接受此文件变更" aria-label="接受此文件变更">采用</button>' +
-          '<button type="button" class="cv-pill-btn is-revert" id="cvRevertBtn" hidden title="撤销此文件变更" aria-label="撤销此文件变更">撤销</button>' +
-          '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="编辑文件" aria-label="编辑文件">编辑</button>' +
-          '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="保存 (⌘S)" aria-label="保存">保存</button>' +
-          '<button type="button" class="cv-btn" id="cvCopyBtn" title="复制文件内容" aria-label="复制文件内容">' + copyIconSvg + '</button>' +
-          '<button type="button" class="cv-btn" id="cvReloadBtn" title="刷新文件" aria-label="刷新文件"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
-          '<button type="button" class="cv-btn" id="cvWrapBtn" title="自动换行" aria-label="自动换行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="cv-code-scroll" id="cvCodeScroll"><div class="cv-lines" id="cvLines"></div><textarea class="cv-editor" id="cvEditor" spellcheck="false" hidden></textarea></div>';
+      '</div>';
+    pane.classList.toggle('has-tree', fileBrowserOpen);
     host.appendChild(pane);
 
     // Single delegated click listener for line selection and quote-to-composer.
@@ -147,43 +221,243 @@
       }
     });
 
-    async function loadFileBrowser() {
-      const drawer = pane.querySelector('#cvFileDrawer');
-      if (!drawer) return;
-      drawer.innerHTML = '<div class="cv-fd-empty">' + (lang === 'zh' ? '正在读取项目文件…' : 'Loading workspace files…') + '</div>';
-      try {
-        const folderPath = window.ccodeFolderPath?.() || '.';
-        const r = await fetch('/api/folders/read', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({path: folderPath, session_id: typeof conversationId === 'string' && conversationId ? conversationId : 'default', offset: 0})
-        });
-        const data = await r.json();
-        const files = (data.entries || []).filter(e => e.kind === 'file').slice(0, 80);
-        if (!files.length) {
-          drawer.innerHTML = '<div class="cv-fd-empty">' + (lang === 'zh' ? '当前目录暂无文本文件' : 'No text files found') + '</div>';
+    const CHEV_SVG = '<svg class="cvt-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"/></svg>';
+    const DIR_CLOSED_SVG = '<svg class="cvt-dir-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>';
+    const DIR_OPEN_SVG = '<svg class="cvt-dir-ico is-open" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h9v3H5l-2 9V7Z"/><path d="M5 10h16l-2 9H3l2-9Z"/></svg>';
+
+    function insertMentionFromTree(relPath) {
+      const inp = document.getElementById('userInput');
+      if (!inp || !relPath) return;
+      const token = '@' + relPath + ' ';
+      const cur = inp.value || '';
+      const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      inp.value = cur + sep + token;
+      inp.focus();
+      if (typeof autosizeComposer === 'function') autosizeComposer();
+      if (typeof updateComposerStatus === 'function') updateComposerStatus();
+      if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 @' : 'Mentioned @') + relPath, 'ok');
+    }
+
+    async function fetchTreeDir(subpath = '', { force = false } = {}) {
+      const key = String(subpath || '');
+      if (!force && treeCache.has(key)) return treeCache.get(key);
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+      const q = new URLSearchParams({ conversation_id: cid });
+      if (key) q.set('subpath', key);
+      const r = await fetch('/api/project/tree?' + q.toString());
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      if (data.root && data.root !== treeRoot) {
+        treeRoot = data.root;
+        treeRootName = data.root_name || data.root.split(/[\\/]/).filter(Boolean).at(-1) || data.root;
+        const rn = pane.querySelector('#cvtRootName');
+        if (rn) { rn.textContent = treeRootName; rn.title = treeRoot; }
+      }
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      treeCache.set(key, entries);
+      return entries;
+    }
+
+    function renderTreeView() {
+      const hostTree = pane.querySelector('#cvtTree');
+      if (!hostTree) return;
+      const activeRel = normalizeTreeRelPath(activeTabPath, treeRoot);
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+
+      if (treeFilterQuery) {
+        const list = Array.isArray(treeFilterResults) ? treeFilterResults : [];
+        if (!list.length) {
+          hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '未找到匹配文件' : 'No matching files') + '</div>';
           return;
         }
         const frag = document.createDocumentFragment();
-        for (const entry of files) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'cv-fd-item';
-          const name = entry.path.split('/').pop() || entry.path;
-          const full = (data.path ? data.path.replace(/\/$/, '') + '/' : '') + entry.path;
-          btn.innerHTML = changeFileIcon(name) + '<span class="cv-fd-name">' + escHtml(entry.path) + '</span>';
-          btn.addEventListener('click', () => {
-            fileBrowserOpen = false;
-            drawer.hidden = true;
-            pane.querySelector('#cvFilesBtn')?.classList.remove('is-on');
-            openFile(full);
-          });
-          frag.appendChild(btn);
+        for (const item of list) {
+          const row = document.createElement('div');
+          row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '');
+          row.setAttribute('role', 'treeitem');
+          row.dataset.treePath = item.path;
+          row.style.setProperty('--depth', '0');
+          row.innerHTML =
+            '<button type="button" class="cvt-row-btn" title="' + escHtml(item.path) + '">' +
+              changeFileIcon(item.name) +
+              '<span class="cvt-label-wrap"><span class="cvt-name">' + escHtml(item.name) + '</span>' +
+              (item.dir && item.dir !== '.' ? '<span class="cvt-sub">' + escHtml(item.dir) + '</span>' : '') + '</span>' +
+            '</button>' +
+            '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+          row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(item.full_path || item.path));
+          row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(item.path); });
+          frag.appendChild(row);
         }
-        drawer.replaceChildren(frag);
+        hostTree.replaceChildren(frag);
+        return;
+      }
+
+      const rootEntries = treeCache.get('');
+      if (!rootEntries) {
+        hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '正在加载文件树…' : 'Loading workspace tree…') + '</div>';
+        return;
+      }
+      if (!rootEntries.length) {
+        hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '当前目录为空' : 'Directory is empty') + '</div>';
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      const renderLevel = (entries, depth) => {
+        for (const entry of entries) {
+          const isDir = entry.kind === 'dir';
+          const isOpen = isDir && expandedDirs.has(entry.path);
+          const isActive = !isDir && activeRel && entry.path.toLowerCase() === activeRel.toLowerCase();
+          const row = document.createElement('div');
+          row.className = 'cvt-node ' + (isDir ? 'is-dir' : 'is-file') + (isOpen ? ' is-open' : '') + (isActive ? ' is-active' : '');
+          row.setAttribute('role', 'treeitem');
+          if (isDir) row.setAttribute('aria-expanded', String(isOpen));
+          row.dataset.treePath = entry.path;
+          row.style.setProperty('--depth', String(depth));
+          if (isDir) {
+            row.innerHTML =
+              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+                (entry.has_children === false ? '<span class="cvt-chev-spacer"></span>' : CHEV_SVG) +
+                (isOpen ? DIR_OPEN_SVG : DIR_CLOSED_SVG) +
+                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+              '</button>';
+            row.querySelector('.cvt-row-btn').addEventListener('click', async () => {
+              if (expandedDirs.has(entry.path)) {
+                expandedDirs.delete(entry.path);
+                renderTreeView();
+                return;
+              }
+              expandedDirs.add(entry.path);
+              if (!treeCache.has(entry.path)) {
+                row.classList.add('is-loading');
+                try { await fetchTreeDir(entry.path); } catch {}
+                row.classList.remove('is-loading');
+              }
+              renderTreeView();
+            });
+            frag.appendChild(row);
+            if (isOpen) {
+              const children = treeCache.get(entry.path);
+              if (Array.isArray(children) && children.length) {
+                renderLevel(children, depth + 1);
+              }
+            }
+          } else {
+            row.innerHTML =
+              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+                '<span class="cvt-chev-spacer"></span>' +
+                changeFileIcon(entry.name) +
+                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+              '</button>' +
+              '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+            row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path));
+            row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
+            frag.appendChild(row);
+          }
+        }
+      };
+      renderLevel(rootEntries, 0);
+      hostTree.replaceChildren(frag);
+    }
+
+    async function loadFileBrowser({ force = false } = {}) {
+      try {
+        if (force) treeCache.clear();
+        await fetchTreeDir('', { force });
+        // Re-fetch any currently expanded folders when force-refreshing
+        if (force && expandedDirs.size) {
+          for (const dir of [...expandedDirs]) {
+            try { await fetchTreeDir(dir, { force: true }); } catch { expandedDirs.delete(dir); }
+          }
+        }
+        renderTreeView();
       } catch {
-        drawer.innerHTML = '<div class="cv-fd-empty">' + (lang === 'zh' ? '无法读取目录' : 'Failed to load folder') + '</div>';
+        const hostTree = pane.querySelector('#cvtTree');
+        if (hostTree) hostTree.innerHTML = '<div class="cvt-empty">' + (lang === 'zh' ? '无法读取项目目录' : 'Failed to load workspace') + '</div>';
       }
     }
+
+    async function revealActiveInTree({ scroll = true } = {}) {
+      if (!activeTabPath) return;
+      if (!treeCache.has('')) {
+        try { await fetchTreeDir(''); } catch { return; }
+      }
+      const rel = normalizeTreeRelPath(activeTabPath, treeRoot);
+      if (!rel) return;
+      for (const dir of ancestorDirsOf(rel)) {
+        expandedDirs.add(dir);
+        if (!treeCache.has(dir)) {
+          try { await fetchTreeDir(dir); } catch { break; }
+        }
+      }
+      renderTreeView();
+      if (scroll) {
+        const activeNode = [...pane.querySelectorAll('#cvtTree .cvt-node.is-file')]
+          .find(n => (n.dataset.treePath || '').toLowerCase() === rel.toLowerCase());
+        activeNode?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    pane._loadFileBrowser = loadFileBrowser;
+    pane._revealActiveInTree = revealActiveInTree;
+    pane._renderTreeView = renderTreeView;
+
+    // Resizer for the File Tree width
+    const treeResizer = pane.querySelector('#cvtResizerX');
+    treeResizer?.addEventListener('mousedown', ev => {
+      ev.preventDefault();
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (!drawer) return;
+      const startX = ev.clientX;
+      const startW = drawer.getBoundingClientRect().width;
+      const onMove = moveEv => {
+        const nextW = Math.max(165, Math.min(360, Math.round(startW + (moveEv.clientX - startX))));
+        const px = nextW + 'px';
+        pane.style.setProperty('--cv-tree-w', px);
+        try { localStorage.setItem('ccode.cv.tree_w', px); } catch {}
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+
+    pane.querySelector('#cvtCollapseBtn')?.addEventListener('click', () => {
+      expandedDirs.clear();
+      renderTreeView();
+    });
+    pane.querySelector('#cvtRefreshBtn')?.addEventListener('click', () => loadFileBrowser({ force: true }));
+    pane.querySelector('#cvtRevealBtn')?.addEventListener('click', () => {
+      treeFilterQuery = '';
+      treeFilterResults = null;
+      const si = pane.querySelector('#cvtSearchInput');
+      if (si) si.value = '';
+      revealActiveInTree({ scroll: true });
+    });
+    pane.querySelector('#cvtSearchInput')?.addEventListener('input', ev => {
+      const q = String(ev.target.value || '').trim();
+      treeFilterQuery = q;
+      clearTimeout(treeFilterTimer);
+      if (!q) {
+        treeFilterResults = null;
+        renderTreeView();
+        return;
+      }
+      const seq = ++treeFilterSeq;
+      treeFilterTimer = setTimeout(async () => {
+        try {
+          const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+          const r = await fetch('/api/project/tree?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q));
+          if (!r.ok || seq !== treeFilterSeq) return;
+          const data = await r.json();
+          if (seq !== treeFilterSeq) return;
+          treeFilterResults = Array.isArray(data.entries) ? data.entries : [];
+          renderTreeView();
+        } catch {}
+      }, 85);
+    });
 
     async function saveActiveEditor() {
       const current = openTabs.find(t => t.path === activeTabPath);
@@ -304,10 +578,15 @@
 
     pane.querySelector('#cvFilesBtn').addEventListener('click', ev => {
       fileBrowserOpen = !fileBrowserOpen;
+      try { localStorage.setItem('ccode.cv.tree_open', fileBrowserOpen ? '1' : '0'); } catch {}
       ev.currentTarget.classList.toggle('is-on', fileBrowserOpen);
       const drawer = pane.querySelector('#cvFileDrawer');
       drawer.hidden = !fileBrowserOpen;
-      if (fileBrowserOpen) loadFileBrowser();
+      pane.classList.toggle('has-tree', fileBrowserOpen);
+      if (fileBrowserOpen) {
+        if (!treeCache.has('')) loadFileBrowser();
+        else if (activeTabPath) revealActiveInTree({ scroll: false });
+      }
     });
     pane.querySelector('#cvInspectBtn').addEventListener('click', () => setInspectOpen(!inspectOpen));
     pane.querySelector('#cvSearchBtn').addEventListener('click', () => toggleSearchBar());
@@ -419,43 +698,8 @@
   }
 
   function syncTerminalPlacement() {
-    const pane = document.getElementById('codeViewerPane');
-    const termDrawer = document.getElementById('terminalDrawer');
-    const inputArea = document.getElementById('inputArea');
-    if (!termDrawer) return;
-    if (pane && !pane.hidden) {
-      if (termDrawer.parentElement !== pane) {
-        pane.appendChild(termDrawer);
-        const savedH = (() => { try { return localStorage.getItem('ccode.term.height'); } catch { return ''; } })();
-        if (savedH) termDrawer.style.height = savedH;
-        if (!termDrawer.querySelector('.cv-resizer-y')) {
-          const resizerY = document.createElement('div');
-          resizerY.className = 'cv-resizer-y';
-          resizerY.title = '拖动调整终端高度';
-          resizerY.addEventListener('mousedown', ev => {
-            ev.preventDefault();
-            const paneRect = pane.getBoundingClientRect();
-            const onMove = moveEv => {
-              const h = Math.max(110, Math.min(paneRect.height * 0.68, paneRect.bottom - moveEv.clientY));
-              const px = Math.round(h) + 'px';
-              termDrawer.style.height = px;
-              try { localStorage.setItem('ccode.term.height', px); } catch {}
-            };
-            const onUp = () => {
-              document.removeEventListener('mousemove', onMove);
-              document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
-          });
-          termDrawer.prepend(resizerY);
-        }
-      }
-      const hasCode = !!(activeTabPath && openTabs.some(t => t.path === activeTabPath));
-      pane.classList.toggle('is-terminal-only', !hasCode && !termDrawer.hidden);
-    } else if (inputArea && termDrawer.parentElement !== inputArea.parentElement) {
-      inputArea.after(termDrawer);
-    }
+    // Keep the bottom ConPTY terminal drawer cleanly docked in .main so opening
+    // split-screen code review never relocates or interrupts active PTY sessions.
   }
 
   function renderTerminalOnlyHeader(pane) {
@@ -463,46 +707,41 @@
     if (!tabsEl) return;
     tabsEl.innerHTML =
       '<div class="cv-tab is-active" role="tab">' +
-        '<span class="hc-icon ext-cfg" aria-hidden="true">&gt;_</span>' +
-        '<span class="cv-tab-name">' + (lang === 'zh' ? '终端' : 'Terminal') + '</span>' +
+        '<span class="hc-icon ext-cfg" aria-hidden="true">{}</span>' +
+        '<span class="cv-tab-name">' + (lang === 'zh' ? '项目文件' : 'Workspace files') + '</span>' +
       '</div>';
   }
 
-  function syncTerminalPane(isOpen) {
-    const pane = ensurePane();
-    if (!pane) return;
-    const hasCode = !!(activeTabPath && openTabs.some(t => t.path === activeTabPath));
-    if (isOpen) {
-      if (typeof closeRightbar === 'function') closeRightbar();
-      pane.hidden = false;
-      document.body.classList.add('code-viewer-open');
-      if (!hasCode) renderTerminalOnlyHeader(pane);
-      syncTerminalPlacement();
-    } else {
-      syncTerminalPlacement();
-      if (!hasCode) closeViewer();
-    }
+  function syncTerminalPane() {
+    // Terminal remains independent in .main; no-op by design.
   }
 
   function toggleWorkspacePane() {
     const pane = ensurePane();
     if (!pane) return;
     if (!pane.hidden) {
-      if (typeof toggleTerminal === 'function' && typeof termOpen !== 'undefined' && termOpen) {
-        toggleTerminal(false);
-      }
       closeViewer();
       return;
     }
     if (openTabs.length) {
       activeTabPath ||= openTabs.at(-1).path;
       renderActiveTab();
-    } else if (typeof toggleTerminal === 'function') {
-      toggleTerminal(true);
+      if (fileBrowserOpen) pane._loadFileBrowser?.();
     } else {
+      if (typeof closeRightbar === 'function') closeRightbar();
       pane.hidden = false;
       document.body.classList.add('code-viewer-open');
       renderTerminalOnlyHeader(pane);
+      fileBrowserOpen = true;
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (drawer) drawer.hidden = false;
+      pane.classList.add('has-tree');
+      pane.querySelector('#cvFilesBtn')?.classList.add('is-on');
+      const linesEl = pane.querySelector('#cvLines');
+      if (linesEl) {
+        linesEl.innerHTML = '<div class="cv-empty-editor"><span>' + (lang === 'zh' ? '从左侧文件树选择任意文件开始阅读或编辑' : 'Select any file from the Explorer tree to inspect or edit') + '</span></div>';
+      }
+      pane._loadFileBrowser?.();
     }
   }
 
@@ -514,11 +753,6 @@
       pane.classList.remove('is-terminal-only');
     }
     document.body.classList.remove('code-viewer-open');
-    const termDrawer = document.getElementById('terminalDrawer');
-    if (termDrawer && !termDrawer.hidden && typeof toggleTerminal === 'function') {
-      toggleTerminal(false);
-    }
-    syncTerminalPlacement();
   }
 
   function renderSplitDiff(linesEl, diffText) {
@@ -637,6 +871,13 @@
     pane.hidden = false;
     document.body.classList.add('code-viewer-open');
     syncTerminalPlacement();
+    if (fileBrowserOpen) {
+      pane.classList.add('has-tree');
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (drawer) drawer.hidden = false;
+      pane.querySelector('#cvFilesBtn')?.classList.add('is-on');
+      pane._revealActiveInTree?.({ scroll: true });
+    }
 
     const tabsEl = pane.querySelector('#cvTabs');
     const tabFrag = document.createDocumentFragment();
@@ -673,7 +914,7 @@
 
     const crumbsEl = pane.querySelector('#cvBreadcrumbs');
     const cleanCrumbPath = shortDirPath(current.path || '');
-    const parts = cleanCrumbPath ? cleanCrumbPath.split('/').filter(Boolean).slice(-4) : (current.breadcrumbs?.length ? current.breadcrumbs : current.path.split('/').filter(Boolean).slice(-4));
+    const parts = cleanCrumbPath ? cleanCrumbPath.split(/[\\/]/).filter(Boolean).slice(-4) : (current.breadcrumbs?.length ? current.breadcrumbs : current.path.split(/[\\/]/).filter(Boolean).slice(-4));
     crumbsEl.innerHTML = parts.map((part, i) => {
       if (i === parts.length - 1) {
         return '<span class="cv-crumb is-file">' + changeFileIcon(part) + '<span>' + escHtml(part) + '</span></span>';
@@ -808,6 +1049,9 @@
     window.ccodeSyncTerminalPane = syncTerminalPane;
     window.ccodeToggleWorkspacePane = toggleWorkspacePane;
     window.ccodeInvalidateReviewCache = invalidateReviewCache;
+    window.ccodeRunCommandForFile = runCommandForFile;
+    window.ccodeNormalizeTreeRelPath = normalizeTreeRelPath;
+    window.ccodeAncestorDirsOf = ancestorDirsOf;
     window.ccodeOpenInspectPane = () => {
       const pane = ensurePane();
       if (!pane) return;
@@ -1020,87 +1264,7 @@
   };
 
   function setupFooterLayout() {
-    const foot = document.querySelector('.composer-foot');
-    const attach = document.getElementById('attachBtn');
-    const modelBtn = document.getElementById('composerModel');
-    const sendBtn = document.getElementById('sendBtn');
-    if (!foot || !attach || !modelBtn || !sendBtn) return;
-    foot.prepend(attach, modelBtn);
-    if (!document.getElementById('composerModePill')) {
-      const modeBtn = document.createElement('button');
-      modeBtn.type = 'button';
-      modeBtn.id = 'composerModePill';
-      modeBtn.className = 'cp-mode-pill';
-      const syncModeLabel = () => {
-        const termSel = document.getElementById('termPolicy');
-        const isTurbo = termSel ? termSel.value === 'trust' : false;
-        modeBtn.innerHTML =
-          '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' +
-          '<span>' + (isTurbo ? 'Turbo' : 'Safe') + '</span>' +
-          '<span class="cm-caret">⌄</span>';
-        modeBtn.classList.toggle('is-turbo', isTurbo);
-        modeBtn.title = isTurbo
-          ? (lang === 'zh' ? 'Turbo 模式（自动执行终端命令，点击切换为需确认）' : 'Turbo mode (auto-run commands; click for Safe mode)')
-          : (lang === 'zh' ? 'Safe 模式（敏感命令需确认，点击切换为 Turbo）' : 'Safe mode (confirm sensitive commands; click for Turbo)');
-      };
-      modeBtn.addEventListener('click', () => {
-        const termSel = document.getElementById('termPolicy');
-        if (!termSel) return;
-        termSel.value = termSel.value === 'trust' ? 'safe' : 'trust';
-        termSel.dispatchEvent(new Event('change', {bubbles: true}));
-        syncModeLabel();
-      });
-      document.getElementById('termPolicy')?.addEventListener('change', syncModeLabel);
-      syncModeLabel();
-      sendBtn.before(modeBtn);
-    }
-    const termDrawer = document.getElementById('terminalDrawer');
-    const inputArea = document.getElementById('inputArea');
-    if (termDrawer && inputArea) {
-      inputArea.after(termDrawer);
-    }
-    const topActions = document.querySelector('.topbar .agent-actions');
-    const tbTerm = document.getElementById('tbTerminal');
-    const tbSet = document.getElementById('tbSettings');
-    if (topActions && tbTerm && tbSet) {
-      if (!document.getElementById('tbWorkspacePane')) {
-        const wsBtn = document.createElement('button');
-        wsBtn.type = 'button';
-        wsBtn.id = 'tbWorkspacePane';
-        wsBtn.className = 'tb-btn';
-        wsBtn.title = lang === 'zh' ? '代码与终端面板' : 'Code & Terminal Panel';
-        wsBtn.setAttribute('aria-label', wsBtn.title);
-        wsBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/></svg>';
-        wsBtn.addEventListener('click', () => window.ccodeToggleWorkspacePane?.());
-        const moreWrap = topActions.querySelector('.more-wrap');
-        if (moreWrap) moreWrap.before(wsBtn, tbTerm, tbSet);
-        else topActions.append(wsBtn, tbTerm, tbSet);
-      }
-    }
-    const folderBtn = document.getElementById('attachFolderBtn');
-    const folderBadge = document.querySelector('.folder-badge');
-    const spacer = foot.querySelector('.cp-spacer');
-    if (folderBtn) {
-      if (!folderBtn.querySelector('svg')) {
-        folderBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>' + (lang === 'zh' ? '文件夹' : 'Folder') + '</span>';
-      }
-      if (spacer) spacer.before(folderBtn);
-    }
-    if (folderBadge && spacer) spacer.before(folderBadge);
-    const wsNav = document.querySelector('.workspace-nav');
-    if (wsNav && !document.getElementById('navTools')) {
-      const toolsNavBtn = document.createElement('button');
-      toolsNavBtn.type = 'button';
-      toolsNavBtn.className = 'wn-item';
-      toolsNavBtn.id = 'navTools';
-      toolsNavBtn.innerHTML =
-        '<span class="wn-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></span>' +
-        '<span data-i18n="tools">' + (lang === 'zh' ? '工具' : 'Tools') + '</span>';
-      toolsNavBtn.addEventListener('click', () => {
-        if (typeof openDrawer === 'function') openDrawer();
-      });
-      wsNav.appendChild(toolsNavBtn);
-    }
+    // Preserve our unified Fluent composer & topbar layout; only hydrate the model badge.
     if (typeof updateModelBadge === 'function') updateModelBadge();
   }
 

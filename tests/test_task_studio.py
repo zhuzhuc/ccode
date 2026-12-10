@@ -72,7 +72,12 @@ def test_empty_repository_new_file(workspace, tmp_path):
 def test_symlink_not_followed(workspace, tmp_path):
     outside = tmp_path/'outside'
     outside.write_text('private')
-    (workspace/'link').symlink_to(outside)
+    try:
+        (workspace/'link').symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            pytest.skip('Windows symlink privilege not enabled')
+        raise
     data, skipped = snapshot(workspace)
     assert 'link' not in data and 'link' in skipped
 
@@ -206,10 +211,18 @@ def test_plain_folder_snapshot_skips_generated_secrets_and_links(tmp_path):
     (root / 'node_modules' / 'dependency.js').write_text('generated')
     (root / 'source.py').write_text('source')
     (root / 'binary').write_bytes(b'abc\x00def')
-    (root / 'alias').symlink_to(root / 'source.py')
+    has_link = True
+    try:
+        (root / 'alias').symlink_to(root / 'source.py')
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            has_link = False
+        else:
+            raise
     data, skipped = snapshot(root)
     assert set(data) == {'source.py'}
-    assert {'.env', 'node_modules/', 'binary', 'alias'} <= set(skipped)
+    expected_skipped = {'.env', 'node_modules/', 'binary'} | ({'alias'} if has_link else set())
+    assert expected_skipped <= set(skipped)
 
 
 def test_journal_captures_ignored_file_and_each_write(workspace, tmp_path):

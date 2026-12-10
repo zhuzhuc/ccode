@@ -76,7 +76,8 @@ def test_server_startup_adds_loopback_to_no_proxy(monkeypatch):
     import ccode.web as webmod
 
     monkeypatch.setenv("NO_PROXY", "example.com")
-    monkeypatch.delenv("no_proxy", raising=False)
+    if os.name != "nt":
+        monkeypatch.delenv("no_proxy", raising=False)
     importlib.reload(webmod)
     parts = [p.strip() for p in os.environ["NO_PROXY"].split(",")]
     assert "example.com" in parts

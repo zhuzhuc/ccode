@@ -38,7 +38,7 @@ def project_revision(root: Path, *, cache: dict | None = None, full: bool = Fals
                 total += stat.st_size
                 if count > 5000 or total > 32 * 1024 * 1024:
                     return None
-                relative = str(path.relative_to(root))
+                relative = path.relative_to(root).as_posix()
                 identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_mode)
                 previous = cache.get(relative) if cache is not None else None
                 if not full and previous and previous[0] == identity:
@@ -105,10 +105,28 @@ def load_validation_config(root):
     return validate_config(json.loads(path.read_text(encoding='utf-8')))
 
 
+def _ps_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _wrap_in_dir(root: Path, command: str) -> str:
+    if os.name == "nt":
+        return f"Set-Location -LiteralPath {_ps_quote(str(root))}; if ($?) {{ {command} }}"
+    return f"cd {shlex.quote(str(root))} && {command}"
+
+
+def _quote_arg(value: str) -> str:
+    return _ps_quote(value) if os.name == "nt" else shlex.quote(value)
+
+
+def _quote_exe(value: str) -> str:
+    return f"& {_ps_quote(value)}" if os.name == "nt" else shlex.quote(value)
+
+
 def validation_plan(root):
     config = load_validation_config(root)
     if config is not None:
-        return [{**entry, 'command': f"cd {shlex.quote(str(root))} && {entry['command']}",
+        return [{**entry, 'command': _wrap_in_dir(Path(root), entry['command']),
                  'timeout': entry.get('timeout', 120)} for entry in config['commands']]
     result = []
     for command in validation_commands(root):
@@ -123,37 +141,42 @@ def validation_commands(root: Path) -> list[str]:
     package = root / 'package.json'
     if package.is_file() and package.stat().st_size < 1024 * 1024:
         try:
-            scripts = json.loads(package.read_text()).get('scripts', {})
+            scripts = json.loads(package.read_text(encoding='utf-8')).get('scripts', {})
             for name in ('test', 'build'):
                 if isinstance(scripts.get(name), str) and scripts[name].strip():
                     # CI disables common watch defaults. Keep script arguments
                     # untouched: not all test runners accept --run/--watch=false.
-                    commands.append('CI=1 npm run ' + name)
+                    if os.name == "nt":
+                        commands.append(f"$env:CI='1'; npm run {name}")
+                    else:
+                        commands.append('CI=1 npm run ' + name)
         except (ValueError, OSError, AttributeError):
             pass
     if not commands:
         test_dir = next((name for name in ('tests', 'test') if (root / name).is_dir()), '.')
         test_files = list((root / test_dir).glob('test_*.py'))[:200]
         if test_files or (root / 'pytest.ini').is_file():
-            interpreter = root / '.venv/bin/python'
+            win_interp = root / '.venv/Scripts/python.exe'
+            posix_interp = root / '.venv/bin/python'
+            interpreter = win_interp if win_interp.is_file() else posix_interp
             python = str(interpreter) if interpreter.is_file() else sys.executable
             # A fresh, unwritten cache prefix prevents same-second/same-size
             # repairs from loading stale .pyc files. -B alone still reads them.
             cache = str(Path(tempfile.gettempdir()) / ('ccode-verify-' + uuid.uuid4().hex))
-            prefix = shlex.quote(python) + ' -B -X pycache_prefix=' + shlex.quote(cache)
+            prefix = _quote_exe(python) + ' -B -X pycache_prefix=' + _quote_arg(cache)
             try:
-                unittest_style = bool(test_files) and all('unittest' in path.read_text() for path in test_files if path.stat().st_size < 1024 * 1024)
+                unittest_style = bool(test_files) and all('unittest' in path.read_text(encoding='utf-8') for path in test_files if path.stat().st_size < 1024 * 1024)
             except (OSError, UnicodeError):
                 unittest_style = False
             if unittest_style:
-                commands.append(prefix + ' -m unittest discover -s ' + shlex.quote(test_dir) + ' -p ' + shlex.quote('test_*.py'))
+                commands.append(prefix + ' -m unittest discover -s ' + _quote_arg(test_dir) + ' -p ' + _quote_arg('test_*.py'))
             else:
                 commands.append(prefix + ' -m pytest -q')
         elif (root / 'Cargo.toml').is_file():
             commands.append('cargo test --offline')
         elif (root / 'go.mod').is_file():
-            commands.append('GOPROXY=off go test ./...')
-    return [f'cd {shlex.quote(str(root))} && {command}' for command in commands[:2]]
+            commands.append("$env:GOPROXY='off'; go test ./..." if os.name == "nt" else 'GOPROXY=off go test ./...')
+    return [_wrap_in_dir(root, command) for command in commands[:2]]
 
 
 def config_identity(root):
@@ -212,16 +235,16 @@ class ProjectVerification:
         checks: list[str] = []
         for path in self.edited_files[:8]:
             ext = path.suffix.lower()
-            q = shlex.quote(str(path))
+            q = _quote_arg(str(path))
             if ext in {'.cpp', '.cc', '.cxx'}:
                 checks.append(f'g++ -fsyntax-only -std=c++17 {q}')
             elif ext == '.c':
                 checks.append(f'cc -fsyntax-only {q}')
             elif ext == '.py':
-                checks.append(f'{shlex.quote(sys.executable)} -B -m py_compile {q}')
+                checks.append(f'{_quote_exe(sys.executable)} -B -m py_compile {q}')
             elif ext in {'.js', '.mjs'}:
                 checks.append(f'node --check {q}')
-        commands = [f'cd {shlex.quote(str(self.root))} && {c}' for c in checks]
+        commands = [_wrap_in_dir(self.root, c) for c in checks]
         self._planned = {c: {'kind': 'syntax', 'name': 'syntax', 'timeout': 120} for c in commands}
         return commands
 

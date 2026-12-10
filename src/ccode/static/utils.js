@@ -83,15 +83,17 @@ function fmtRunTime(value) {
 }
 
 function shortTargetName(raw) {
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  const clean = String(raw || '').trim().replace(/[\\/]+$/, '');
   if (!clean) return '';
-  const parts = clean.split('/');
+  const parts = clean.split(/[\\/]/);
   return parts.length > 2 ? parts.slice(-1)[0] : clean;
 }
 
 function shortDirPath(raw) {
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  const clean = String(raw || '').trim().replace(/[\\/]+$/, '');
   if (!clean) return '';
+  const winHomeMatch = clean.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+([\\/].*)?$/i);
+  if (winHomeMatch) return '~' + (winHomeMatch[1] || '');
   const homeMatch = clean.match(/^\/Users\/[^/]+(\/.*)?$/);
   if (homeMatch) return '~' + (homeMatch[1] || '');
   const tmpMatch = clean.match(/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/([^/]+)(.*)$/);

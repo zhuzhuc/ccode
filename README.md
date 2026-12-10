@@ -153,6 +153,17 @@ bash scripts/build_macos.sh
 The macOS build uses the Xcode project in `mac/` and bundles backend source
 and the exported requirements; it still needs a compatible Python interpreter. API keys remain in memory for the browser session.
 
+### Windows Client
+
+Build the native Windows desktop client (`win/`, Edge WebView2 + bundled Python backend):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
+```
+
+Pass `-Zip` to also create a portable archive at `build/windows/ccode-windows-x64.zip`.
+The build outputs `build/windows/ccode/ccode.exe` along with the bundled backend under `build/windows/ccode/server/` and requires Microsoft Edge WebView2 Runtime (preinstalled on Windows 10/11) and Python 3.10+.
+
 ## Architecture
 
 ```text

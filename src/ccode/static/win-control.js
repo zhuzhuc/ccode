@@ -1,0 +1,2142 @@
+// ─── Windows Control Center & Native Desktop UX Enhancements ─────────────────
+(function () {
+  const isWinPlatform =
+    document.documentElement.classList.contains('win-client') ||
+    /Win/i.test(navigator.platform || '') ||
+    /Windows/i.test(navigator.userAgent || '');
+
+  function h(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  function formatUptime(sec) {
+    const total = Math.max(0, Number(sec) || 0);
+    const d = Math.floor(total / 86400);
+    const hrs = Math.floor((total % 86400) / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    if (d > 0) return `${d}天 ${hrs}小时`;
+    return `${hrs}小时 ${mins}分`;
+  }
+
+  // Normalize macOS shortcut glyphs (⌘/⌥/⇧) to Windows labels (Ctrl/Alt/Shift)
+  function normalizeWindowsShortcuts(root) {
+    if (!isWinPlatform || !root) return;
+    const replaceGlyphs = (str) =>
+      str
+        .replace(/⌘⇧|⇧⌘/g, 'Ctrl+Shift+')
+        .replace(/⌘⌥|⌥⌘/g, 'Ctrl+Alt+')
+        .replace(/⌘/g, 'Ctrl+')
+        .replace(/⌥/g, 'Alt+')
+        .replace(/⇧/g, 'Shift+');
+    root.querySelectorAll('[title]').forEach((el) => {
+      const t = el.getAttribute('title');
+      if (t && /[⌘⌥⇧]/.test(t)) el.setAttribute('title', replaceGlyphs(t));
+    });
+    root.querySelectorAll('.cp-kbd-key, kbd, .cmdk-kbd').forEach((el) => {
+      if (el.textContent === '⌘') el.textContent = 'Ctrl';
+      else if (el.textContent === '⌥') el.textContent = 'Alt';
+      else if (el.textContent === '⇧') el.textContent = 'Shift';
+      else if (el.textContent && /[⌘⌥⇧]/.test(el.textContent)) {
+        el.textContent = replaceGlyphs(el.textContent);
+      }
+    });
+  }
+
+  const SVG = {
+    menu: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
+    cpu: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>',
+    window: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="9" x2="21" y2="9"/></svg>',
+    network: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    camera: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
+    terminal: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    extTerm: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 10 10 12.5 7 15"/><line x1="12" y1="15" x2="16" y2="15"/></svg>',
+    folder: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>',
+    note: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+    calc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8.01" y2="11"/><line x1="12" y1="11" x2="12.01" y2="11"/><line x1="16" y1="11" x2="16.01" y2="11"/><line x1="8" y1="15" x2="8.01" y2="15"/><line x1="12" y1="15" x2="12.01" y2="15"/><line x1="16" y1="15" x2="16.01" y2="15"/></svg>',
+    activity: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    sliders: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>',
+    sun: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    search: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    winMin: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35"><line x1="2" y1="6" x2="10" y2="6"/></svg>',
+    winMax: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>',
+    winRestore: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="3.5" width="6.5" height="6.5" rx="1"/><path d="M4 3.5V2.3c0-.4.3-.8.8-.8h4.9c.4 0 .8.3.8.8v4.9c0 .4-.3.8-.8.8H8.5"/></svg>',
+    winClose: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>',
+  };
+
+  // Inject interactive Windows quick-starter cards into the empty chat view
+  function enhanceEmptyThread() {
+    if (!isWinPlatform) return;
+    const inner = document.querySelector('.empty-thread .empty-inner');
+    if (!inner || inner.querySelector('.win-starters-wrap')) return;
+
+    const wrap = h('div', 'win-starters-wrap');
+    const head = h('div', 'win-starters-head');
+    head.append(h('span', 'win-starters-kicker', 'Windows 原生能力'));
+    const openLink = h('button', 'win-starters-link', '打开操控中心 →');
+    openLink.type = 'button';
+    openLink.addEventListener('click', () => openControlCenter());
+    head.append(openLink);
+
+    const grid = h('div', 'win-starters');
+    const starters = [
+      {
+        icon: SVG.cpu,
+        title: '查看本机系统与进程',
+        desc: '实时检查 CPU、内存、磁盘与高占用进程',
+        prompt: '帮我查看当前 Windows 系统的 CPU、内存、磁盘占用情况以及内存占用前 10 的进程。',
+      },
+      {
+        icon: SVG.window,
+        title: '管理当前桌面窗口',
+        desc: '列出可见桌面窗口并支持置顶、整理或关闭',
+        prompt: '列出当前 Windows 桌面上所有可见窗口的标题、进程和尺寸。',
+      },
+      {
+        icon: SVG.network,
+        title: '排查本机监听端口',
+        desc: '检查本机开放端口与对应服务进程',
+        prompt: '检查本机当前所有监听中的 TCP 端口及其对应的进程。',
+      },
+      {
+        icon: SVG.camera,
+        title: '截屏并分析当前屏幕',
+        desc: '截取 Windows 桌面保存并分析画面内容',
+        prompt: '帮我截取当前 Windows 屏幕并告诉我截图路径与分辨率。',
+      },
+    ];
+
+    starters.forEach((item) => {
+      const btn = h('button', 'win-starter-card');
+      btn.type = 'button';
+      const ico = h('span', 'win-starter-ico');
+      ico.innerHTML = item.icon;
+      const body = h('span', 'win-starter-body');
+      body.append(h('strong', '', item.title), h('span', '', item.desc));
+      btn.append(ico, body);
+      btn.addEventListener('click', () => {
+        const input = document.getElementById('userInput');
+        if (!input) return;
+        input.value = item.prompt;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      });
+      grid.append(btn);
+    });
+    wrap.append(head, grid);
+    inner.append(wrap);
+  }
+
+  // ─── Windows Control Center Modal ──────────────────────────────────────────
+  const LIVE_MIN_MS = 100;
+  const LIVE_MAX_MS = 60000;
+  const LIVE_PRESET_MS = [200, 500, 1000, 2000, 5000, 10000];
+  const LIVE_STORAGE_INTERVAL = 'ccode_wcc_live_interval';
+  const LIVE_STORAGE_ENABLED = 'ccode_wcc_live_enabled';
+  const MINI_PILL_STORAGE = 'ccode_tb_telemetry_pill';
+
+  let expandedProcPid = null;
+  const procDetailCache = new Map();
+  let miniPillEnabled = (() => {
+    try { return localStorage.getItem(MINI_PILL_STORAGE) !== '0'; } catch (_) { return true; }
+  })();
+  let miniPillEl = null;
+  let miniPillTimer = null;
+  let winState = {
+    maximized: Boolean(window.ccodeNative?.maximized),
+    closeToTray: Boolean(window.ccodeNative?.closeToTray),
+    followSystemTheme: Boolean(window.ccodeNative?.followSystemTheme),
+    autostart: Boolean(window.ccodeNative?.autostart),
+    contextMenu: Boolean(window.ccodeNative?.contextMenu),
+    safeRender: Boolean(window.ccodeNative?.safeRender),
+  };
+  let winMaxBtnEl = null;
+  const menuCheckEls = {};
+  const settingsSwitchEls = {};
+
+  function syncNativeStateUI() {
+    document.documentElement.classList.toggle('win-is-maximized', Boolean(winState.maximized));
+    if (winMaxBtnEl) {
+      winMaxBtnEl.innerHTML = winState.maximized ? SVG.winRestore : SVG.winMax;
+      winMaxBtnEl.title = winState.maximized ? '向下还原' : '最大化';
+    }
+    const syncPair = (key, on, onLabel, offLabel) => {
+      if (menuCheckEls[key]) {
+        menuCheckEls[key].textContent = on ? onLabel : offLabel;
+        menuCheckEls[key].classList.toggle('is-on', on);
+      }
+      if (settingsSwitchEls[key]) {
+        settingsSwitchEls[key].classList.toggle('is-on', on);
+        settingsSwitchEls[key].setAttribute('aria-checked', String(on));
+      }
+    };
+    syncPair('closeToTray', winState.closeToTray, '✓ 已开启', '关闭');
+    syncPair('followSystemTheme', winState.followSystemTheme, '✓ 已开启', '关闭');
+    syncPair('autostart', winState.autostart, '✓ 已开启', '关闭');
+    syncPair('contextMenu', winState.contextMenu, '✓ 已开启', '关闭');
+    syncPair('safeRender', winState.safeRender, '✓ 已开启', '关闭');
+    syncPair('miniPill', miniPillEnabled, '✓ 显示', '隐藏');
+  }
+
+  window.__ccodeWinState = function (patch) {
+    if (!patch || typeof patch !== 'object') return;
+    if (typeof patch.maximized === 'boolean') winState.maximized = patch.maximized;
+    if (typeof patch.closeToTray === 'boolean') winState.closeToTray = patch.closeToTray;
+    if (typeof patch.followSystemTheme === 'boolean') winState.followSystemTheme = patch.followSystemTheme;
+    if (typeof patch.autostart === 'boolean') winState.autostart = patch.autostart;
+    if (typeof patch.contextMenu === 'boolean') winState.contextMenu = patch.contextMenu;
+    if (typeof patch.safeRender === 'boolean') winState.safeRender = patch.safeRender;
+    if (winMaxBtnEl) {
+      if (typeof patch.maxHover === 'boolean') winMaxBtnEl.classList.toggle('is-nc-hover', patch.maxHover);
+      if (typeof patch.maxActive === 'boolean') winMaxBtnEl.classList.toggle('is-nc-active', patch.maxActive);
+    }
+    syncNativeStateUI();
+    if (typeof patch.maximized === 'boolean' || patch.dpiChanged) scheduleMaxButtonRectSync();
+  };
+
+  // Sync Windows native taskbar progress (ITaskbarList3) & background completion notification
+  function installTaskbarProgressObserver() {
+    if (!window.ccodeNative?.setTaskbarProgress) return;
+    const statusEl = document.getElementById('agentStatus');
+    if (!statusEl || statusEl.dataset.winTaskbarObserved) return;
+    statusEl.dataset.winTaskbarObserved = '1';
+    let wasBusy = false;
+    let busyStartedAt = 0;
+
+    const syncFromStatus = () => {
+      const txt = (statusEl.textContent || '').trim();
+      const cls = statusEl.className || '';
+      const isErr = /\berr|error|fail/i.test(cls) || /失败|错误/.test(txt);
+      const isBusy =
+        /\bworking|busy|running|scan/i.test(cls) ||
+        /思考|运行|执行|扫描|生成|处理|连接中/.test(txt);
+
+      if (isBusy && !wasBusy) {
+        wasBusy = true;
+        busyStartedAt = Date.now();
+        window.ccodeNative.setTaskbarProgress('indeterminate');
+      } else if (!isBusy && wasBusy) {
+        wasBusy = false;
+        const elapsed = Date.now() - busyStartedAt;
+        if (isErr) {
+          window.ccodeNative.setTaskbarProgress('error', 100, 100);
+          setTimeout(() => window.ccodeNative?.setTaskbarProgress('none'), 3500);
+        } else {
+          window.ccodeNative.setTaskbarProgress('none');
+        }
+        if (elapsed >= 4000 && (document.hidden || !document.hasFocus())) {
+          window.ccodeNative.notifyBackground?.(
+            isErr ? 'ccode 任务异常结束' : 'ccode 任务已完成',
+            isErr ? '请点击恢复窗口查看错误详情' : '耗时 ' + Math.round(elapsed / 1000) + ' 秒，点击恢复窗口查看结果'
+          );
+        }
+      }
+    };
+
+    new MutationObserver(syncFromStatus).observe(statusEl, {
+      attributes: true,
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    window.addEventListener('focus', () => {
+      if (!wasBusy) window.ccodeNative?.setTaskbarProgress('none');
+    });
+  }
+
+  let maxBtnRectTimer = null;
+  function syncMaxButtonRectNow() {
+    if (!window.ccodeNative?.setMaxButtonRect || !winMaxBtnEl) return;
+    // Disable HTMAXBUTTON hit-test whenever any modal backdrop overlays the titlebar
+    const overlayOpen =
+      (backdrop && !backdrop.hidden) ||
+      Boolean(document.querySelector('.settings-backdrop:not([hidden]), .modal-backdrop.open, .cp-overlay:not([hidden])'));
+    if (overlayOpen) {
+      window.ccodeNative.setMaxButtonRect(null);
+      return;
+    }
+    const r = winMaxBtnEl.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) {
+      window.ccodeNative.setMaxButtonRect(null);
+      return;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    window.ccodeNative.setMaxButtonRect({
+      left: Math.round(r.left * dpr),
+      top: Math.round(r.top * dpr),
+      right: Math.round(r.right * dpr),
+      bottom: Math.round(r.bottom * dpr),
+    });
+  }
+  function scheduleMaxButtonRectSync() {
+    if (maxBtnRectTimer) clearTimeout(maxBtnRectTimer);
+    maxBtnRectTimer = setTimeout(() => {
+      maxBtnRectTimer = null;
+      syncMaxButtonRectNow();
+    }, 60);
+  }
+
+  function updateMiniTelemetryPill(overview) {
+    if (!miniPillEl || !overview || !overview.system) return;
+    const cpu = Math.round(Number(overview.system.cpu_percent || 0));
+    const mem = Math.round(Number(overview.system.memory?.percent || 0));
+    const dot = miniPillEl.querySelector('.tb-tele-dot');
+    const txt = miniPillEl.querySelector('.tb-tele-txt');
+    if (txt) txt.textContent = `CPU ${cpu}% · MEM ${mem}%`;
+    if (dot) {
+      dot.classList.toggle('is-warn', cpu >= 72 || mem >= 78);
+      dot.classList.toggle('is-danger', cpu >= 88 || mem >= 90);
+    }
+  }
+
+  async function pollMiniTelemetry() {
+    if (!miniPillEnabled || !miniPillEl || document.hidden) return;
+    if (backdrop && !backdrop.hidden) return;
+    try {
+      const ov = await api('/api/windows/overview');
+      if (ov && ov.supported !== false) {
+        cachedOverview = ov;
+        updateMiniTelemetryPill(ov);
+      }
+    } catch (_) {}
+  }
+
+  function startMiniTelemetryLoop() {
+    if (miniPillTimer) clearInterval(miniPillTimer);
+    miniPillTimer = null;
+    if (!miniPillEnabled || !miniPillEl) return;
+    pollMiniTelemetry();
+    miniPillTimer = setInterval(pollMiniTelemetry, 3000);
+  }
+
+  function clampLiveMs(val) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return 1000;
+    return Math.max(LIVE_MIN_MS, Math.min(LIVE_MAX_MS, n));
+  }
+
+  function loadStoredInterval() {
+    try {
+      const raw = localStorage.getItem(LIVE_STORAGE_INTERVAL);
+      if (raw != null && raw !== '') return clampLiveMs(raw);
+    } catch (_) {}
+    return 1000;
+  }
+
+  function loadStoredLiveEnabled() {
+    try {
+      return localStorage.getItem(LIVE_STORAGE_ENABLED) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let backdrop = null;
+  let activeTab = 'overview';
+  let cachedOverview = null;
+  let cachedNet = null;
+  let lastNetFetchTs = 0;
+  let searchQuery = '';
+  let procSortBy = 'mem';
+  let clipDraft = '';
+  let loading = false;
+  let liveEnabled = loadStoredLiveEnabled();
+  let liveIntervalMs = loadStoredInterval();
+  let liveTimer = null;
+  let liveBtnEl = null;
+  let liveInputEl = null;
+  let livePresetEl = null;
+  let liveGroupEl = null;
+  let syncMetaEl = null;
+  let tabInkEl = null;
+  let closeAnimTimer = null;
+  let lastUpdatedAt = null;
+  let lastFetchMs = null;
+  const cpuHistory = [];
+  const memHistory = [];
+  const netHistory = [];
+
+  function formatNetRate(kbps) {
+    const v = Math.max(0, Number(kbps) || 0);
+    if (v >= 1024) return `${(v / 1024).toFixed(2)} MB/s`;
+    return `${v.toFixed(1)} KB/s`;
+  }
+
+  function formatIntervalLabel(ms) {
+    return `${clampLiveMs(ms)}ms`;
+  }
+
+  function formatClock(date) {
+    if (!date) return '--:--:--';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+
+  function syncLiveControls() {
+    if (liveGroupEl) {
+      liveGroupEl.classList.toggle('is-live', liveEnabled);
+    }
+    if (liveBtnEl) {
+      liveBtnEl.classList.toggle('is-live', liveEnabled);
+      liveBtnEl.setAttribute('aria-pressed', String(liveEnabled));
+      liveBtnEl.title = liveEnabled
+        ? `实时监控已开启（每 ${formatIntervalLabel(liveIntervalMs)} 刷新）`
+        : `开启实时监控（每 ${formatIntervalLabel(liveIntervalMs)} 刷新）`;
+    }
+    if (liveInputEl && document.activeElement !== liveInputEl) {
+      liveInputEl.value = String(liveIntervalMs);
+    }
+    if (livePresetEl) {
+      const isPreset = LIVE_PRESET_MS.includes(liveIntervalMs);
+      livePresetEl.value = isPreset ? String(liveIntervalMs) : 'custom';
+    }
+    if (syncMetaEl) {
+      const timeText = lastUpdatedAt ? formatClock(lastUpdatedAt) : '--:--:--';
+      const rttText = lastFetchMs != null ? ` · 耗时 ${lastFetchMs}ms` : '';
+      syncMetaEl.textContent = liveEnabled
+        ? `自动 ${formatIntervalLabel(liveIntervalMs)}${rttText} · ${timeText}`
+        : `手动${rttText} · ${timeText}`;
+      syncMetaEl.classList.toggle('is-live', liveEnabled);
+    }
+  }
+
+  function applyLiveInterval(nextRaw, announce = true) {
+    const clamped = clampLiveMs(nextRaw);
+    liveIntervalMs = clamped;
+    if (!liveEnabled) liveEnabled = true;
+    if (liveInputEl) liveInputEl.value = String(clamped);
+    persistLivePrefs();
+    syncLiveControls();
+    refreshData(false, true);
+    startLiveMonitor();
+    if (announce) showToast(`实时监控间隔已设为 ${clamped}ms`, 'ok');
+  }
+
+  function persistLivePrefs() {
+    try {
+      localStorage.setItem(LIVE_STORAGE_INTERVAL, String(liveIntervalMs));
+      localStorage.setItem(LIVE_STORAGE_ENABLED, liveEnabled ? '1' : '0');
+    } catch (_) {}
+  }
+
+  function stopLiveMonitor() {
+    if (liveTimer) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+  }
+
+  function startLiveMonitor() {
+    stopLiveMonitor();
+    if (!liveEnabled || !backdrop || backdrop.hidden) return;
+    liveTimer = setInterval(() => {
+      if (!liveEnabled || !backdrop || backdrop.hidden || document.hidden || loading) return;
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.classList && (activeEl.classList.contains('wcc-search') || activeEl.classList.contains('wcc-live-ms-input'))) return;
+      if (activeEl && activeEl.closest && activeEl.closest('.wcc-clip-box')) return;
+      refreshData(false, true);
+    }, liveIntervalMs);
+  }
+
+  function pushTelemetrySample(overview) {
+    if (!overview || !overview.system) return;
+    const cpu = Math.max(0, Math.min(100, Number(overview.system.cpu_percent || 0)));
+    const mem = Math.max(0, Math.min(100, Number(overview.system.memory?.percent || 0)));
+    const net = overview.system.network || {};
+    const totalKbps = Math.max(0, Number(net.rx_kbps || 0) + Number(net.tx_kbps || 0));
+    cpuHistory.push(cpu);
+    memHistory.push(mem);
+    netHistory.push(totalKbps);
+    if (cpuHistory.length > 36) cpuHistory.shift();
+    if (memHistory.length > 36) memHistory.shift();
+    if (netHistory.length > 36) netHistory.shift();
+  }
+
+  function buildScaledSparklineSvg(values, strokeColor, gradId) {
+    const peak = Math.max(64, ...values.map((v) => Number(v) || 0));
+    const normalized = values.map((v) => Math.min(100, ((Number(v) || 0) / peak) * 100));
+    return buildSparklineSvg(normalized, strokeColor, gradId);
+  }
+
+  function buildSparklineSvg(values, strokeColor, gradId) {
+    const w = 160;
+    const hgt = 26;
+    const padY = 3;
+    const pts = values.length ? values : [0];
+    const coords = pts.map((v, idx) => {
+      const x = pts.length === 1 ? w : (idx / (pts.length - 1)) * w;
+      const clamped = Math.max(0, Math.min(100, Number(v) || 0));
+      const y = hgt - padY - (clamped / 100) * (hgt - padY * 2);
+      return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+    });
+    const linePts =
+      pts.length === 1
+        ? `0,${coords[0][1]} ${w},${coords[0][1]}`
+        : coords.map(([x, y]) => `${x},${y}`).join(' ');
+    const areaPts = `0,${hgt} ${linePts} ${w},${hgt}`;
+    const last = coords[coords.length - 1];
+    return (
+      `<svg class="wcc-spark" viewBox="0 0 ${w} ${hgt}" preserveAspectRatio="none" aria-hidden="true">` +
+      `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.28"/>` +
+      `<stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.01"/>` +
+      `</linearGradient></defs>` +
+      `<polygon points="${areaPts}" fill="url(#${gradId})"/>` +
+      `<polyline points="${linePts}" fill="none" stroke="${strokeColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle cx="${last[0]}" cy="${last[1]}" r="2.4" fill="${strokeColor}"/>` +
+      `</svg>`
+    );
+  }
+
+  async function copyQuickText(text, label) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        await api('/api/windows/clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
+      }
+      showToast(`已复制 ${label || text}`, 'ok');
+    } catch (e) {
+      showToast('复制失败：' + e.message, 'err');
+    }
+  }
+
+  async function api(url, opts) {
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function showToast(msg, kind = 'inf') {
+    if (typeof window.toast === 'function') window.toast(msg, kind);
+  }
+
+  function buildDiagnosticMarkdown() {
+    if (!cachedOverview || !cachedOverview.system) return '';
+    const sys = cachedOverview.system || {};
+    const mem = sys.memory || {};
+    const net = sys.network || {};
+    const lines = [
+      `## Windows 系统实时诊断快照 (${formatClock(new Date())})`,
+      `- 主机 / 系统：${sys.hostname || '--'} · ${sys.os || 'Windows'} (${sys.arch || 'x64'}) · 运行时间 ${formatUptime(sys.uptime_seconds)}`,
+      `- CPU / 内存：CPU ${sys.cpu_percent ?? 0}% (${sys.cpu_cores || 1} 逻辑核心) · 内存 ${mem.used_gb ?? 0}/${mem.total_gb ?? 0} GiB (${mem.percent ?? 0}%)`,
+      `- 实时网络：下载 ${formatNetRate(net.rx_kbps)} · 上传 ${formatNetRate(net.tx_kbps)} · IPv4：${(sys.ipv4 || []).join(', ') || '127.0.0.1'}`,
+    ];
+    if (Array.isArray(sys.drives) && sys.drives.length) {
+      lines.push('- 磁盘分区：' + sys.drives.map((d) => `${d.drive} ${d.free_gb}GB可用(${d.percent}%)`).join(' | '));
+    }
+    const topProcs = (cachedOverview.processes || []).slice(0, 8);
+    if (topProcs.length) {
+      lines.push('', '### 内存占用 Top 8 进程');
+      topProcs.forEach((p) => lines.push(`- \`${p.name}\` (PID ${p.pid}): ${p.memory_mb} MB · CPU ${p.cpu_s}s`));
+    }
+    if (cachedNet && Array.isArray(cachedNet.ports) && cachedNet.ports.length) {
+      lines.push('', '### 监听 TCP 端口（前 10）');
+      cachedNet.ports.slice(0, 10).forEach((pt) => lines.push(`- \`${pt.addr}:${pt.port}\` · ${pt.process || 'unknown'} (PID ${pt.pid})`));
+    }
+    return lines.join('\n');
+  }
+
+  function buildModal() {
+    if (backdrop) return backdrop;
+    backdrop = h('div', 'wcc-backdrop');
+    backdrop.id = 'winControlModal';
+    backdrop.hidden = true;
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeControlCenter();
+    });
+
+    const modal = h('div', 'wcc-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Windows 操控中心');
+
+    // Header
+    const hdr = h('div', 'wcc-hdr');
+    const titleGroup = h('div', 'wcc-title-group');
+    const logo = h('div', 'wcc-logo');
+    logo.innerHTML =
+      '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>';
+    const ttext = h('div');
+    ttext.append(
+      h('h2', '', 'Windows 控制台与操控中心'),
+      h('p', '', '系统监控 · 窗口操控 · 进程管理 · 截屏与剪贴板 · 外部终端')
+    );
+    titleGroup.append(logo, ttext);
+
+    const hdrActions = h('div', 'wcc-hdr-actions');
+    liveGroupEl = h('div', 'wcc-live-group');
+    liveBtnEl = h('button', 'wcc-btn wcc-live-btn');
+    liveBtnEl.type = 'button';
+    liveBtnEl.setAttribute('aria-pressed', String(liveEnabled));
+    liveBtnEl.append(h('span', 'wcc-live-dot'), h('span', '', '实时监控'));
+    liveBtnEl.addEventListener('click', () => {
+      liveEnabled = !liveEnabled;
+      persistLivePrefs();
+      syncLiveControls();
+      if (liveEnabled) {
+        refreshData(false, true);
+        startLiveMonitor();
+      } else {
+        stopLiveMonitor();
+      }
+    });
+
+    const msWrap = h('label', 'wcc-live-ms-wrap');
+    msWrap.title = `自定义刷新间隔（${LIVE_MIN_MS}–${LIVE_MAX_MS} ms，按 Enter 生效）`;
+    liveInputEl = h('input', 'wcc-live-ms-input');
+    liveInputEl.id = 'wccLiveInterval';
+    liveInputEl.type = 'number';
+    liveInputEl.min = String(LIVE_MIN_MS);
+    liveInputEl.max = String(LIVE_MAX_MS);
+    liveInputEl.step = '100';
+    liveInputEl.value = String(liveIntervalMs);
+    liveInputEl.setAttribute('aria-label', '监控刷新间隔（毫秒）');
+    liveInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyLiveInterval(liveInputEl.value, true);
+        liveInputEl.blur();
+      }
+    });
+    liveInputEl.addEventListener('change', () => {
+      applyLiveInterval(liveInputEl.value, true);
+    });
+    msWrap.append(liveInputEl, h('span', 'wcc-live-unit', 'ms'));
+
+    livePresetEl = h('select', 'wcc-live-preset');
+    livePresetEl.id = 'wccLivePreset';
+    livePresetEl.setAttribute('aria-label', '快捷选择毫秒刷新间隔');
+    livePresetEl.title = '快捷选择刷新周期 (ms)';
+    LIVE_PRESET_MS.forEach((ms) => {
+      const opt = h('option', '', `${ms}ms`);
+      opt.value = String(ms);
+      if (ms === liveIntervalMs) opt.selected = true;
+      livePresetEl.append(opt);
+    });
+    const customOpt = h('option', '', '自定义');
+    customOpt.value = 'custom';
+    customOpt.disabled = true;
+    livePresetEl.append(customOpt);
+    livePresetEl.addEventListener('change', () => {
+      if (livePresetEl.value === 'custom') return;
+      applyLiveInterval(livePresetEl.value, true);
+    });
+
+    liveGroupEl.append(liveBtnEl, msWrap, livePresetEl);
+
+    const refreshBtn = h('button', 'wcc-btn', '刷新状态');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => refreshData(true));
+    const closeBtn = h('button', 'wcc-btn', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeControlCenter);
+    hdrActions.append(liveGroupEl, refreshBtn, closeBtn);
+    hdr.append(titleGroup, hdrActions);
+
+    // Tabs + sliding spring indicator + live sync status clock
+    const tabs = h('div', 'wcc-tabs');
+    tabInkEl = h('span', 'wcc-tab-ink');
+    tabInkEl.setAttribute('aria-hidden', 'true');
+    const tabDefs = [
+      ['overview', '总览与快捷操控'],
+      ['windows', '桌面窗口管理'],
+      ['processes', '进程与端口服务'],
+    ];
+    tabDefs.forEach(([id, label]) => {
+      const btn = h('button', 'wcc-tab' + (id === activeTab ? ' is-active' : ''), label);
+      btn.type = 'button';
+      btn.dataset.wccTab = id;
+      btn.addEventListener('click', () => {
+        if (activeTab === id) return;
+        activeTab = id;
+        tabs.querySelectorAll('.wcc-tab').forEach((b) =>
+          b.classList.toggle('is-active', b.dataset.wccTab === id)
+        );
+        updateTabInk();
+        if (id === 'processes' && !cachedNet) loadNetServices();
+        renderBody(true);
+      });
+      tabs.append(btn);
+    });
+    syncMetaEl = h('span', 'wcc-sync-meta', '等待读取');
+    tabs.append(tabInkEl, syncMetaEl);
+
+    const body = h('div', 'wcc-body');
+    body.id = 'wccBody';
+
+    const foot = h('div', 'wcc-foot');
+    const footKeys = h('div', 'wcc-foot-keys');
+    footKeys.innerHTML =
+      '<span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 切页</span>' +
+      '<span><kbd>Ctrl+Shift+D</kbd> 开关</span>' +
+      '<span><kbd>Ctrl+Alt+C</kbd> 全局唤醒</span>' +
+      '<span><kbd>Esc</kbd> 关闭</span>';
+    const footActs = h('div', 'wcc-foot-acts');
+    const copyReportBtn = h('button', 'wcc-btn', '复制诊断报告');
+    copyReportBtn.type = 'button';
+    copyReportBtn.addEventListener('click', () => {
+      const md = buildDiagnosticMarkdown();
+      if (!md) return showToast('尚未读取到系统数据', 'inf');
+      copyQuickText(md, '系统诊断 Markdown');
+    });
+    const sendAiBtn = h('button', 'wcc-btn primary', '发送给 AI 诊断');
+    sendAiBtn.type = 'button';
+    sendAiBtn.addEventListener('click', () => {
+      const md = buildDiagnosticMarkdown();
+      if (!md) return showToast('尚未读取到系统数据', 'inf');
+      const input = document.getElementById('userInput');
+      if (!input) return;
+      input.value = `请结合以下本机 Windows 实时诊断快照，帮我分析系统健康状况、高占用进程及潜在优化建议：\n\n${md}`;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      closeControlCenter();
+      input.focus();
+      showToast('已填充系统诊断快照到对话输入框', 'ok');
+    });
+    footActs.append(copyReportBtn, sendAiBtn);
+    foot.append(footKeys, footActs);
+
+    modal.append(hdr, tabs, body, foot);
+    backdrop.append(modal);
+    document.body.append(backdrop);
+    syncLiveControls();
+    return backdrop;
+  }
+
+  async function refreshData(showNotice = false, silent = false) {
+    if (loading) return;
+    loading = true;
+    if (!silent) renderBody();
+    const t0 = performance.now();
+    try {
+      cachedOverview = await api('/api/windows/overview');
+      lastFetchMs = Math.max(1, Math.round(performance.now() - t0));
+      lastUpdatedAt = new Date();
+      pushTelemetrySample(cachedOverview);
+      const netDue = !cachedNet || Date.now() - lastNetFetchTs >= 2500;
+      if (activeTab === 'processes' && (!silent || netDue)) await loadNetServices(silent);
+      if (showNotice) showToast('Windows 系统状态已刷新', 'ok');
+    } catch (err) {
+      if (!silent) showToast('读取 Windows 状态失败：' + err.message, 'err');
+    } finally {
+      loading = false;
+      syncLiveControls();
+      if (cachedOverview) updateMiniTelemetryPill(cachedOverview);
+      if (silent && activeTab === 'overview' && patchOverviewInPlace()) {
+        return;
+      }
+      if (silent && activeTab === 'windows' && patchWindowsInPlace()) {
+        return;
+      }
+      if (silent && activeTab === 'processes' && patchProcessesInPlace()) {
+        return;
+      }
+      renderBody();
+    }
+  }
+
+  async function loadNetServices(silent = false) {
+    try {
+      cachedNet = await api('/api/windows/network-services');
+      lastNetFetchTs = Date.now();
+    } catch (_) {
+      cachedNet = null;
+    }
+    if (!silent) renderBody();
+  }
+
+  async function takeScreenshot(hwnd = null) {
+    try {
+      showToast('正在截取 Windows 屏幕…', 'inf');
+      const res = await api('/api/windows/screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hwnd }),
+      });
+      if (typeof window.loadFiles === 'function') await window.loadFiles();
+      if (typeof window.selectFile === 'function' && res.file_id) {
+        window.selectFile(res.file_id, res.filename);
+      }
+      showToast(`已截屏并附加：${res.filename} (${res.width}×${res.height})`, 'ok');
+    } catch (err) {
+      showToast('截屏失败：' + err.message, 'err');
+    }
+  }
+
+  function updateTabInk() {
+    if (!tabInkEl || !backdrop) return;
+    const activeBtn = backdrop.querySelector('.wcc-tab.is-active');
+    if (!activeBtn) {
+      tabInkEl.style.opacity = '0';
+      return;
+    }
+    const left = activeBtn.offsetLeft + 10;
+    const width = Math.max(18, activeBtn.offsetWidth - 20);
+    tabInkEl.style.opacity = '1';
+    tabInkEl.style.width = `${width}px`;
+    tabInkEl.style.transform = `translateX(${left}px)`;
+  }
+
+  function renderBody(animateTab = false) {
+    const body = document.getElementById('wccBody');
+    if (!body) return;
+    const prevScroll = animateTab ? 0 : body.scrollTop;
+    body.innerHTML = '';
+
+    if (loading && !cachedOverview) {
+      body.append(h('div', 'wcc-empty', '正在读取本机 Windows 状态…'));
+      return;
+    }
+    if (!cachedOverview || cachedOverview.supported === false) {
+      body.append(h('div', 'wcc-empty', '当前后端未运行在 Windows 环境中。'));
+      return;
+    }
+
+    if (activeTab === 'overview') renderOverviewTab(body);
+    else if (activeTab === 'windows') renderWindowsTab(body);
+    else renderProcessesTab(body);
+    if (prevScroll > 0) body.scrollTop = prevScroll;
+    if (animateTab) {
+      body.classList.remove('is-tab-entering');
+      void body.offsetWidth;
+      body.classList.add('is-tab-entering');
+    }
+  }
+
+  function patchOverviewInPlace() {
+    const body = document.getElementById('wccBody');
+    if (!body || !cachedOverview || !cachedOverview.system) return false;
+    const grid = body.querySelector('.wcc-kpi-grid');
+    if (!grid) return false;
+    const sys = cachedOverview.system || {};
+    const mem = sys.memory || {};
+    const cpuPct = Number(sys.cpu_percent || 0);
+    const memPct = Number(mem.percent || 0);
+    const cpuColor = cpuPct >= 88 ? '#f85149' : cpuPct >= 72 ? '#d29922' : '#4d6bfe';
+    const memColor = memPct >= 88 ? '#f85149' : memPct >= 72 ? '#d29922' : '#2dd4bf';
+    const setText = (k, v) => {
+      const el = body.querySelector(`[data-wcc-field="${k}"]`);
+      if (el) el.textContent = v;
+    };
+    setText('cpu-val', `${sys.cpu_percent ?? 0}%`);
+    setText('cpu-sub', `${sys.cpu_cores || 1} 逻辑核心 · ${sys.arch || ''}`);
+    const cpuSpark = body.querySelector('[data-wcc-field="cpu-spark"]');
+    if (cpuSpark) cpuSpark.innerHTML = buildSparklineSvg(cpuHistory, cpuColor, 'wccCpuGrad');
+
+    setText('mem-val', `${mem.percent ?? 0}%`);
+    setText('mem-sub', `${mem.used_gb ?? 0} / ${mem.total_gb ?? 0} GiB`);
+    const memSpark = body.querySelector('[data-wcc-field="mem-spark"]');
+    if (memSpark) memSpark.innerHTML = buildSparklineSvg(memHistory, memColor, 'wccMemGrad');
+
+    const primaryIp = (sys.ipv4 || [])[0] || '127.0.0.1';
+    const net = sys.network || {};
+    setText('uptime-val', formatUptime(sys.uptime_seconds));
+    setText('uptime-sub', `${sys.hostname || ''} · ${primaryIp}`);
+    setText('net-val', `↓ ${formatNetRate(net.rx_kbps)}`);
+    setText('net-sub', `↑ ${formatNetRate(net.tx_kbps)} · ${(cachedOverview.windows || []).length} 窗口 · ${(cachedOverview.processes || []).length}+ 进程`);
+    const netSpark = body.querySelector('[data-wcc-field="net-spark"]');
+    if (netSpark) netSpark.innerHTML = buildScaledSparklineSvg(netHistory, '#a78bfa', 'wccNetGrad');
+
+    const drives = Array.isArray(sys.drives) ? sys.drives : [];
+    const existingDrives = body.querySelectorAll('[data-wcc-drive-idx]');
+    if (existingDrives.length !== drives.length) return false;
+    drives.forEach((d, idx) => {
+      setText(`drive-val-${idx}`, `${d.free_gb} GB 可用`);
+      setText(`drive-sub-${idx}`, `已用 ${d.used_gb} / ${d.total_gb} GB (${d.percent}%)`);
+      const bar = body.querySelector(`[data-wcc-field="drive-bar-${idx}"]`);
+      if (bar) {
+        const pct = Number(d.percent || 0);
+        bar.className = 'wcc-bar' + (pct >= 88 ? ' is-danger' : pct >= 72 ? ' is-warn' : '');
+        const fill = bar.querySelector('i');
+        if (fill) fill.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+      }
+    });
+    return true;
+  }
+
+  function renderOverviewTab(body) {
+    const sys = cachedOverview.system || {};
+    const mem = sys.memory || {};
+
+    // KPI grid
+    const kpi = h('div', 'wcc-kpi-grid');
+    const makeKpi = (label, val, sub, pct, opts = {}) => {
+      const card = h('div', 'wcc-kpi');
+      if (opts.driveIdx != null) card.dataset.wccDriveIdx = String(opts.driveIdx);
+      const top = h('div', 'wcc-kpi-top');
+      top.append(h('div', 'wcc-kpi-label', label));
+      if (opts.copyValue) {
+        const cbtn = h('button', 'wcc-mini-copy', '复制 IP');
+        cbtn.type = 'button';
+        cbtn.addEventListener('click', () => copyQuickText(opts.copyValue, opts.copyValue));
+        top.append(cbtn);
+      } else if (opts.tag) {
+        top.append(h('span', 'wcc-kpi-tag', opts.tag));
+      }
+      const valEl = h('div', 'wcc-kpi-val', val);
+      if (opts.valKey) valEl.dataset.wccField = opts.valKey;
+      card.append(top, valEl);
+      if (opts.spark && opts.spark.length) {
+        const sparkWrap = h('div', 'wcc-spark-wrap');
+        if (opts.sparkKey) sparkWrap.dataset.wccField = opts.sparkKey;
+        sparkWrap.innerHTML = opts.scaledSpark
+          ? buildScaledSparklineSvg(opts.spark, opts.sparkColor || '#a78bfa', opts.gradId || 'wccNetGrad')
+          : buildSparklineSvg(opts.spark, opts.sparkColor || '#4d6bfe', opts.gradId || 'wccSpark');
+        card.append(sparkWrap);
+      } else if (typeof pct === 'number') {
+        const bar = h('div', 'wcc-bar' + (pct >= 88 ? ' is-danger' : pct >= 72 ? ' is-warn' : ''));
+        if (opts.barKey) bar.dataset.wccField = opts.barKey;
+        const fill = h('i');
+        fill.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+        bar.append(fill);
+        card.append(bar);
+      } else if (opts.pillRow) {
+        const pills = h('div', 'wcc-kpi-pills');
+        opts.pillRow.forEach((txt) => pills.append(h('span', 'wcc-kpi-pill', txt)));
+        card.append(pills);
+      }
+      const subEl = h('div', 'wcc-kpi-sub', sub);
+      if (opts.subKey) subEl.dataset.wccField = opts.subKey;
+      card.append(subEl);
+      return card;
+    };
+
+    const primaryIp = (sys.ipv4 || [])[0] || '127.0.0.1';
+    const cpuPct = Number(sys.cpu_percent || 0);
+    const memPct = Number(mem.percent || 0);
+    const cpuColor = cpuPct >= 88 ? '#f85149' : cpuPct >= 72 ? '#d29922' : '#4d6bfe';
+    const memColor = memPct >= 88 ? '#f85149' : memPct >= 72 ? '#d29922' : '#2dd4bf';
+    const osTag = (sys.os || 'Windows')
+      .replace(/\s*\([^)]*\)/g, '')
+      .replace(/^Windows\s+/i, 'Win ')
+      .trim() || 'Windows';
+
+    const net = sys.network || {};
+    kpi.append(
+      makeKpi('CPU 使用率', `${sys.cpu_percent ?? 0}%`, `${sys.cpu_cores || 1} 逻辑核心 · ${sys.arch || ''}`, cpuPct, {
+        valKey: 'cpu-val',
+        subKey: 'cpu-sub',
+        sparkKey: 'cpu-spark',
+        spark: cpuHistory,
+        sparkColor: cpuColor,
+        gradId: 'wccCpuGrad',
+        tag: `${sys.cpu_cores || 1}C`,
+      }),
+      makeKpi('物理内存', `${mem.percent ?? 0}%`, `${mem.used_gb ?? 0} / ${mem.total_gb ?? 0} GiB`, memPct, {
+        valKey: 'mem-val',
+        subKey: 'mem-sub',
+        sparkKey: 'mem-spark',
+        spark: memHistory,
+        sparkColor: memColor,
+        gradId: 'wccMemGrad',
+        tag: `${mem.total_gb ?? 0}G`,
+      }),
+      makeKpi('实时网络吞吐', `↓ ${formatNetRate(net.rx_kbps)}`, `↑ ${formatNetRate(net.tx_kbps)} · ${(cachedOverview.windows || []).length} 窗口 · ${(cachedOverview.processes || []).length}+ 进程`, undefined, {
+        valKey: 'net-val',
+        subKey: 'net-sub',
+        sparkKey: 'net-spark',
+        spark: netHistory.length ? netHistory : [0],
+        scaledSpark: true,
+        sparkColor: '#a78bfa',
+        gradId: 'wccNetGrad',
+        tag: 'NET',
+      }),
+      makeKpi('主机与运行时间', formatUptime(sys.uptime_seconds), `${sys.hostname || ''} · ${primaryIp}`, undefined, {
+        valKey: 'uptime-val',
+        subKey: 'uptime-sub',
+        copyValue: primaryIp,
+        pillRow: [osTag, sys.arch || 'x64'],
+      })
+    );
+    body.append(kpi);
+
+    // Drives
+    if (Array.isArray(sys.drives) && sys.drives.length) {
+      const sec = h('div', 'wcc-section');
+      const sh = h('div', 'wcc-section-hdr');
+      sh.append(h('h3', '', `磁盘分区 (${sys.drives.length})`));
+      sec.append(sh);
+      const dgrid = h('div', 'wcc-drives');
+      sys.drives.forEach((d, idx) => {
+        dgrid.append(
+          makeKpi(`本地磁盘 (${d.drive})`, `${d.free_gb} GB 可用`, `已用 ${d.used_gb} / ${d.total_gb} GB (${d.percent}%)`, Number(d.percent || 0), {
+            driveIdx: idx,
+            valKey: `drive-val-${idx}`,
+            subKey: `drive-sub-${idx}`,
+            barKey: `drive-bar-${idx}`,
+            tag: `${d.percent}%`,
+          })
+        );
+      });
+      sec.append(dgrid);
+      body.append(sec);
+    }
+
+    // Quick desktop controls
+    const actSec = h('div', 'wcc-section');
+    const actHdr = h('div', 'wcc-section-hdr');
+    actHdr.append(h('h3', '', '快捷桌面与控制台操作'));
+    actSec.append(actHdr);
+
+    const agrid = h('div', 'wcc-action-grid');
+    const addTile = (iconSvg, label, fn) => {
+      const btn = h('button', 'wcc-tile');
+      btn.type = 'button';
+      const ico = h('span', 'wcc-tile-ico');
+      ico.innerHTML = iconSvg;
+      btn.append(ico, h('span', '', label));
+      btn.addEventListener('click', fn);
+      agrid.append(btn);
+    };
+
+    addTile(SVG.camera, '截取全屏并附加', () => takeScreenshot(null));
+    addTile(SVG.terminal, '打开内嵌控制台', () => {
+      closeControlCenter();
+      if (typeof window.toggleTerminal === 'function') window.toggleTerminal(true);
+    });
+    addTile(SVG.extTerm, '打开外部终端', async () => {
+      try {
+        const cid = typeof window.ensureConversationId === 'function' ? window.ensureConversationId() : undefined;
+        const r = await api('/api/windows/launch-terminal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: cid }),
+        });
+        if (r && r.ok === false) throw new Error(r.error || '启动外部终端失败');
+        showToast(`已启动 ${r.launcher || '外部终端'}`, 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+    addTile(SVG.folder, '资源管理器打开目录', async () => {
+      try {
+        const dir = (typeof window.ccodeFolderPath === 'function' && window.ccodeFolderPath()) || '.';
+        const r = await api('/api/windows/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: dir, reveal: true }),
+        });
+        if (r && r.ok === false) throw new Error(r.error || '打开目录失败');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+
+    const apps = [
+      [SVG.note, '记事本', 'notepad'],
+      [SVG.calc, '计算器', 'calc'],
+      [SVG.activity, '任务管理器', 'taskmgr'],
+      [SVG.sliders, 'Windows 设置', 'settings'],
+    ];
+    apps.forEach(([ico, name, target]) => {
+      addTile(ico, `启动${name}`, async () => {
+        try {
+          const r = await api('/api/windows/open', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target }),
+          });
+          if (r && r.ok === false) throw new Error(r.error || `启动${name}失败`);
+          showToast(`已启动${name}`, 'ok');
+        } catch (e) { showToast(e.message, 'err'); }
+      });
+    });
+
+    actSec.append(agrid);
+    body.append(actSec);
+
+    // Clipboard panel
+    const clipSec = h('div', 'wcc-section');
+    const clipHdr = h('div', 'wcc-section-hdr');
+    clipHdr.append(h('h3', '', 'Windows 剪贴板协同'));
+    clipSec.append(clipHdr);
+
+    const clipBox = h('div', 'wcc-clip-box');
+    const ta = h('textarea');
+    ta.placeholder = '点击“读取剪贴板”获取当前系统剪贴板文本，或在此输入后写入剪贴板…';
+    ta.value = clipDraft;
+    ta.addEventListener('input', () => { clipDraft = ta.value; });
+    const actions = h('div', 'wcc-clip-actions');
+
+    const readBtn = h('button', 'wcc-btn', '读取剪贴板');
+    readBtn.type = 'button';
+    readBtn.addEventListener('click', async () => {
+      try {
+        const r = await api('/api/windows/clipboard');
+        ta.value = r.text || '';
+        clipDraft = ta.value;
+        showToast('已读取 Windows 剪贴板', 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+
+    const writeBtn = h('button', 'wcc-btn primary', '写入剪贴板');
+    writeBtn.type = 'button';
+    writeBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/windows/clipboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: ta.value }),
+        });
+        showToast('已写入 Windows 剪贴板', 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+
+    const sendToChatBtn = h('button', 'wcc-btn', '插入对话输入框');
+    sendToChatBtn.type = 'button';
+    sendToChatBtn.addEventListener('click', () => {
+      const input = document.getElementById('userInput');
+      if (!input || !ta.value.trim()) return;
+      input.value = (input.value ? input.value + '\n' : '') + ta.value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      closeControlCenter();
+      input.focus();
+    });
+
+    const notifyBtn = h('button', 'wcc-btn', '发送桌面通知');
+    notifyBtn.type = 'button';
+    notifyBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/windows/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'ccode', message: ta.value.trim() || 'Windows 操控中心已就绪' }),
+        });
+        showToast('已发送 Windows 桌面通知', 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+
+    actions.append(readBtn, writeBtn, sendToChatBtn, notifyBtn);
+    clipBox.append(ta, actions);
+    clipSec.append(clipBox);
+    body.append(clipSec);
+  }
+
+  function patchWindowsInPlace() {
+    const body = document.getElementById('wccBody');
+    if (!body || !cachedOverview) return false;
+    const list = body.querySelector('[data-wcc-win-list]');
+    const titleEl = body.querySelector('[data-wcc-win-title]');
+    if (!list || !titleEl) return false;
+    const wins = cachedOverview.windows || [];
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = wins.filter(
+      (w) => !q || (w.title || '').toLowerCase().includes(q) || (w.process || '').toLowerCase().includes(q) || String(w.pid || '').includes(q)
+    );
+    titleEl.textContent = q ? `可见桌面窗口 (${filtered.length} / ${wins.length})` : `可见桌面窗口 (${wins.length})`;
+    const existingRows = Array.from(list.querySelectorAll('.wcc-row[data-hwnd]'));
+    if (existingRows.length !== filtered.length) return false;
+    for (let i = 0; i < filtered.length; i++) {
+      if (String(filtered[i].hwnd) !== existingRows[i].dataset.hwnd) return false;
+    }
+    filtered.forEach((w, idx) => {
+      const row = existingRows[idx];
+      row.classList.toggle('is-active', Boolean(w.active));
+      const t = row.querySelector('.wcc-row-title');
+      if (t) t.textContent = w.title || '(无标题)';
+      const dim = row.querySelector('[data-wcc-dim]');
+      if (dim) dim.textContent = `${w.width}×${w.height}`;
+    });
+    return true;
+  }
+
+  function renderWindowsTab(body) {
+    const sec = h('div', 'wcc-section');
+    const hdr = h('div', 'wcc-section-hdr');
+    const wins = cachedOverview.windows || [];
+    const titleEl = h('h3', '', `可见桌面窗口 (${wins.length})`);
+    titleEl.dataset.wccWinTitle = '1';
+    hdr.append(titleEl);
+
+    const search = h('input', 'wcc-search');
+    search.type = 'search';
+    search.placeholder = '按窗口标题或进程名筛选…';
+    search.value = searchQuery;
+    hdr.append(search);
+    sec.append(hdr);
+
+    const list = h('div', 'wcc-list');
+    list.dataset.wccWinList = '1';
+    const populateWindows = () => {
+      list.innerHTML = '';
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = wins.filter(
+        (w) => !q || (w.title || '').toLowerCase().includes(q) || (w.process || '').toLowerCase().includes(q) || String(w.pid || '').includes(q)
+      );
+      titleEl.textContent = q ? `可见桌面窗口 (${filtered.length} / ${wins.length})` : `可见桌面窗口 (${wins.length})`;
+      if (!filtered.length) {
+        list.append(h('div', 'wcc-empty', '没有匹配的桌面窗口'));
+        return;
+      }
+      filtered.forEach((w) => {
+        const row = h('div', 'wcc-row' + (w.active ? ' is-active' : ''));
+        row.dataset.hwnd = String(w.hwnd);
+        const main = h('div', 'wcc-row-main');
+        main.append(h('div', 'wcc-row-title', w.title || '(无标题)'));
+        const meta = h('div', 'wcc-row-meta');
+        const dimEl = h('span', '', `${w.width}×${w.height}`);
+        dimEl.dataset.wccDim = '1';
+        meta.append(
+          h('span', '', `${w.process || 'unknown'} · PID ${w.pid}`),
+          dimEl
+        );
+        if (w.active) meta.append(h('span', 'wcc-badge', '当前焦点'));
+        if (w.minimized) meta.append(h('span', 'wcc-badge muted', '最小化'));
+        else if (w.maximized) meta.append(h('span', 'wcc-badge muted', '最大化'));
+        main.append(meta);
+
+        const btns = h('div', 'wcc-row-btns');
+        const actBtn = (label, act, cls = '') => {
+          const b = h('button', 'wcc-btn ' + cls, label);
+          b.type = 'button';
+          b.addEventListener('click', async () => {
+            try {
+              const r = await api('/api/windows/window-action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: act, hwnd: w.hwnd }),
+              });
+              if (!r.ok) throw new Error(r.error || '操作失败');
+              showToast(`已对「${w.title.slice(0, 24)}」执行 ${label}`, 'ok');
+              setTimeout(() => refreshData(false), 260);
+            } catch (e) { showToast(e.message, 'err'); }
+          });
+          return b;
+        };
+
+        const capBtn = h('button', 'wcc-btn', '截屏');
+        capBtn.type = 'button';
+        capBtn.addEventListener('click', () => takeScreenshot(w.hwnd));
+
+        btns.append(
+          actBtn('聚焦', 'focus'),
+          actBtn(w.minimized ? '还原' : '最小化', w.minimized ? 'restore' : 'minimize'),
+          actBtn('最大化', 'maximize'),
+          capBtn,
+          actBtn('关闭', 'close', 'danger')
+        );
+        row.append(main, btns);
+        list.append(row);
+      });
+    };
+
+    search.addEventListener('input', () => {
+      searchQuery = search.value;
+      populateWindows();
+    });
+    populateWindows();
+    sec.append(list);
+    body.append(sec);
+  }
+
+  function renderProcDetailCard(container, pid) {
+    container.innerHTML = '';
+    const cached = procDetailCache.get(pid);
+    if (!cached) {
+      container.append(h('div', 'wcc-detail-loading', '正在读取进程详细信息…'));
+      api(`/api/windows/process-detail?pid=${encodeURIComponent(pid)}`)
+        .then((data) => {
+          procDetailCache.set(pid, data);
+          if (expandedProcPid === pid && container.isConnected) {
+            renderProcDetailCard(container, pid);
+          }
+        })
+        .catch((err) => {
+          if (container.isConnected) {
+            container.innerHTML = '';
+            container.append(h('div', 'wcc-detail-loading', err.message || '无法读取详情'));
+          }
+        });
+      return;
+    }
+    if (!cached.ok) {
+      container.append(h('div', 'wcc-detail-loading', cached.error || '无权读取该进程详情'));
+      return;
+    }
+    const grid = h('div', 'wcc-detail-grid');
+    grid.append(
+      h('span', '', `工作集 ${cached.working_set_mb} MB`),
+      h('span', '', `提交内存 ${cached.private_mb} MB`),
+      h('span', '', `句柄数 ${cached.handles}`),
+      h('span', '', `累计 CPU ${cached.cpu_s}s`)
+    );
+    container.append(grid);
+    if (cached.path) {
+      const pathRow = h('div', 'wcc-detail-path', cached.path);
+      pathRow.title = cached.path;
+      container.append(pathRow);
+    }
+    if (Array.isArray(cached.ports) && cached.ports.length) {
+      const ptxt = cached.ports.slice(0, 6).map((pt) => `${pt.addr}:${pt.port}`).join(' · ');
+      container.append(h('div', 'wcc-detail-ports', `监听端口：${ptxt}`));
+    }
+    const acts = h('div', 'wcc-detail-acts');
+    if (cached.path) {
+      const locBtn = h('button', 'wcc-btn', '定位文件');
+      locBtn.type = 'button';
+      locBtn.addEventListener('click', () => {
+        if (window.ccodeNative?.revealPath) window.ccodeNative.revealPath(cached.path);
+        else api('/api/windows/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: cached.path, reveal: true }) }).catch((e) => showToast(e.message, 'err'));
+      });
+      const cpPath = h('button', 'wcc-btn', '复制路径');
+      cpPath.type = 'button';
+      cpPath.addEventListener('click', () => copyQuickText(cached.path, '路径'));
+      acts.append(locBtn, cpPath);
+    }
+    const cpPid = h('button', 'wcc-btn', `复制 PID (${pid})`);
+    cpPid.type = 'button';
+    cpPid.addEventListener('click', () => copyQuickText(String(pid), `PID ${pid}`));
+    acts.append(cpPid);
+    container.append(acts);
+  }
+
+  function getSortedFilteredProcs() {
+    const procs = (cachedOverview && cachedOverview.processes) || [];
+    const q = searchQuery.trim().toLowerCase();
+    return procs
+      .filter(
+        (p) => !q || String(p.name || '').toLowerCase().includes(q) || String(p.pid).includes(q) || String(p.title || '').toLowerCase().includes(q)
+      )
+      .slice()
+      .sort((a, b) => {
+        if (procSortBy === 'cpu') return (Number(b.cpu_s) || 0) - (Number(a.cpu_s) || 0);
+        if (procSortBy === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
+        return (Number(b.memory_mb) || 0) - (Number(a.memory_mb) || 0);
+      });
+  }
+
+  function patchProcessesInPlace() {
+    const body = document.getElementById('wccBody');
+    if (!body || !cachedOverview) return false;
+    const list = body.querySelector('[data-wcc-proc-list]');
+    const titleEl = body.querySelector('[data-wcc-proc-title]');
+    if (!list || !titleEl) return false;
+    const allCount = (cachedOverview.processes || []).length;
+    const filtered = getSortedFilteredProcs();
+    const visible = filtered.slice(0, 24);
+    const q = searchQuery.trim().toLowerCase();
+    const sortLabel = procSortBy === 'cpu' ? '按 CPU' : procSortBy === 'name' ? '按名称' : '按内存';
+    titleEl.textContent = q
+      ? `活动进程（匹配 ${filtered.length} / ${allCount}）`
+      : `活动进程（${sortLabel}排序 · ${allCount}）`;
+
+    const existingRows = Array.from(list.querySelectorAll('.wcc-row-wrap[data-pid]'));
+    if (existingRows.length !== visible.length) return false;
+    for (let i = 0; i < visible.length; i++) {
+      if (String(visible[i].pid) !== existingRows[i].dataset.pid) return false;
+    }
+    const maxMem = Math.max(1, ...visible.map((p) => Number(p.memory_mb) || 0));
+    visible.forEach((p, idx) => {
+      const wrap = existingRows[idx];
+      const memEl = wrap.querySelector('[data-wcc-pmem]');
+      if (memEl) memEl.textContent = `内存 ${p.memory_mb} MB`;
+      const cpuEl = wrap.querySelector('[data-wcc-pcpu]');
+      if (cpuEl) cpuEl.textContent = `CPU ${p.cpu_s}s`;
+      const fill = wrap.querySelector('.wcc-proc-bar > i');
+      if (fill) fill.style.width = `${Math.max(2, Math.min(100, ((Number(p.memory_mb) || 0) / maxMem) * 100))}%`;
+    });
+    return true;
+  }
+
+  function renderProcessesTab(body) {
+    const procs = cachedOverview.processes || [];
+    const sec = h('div', 'wcc-section');
+    const hdr = h('div', 'wcc-section-hdr');
+    const titleEl = h('h3', '', `活动进程（${procs.length}）`);
+    titleEl.dataset.wccProcTitle = '1';
+    hdr.append(titleEl);
+    const controls = h('div', 'wcc-hdr-tools');
+    const sortSel = h('select', 'wcc-sort-select');
+    sortSel.setAttribute('aria-label', '进程排序方式');
+    [
+      ['mem', '按内存 ↓'],
+      ['cpu', '按 CPU ↓'],
+      ['name', '按名称 A-Z'],
+    ].forEach(([val, lbl]) => {
+      const o = h('option', '', lbl);
+      o.value = val;
+      if (val === procSortBy) o.selected = true;
+      sortSel.append(o);
+    });
+    const search = h('input', 'wcc-search');
+    search.type = 'search';
+    search.placeholder = '按进程名 / PID / 端口 / 服务筛选…';
+    search.value = searchQuery;
+    controls.append(sortSel, search);
+    hdr.append(controls);
+    sec.append(hdr);
+
+    const list = h('div', 'wcc-list');
+    list.dataset.wccProcList = '1';
+    const portsSec = h('div', 'wcc-section');
+    const svcsSec = h('div', 'wcc-section');
+
+    const populateAll = () => {
+      const q = searchQuery.trim().toLowerCase();
+      list.innerHTML = '';
+      const filtered = getSortedFilteredProcs();
+      const sortLabel = procSortBy === 'cpu' ? '按 CPU' : procSortBy === 'name' ? '按名称' : '按内存';
+      titleEl.textContent = q
+        ? `活动进程（匹配 ${filtered.length} / ${procs.length}）`
+        : `活动进程（${sortLabel}排序 · ${procs.length}）`;
+      const visible = filtered.slice(0, 24);
+      const maxMem = Math.max(1, ...visible.map((p) => Number(p.memory_mb) || 0));
+      if (!filtered.length) {
+        list.append(h('div', 'wcc-empty', '没有匹配的进程'));
+      } else {
+        visible.forEach((p) => {
+          const wrap = h('div', 'wcc-row-wrap' + (expandedProcPid === p.pid ? ' is-expanded' : ''));
+          wrap.dataset.pid = String(p.pid);
+          const row = h('div', 'wcc-row');
+          const main = h('div', 'wcc-row-main');
+          main.append(h('div', 'wcc-row-title', `${p.name}  (PID ${p.pid})`));
+          const meta = h('div', 'wcc-row-meta');
+          const memEl = h('span', '', `内存 ${p.memory_mb} MB`);
+          memEl.dataset.wccPmem = '1';
+          const cpuEl = h('span', '', `CPU ${p.cpu_s}s`);
+          cpuEl.dataset.wccPcpu = '1';
+          meta.append(memEl, cpuEl);
+          if (p.title) meta.append(h('span', '', p.title));
+          main.append(meta);
+          const mbar = h('div', 'wcc-proc-bar');
+          const mfill = h('i');
+          mfill.style.width = `${Math.max(2, Math.min(100, ((Number(p.memory_mb) || 0) / maxMem) * 100))}%`;
+          mbar.append(mfill);
+          main.append(mbar);
+
+          const detailBox = h('div', 'wcc-proc-detail');
+          detailBox.hidden = expandedProcPid !== p.pid;
+          if (!detailBox.hidden) renderProcDetailCard(detailBox, p.pid);
+
+          const btns = h('div', 'wcc-row-btns');
+          const detailBtn = h('button', 'wcc-btn', expandedProcPid === p.pid ? '收起' : '详情');
+          detailBtn.type = 'button';
+          detailBtn.addEventListener('click', () => {
+            const willOpen = expandedProcPid !== p.pid;
+            expandedProcPid = willOpen ? p.pid : null;
+            if (willOpen) procDetailCache.delete(p.pid);
+            populateAll();
+          });
+          const killBtn = h('button', 'wcc-btn danger', '结束进程');
+          killBtn.type = 'button';
+          killBtn.addEventListener('click', async () => {
+            if (!confirm(`确认强制结束进程 ${p.name} (PID ${p.pid})？`)) return;
+            try {
+              const r = await api('/api/windows/process-kill', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pid: p.pid }),
+              });
+              if (!r.ok) throw new Error(r.error || r.output || '结束进程失败');
+              showToast(`已结束进程 ${p.name} (PID ${p.pid})`, 'ok');
+              setTimeout(() => refreshData(false), 300);
+            } catch (e) { showToast(e.message, 'err'); }
+          });
+          btns.append(detailBtn, killBtn);
+          row.append(main, btns);
+          wrap.append(row, detailBox);
+          list.append(wrap);
+        });
+      }
+
+      portsSec.innerHTML = '';
+      if (cachedNet && Array.isArray(cachedNet.ports)) {
+        const filteredPorts = cachedNet.ports.filter(
+          (pt) => !q || String(pt.port).includes(q) || String(pt.process || '').toLowerCase().includes(q) || String(pt.addr || '').toLowerCase().includes(q)
+        );
+        const phdr = h('div', 'wcc-section-hdr');
+        phdr.append(h('h3', '', `监听 TCP 端口 (${filteredPorts.length})`));
+        portsSec.append(phdr);
+        const plist = h('div', 'wcc-list');
+        if (!filteredPorts.length) {
+          plist.append(h('div', 'wcc-empty', '没有匹配的监听端口'));
+        } else {
+          filteredPorts.slice(0, 16).forEach((pt) => {
+            const row = h('div', 'wcc-row');
+            const endpoint = `${pt.addr}:${pt.port}`;
+            const main = h('div', 'wcc-row-main');
+            main.append(h('div', 'wcc-row-title', endpoint));
+            const meta = h('div', 'wcc-row-meta');
+            meta.append(h('span', '', `${pt.process || 'unknown'} · PID ${pt.pid}`));
+            main.append(meta);
+            const btns = h('div', 'wcc-row-btns');
+            const cpBtn = h('button', 'wcc-btn', '复制');
+            cpBtn.type = 'button';
+            cpBtn.addEventListener('click', () => copyQuickText(endpoint, endpoint));
+            btns.append(cpBtn);
+            row.append(main, btns);
+            plist.append(row);
+          });
+        }
+        portsSec.append(plist);
+      }
+
+      svcsSec.innerHTML = '';
+      if (cachedNet && Array.isArray(cachedNet.services)) {
+        const filteredSvcs = cachedNet.services.filter(
+          (sv) => !q || String(sv.name || '').toLowerCase().includes(q) || String(sv.display || '').toLowerCase().includes(q)
+        );
+        const shdr = h('div', 'wcc-section-hdr');
+        shdr.append(h('h3', '', `Windows 服务 (${filteredSvcs.length})`));
+        svcsSec.append(shdr);
+        const slist = h('div', 'wcc-list');
+        if (!filteredSvcs.length) {
+          slist.append(h('div', 'wcc-empty', '没有匹配的 Windows 服务'));
+        } else {
+          filteredSvcs.slice(0, 16).forEach((sv) => {
+            const row = h('div', 'wcc-row');
+            const main = h('div', 'wcc-row-main');
+            main.append(h('div', 'wcc-row-title', sv.display || sv.name));
+            const meta = h('div', 'wcc-row-meta');
+            meta.append(h('span', '', sv.name));
+            const isRunning = String(sv.status || '').toLowerCase() === 'running';
+            meta.append(h('span', isRunning ? 'wcc-badge ok' : 'wcc-badge muted', sv.status || 'Unknown'));
+            main.append(meta);
+            row.append(main);
+            slist.append(row);
+          });
+        }
+        svcsSec.append(slist);
+      }
+    };
+
+    sortSel.addEventListener('change', () => {
+      procSortBy = sortSel.value || 'mem';
+      populateAll();
+    });
+    search.addEventListener('input', () => {
+      searchQuery = search.value;
+      populateAll();
+    });
+    populateAll();
+    sec.append(list);
+    body.append(sec, portsSec, svcsSec);
+  }
+
+  function openControlCenter(tab = null) {
+    if (tab) activeTab = tab;
+    buildModal();
+    if (closeAnimTimer) {
+      clearTimeout(closeAnimTimer);
+      closeAnimTimer = null;
+    }
+    backdrop.classList.remove('is-closing');
+    backdrop.hidden = false;
+    syncMaxButtonRectNow();
+    backdrop.querySelectorAll('.wcc-tab').forEach((b) =>
+      b.classList.toggle('is-active', b.dataset.wccTab === activeTab)
+    );
+    syncLiveControls();
+    requestAnimationFrame(updateTabInk);
+    refreshData(false);
+    if (liveEnabled) startLiveMonitor();
+  }
+
+  function closeControlCenter() {
+    stopLiveMonitor();
+    if (!backdrop || backdrop.hidden) return;
+    if (closeAnimTimer) clearTimeout(closeAnimTimer);
+    backdrop.classList.add('is-closing');
+    closeAnimTimer = setTimeout(() => {
+      closeAnimTimer = null;
+      if (backdrop) {
+        backdrop.hidden = true;
+        backdrop.classList.remove('is-closing');
+      }
+      syncMaxButtonRectNow();
+    }, 180);
+  }
+
+  let appMenuWrap = null;
+  let appMenuPop = null;
+
+  function closeAppMenu() {
+    if (!appMenuPop) return;
+    appMenuPop.hidden = true;
+    const btn = document.getElementById('winAppMenuBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function mountAppMenu() {
+    const tbLeft = document.querySelector('.topbar .tb-left');
+    if (!tbLeft || document.getElementById('winAppMenuBtn')) return;
+    appMenuWrap = h('div', 'win-menu-wrap');
+    const btn = h('button', 'tb-btn win-menu-btn');
+    btn.id = 'winAppMenuBtn';
+    btn.type = 'button';
+    btn.title = '应用菜单';
+    btn.setAttribute('aria-label', '应用菜单');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.innerHTML = SVG.menu;
+
+    appMenuPop = h('div', 'win-menu-pop');
+    appMenuPop.setAttribute('role', 'menu');
+    appMenuPop.hidden = true;
+
+    const addGroup = (title, items) => {
+      const sec = h('div', 'win-menu-sec');
+      sec.append(h('div', 'win-menu-kicker', title));
+      items.forEach(([label, shortcut, fn, danger, checkKey]) => {
+        const row = h('button', 'win-menu-item' + (danger ? ' is-danger' : ''));
+        row.type = 'button';
+        row.setAttribute('role', 'menuitem');
+        row.append(h('span', 'win-menu-lbl', label));
+        if (checkKey) {
+          const chk = h('span', 'win-menu-check', '');
+          menuCheckEls[checkKey] = chk;
+          row.append(chk);
+        } else if (shortcut) {
+          row.append(h('kbd', 'win-menu-kbd', shortcut));
+        }
+        row.addEventListener('click', () => {
+          closeAppMenu();
+          fn();
+        });
+        sec.append(row);
+      });
+      appMenuPop.append(sec);
+    };
+
+    const native = window.ccodeNative;
+    addGroup('工作区与项目', [
+      ['新建对话', 'Ctrl+N', () => document.getElementById('newThreadBtn')?.click()],
+      ['选择项目文件夹…', '', () => native?.chooseFolder ? native.chooseFolder() : document.getElementById('attachFolderBtn')?.click()],
+      ['在资源管理器中显示项目', '', () => {
+        const dir = window.ccodeFolderPath?.() || '';
+        if (native?.revealPath) native.revealPath(dir);
+        else api('/api/windows/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: dir || '.', reveal: true }) }).catch(e => showToast(e.message, 'err'));
+      }],
+      ['切换控制台', 'Ctrl+J', () => document.getElementById('tbTerminal')?.click()],
+      ['打开设置…', 'Ctrl+,', () => document.getElementById('tbSettings')?.click()],
+    ]);
+
+    addGroup('Windows 能力', [
+      ['Windows 操控中心', 'Ctrl+Shift+D', () => openControlCenter()],
+      ['截取全屏并附加', 'Ctrl+Shift+X', () => takeScreenshot(null)],
+      ['打开外部终端', 'Ctrl+Alt+T', () => window.ccodeWinControl.launchExternalTerminal()],
+      ['打开本地数据目录', '', () => native?.openDataDir?.()],
+    ]);
+
+    addGroup('视图与会话', [
+      ['任务工作台', 'Ctrl+Shift+W', () => document.getElementById('openTaskStudio')?.click()],
+      ['在当前对话中查找', 'Ctrl+Shift+F', () => window.CcodeLongform?.toggleSearch(true)],
+      ['导出对话为 Markdown', 'Ctrl+Shift+E', () => window.CcodeLongform?.exportMarkdown()],
+      ['顶栏实时状态胶囊', '', () => {
+        miniPillEnabled = !miniPillEnabled;
+        try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
+        if (miniPillEl) miniPillEl.hidden = !miniPillEnabled;
+        syncNativeStateUI();
+        startMiniTelemetryLoop();
+      }, false, 'miniPill'],
+      ['放大 / 缩小 / 重置缩放', 'Ctrl +/-/0', () => native?.zoom?.('reset')],
+      ['重新加载页面', 'Ctrl+R', () => native?.reload ? native.reload() : location.reload()],
+    ]);
+
+    if (native) {
+      addGroup('桌面与本地服务', [
+        ['关闭窗口时最小化到托盘', '', () => native.toggleCloseToTray?.(), false, 'closeToTray'],
+        ['开机自动启动（静默到托盘）', '', () => native.toggleAutostart?.(), false, 'autostart'],
+        ['右键菜单「使用 ccode 打开」', '', () => native.toggleContextMenu?.(), false, 'contextMenu'],
+        ['主题跟随 Windows 系统', '', () => native.toggleFollowSystemTheme?.(), false, 'followSystemTheme'],
+        ['本地服务状态…', '', () => native.serviceStatus?.()],
+        ['重启本地服务', '', () => native.restartServer?.()],
+        ['切换安全渲染模式（解决黑屏）', '', () => native.toggleSafeRender?.()],
+        ['清理渲染缓存并重启…', '', () => native.clearCacheAndRestart?.()],
+        ['退出 ccode', 'Alt+F4', () => native.quit?.(), true],
+      ]);
+    }
+    syncNativeStateUI();
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = appMenuPop.hidden;
+      if (willOpen) {
+        const morePop = document.getElementById('moreMenu');
+        const moreBtn = document.getElementById('moreMenuBtn');
+        if (morePop) morePop.hidden = true;
+        if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
+      }
+      appMenuPop.hidden = !willOpen;
+      btn.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.getElementById('moreMenuBtn')?.addEventListener('click', () => closeAppMenu());
+    document.addEventListener('click', (e) => {
+      if (appMenuPop && !appMenuPop.hidden && !appMenuWrap.contains(e.target)) {
+        closeAppMenu();
+      }
+    });
+
+    appMenuWrap.append(btn, appMenuPop);
+    tbLeft.prepend(appMenuWrap);
+  }
+
+  function mountWindowsSettingsTab() {
+    const navBtn = document.getElementById('settingsNavWindows');
+    const body = document.getElementById('settingsWindowsBody');
+    if (!navBtn || !body || body.dataset.winMounted) return;
+    navBtn.hidden = false;
+    body.dataset.winMounted = '1';
+
+    const native = window.ccodeNative;
+    const toggleList = h('div', 'win-set-list');
+
+    const addSwitch = (key, title, desc, onClick, nativeOnly = false) => {
+      if (nativeOnly && !native) return;
+      const row = h('div', 'win-set-row');
+      const info = h('div', 'win-set-info');
+      info.append(h('strong', '', title), h('span', '', desc));
+      const sw = h('button', 'win-set-switch');
+      sw.type = 'button';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-label', title);
+      sw.append(h('i'));
+      sw.addEventListener('click', onClick);
+      settingsSwitchEls[key] = sw;
+      row.append(info, sw);
+      toggleList.append(row);
+    };
+
+    addSwitch(
+      'closeToTray',
+      '关闭窗口时最小化到托盘',
+      '点击关闭按钮隐藏到系统托盘，全局热键 Ctrl+Alt+C 随时唤醒',
+      () => native.toggleCloseToTray?.(),
+      true
+    );
+    addSwitch(
+      'autostart',
+      '开机自动启动（静默最小化）',
+      '写入当前用户 HKCU 启动项（无需管理员权限），开机后台静默待命',
+      () => {
+        native.toggleAutostart?.();
+        showToast('已更新开机自启设置', 'ok');
+      },
+      true
+    );
+    addSwitch(
+      'contextMenu',
+      '资源管理器右键「使用 ccode 打开」',
+      '在文件夹及目录空白处右键直接以当前目录打开 ccode（HKCU 免提权）',
+      () => {
+        native.toggleContextMenu?.();
+        showToast('已更新资源管理器右键菜单', 'ok');
+      },
+      true
+    );
+    addSwitch(
+      'followSystemTheme',
+      '主题自动跟随 Windows 系统',
+      '监听 Windows 深色/浅色系统主题变化并实时同步窗口边框与界面',
+      () => native.toggleFollowSystemTheme?.(),
+      true
+    );
+    addSwitch(
+      'miniPill',
+      '顶栏常驻实时负载胶囊',
+      '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
+      () => {
+        miniPillEnabled = !miniPillEnabled;
+        try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
+        if (miniPillEl) miniPillEl.hidden = !miniPillEnabled;
+        syncNativeStateUI();
+        startMiniTelemetryLoop();
+      },
+      false
+    );
+    addSwitch(
+      'safeRender',
+      '安全渲染模式（禁用 GPU 硬件加速）',
+      '若遇到显卡驱动兼容导致的黑屏/闪烁，可切换此项并自动重启',
+      () => native.toggleSafeRender?.(),
+      true
+    );
+    body.append(toggleList);
+
+    const acts = h('div', 'win-set-actions');
+    const addAct = (label, fn) => {
+      const b = h('button', 'wcc-btn', label);
+      b.type = 'button';
+      b.addEventListener('click', fn);
+      acts.append(b);
+    };
+    addAct('打开 Windows 操控中心', () => {
+      document.getElementById('settingsClose')?.click();
+      openControlCenter();
+    });
+    if (native) {
+      addAct('查看本地服务状态', () => native.serviceStatus?.());
+      addAct('重启本地服务', () => native.restartServer?.());
+      addAct('打开本地数据目录', () => native.openDataDir?.());
+      addAct('清理渲染缓存并重启', () => native.clearCacheAndRestart?.());
+    }
+    body.append(acts);
+    syncNativeStateUI();
+  }
+
+  function mountTriggers() {
+    if (!isWinPlatform) return;
+
+    mountAppMenu();
+    mountWindowsSettingsTab();
+    installTaskbarProgressObserver();
+
+    // 0. Centered topbar Command Palette search trigger (Ctrl+K)
+    const topbar = document.querySelector('.topbar');
+    const topActions = document.querySelector('.topbar .agent-actions');
+    if (topbar && topActions && !document.getElementById('tbCmdkBar')) {
+      const cmdBtn = h('button', 'tb-cmdk-bar');
+      cmdBtn.id = 'tbCmdkBar';
+      cmdBtn.type = 'button';
+      cmdBtn.title = '打开命令面板 (Ctrl+K)';
+      cmdBtn.setAttribute('aria-label', '搜索命令、对话或操作');
+      const ico = h('span', 'tb-cmdk-ico');
+      ico.innerHTML = SVG.search;
+      cmdBtn.append(
+        ico,
+        h('span', 'tb-cmdk-placeholder', '搜索命令、对话或操作…'),
+        h('kbd', 'tb-cmdk-kbd', 'Ctrl+K')
+      );
+      cmdBtn.addEventListener('click', () => {
+        const pal = document.getElementById('cpPaletteBtn');
+        if (pal) pal.click();
+      });
+      topbar.insertBefore(cmdBtn, topActions);
+    }
+
+    // 1. Topbar quick theme toggle + Windows Control pill + Optional Live Telemetry Pill
+    if (topActions && !document.getElementById('openWinControlBtn')) {
+      const pill = h('button', 'tb-win-pill');
+      pill.id = 'openWinControlBtn';
+      pill.type = 'button';
+      pill.title = 'Windows 操控中心 (Ctrl+Shift+D)';
+      pill.innerHTML =
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg><span>操控</span>';
+      pill.addEventListener('click', () => openControlCenter());
+      topActions.prepend(pill);
+    }
+    if (topActions && !document.getElementById('tbWinTelemetryPill')) {
+      miniPillEl = h('button', 'tb-tele-pill');
+      miniPillEl.id = 'tbWinTelemetryPill';
+      miniPillEl.type = 'button';
+      miniPillEl.title = '本机实时负载（点击打开操控中心）';
+      miniPillEl.hidden = !miniPillEnabled;
+      miniPillEl.append(h('span', 'tb-tele-dot'), h('span', 'tb-tele-txt', 'CPU --% · MEM --%'));
+      miniPillEl.addEventListener('click', () => openControlCenter('overview'));
+      topActions.prepend(miniPillEl);
+      startMiniTelemetryLoop();
+    }
+    if (topActions && !document.getElementById('tbWinThemeBtn')) {
+      const tbtn = h('button', 'tb-btn tb-theme-btn');
+      tbtn.id = 'tbWinThemeBtn';
+      tbtn.type = 'button';
+      const syncThemeBtn = () => {
+        const isDark = document.body.classList.contains('theme-dark');
+        tbtn.innerHTML = isDark ? SVG.sun : SVG.moon;
+        tbtn.title = isDark ? '切换到浅色模式' : '切换到深色模式';
+        tbtn.setAttribute('aria-label', tbtn.title);
+      };
+      syncThemeBtn();
+      let themeXfadeTimer = null;
+      tbtn.addEventListener('click', () => {
+        const next = document.body.classList.contains('theme-dark') ? 'light' : 'dark';
+        const rootEl = document.documentElement;
+        rootEl.classList.add('win-theme-xfade');
+        tbtn.classList.add('is-flipping');
+        if (themeXfadeTimer) clearTimeout(themeXfadeTimer);
+        if (typeof window.ccodeApplyTheme === 'function') {
+          window.ccodeApplyTheme(next);
+        } else {
+          document.querySelector(`#themeToggle .theme-pill[data-theme="${next}"]`)?.click();
+        }
+        syncThemeBtn();
+        themeXfadeTimer = setTimeout(() => {
+          rootEl.classList.remove('win-theme-xfade');
+          tbtn.classList.remove('is-flipping');
+          themeXfadeTimer = null;
+        }, 260);
+      });
+      new MutationObserver(syncThemeBtn).observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+      topActions.prepend(tbtn);
+    }
+
+    // 1b. Native Frameless Window Caption Buttons & Drag Region (only inside ccode.exe)
+    if (window.ccodeNative?.frameless && topbar && !document.getElementById('winCaptionControls')) {
+      document.documentElement.classList.add('win-frameless');
+      const cap = h('div', 'win-cap-controls');
+      cap.id = 'winCaptionControls';
+
+      const minBtn = h('button', 'win-cap-btn');
+      minBtn.type = 'button';
+      minBtn.title = '最小化';
+      minBtn.setAttribute('aria-label', '最小化');
+      minBtn.innerHTML = SVG.winMin;
+      minBtn.addEventListener('click', () => window.ccodeNative.windowMinimize?.());
+
+      winMaxBtnEl = h('button', 'win-cap-btn');
+      winMaxBtnEl.type = 'button';
+      winMaxBtnEl.setAttribute('aria-label', '最大化或还原');
+      winMaxBtnEl.addEventListener('click', () => window.ccodeNative.windowToggleMaximize?.());
+
+      const closeBtn = h('button', 'win-cap-btn is-close');
+      closeBtn.type = 'button';
+      closeBtn.title = '关闭';
+      closeBtn.setAttribute('aria-label', '关闭');
+      closeBtn.innerHTML = SVG.winClose;
+      closeBtn.addEventListener('click', () => window.ccodeNative.windowClose?.());
+
+      cap.append(minBtn, winMaxBtnEl, closeBtn);
+      topbar.append(cap);
+      syncNativeStateUI();
+      scheduleMaxButtonRectSync();
+      window.addEventListener('resize', scheduleMaxButtonRectSync);
+      if (typeof ResizeObserver === 'function') {
+        try {
+          new ResizeObserver(scheduleMaxButtonRectSync).observe(winMaxBtnEl);
+        } catch (_) {}
+      }
+      // Keep HTMAXBUTTON disabled whenever Settings / Command Palette / Control Center modal opens
+      const modalObserver = new MutationObserver(scheduleMaxButtonRectSync);
+      ['settingsPanel', 'cpOverlay'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) modalObserver.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] });
+      });
+
+      topbar.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('button, a, input, select, .win-menu-pop, .more-menu, .win-cap-controls')) return;
+        window.ccodeNative.windowDrag?.();
+      });
+      topbar.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, a, input, select, .win-menu-pop, .more-menu, .win-cap-controls')) return;
+        window.ccodeNative.windowToggleMaximize?.();
+      });
+
+      // 8-direction invisible edge & corner resize grips for native OS resizing across WebView2
+      if (!document.getElementById('winResizeLayer')) {
+        const layer = h('div', 'win-resize-layer');
+        layer.id = 'winResizeLayer';
+        layer.setAttribute('aria-hidden', 'true');
+        ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].forEach((dir) => {
+          const grip = h('div', `win-rz win-rz-${dir}`);
+          grip.dataset.rzDir = dir;
+          grip.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || winState.maximized) return;
+            e.preventDefault();
+            e.stopPropagation();
+            window.ccodeNative.windowResize?.(dir);
+          });
+          layer.append(grip);
+        });
+        document.body.append(layer);
+      }
+    }
+
+    // 2. Icon rail shortcut
+    const railSpacer = document.querySelector('#iconRail .ir-spacer');
+    if (railSpacer && !document.getElementById('irWinControl')) {
+      const btn = h('button', 'ir-btn');
+      btn.id = 'irWinControl';
+      btn.type = 'button';
+      btn.title = 'Windows 操控中心 (Ctrl+Shift+D)';
+      btn.setAttribute('aria-label', 'Windows 操控中心');
+      btn.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>';
+      btn.addEventListener('click', () => openControlCenter());
+      railSpacer.before(btn);
+    }
+
+    // 3. Make conversation project strip clickable to reveal folder in Explorer
+    const projBar = document.getElementById('conversationProject');
+    if (projBar && !projBar.dataset.winRevealBound) {
+      projBar.dataset.winRevealBound = '1';
+      projBar.addEventListener('click', () => {
+        const dir = projBar.title || window.ccodeFolderPath?.() || '';
+        if (!dir) return;
+        if (window.ccodeNative?.revealPath) window.ccodeNative.revealPath(dir);
+        else api('/api/windows/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: dir, reveal: true }) }).catch(() => {});
+      });
+    }
+  }
+
+  window.ccodeWinControl = {
+    open: openControlCenter,
+    close: closeControlCenter,
+    screenshot: () => takeScreenshot(null),
+    launchExternalTerminal: async () => {
+      try {
+        const cid = typeof window.ensureConversationId === 'function' ? window.ensureConversationId() : undefined;
+        const r = await api('/api/windows/launch-terminal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: cid }),
+        });
+        if (r && r.ok === false) throw new Error(r.error || '启动外部终端失败');
+        showToast(`已启动 ${r.launcher || '外部终端'}`, 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    },
+  };
+
+  let lastToggleTs = 0;
+
+  function init() {
+    normalizeWindowsShortcuts(document);
+    mountTriggers();
+    enhanceEmptyThread();
+
+    // Coalesce dynamic DOM mutations into at most one rAF pass so high-frequency
+    // token streaming never triggers synchronous querySelectorAll scans.
+    const chatMessages = document.getElementById('chatMessages');
+    if (chatMessages) {
+      let emptyRaf = 0;
+      new MutationObserver(() => {
+        if (emptyRaf) return;
+        emptyRaf = requestAnimationFrame(() => {
+          emptyRaf = 0;
+          enhanceEmptyThread();
+        });
+      }).observe(chatMessages, {
+        childList: true,
+      });
+    }
+    const cmdk = document.getElementById('cmdkList');
+    if (cmdk) {
+      new MutationObserver(() => normalizeWindowsShortcuts(cmdk)).observe(cmdk, {
+        childList: true,
+        subtree: true,
+      });
+    }
+    const appBody = document.querySelector('.app-body');
+    if (appBody) {
+      const pendingNodes = new Set();
+      let normRaf = 0;
+      new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType === 1) pendingNodes.add(node);
+          }
+        }
+        if (pendingNodes.size && !normRaf) {
+          normRaf = requestAnimationFrame(() => {
+            normRaf = 0;
+            pendingNodes.forEach((n) => {
+              if (n.isConnected) normalizeWindowsShortcuts(n);
+            });
+            pendingNodes.clear();
+          });
+        }
+      }).observe(appBody, { childList: true, subtree: true });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => {
+        if (backdrop && !backdrop.hidden) updateTabInk();
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && liveEnabled && backdrop && !backdrop.hidden && !loading) {
+          refreshData(false, true);
+        }
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (appMenuPop && !appMenuPop.hidden) {
+          e.preventDefault();
+          closeAppMenu();
+          return;
+        }
+        if (backdrop && !backdrop.hidden) {
+          e.preventDefault();
+          closeControlCenter();
+          return;
+        }
+      }
+      if (backdrop && !backdrop.hidden && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          const tabMap = { '1': 'overview', '2': 'windows', '3': 'processes' };
+          if (tabMap[e.key]) {
+            e.preventDefault();
+            backdrop.querySelector(`.wcc-tab[data-wcc-tab="${tabMap[e.key]}"]`)?.click();
+            return;
+          }
+        }
+      }
+      if (!isWinPlatform || e.repeat) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = (e.key || '').toLowerCase();
+      if (mod && e.shiftKey && k === 'd') {
+        const now = Date.now();
+        if (now - lastToggleTs < 250) return;
+        lastToggleTs = now;
+        e.preventDefault();
+        if (backdrop && !backdrop.hidden) closeControlCenter();
+        else openControlCenter();
+        return;
+      }
+      if (mod && e.shiftKey && k === 'x') {
+        e.preventDefault();
+        takeScreenshot(null);
+        return;
+      }
+      if (mod && e.altKey && k === 't') {
+        e.preventDefault();
+        window.ccodeWinControl.launchExternalTerminal();
+        return;
+      }
+      if (mod && e.altKey && k === 's') {
+        e.preventDefault();
+        document.getElementById('tbSidebar')?.click();
+        return;
+      }
+      if (mod && e.shiftKey && k === 'w') {
+        e.preventDefault();
+        document.getElementById('openTaskStudio')?.click();
+        return;
+      }
+      if (mod && e.shiftKey && k === 'p') {
+        e.preventDefault();
+        window.CCodeWorkspace?.show('plugins');
+        return;
+      }
+      if (mod && e.shiftKey && k === 's') {
+        e.preventDefault();
+        window.CCodeWorkspace?.show('skills');
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && k === 'l') {
+        e.preventDefault();
+        const et = document.getElementById('emptyTarget');
+        if (et) { et.focus(); et.select(); }
+        else document.getElementById('composerTarget')?.click();
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && k === 'r' && window.ccodeNative?.reload) {
+        e.preventDefault();
+        window.ccodeNative.reload();
+        return;
+      }
+      if (mod && !e.altKey && window.ccodeNative?.zoom) {
+        if (e.key === '=' || e.key === '+') { e.preventDefault(); window.ccodeNative.zoom('in'); }
+        else if (e.key === '-') { e.preventDefault(); window.ccodeNative.zoom('out'); }
+        else if (e.key === '0') { e.preventDefault(); window.ccodeNative.zoom('reset'); }
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();

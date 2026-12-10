@@ -23,6 +23,8 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -190,13 +192,21 @@ class McpStdioClient(_BaseClient):
             return self._proc
         env = dict(os.environ)
         env.update(self.cfg.env or {})
+        cmd_exe = self.cfg.command
+        extra: dict[str, Any] = {}
+        if os.name == "nt":
+            resolved = shutil.which(cmd_exe)
+            if resolved:
+                cmd_exe = resolved
+            extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         try:
             self._proc = await asyncio.create_subprocess_exec(
-                self.cfg.command, *self.cfg.args,
+                cmd_exe, *self.cfg.args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                **extra,
             )
         except (OSError, ValueError) as e:
             raise McpError(f"cannot start '{self.cfg.command}': {e}") from e
@@ -706,12 +716,39 @@ class CCodeMcpServer:
 
 async def serve_stdio() -> None:
     """Run the MCP server over stdio (newline-delimited JSON-RPC)."""
+    server = CCodeMcpServer()
+
+    if os.name == "nt":
+        # Windows ProactorEventLoop does not support connect_read_pipe/connect_write_pipe on stdio.
+        async def write_win(obj: dict[str, Any]) -> None:
+            data = (json.dumps(obj) + "\n").encode("utf-8")
+            await asyncio.to_thread(_write_stdout_bytes, data)
+
+        while True:
+            line = await asyncio.to_thread(sys.stdin.buffer.readline)
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            try:
+                message = json.loads(text)
+            except json.JSONDecodeError:
+                await write_win(_jsonrpc_error(None, -32700, "parse error"))
+                continue
+            if not isinstance(message, dict):
+                await write_win(_jsonrpc_error(None, -32600, "invalid request"))
+                continue
+            response = await server.handle(message)
+            if response is not None:
+                await write_win(response)
+        return
+
     from asyncio.streams import FlowControlMixin
 
     class _WriteProtocol(FlowControlMixin, asyncio.Protocol):
         """Flow-control-capable protocol so StreamWriter.drain() works on stdout."""
 
-    server = CCodeMcpServer()
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     read_protocol = asyncio.StreamReaderProtocol(reader)
@@ -742,6 +779,11 @@ async def serve_stdio() -> None:
         if response is not None:
             await write(response)
     write_transport.close()
+
+
+def _write_stdout_bytes(data: bytes) -> None:
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
 
 
 def main() -> None:

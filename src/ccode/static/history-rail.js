@@ -83,11 +83,16 @@ function renderChatRail() {
   chatHistory.forEach((message, index) => {
     if (message.type !== 'user') return;
     const nextUser = nextUserIndex[index];
-    const replies = chatHistory.slice(index + 1, nextUser < 0 ? chatHistory.length : nextUser)
-      .filter(item => item.type === 'agent' || item.type === 'result' || item.type === 'system')
-      .map(item => item.text || '').join(' ')
-      .replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
-    userHistory.push({ text: message.text || '', summary: replies });
+    const replyItems = chatHistory.slice(index + 1, nextUser < 0 ? chatHistory.length : nextUser)
+      .filter(item => item.type === 'agent' || item.type === 'result' || item.type === 'system');
+    const rawReply = replyItems.map(item => item.text || '').join('\n');
+    const replies = rawReply.replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
+    userHistory.push({
+      text: message.text || '',
+      summary: replies,
+      chars: (message.text || '').length + rawReply.length,
+      hasCode: rawReply.includes('```'),
+    });
   });
   const entries = userElements.map((element, index) => {
     const message = userHistory[index] || {};
@@ -95,6 +100,9 @@ function renderChatRail() {
       .replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
     return {
       element,
+      turnNum: index + 1,
+      chars: message.chars || clean.length,
+      hasCode: Boolean(message.hasCode),
       title: clean.slice(0, 88) || (lang === 'zh' ? '本轮对话' : 'Conversation'),
       summary: String(message.summary || '').slice(0, 150)
     };
@@ -107,15 +115,18 @@ function renderChatRail() {
   rail.classList.remove('is-empty');
   rail.style.removeProperty('height');
   positionChatRail();
-  rail.innerHTML = entries.slice(-36).map((entry, idx) => {
+  const visibleEntries = entries.slice(-36);
+  rail.innerHTML = visibleEntries.map((entry, idx) => {
+    const sizeText = entry.chars >= 1000 ? (entry.chars / 1000).toFixed(1) + 'k' : String(entry.chars);
+    const metaExtra = (lang === 'zh' ? ` · ${sizeText} 字` : ` · ${sizeText} chars`) +
+      (entry.hasCode ? (lang === 'zh' ? ' · 含代码' : ' · Code') : '');
     return '<button class="rail-mark" type="button" data-rail-index="' + idx + '" aria-label="' + esc(entry.title) + '">' +
       '<span class="rail-pop">' +
         '<strong class="rail-pop-title">' + esc(entry.title) + '</strong>' +
         '<span class="rail-pop-summary">' + esc(entry.summary || (lang === 'zh' ? '本轮对话暂无回复摘要' : 'No response summary for this turn')) + '</span>' +
-        '<span class="rail-pop-meta"><span class="rail-pop-icon">cc</span><span>' + (lang === 'zh' ? '对话记录' : 'Conversation') + ' #' + (idx + 1) + '</span></span>' +
+        '<span class="rail-pop-meta"><span class="rail-pop-icon">#' + entry.turnNum + '</span><span>' + (lang === 'zh' ? '第 ' + entry.turnNum + ' 轮' : 'Turn ' + entry.turnNum) + esc(metaExtra) + '</span></span>' +
       '</span></button>';
   }).join('');
-  const visibleEntries = entries.slice(-36);
   rail.querySelectorAll('.rail-mark').forEach((btn, idx) => {
     const anchor = visibleEntries[idx] && visibleEntries[idx].element;
     btn.setAttribute('aria-expanded', 'false');

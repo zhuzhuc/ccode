@@ -454,11 +454,14 @@ class OllamaProvider(LLMProvider):
                     check_generation(data, "tool" if tools else "text")
                     self._record_usage(data)
                     message = data.get("message") or {}
-                    yield {
+                    chunk = {
                         "delta": (message.get("content") or ""),
                         "tool_calls": message.get("tool_calls") or [],
                         "done": True,
                     }
+                    if message.get("thinking"):
+                        chunk["reasoning_content"] = str(message["thinking"])
+                    yield chunk
                     return
                 finished = False
                 async for line in response.aiter_lines():
@@ -470,11 +473,14 @@ class OllamaProvider(LLMProvider):
                         self._record_usage(data)
                     finished = finished or bool(data.get('done'))
                     message = data.get("message") or {}
-                    yield {
+                    out_chunk: dict[str, Any] = {
                         "delta": str(message.get("content") or ""),
                         "tool_calls": message.get("tool_calls") or [],
                         "done": bool(data.get("done")),
                     }
+                    if message.get("thinking"):
+                        out_chunk["reasoning_delta"] = str(message["thinking"])
+                    yield out_chunk
                 if not finished:
                     raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
 
@@ -668,8 +674,10 @@ class OpenAICompatProvider(LLMProvider):
                     if choice.get("finish_reason"):
                         finished = True
                     delta = choice.get("delta") or {}
-                    if delta.get("reasoning_content"):
-                        reasoning_parts.append(str(delta["reasoning_content"]))
+                    r_piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                    if r_piece:
+                        reasoning_parts.append(r_piece)
+                        yield {"delta": "", "reasoning_delta": r_piece, "tool_calls": [], "done": False}
                     for tc in delta.get("tool_calls") or []:
                         idx = int(tc.get("index", len(pending_calls)))
                         slot = pending_calls.setdefault(idx, {

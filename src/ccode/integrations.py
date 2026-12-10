@@ -8,6 +8,7 @@ import shlex
 import tempfile
 import os
 import signal
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,18 +16,41 @@ from typing import Any
 
 async def _run_process(command: list[str], timeout: float) -> tuple[bytes, bytes]:
     """Own the entire process group until completion, timeout or cancellation."""
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        kwargs["creationflags"] = flags
+    else:
+        kwargs["start_new_session"] = True
     proc = await asyncio.create_subprocess_exec(
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        **kwargs,
     )
     output = asyncio.create_task(proc.communicate())
     try:
         return await asyncio.wait_for(asyncio.shield(output), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError):
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    timeout=5,
+                    check=False,
+                )
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         await output
         raise
 
@@ -386,31 +410,34 @@ async def run_httpx_probe(
         result.errors.append("httpx not installed. Install: go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest")
         return result
 
+    tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
             prefix="cyberfox_httpx_targets_",
             suffix=".txt",
+            delete=False,
         ) as tmp:
             tmp.write("\n".join(targets))
             tmp.flush()
+            tmp_path = tmp.name
 
-            cmd = [
-                "httpx",
-                "-l", tmp.name,
-                "-json",
-                "-title",
-                "-tech-detect",
-                "-status-code",
-                "-content-length",
-                "-websocket",
-                "-silent",
-                "-timeout", str(timeout),
-            ]
+        cmd = [
+            "httpx",
+            "-l", tmp_path,
+            "-json",
+            "-title",
+            "-tech-detect",
+            "-status-code",
+            "-content-length",
+            "-websocket",
+            "-silent",
+            "-timeout", str(timeout),
+        ]
 
-            stdout, _ = await _run_process(cmd, timeout=timeout + 15)
-            output = stdout.decode("utf-8", errors="replace")
+        stdout, _ = await _run_process(cmd, timeout=timeout + 15)
+        output = stdout.decode("utf-8", errors="replace")
     except asyncio.TimeoutError:
         result = HttpxResult()
         result.errors.append("httpx timed out")
@@ -419,6 +446,9 @@ async def run_httpx_probe(
         result = HttpxResult()
         result.errors.append(str(e))
         return result
+    finally:
+        if tmp_path:
+            Path(tmp_path).unlink(missing_ok=True)
 
     result = HttpxResult()
     for line in output.strip().split("\n"):

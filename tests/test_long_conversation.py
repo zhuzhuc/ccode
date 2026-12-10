@@ -187,3 +187,291 @@ def test_model_rewrite_cannot_erase_source_constraints(tmp_path):
     memory = asyncio.run(refresh_memory(store, 'rewrite', messages, SummaryModel(reply='只讨论了新功能，其他内容略。')))
     assert '必须兼容 Python 3.10' in memory['summary']
     assert '保留旧 CLI' in memory['summary']
+
+
+def test_full_history_search_export_remaining_and_manual_compact(tmp_path):
+    from ccode.conversations import compact_memory
+
+    store = ConversationStore(tmp_path / 'full.sqlite3')
+    messages = _history(15, secret_turn=2, secret='BLUE-ORBIT-742')
+    store.save('cid-long', messages)
+
+    # 1. History pagination reports exact remaining visible message count
+    page = store.history('cid-long', limit=10)
+    assert page['has_more'] is True
+    assert page['remaining'] == 20
+    assert page['total'] == 30
+
+    # 2. Full-history search finds early turns outside the latest UI page (CJK + ASCII)
+    found = store.search('cid-long', 'blue-orbit-742')
+    assert found['total_matches'] == 1
+    assert found['matches'][0]['type'] == 'user'
+    assert 'BLUE-ORBIT-742' in found['matches'][0]['snippet']
+
+    # 3. Manual compaction works before reaching 48k overflow
+    compacted = asyncio.run(compact_memory(store, 'cid-long', messages, keep_recent=6))
+    assert compacted is not None
+    assert compacted['covers'] == 24
+    assert 'BLUE-ORBIT-742' in compacted['summary']
+
+    # 4. Full Markdown export includes all 30 messages + rolling memory summary
+    exported = store.export_markdown('cid-long', title='长对话测试', lang='zh')
+    assert exported['count'] == 30
+    assert '# 长对话测试' in exported['markdown']
+    assert '对话记忆摘要' in exported['markdown']
+    assert 'BLUE-ORBIT-742' in exported['markdown']
+    assert '第 14 轮' in exported['markdown']
+
+
+def test_model_aware_context_window_tool_trimming_and_global_search(tmp_path):
+    from ccode.conversations import model_context_budget
+
+    # 1. Model-aware dynamic budgets
+    assert model_context_budget('claude-sonnet-4')[0] > model_context_budget('qwen2.5:7b')[0]
+    assert model_context_budget('gpt-4o')[0] > model_context_budget(None)[0]
+
+    # 2. Old huge tool output is compacted instead of evicting real user requirements
+    msgs = [
+        {'role': 'user', 'content': '核心约束：必须保留旧版 API 兼容'},
+        {'role': 'observation', 'content': 'HEADER-START ' + ('noise ' * 3000) + ' FOOTER-END'},
+        {'role': 'assistant', 'content': '收到，已检查。'},
+        {'role': 'user', 'content': '继续第二步'},
+        {'role': 'assistant', 'content': '正在处理第二步'},
+        {'role': 'user', 'content': '继续第三步'},
+        {'role': 'assistant', 'content': '已完成第三步'},
+    ]
+    win = context_window(msgs, budget=6000)
+    assert any('核心约束：必须保留旧版 API 兼容' in m['content'] for m in win)
+    obs = next(m['content'] for m in win if m['role'] == 'observation')
+    assert '已压缩' in obs and 'HEADER-START' in obs and 'FOOTER-END' in obs
+
+    # 3. Cross-conversation global search finds matches across multiple saved threads
+    store = ConversationStore(tmp_path / 'global_search.sqlite3')
+    store.save('conv-alpha', [
+        {'role': 'user', 'content': '排查 Redis 连接池超时'},
+        {'role': 'assistant', 'content': '建议检查 max_connections 和 socket_timeout=5'},
+    ])
+    store.save('conv-beta', [
+        {'role': 'user', 'content': '配置 Windows ConPTY 终端'},
+        {'role': 'assistant', 'content': '已在 socket_timeout=5 后增加重连逻辑'},
+    ])
+    res = store.search_all('socket_timeout')
+    assert res['total_matches'] == 2
+    cids = {m['cid'] for m in res['matches']}
+    assert cids == {'conv-alpha', 'conv-beta'}
+    assert all(m['title'] for m in res['matches'])
+
+
+def test_fts5_trigram_syncs_append_fork_delete_and_cjk_queries(tmp_path):
+    store = ConversationStore(tmp_path / 'fts.sqlite3')
+    store.append('c1', [
+        {'role': 'user', 'content': '请排查 Windows 连接池泄漏问题'},
+        {'role': 'assistant', 'content': '已发现 ConnectionPool 未释放句柄'},
+    ])
+    assert store._fts_ready is True
+    # CJK 3-char substring hits FTS5 trigram index
+    cjk_hits = store.search_all('连接池')
+    assert cjk_hits['total_matches'] == 1
+    assert cjk_hits['matches'][0]['cid'] == 'c1'
+
+    # Fork inherits FTS entries cleanly
+    store.fork('c1', 'c2', 2)
+    fork_hits = store.search_all('ConnectionPool')
+    assert {m['cid'] for m in fork_hits['matches']} == {'c1', 'c2'}
+
+    # Delete removes FTS entries cleanly (no stale ghost hits)
+    store.delete('c1')
+    after_del = store.search_all('ConnectionPool')
+    assert [m['cid'] for m in after_del['matches']] == ['c2']
+
+    # Re-opening store triggers zero-loss persistence on existing FTS5 DB
+    reopened = ConversationStore(tmp_path / 'fts.sqlite3')
+    assert reopened.search('c2', '连接池')['total_matches'] == 1
+
+
+def test_chat_modes_plan_readonly_and_reasoning_events(monkeypatch):
+    import pytest
+    from pydantic import ValidationError
+    from ccode import web
+    from ccode.api_models import ChatRequest
+
+    # 1. ChatRequest mode validation
+    assert ChatRequest(message="hi").mode == "agent"
+    assert ChatRequest(message="plan", mode="plan").mode == "plan"
+    assert ChatRequest(message="explain", mode="ask").mode == "ask"
+    with pytest.raises(ValidationError):
+        ChatRequest(message="bad", mode="invalid")
+
+    # 2. Plan mode strips mutating tools, preserves read-only inspection, and emits reasoning step
+    seen_tools = []
+    seen_systems = []
+
+    class PlanModel:
+        async def chat_tools(self, messages, tools, **_kw):
+            seen_tools.append([t["function"]["name"] for t in tools])
+            seen_systems.append(messages[0]["content"])
+            return {
+                "content": "1. 读取配置\n2. 补充单元测试",
+                "reasoning_content": "先确认只读规划模式不改文件，再整理实施步骤。",
+                "tool_calls": [],
+            }
+
+    monkeypatch.setattr(web, "create_llm", lambda **kw: PlanModel())
+    result = asyncio.run(web.chat(ChatRequest(
+        message="帮我规划重构方案",
+        conversation_id="plan-mode-test",
+        use_tools=True,
+        mode="plan",
+    )))
+    assert result["mode"] == "plan"
+    assert seen_tools, "expected native chat_tools invocation in plan mode"
+    assert "terminal_run" not in seen_tools[0]
+    assert "project_file_write" not in seen_tools[0]
+    assert "project_file_patch" not in seen_tools[0]
+    assert "Plan Mode" in seen_systems[0]
+    assert any(s.get("type") == "reasoning" for s in result["steps"])
+
+    # 2b. Mid-turn steering emits a visible steer event in timeline steps
+    from ccode import chat_agent
+
+    class SteerModel:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete_text(self, prompt):
+            self.calls += 1
+            if self.calls == 1:
+                chat_agent._chat_steering.setdefault("steer-mode-test", []).append("改用浅色主题验证")
+                return "旧草稿"
+            return "已按中途引导补充浅色主题验证。"
+
+    monkeypatch.setattr(web, "create_llm", lambda **kw: SteerModel())
+    steer_res = asyncio.run(web.chat(ChatRequest(
+        message="写一份测试清单",
+        conversation_id="steer-mode-test",
+        use_tools=False,
+        mode="ask",
+    )))
+    assert any(s.get("type") == "steer" and "浅色主题" in s.get("summary", "") for s in steer_res["steps"])
+    assert "浅色主题验证" in steer_res["response"]
+
+    # 3. Ask mode runs direct conversation without invoking tools
+    ask_calls = []
+
+    class AskModel:
+        async def complete_text(self, prompt):
+            ask_calls.append(prompt)
+            return "这是一个纯问答解释。"
+
+    monkeypatch.setattr(web, "create_llm", lambda **kw: AskModel())
+    ask_res = asyncio.run(web.chat(ChatRequest(
+        message="解释一下 SQLite FTS5 trigram",
+        conversation_id="ask-mode-test",
+        use_tools=True,
+        mode="ask",
+    )))
+    assert ask_res["mode"] == "ask"
+    assert ask_res["tool_calls"] == 0
+    assert ask_calls and "纯问答解释" in ask_res["response"]
+
+
+def test_project_file_mention_scan_skips_heavy_dirs_and_ranks_matches(tmp_path):
+    from ccode.web import _scan_project_files
+
+    (tmp_path / "src" / "ccode").mkdir(parents=True)
+    (tmp_path / "src" / "ccode" / "harness.js").write_text("// harness", encoding="utf-8")
+    (tmp_path / "src" / "ccode" / "web.py").write_text("# web", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# readme", encoding="utf-8")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "harness.js").write_text("// skip", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]", encoding="utf-8")
+
+    all_files = _scan_project_files(str(tmp_path), "", limit=20)
+    paths = [f["path"] for f in all_files]
+    assert "src/ccode/harness.js" in paths
+    assert "README.md" in paths
+    assert all("node_modules" not in p and ".git" not in p for p in paths)
+
+    # Prefix match ranks first; fuzzy subsequence ("hrnjs") still finds harness.js
+    prefix_hits = _scan_project_files(str(tmp_path), "har", limit=10)
+    assert prefix_hits[0]["path"] == "src/ccode/harness.js"
+    fuzzy_hits = _scan_project_files(str(tmp_path), "hrnjs", limit=10)
+    assert fuzzy_hits and fuzzy_hits[0]["path"] == "src/ccode/harness.js"
+
+
+def test_mentioned_files_preload_sandbox_and_streaming_reasoning_deltas(tmp_path, monkeypatch):
+    from ccode import web
+    from ccode.api_models import ChatRequest
+    from ccode.chat_agent import _load_mentioned_project_files
+
+    proj = tmp_path / "repo"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "app.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
+    (proj / "src" / "bin.dat").write_bytes(b"\x00\x01\x02binary")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    # 1. Sandboxed @mention loader reads valid text files, blocks traversal and binaries
+    loaded = _load_mentioned_project_files(
+        str(proj),
+        "请看 @src/app.py 还有 @../secret.txt 和 @src/bin.dat 以及 user@example.com",
+    )
+    assert [rel for rel, _ in loaded] == ["src/app.py"]
+    assert "return 42" in loaded[0][1]
+
+    # 2. Streaming tool-call turn preserves live reasoning_delta into final reasoning step
+    class StreamingReasonModel:
+        async def chat_tools(self, messages, tools, **_kw):
+            raise AssertionError("expected stream_chat_tools when stream=True")
+
+        async def stream_chat_tools(self, messages, tools):
+            assert "return 42" in messages[0]["content"]
+            yield {"delta": "", "reasoning_delta": "先确认函数返回 42，", "tool_calls": [], "done": False}
+            yield {"delta": "", "reasoning_delta": "再给出简洁回答。", "tool_calls": [], "done": False}
+            yield {"delta": "hello() 返回 42。", "tool_calls": [], "done": False}
+            yield {"delta": "", "tool_calls": [], "done": True}
+
+    monkeypatch.setattr(web, "create_llm", lambda **kw: StreamingReasonModel())
+    res = asyncio.run(web.chat(ChatRequest(
+        message="解释一下 @src/app.py 的返回值",
+        conversation_id="stream-reason-test",
+        folder_path=str(proj),
+        use_tools=True,
+        stream=True,
+        mode="plan",
+    )))
+    assert "42" in res["response"]
+    r_steps = [s for s in res["steps"] if s.get("type") == "reasoning"]
+    assert len(r_steps) == 1
+    assert "先确认函数返回 42，再给出简洁回答。" in r_steps[0]["output"]
+
+
+def test_project_tree_endpoint_lists_folders_first_and_blocks_traversal(tmp_path):
+    import pytest
+    from fastapi import HTTPException
+    from ccode.web import _list_project_tree_dir
+
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "main.py").write_text("print(1)", encoding="utf-8")
+    (tmp_path / "empty_dir").mkdir()
+    (tmp_path / "node_modules" / "x").mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# hi", encoding="utf-8")
+
+    root_res = _list_project_tree_dir(str(tmp_path), "")
+    entries = root_res["entries"]
+    kinds = [(e["kind"], e["name"]) for e in entries]
+    # Directories come before files; heavy/dot dirs skipped; .gitignore allowed
+    assert kinds == [("dir", "empty_dir"), ("dir", "src"), ("file", ".gitignore"), ("file", "README.md")]
+    by_name = {e["name"]: e for e in entries}
+    assert by_name["src"]["has_children"] is True
+    assert by_name["empty_dir"]["has_children"] is False
+
+    sub_res = _list_project_tree_dir(str(tmp_path), "src/pkg")
+    assert [e["path"] for e in sub_res["entries"]] == ["src/pkg/main.py"]
+
+    # Path traversal outside project root must be rejected
+    with pytest.raises(HTTPException) as exc_info:
+        _list_project_tree_dir(str(tmp_path), "../")
+    assert exc_info.value.status_code == 400

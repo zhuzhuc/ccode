@@ -613,6 +613,7 @@ function threadRowHtml(th) {
     (th.branch ? '<span class="thread-branch" title="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '" aria-label="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7"/></svg></span>' : '') +
     '<span class="thread-title">' + esc(th.title || '') + '</span>' +
     '<span class="thread-time">' + esc(fmtRunTime(th.updated_at)) + '</span>' +
+    '<button class="thread-edit" type="button" data-thread-edit="' + esc(th.id) + '" title="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '" aria-label="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>' +
     '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + pinIcon() + '</button>' +
     '<button class="thread-del" type="button" data-thread-del="' + esc(th.id) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&#215;</button>' +
   '</div>';
@@ -642,7 +643,7 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
     let collapsed = {};
     try { collapsed = JSON.parse(localStorage.getItem('ccode.collapsed_projects') || '{}') || {}; } catch {}
     for (const [proj, items] of groups) {
-      const label = proj.split('/').filter(Boolean).pop() || proj;
+      const label = proj.split(/[\\/]/).filter(Boolean).pop() || proj;
       const isCollapsed = !!collapsed[proj];
       html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
     }
@@ -671,8 +672,10 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
   }
   el.querySelectorAll('.thread-item').forEach(btn => {
     btn.addEventListener('click', e => {
+      if (e.target.closest('.thread-rename-input')) return;
       if (e.target.closest('.thread-del')) { deleteThread(e.target.closest('.thread-del').dataset.threadDel); return; }
       if (e.target.closest('.thread-pin')) { togglePin(e.target.closest('.thread-pin').dataset.threadPin); return; }
+      if (e.target.closest('.thread-edit')) { renameThread(e.target.closest('.thread-edit').dataset.threadEdit); return; }
       loadThread(btn.dataset.threadId);
     });
     btn.addEventListener('keydown', e => {
@@ -680,7 +683,7 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); loadThread(btn.dataset.threadId); }
     });
     btn.addEventListener('dblclick', e => {
-      if (e.target.closest('.thread-del') || e.target.closest('.thread-pin')) return;
+      if (e.target.closest('.thread-del') || e.target.closest('.thread-pin') || e.target.closest('.thread-edit') || e.target.closest('.thread-rename-input')) return;
       renameThread(btn.dataset.threadId);
     });
   });
@@ -689,7 +692,9 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
 if (typeof document !== 'undefined' && !window.__ccodeThreadHotkeyBound) {
   window.__ccodeThreadHotkeyBound = true;
   document.addEventListener('keydown', e => {
-    if (!(e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && /^[1-9]$/.test(e.key))) return;
+    const isWin = Boolean(document.documentElement?.classList?.contains('win-client')) || (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || ''));
+    const primaryMod = isWin ? (e.ctrlKey && !e.metaKey) : (e.metaKey && !e.ctrlKey);
+    if (!(primaryMod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key))) return;
     const idx = Number(e.key) - 1;
     const items = Array.from(document.querySelectorAll('#pinnedList .thread-item, #threadList .thread-item'))
       .filter(el => !el.closest('.thread-proj-group.is-collapsed'));
@@ -772,12 +777,42 @@ function renameThread(id) {
   const list = readThreads();
   const th = list.find(t => t.id === id);
   if (!th) return;
-  const next = prompt(lang === 'zh' ? '重命名对话' : 'Rename conversation', th.title || '');
-  if (next == null) return;              // cancelled
-  const clean = String(next).trim().slice(0, 60);
-  if (clean) { th.title = clean; th.custom_title = true; }
-  writeThreads(list);
-  renderThreadList();
+  const row = [...document.querySelectorAll('#pinnedList .thread-item, #threadList .thread-item')]
+    .find(el => el.dataset.threadId === id);
+  const titleEl = row?.querySelector('.thread-title');
+  if (!row || !titleEl) return;
+  if (row.querySelector('.thread-rename-input')) return;
+  row.classList.add('is-renaming');
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.className = 'thread-rename-input';
+  inp.value = th.title || '';
+  inp.maxLength = 60;
+  inp.setAttribute('aria-label', lang === 'zh' ? '重命名对话' : 'Rename conversation');
+  let done = false;
+  const finish = commit => {
+    if (done) return;
+    done = true;
+    const clean = commit ? String(inp.value || '').trim().slice(0, 60) : '';
+    row.classList.remove('is-renaming');
+    inp.remove();
+    if (clean && clean !== th.title) {
+      const fresh = readThreads();
+      const target = fresh.find(t => t.id === id);
+      if (target) { target.title = clean; target.custom_title = true; writeThreads(fresh); }
+    }
+    renderThreadList();
+  };
+  inp.addEventListener('click', e => e.stopPropagation());
+  inp.addEventListener('dblclick', e => e.stopPropagation());
+  inp.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+  titleEl.after(inp);
+  requestAnimationFrame(() => { inp.focus(); inp.select(); });
 }
 
 // Scan history is folded away under its own header so the thread list stays
@@ -1051,6 +1086,7 @@ addEventListener('DOMContentLoaded', () => {
   setupEvents();
   setupCommandPalette();
   setupSlashMenu();
+  setupMentionMenu();
   setupDeepThink();
   setupTargetPop();
   setupTerminal();
@@ -1077,11 +1113,19 @@ addEventListener('DOMContentLoaded', () => {
     autosizeComposer();
     updateComposerStatus();
     updateSlashMenu();
+    updateMentionMenu();
   });
   // Setup report modal close
   setupReportModal();
   // Greeting cap click delegation
   $('chatMessages').addEventListener('click', function(e) {
+    var mentionChip = e.target.closest('.user-mention-chip[data-open-path]');
+    if (mentionChip) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.ccodeOpenFile === 'function') window.ccodeOpenFile(mentionChip.dataset.openPath);
+      return;
+    }
     var cap = e.target.closest('.cap');
     if (cap) capClick(cap.dataset.action);
     var errAction = e.target.closest('[data-error-action="settings"]');
@@ -1555,6 +1599,9 @@ function setupMoreMenu() {
 // the palette never duplicates behaviour.
 let cmdkItems = [];
 let paletteThreads = [];
+let paletteRemoteHits = [];
+let paletteRemoteTimer = 0;
+let paletteRemoteSeq = 0;
 let paletteReturnFocus = null;
 let cmdkIndex = 0;
 
@@ -1562,7 +1609,11 @@ function paletteCommands() {
   return [
     { group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: '⌘N', glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
     { group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: '⌘⇧F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出对话为 Markdown' : 'Export conversation (.md)', kbd: '⌘⇧E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：规划模式 (Plan)' : 'Switch to Plan mode', glyph: '❖', run: () => { closePalette(); window.ccodeSetChatMode?.('plan'); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：自动执行 (Agent)' : 'Switch to Agent mode', glyph: '⚡', run: () => { closePalette(); window.ccodeSetChatMode?.('agent'); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：快速问答 (Ask)' : 'Switch to Ask mode', glyph: '💬', run: () => { closePalette(); window.ccodeSetChatMode?.('ask'); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '压缩当前对话记忆 (/compact)' : 'Compact conversation memory', glyph: '⇪', run: () => { closePalette(); window.CcodeLongform?.compactNow(); } },
+    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', kbd: '⌘⇧E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
     { group: () => t('grp_chat'), label: () => t('cmd_clear'), glyph: '⌫', run: () => clearChatHistory() },
     { group: () => t('grp_chat'), label: () => t('cmd_help'), glyph: '?', run: () => { closePalette(); showHelp(); } },
     { group: () => t('grp_scan'), label: () => t('cmd_scan'), glyph: '▶', run: () => { closePalette(); startFullScan(); } },
@@ -1583,6 +1634,7 @@ function paletteCommands() {
     { group: () => t('grp_ui'), label: () => t('cmd_plugins'), glyph: '⧉', run: () => { closePalette(); const b = $('navPlugins'); if (b) b.click(); } },
     { group: () => t('grp_ui'), label: () => t('cmd_skills'), glyph: '✦', run: () => { closePalette(); const b = $('navSkills'); if (b) b.click(); } },
     { group: () => t('grp_ui'), label: () => t('cmd_settings'), kbd: '⌘,', glyph: '⚙', run: () => { closePalette(); openSettings(); } },
+    { group: () => t('grp_ui'), label: () => lang === 'zh' ? '快捷键指南' : 'Keyboard shortcuts', kbd: '⌘/', glyph: '⌨', run: () => { closePalette(); openShortcutsModal(); } },
     { group: () => t('grp_ui'), label: () => t('cmd_theme'), glyph: '◐', run: () => { closePalette(); cycleTheme(); } },
     { group: () => t('grp_ui'), label: () => t('cmd_lang'), glyph: '文', run: () => { closePalette(); toggleLang(); } },
   ];
@@ -1605,7 +1657,34 @@ function cmdkMatch(label, q) {
   return 100 - pos;
 }
 
-function renderPalette() {
+async function openGlobalSearchHit(cid, query) {
+  const threads = readThreads();
+  const existing = threads.find(th => th.conv_id === cid);
+  if (existing) {
+    loadThread(existing.id);
+  } else {
+    try {
+      const page = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/history?limit=100');
+      conversationId = cid;
+      chatHistory = Array.isArray(page.messages) ? page.messages : [];
+      renderHistoryList(chatHistory);
+    } catch (err) {
+      toast(err?.message || (lang === 'zh' ? '加载历史会话失败' : 'Failed to load conversation'), 'err');
+      return;
+    }
+  }
+  setTimeout(() => {
+    window.CcodeLongform?.toggleSearch(true);
+    const inp = document.getElementById('chatSearchInput');
+    if (inp && query) {
+      inp.value = query;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }, 160);
+}
+
+function renderPalette(skipRemote = false) {
+  const skip = skipRemote === true;
   const list = $('cmdkList');
   const input = $('cmdkInput');
   if (!list || !input) return;
@@ -1619,8 +1698,37 @@ function renderPalette() {
   }
   scored.sort((a, b) => b.score - a.score);
   cmdkItems = scored.map(s => s.c);
+  if (q.length >= 2 && paletteRemoteHits.length) {
+    cmdkItems.push(...paletteRemoteHits);
+  }
   cmdkIndex = 0;
   input.removeAttribute('aria-activedescendant');
+  if (!skip) {
+    clearTimeout(paletteRemoteTimer);
+    if (q.length < 2) {
+      paletteRemoteHits = [];
+    } else {
+      const seq = ++paletteRemoteSeq;
+      paletteRemoteTimer = setTimeout(async () => {
+        try {
+          const r = await fetch('/api/chats/search?q=' + encodeURIComponent(q) + '&limit=10');
+          if (!r.ok || seq !== paletteRemoteSeq) return;
+          const data = await r.json();
+          const curQ = ($('cmdkInput')?.value || '').trim();
+          if (curQ !== q || $('cmdkOverlay')?.hidden) return;
+          paletteRemoteHits = (data.matches || []).map(hit => ({
+            group: () => lang === 'zh' ? '全部历史消息匹配' : 'Global history matches',
+            label: () => hit.title || hit.cid,
+            snippet: hit.snippet || '',
+            kbd: hit.type === 'user' ? (lang === 'zh' ? '用户' : 'User') : 'ccode',
+            glyph: '≡',
+            run: () => openGlobalSearchHit(hit.cid, q),
+          }));
+          renderPalette(true);
+        } catch (_) {}
+      }, 160);
+    }
+  }
   if (!cmdkItems.length) {
     list.innerHTML = '<div class="cmdk-empty">' + esc(lang === 'zh' ? '没有匹配的命令或对话' : 'No matching commands or chats') + '</div>';
     return;
@@ -1630,9 +1738,10 @@ function renderPalette() {
   cmdkItems.forEach((c, i) => {
     const g = c.group();
     if (g !== lastGroup) { html += '<div class="cmdk-group">' + esc(g) + '</div>'; lastGroup = g; }
-    html += '<button class="cmdk-item' + (i === cmdkIndex ? ' on' : '') + '" type="button" tabindex="-1" role="option" aria-selected="' + (i === cmdkIndex) + '" id="cmdk-option-' + i + '" data-cmdk="' + i + '">' +
+    const sub = c.snippet ? '<span class="cmdk-snippet">' + esc(c.snippet) + '</span>' : '';
+    html += '<button class="cmdk-item' + (c.snippet ? ' has-snippet' : '') + (i === cmdkIndex ? ' on' : '') + '" type="button" tabindex="-1" role="option" aria-selected="' + (i === cmdkIndex) + '" id="cmdk-option-' + i + '" data-cmdk="' + i + '">' +
       '<span class="cmdk-glyph">' + esc(c.glyph) + '</span>' +
-      '<span class="cmdk-label">' + esc(c.label()) + '</span>' +
+      '<span class="cmdk-label-wrap"><span class="cmdk-label">' + esc(c.label()) + '</span>' + sub + '</span>' +
       (c.kbd ? '<span class="cmdk-kbd">' + esc(c.kbd) + '</span>' : '') +
       '</button>';
   });
@@ -1696,6 +1805,8 @@ function closePalette() {
   paletteReturnFocus = null;
   cmdkItems = [];
   paletteThreads = [];
+  paletteRemoteHits = [];
+  clearTimeout(paletteRemoteTimer);
   cmdkIndex = 0;
 }
 
@@ -1788,9 +1899,16 @@ function slashCommands() {
     { cmd: '/settings', label: () => t('cmd_settings'), run: () => openSettings() },
     { cmd: '/target', label: () => t('cmd_target'), run: () => toggleTargetPop(true) },
     { cmd: '/new', label: () => t('cmd_new'), run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
+    { cmd: '/plan', label: () => lang === 'zh' ? '切换为规划模式（只读分析并先出方案）' : 'Switch to Plan mode (read-only plan first)', run: () => window.ccodeSetChatMode?.('plan') },
+    { cmd: '/agent', label: () => lang === 'zh' ? '切换为自动执行模式（读写文件与验证）' : 'Switch to Agent mode (full execution)', run: () => window.ccodeSetChatMode?.('agent') },
+    { cmd: '/ask', label: () => lang === 'zh' ? '切换为快速问答模式（纯流式对话）' : 'Switch to Ask mode (fast direct chat)', run: () => window.ccodeSetChatMode?.('ask') },
+    { cmd: '/compact', label: () => lang === 'zh' ? '压缩整理当前对话记忆' : 'Compact conversation memory', run: () => window.CcodeLongform?.compactNow() },
+    { cmd: '/export', label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', run: () => window.CcodeLongform?.exportMarkdown() },
+    { cmd: '/find', label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', run: () => window.CcodeLongform?.toggleSearch(true) },
     { cmd: '/clear', label: () => t('cmd_clear'), run: () => clearChatHistory() },
     { cmd: '/theme', label: () => t('cmd_theme'), run: () => cycleTheme() },
     { cmd: '/lang', label: () => t('cmd_lang'), run: () => toggleLang() },
+    { cmd: '/keys', label: () => lang === 'zh' ? '查看快捷键指南 (Ctrl+/)' : 'Keyboard shortcuts (Ctrl+/)', run: () => openShortcutsModal() },
     { cmd: '/help', label: () => t('cmd_help'), run: () => showHelp() },
   ];
 }
@@ -1861,6 +1979,128 @@ function setupSlashMenu() {
   });
 }
 
+// ─── @ Project File Mention Autocomplete (Codex / Antigravity / Claude parity) ─
+let mentionItems = [];
+let mentionIndex = 0;
+let mentionRange = null;
+let mentionTimer = 0;
+let mentionSeq = 0;
+
+function parseMentionTrigger(text, caret) {
+  const s = String(text || '');
+  const pos = typeof caret === 'number' ? Math.max(0, Math.min(caret, s.length)) : s.length;
+  const before = s.slice(0, pos);
+  const m = before.match(/(?:^|[\s([{"'，。！？、])@([^\s@]{0,64})$/);
+  if (!m) return null;
+  const query = m[1] || '';
+  const start = pos - query.length - 1;
+  return { start, end: pos, query };
+}
+
+function hideMentionMenu() {
+  clearTimeout(mentionTimer);
+  const menu = $('mentionMenu');
+  if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  mentionItems = [];
+  mentionIndex = 0;
+  mentionRange = null;
+}
+
+function renderMentionMenu(files, query) {
+  const menu = $('mentionMenu');
+  if (!menu) return;
+  mentionItems = Array.isArray(files) ? files : [];
+  if (!mentionItems.length) {
+    if (!query) { hideMentionMenu(); return; }
+    menu.innerHTML =
+      '<div class="mention-head"><span>@ ' + (lang === 'zh' ? '引用项目文件' : 'Mention project file') + '</span></div>' +
+      '<div class="mention-empty">' + (lang === 'zh' ? '未找到匹配文件' : 'No matching files') + '</div>';
+    menu.hidden = false;
+    return;
+  }
+  mentionIndex = Math.min(mentionIndex, mentionItems.length - 1);
+  const iconHtml = typeof changeFileIcon === 'function'
+    ? (name => changeFileIcon(name))
+    : (name => '<span class="hc-icon ext-cfg">' + esc((name.split('.').pop() || 'FILE').slice(0, 3).toUpperCase()) + '</span>');
+  const head = '<div class="mention-head"><span>@ ' + (lang === 'zh' ? '引用项目文件' : 'Mention project file') + '</span><span class="mention-hint">' + (lang === 'zh' ? '↑↓ 选择 · Tab/Enter 插入' : '↑↓ navigate · Tab/Enter insert') + '</span></div>';
+  const rows = mentionItems.map((f, i) =>
+    '<button class="mention-item' + (i === mentionIndex ? ' on' : '') + '" type="button" role="option" aria-selected="' + (i === mentionIndex) + '" data-mention="' + i + '">' +
+      iconHtml(f.name) +
+      '<span class="mention-name">' + esc(f.name) + '</span>' +
+      '<span class="mention-dir" title="' + esc(f.path) + '">' + esc(f.dir === '.' ? '' : f.dir) + '</span>' +
+    '</button>'
+  ).join('');
+  menu.innerHTML = head + '<div class="mention-list">' + rows + '</div>';
+  menu.hidden = false;
+}
+
+function moveMention(delta) {
+  if (!mentionItems.length) return;
+  mentionIndex = (mentionIndex + delta + mentionItems.length) % mentionItems.length;
+  const menu = $('mentionMenu');
+  if (!menu) return;
+  menu.querySelectorAll('.mention-item').forEach((el, i) => {
+    const active = i === mentionIndex;
+    el.classList.toggle('on', active);
+    el.setAttribute('aria-selected', String(active));
+  });
+  menu.querySelector('.mention-item.on')?.scrollIntoView({ block: 'nearest' });
+}
+
+function acceptMention() {
+  const item = mentionItems[mentionIndex];
+  const input = $('userInput');
+  if (!item || !input || !mentionRange) { hideMentionMenu(); return; }
+  const val = input.value;
+  const insert = '@' + item.path + ' ';
+  const nextVal = val.slice(0, mentionRange.start) + insert + val.slice(mentionRange.end);
+  const nextCaret = mentionRange.start + insert.length;
+  hideMentionMenu();
+  input.value = nextVal;
+  input.focus();
+  if (typeof input.setSelectionRange === 'function') input.setSelectionRange(nextCaret, nextCaret);
+  autosizeComposer();
+  updateComposerStatus();
+}
+
+function updateMentionMenu() {
+  const input = $('userInput');
+  const slash = $('slashMenu');
+  if (!input || (slash && !slash.hidden)) { hideMentionMenu(); return; }
+  const trig = parseMentionTrigger(input.value, input.selectionStart);
+  if (!trig) { hideMentionMenu(); return; }
+  mentionRange = trig;
+  mentionIndex = 0;
+  clearTimeout(mentionTimer);
+  const seq = ++mentionSeq;
+  mentionTimer = setTimeout(async () => {
+    try {
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+      const r = await fetch('/api/project/files?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(trig.query) + '&limit=12');
+      if (!r.ok || seq !== mentionSeq) return;
+      const data = await r.json();
+      if (seq !== mentionSeq || !mentionRange) return;
+      renderMentionMenu(data.files || [], trig.query);
+    } catch {}
+  }, trig.query ? 55 : 20);
+}
+
+function setupMentionMenu() {
+  const menu = $('mentionMenu');
+  const input = $('userInput');
+  if (!menu) return;
+  menu.addEventListener('mousedown', e => {
+    const item = e.target.closest('[data-mention]');
+    if (!item) return;
+    e.preventDefault();
+    mentionIndex = parseInt(item.dataset.mention, 10) || 0;
+    acceptMention();
+  });
+  input?.addEventListener('blur', () => { setTimeout(hideMentionMenu, 140); });
+  window.ccodeParseMentionTrigger = parseMentionTrigger;
+  window.ccodeRenderMentionMenu = renderMentionMenu;
+}
+
 // ─── 深度思考 chip (DeepSeek-style mode toggle) ─────────────────────────────
 let deepThink = false;
 
@@ -1902,6 +2142,90 @@ function regenIcon() {
 // ---- Events ----
 function setupEvents() {
   document.addEventListener('click', async event=>{
+    const foldBtn=event.target.closest('[data-fold-code]');
+    if(foldBtn){
+      const box=foldBtn.closest('.md-code');
+      if(!box)return;
+      const collapsed=box.classList.toggle('is-code-collapsed');
+      const headBtn=box.querySelector('.md-code-head [data-fold-code]');
+      if(headBtn){
+        headBtn.textContent=collapsed?(lang==='zh'?'展开':'Expand'):(lang==='zh'?'收起':'Collapse');
+        headBtn.setAttribute('aria-expanded',String(!collapsed));
+      }
+      if(collapsed){
+        const rect=box.getBoundingClientRect();
+        if(rect.top<64)box.scrollIntoView({block:'nearest',behavior:'smooth'});
+      }
+      return;
+    }
+    const wrapBtn=event.target.closest('[data-wrap-code]');
+    if(wrapBtn){
+      const box=wrapBtn.closest('.md-code');
+      if(!box)return;
+      const wrapped=box.classList.toggle('is-code-wrap');
+      wrapBtn.classList.toggle('is-on',wrapped);
+      wrapBtn.setAttribute('aria-pressed',String(wrapped));
+      return;
+    }
+    const lineNoBtn=event.target.closest('[data-linenos-code]');
+    if(lineNoBtn){
+      const box=lineNoBtn.closest('.md-code');
+      if(!box)return;
+      const on=box.classList.toggle('has-linenos');
+      lineNoBtn.classList.toggle('is-on',on);
+      lineNoBtn.setAttribute('aria-pressed',String(on));
+      return;
+    }
+    const runBtn=event.target.closest('[data-run-code]');
+    if(runBtn){
+      const raw=(runBtn.closest('.md-code')?.querySelector('code')?.textContent||'').trim();
+      if(!raw)return;
+      const codeLang=(runBtn.dataset.lang||'').toLowerCase();
+      const drawer=$('terminalDrawer');
+      if(drawer&&drawer.hidden)$('tbTerminal')?.click();
+      const shellSel=$('termShell');
+      if(shellSel&&!shellSel.closest('[hidden]')){
+        if((codeLang==='cmd'||codeLang==='bat'||codeLang==='dos')&&shellSel.value!=='cmd'){
+          shellSel.value='cmd';shellSel.dispatchEvent(new Event('change',{bubbles:true}));
+        }else if((codeLang==='powershell'||codeLang==='ps1'||codeLang==='pwsh')&&shellSel.value==='cmd'){
+          shellSel.value='powershell';shellSel.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+      }
+      const compact=raw.replace(/\r?\n\s*/g,' ');
+      const inp=$('termInput');
+      if(inp){
+        inp.value=compact;
+        setTimeout(()=>{inp.focus();inp.select();},60);
+      }
+      if(typeof toast==='function')toast('已填入终端，按 Enter 执行','ok');
+      return;
+    }
+    const copyTblBtn=event.target.closest('[data-copy-table]');
+    if(copyTblBtn){
+      const tbl=copyTblBtn.closest('.md-table-wrap')?.querySelector('table');
+      if(!tbl)return;
+      const mode=copyTblBtn.dataset.copyTable||'tsv';
+      const readRow=tr=>[...tr.children].map(td=>String(td.textContent||'').replace(/\s+/g,' ').trim());
+      const headRow=tbl.querySelector('thead tr');
+      const bodyRows=[...tbl.querySelectorAll('tbody tr')];
+      let out='';
+      if(mode==='md'){
+        const h=headRow?readRow(headRow):[];
+        const escMd=s=>s.replace(/\|/g,'\\|');
+        if(h.length){
+          out+='| '+h.map(escMd).join(' | ')+' |\n| '+h.map(()=>'---').join(' | ')+' |\n';
+        }
+        out+=bodyRows.map(tr=>'| '+readRow(tr).map(escMd).join(' | ')+' |').join('\n');
+      }else{
+        const all=headRow?[headRow,...bodyRows]:bodyRows;
+        out=all.map(tr=>readRow(tr).join('\t')).join('\n');
+      }
+      await copyText(out);
+      const prev=copyTblBtn.textContent;
+      copyTblBtn.textContent=t('copied');
+      setTimeout(()=>{copyTblBtn.textContent=prev;},1200);
+      return;
+    }
     const button=event.target.closest('[data-copy-code]');
     if(!button)return;
     const text=button.closest('.md-code')?.querySelector('code')?.textContent||'';
@@ -1910,15 +2234,44 @@ function setupEvents() {
   });
   $('sendBtn').addEventListener('click', () => { if ((chatRequestActive || activeRunId) && !$('userInput').value.trim()) stopActiveTask(); else sendMessage(); });
   $('composerStopBtn').addEventListener('click', stopActiveTask);
+  if ($('composerMode')) {
+    $('composerMode').addEventListener('click', () => window.ccodeCycleChatMode?.());
+    window.ccodeSetChatMode?.(typeof getChatMode === 'function' ? getChatMode() : 'agent', true);
+  }
+  if ($('composerSteerBtn')) $('composerSteerBtn').addEventListener('click', () => window.ccodeSteerActiveNow?.());
+  $('wsCodeBtn')?.addEventListener('click', () => window.ccodeToggleWorkspacePane?.());
+  $('wsFindBtn')?.addEventListener('click', () => window.CcodeLongform?.toggleSearch(true));
+  $('wsCompactBtn')?.addEventListener('click', () => window.CcodeLongform?.compactNow());
+  $('wsExportBtn')?.addEventListener('click', () => window.CcodeLongform?.exportMarkdown());
+  $('wsShortcutsBtn')?.addEventListener('click', () => openShortcutsModal());
   $('userInput').addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
-    // Slash menu has keyboard priority while visible.
+    // Slash menu or @ mention picker has keyboard priority while visible.
     const menu = $('slashMenu');
     if (menu && !menu.hidden) {
       if (e.key === 'ArrowDown') { e.preventDefault(); moveSlash(1); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); moveSlash(-1); return; }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptSlash(); return; }
       if (e.key === 'Escape') { e.preventDefault(); hideSlashMenu(); return; }
+    }
+    const mMenu = $('mentionMenu');
+    if (mMenu && !mMenu.hidden && mentionItems.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveMention(1); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); moveMention(-1); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptMention(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); hideMentionMenu(); return; }
+    }
+    // Claude Code / Codex parity: Shift+Tab cycles Agent -> Plan -> Ask mode
+    if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      window.ccodeCycleChatMode?.();
+      return;
+    }
+    // Codex parity: Ctrl+Enter while a turn is running steers the active turn immediately
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && chatRequestActive && $('userInput').value.trim()) {
+      e.preventDefault();
+      window.ccodeSteerActiveNow?.();
+      return;
     }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
@@ -1966,11 +2319,30 @@ function setupEvents() {
       closeOutputViewer();
     }
   });
-  // "Jump to latest" + clearing the unread flag when the user scrolls back down.
-  if ($('jumpLatest')) $('jumpLatest').addEventListener('click', () => scrollDown(true));
+  // "Jump to top / latest" floating pills for long conversations.
+  if ($('jumpTop')) $('jumpTop').addEventListener('click', () => {
+    const el = $('chatScroll');
+    if (el) el.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  if ($('jumpLatest')) $('jumpLatest').addEventListener('click', () => {
+    const el = $('chatScroll');
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    setChatUnread(false);
+  });
   if ($('chatScroll')) $('chatScroll').addEventListener('scroll', () => {
     const el = $('chatScroll');
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) setChatUnread(false);
+    const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distBottom < 80) setChatUnread(false);
+    const jTop = $('jumpTop');
+    if (jTop) jTop.classList.toggle('show', el.scrollTop > 480);
+    const jBot = $('jumpLatest');
+    if (jBot) jBot.classList.toggle('show', chatUnread || distBottom > 320);
+  });
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
+      e.preventDefault();
+      openShortcutsModal();
+    }
   });
 
   $('providerSelect').addEventListener('change', e => {
@@ -2101,7 +2473,12 @@ let composerFrame = 0;
 function flushComposerDraft() {
   clearTimeout(draftTimer);
   if (!pendingDraft) return;
-  try { localStorage.setItem(pendingDraft.key, pendingDraft.value); } catch {}
+  try {
+    // Avoid blocking localStorage or hitting quota on massive pastes (>96 KB)
+    if (pendingDraft.value.length <= 98304) {
+      localStorage.setItem(pendingDraft.key, pendingDraft.value);
+    }
+  } catch {}
   pendingDraft = null;
 }
 function restoreComposerDraft() {
@@ -2117,13 +2494,22 @@ function autosizeComposer() {
   if (pendingDraft && pendingDraft.key !== key) flushComposerDraft();
   pendingDraft = {key, value: input.value};
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(flushComposerDraft, 180);
+  draftTimer = setTimeout(flushComposerDraft, input.value.length > 8000 ? 600 : 180);
   if (composerFrame) return;
   composerFrame = requestAnimationFrame(() => {
     composerFrame = 0;
     input.style.height = 'auto';
-    input.style.height = Math.min(Math.max(input.scrollHeight, 36), 200) + 'px';
+    input.style.height = Math.min(Math.max(input.scrollHeight, 36), 220) + 'px';
   });
+}
+
+function estimateComposerTokens(text) {
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x2e7f) cjk++;
+  }
+  const other = text.length - cjk;
+  return Math.max(1, Math.round(cjk * 0.7 + other * 0.28));
 }
 
 function updateComposerStatus(label) {
@@ -2140,6 +2526,8 @@ function updateComposerStatus(label) {
     if (modeChanged || !send.firstElementChild) send.innerHTML=mode==='stop'?'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>':'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
   }
   if ($('composerStopBtn')) $('composerStopBtn').hidden=!(stoppable && hasText);
+  if ($('composerSteerBtn')) $('composerSteerBtn').hidden=!(chatRequestActive && hasText);
+  if ($('composerSteerBar')) $('composerSteerBar').hidden=!chatRequestActive;
   const status = $('composerStatus');
   const input = $('userInput');
   if (!status || !input) return;
@@ -2148,13 +2536,42 @@ function updateComposerStatus(label) {
   if (label) {
     status.textContent = label;
     status.classList.add('is-active');
+    status.classList.remove('is-long-warn');
     status.hidden = false;
     return;
   }
-  const len = input.value.trim().length;
+  const raw = input.value.trim();
+  const len = raw.length;
   status.hidden = !len;
-  status.textContent = len ? (len + ' ' + t('composer_chars')) : t('composer_empty');
-  status.classList.toggle('is-active', !!len);
+  if (!len) {
+    status.textContent = t('composer_empty');
+    status.classList.remove('is-active', 'is-long-stats', 'is-long-warn');
+    return;
+  }
+  const lines = raw.split('\n').length;
+  const isLongInput = len >= 400 || lines >= 6;
+  if (isLongInput) {
+    const estTok = estimateComposerTokens(raw);
+    const tokLabel = estTok >= 1000 ? (estTok / 1000).toFixed(1) + 'k' : String(estTok);
+    status.textContent = lang === 'zh'
+      ? `${len.toLocaleString()}字 · ≈${tokLabel}tok`
+      : `${len.toLocaleString()}c · ≈${tokLabel}t`;
+    status.title = lang === 'zh'
+      ? `${len.toLocaleString()} 字 · ${lines} 行 · 约 ${estTok.toLocaleString()} tokens`
+      : `${len.toLocaleString()} chars · ${lines} lines · ~${estTok.toLocaleString()} tokens`;
+  } else {
+    status.textContent = len + ' ' + t('composer_chars');
+    status.title = '';
+  }
+  const isHuge = len >= 12000;
+  status.classList.add('is-active');
+  status.classList.toggle('is-long-stats', isLongInput);
+  status.classList.toggle('is-long-warn', isHuge);
+  if (isHuge) {
+    status.title = lang === 'zh'
+      ? `${len.toLocaleString()} 字 · ${lines} 行 — 输入较长，建议直接拖入或上传文本文件`
+      : `${len.toLocaleString()} chars · ${lines} lines — consider uploading as a file attachment`;
+  }
 }
 
 // ---- Greeting ----
@@ -2163,25 +2580,35 @@ function drawGreeting() {
   if (!msgs) return;
   const zh = lang === 'zh';
   const actions = [
-    ['attachFolderBtn', 'folder', zh ? '打开项目文件夹' : 'Open project folder'],
-    ['attachBtn', 'file', zh ? '添加文件' : 'Attach files'],
-    ['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats'],
+    ['attachFolderBtn', 'folder', zh ? '打开项目文件夹' : 'Open project folder', zh ? '挂载本地代码仓库' : 'Attach a local repository'],
+    ['attachBtn', 'file', zh ? '添加文件' : 'Attach files', zh ? '文档、图片或日志分析' : 'Docs, images, or logs'],
+    ['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats', zh ? '全局快捷搜索 Ctrl+K' : 'Quick search Ctrl+K'],
   ];
   msgs.innerHTML = '<section class="empty-thread project-start">' +
-    '<div class="empty-inner"><header class="project-start-heading">' +
-    '<img src="/static/ccode-icon.png" width="52" height="52" alt="ccode">' +
-    '<h1>' + (zh ? '开始新的工作' : 'Start a new task') + '</h1></header>' +
-    '<div class="project-start-actions"></div></div></section>';
+    '<div class="empty-inner">' +
+    '<div class="project-start-actions"></div>' +
+    '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"></div>' +
+    '</div></section>';
   const group = msgs.querySelector('.project-start-actions');
-  for (const [control, icon, label] of actions) {
+  for (const [control, icon, label, sub] of actions) {
     const button = document.createElement('button');
     button.type = 'button';
     const glyph = document.createElement('span');
     glyph.className = 'project-start-icon';
+    button.dataset.cardKind = icon;
     if (icon === 'folder') button.classList.add('project-start-primary');
     glyph.dataset.workspaceIcon = icon;
     glyph.setAttribute('aria-hidden', 'true');
-    button.append(glyph, label);
+    const body = document.createElement('span');
+    body.className = 'project-start-copy';
+    const title = document.createElement('span');
+    title.className = 'project-start-title';
+    title.textContent = label;
+    const desc = document.createElement('span');
+    desc.className = 'project-start-desc';
+    desc.textContent = sub;
+    body.append(title, desc);
+    button.append(glyph, body);
     if (control === 'cpPaletteBtn') {
       button.setAttribute('aria-haspopup', 'dialog');
       button.addEventListener('click', openPalette);
@@ -2191,6 +2618,48 @@ function drawGreeting() {
     group.appendChild(button);
   }
   window.CCodeWorkspace?.fillIcons(group);
+  const quickRow = msgs.querySelector('.home-quick-modes');
+  if (quickRow) {
+    const quickItems = [
+      {
+        mode: 'plan',
+        dot: 'is-plan',
+        label: zh ? '规划方案（只读调研）' : 'Plan mode (read-only)',
+        run: () => {
+          window.ccodeSetChatMode?.('plan', true);
+          setComposerValue(zh ? '先只读分析项目结构，再制定分步改造计划：' : 'Explore the codebase read-only and draft a step-by-step plan for: ');
+          $('userInput')?.focus();
+        },
+      },
+      {
+        mode: 'agent',
+        dot: 'is-agent',
+        label: zh ? '审查工作区变更' : 'Review workspace diff',
+        run: () => {
+          window.ccodeSetChatMode?.('agent', true);
+          submitMessage(zh ? '检查当前项目 git status 与最近改动，指出潜在风险与优化建议。' : 'Inspect git status and recent changes in this workspace and highlight risks.');
+        },
+      },
+      {
+        mode: 'ask',
+        dot: 'is-ask',
+        label: zh ? '快速问答（零工具直答）' : 'Ask mode (fast Q&A)',
+        run: () => {
+          window.ccodeSetChatMode?.('ask', true);
+          $('userInput')?.focus();
+        },
+      },
+    ];
+    for (const q of quickItems) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hqm-chip';
+      btn.dataset.mode = q.mode;
+      btn.innerHTML = '<span class="hqm-dot ' + q.dot + '" aria-hidden="true"></span><span>' + esc(q.label) + '</span>';
+      btn.addEventListener('click', q.run);
+      quickRow.appendChild(btn);
+    }
+  }
   const rail = $('chatRail');
   if (rail) {
     rail.innerHTML = '';
@@ -3434,6 +3903,26 @@ function addChat(type, text, id) {
   addChatDOM(type, text, id);
 }
 
+function formatUserMessageHtml(text) {
+  const s = String(text || '');
+  const re = /(^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const prefix = m[1];
+    const rawPath = m[2].replace(/[.,;:!?)\]}\"']+$/, '');
+    const trailing = m[2].slice(rawPath.length);
+    if (!rawPath || (!rawPath.includes('.') && !rawPath.includes('/'))) continue;
+    out += esc(s.slice(last, m.index)) + esc(prefix);
+    const shortName = rawPath.split(/[\\/]/).pop() || rawPath;
+    out += '<button type="button" class="user-mention-chip" data-open-path="' + esc(rawPath) + '" title="' + esc(rawPath) + '"><span class="umc-at">@</span><span>' + esc(shortName) + '</span></button>' + esc(trailing);
+    last = m.index + m[0].length;
+  }
+  out += esc(s.slice(last));
+  return out;
+}
+
 function addChatDOM(type, text, id, activity, directory) {
   if (type === "agent" && (activity?.task_id || activity?.steps?.length || activity?.verification || activity?.changes?.length || directory)) { renderSavedHarness(text, activity, directory); return; }
   if (text == null || text === undefined) text = '';
@@ -3445,7 +3934,7 @@ function addChatDOM(type, text, id, activity, directory) {
   el.dataset.rawText = text;
 
   if (type === 'user') {
-    el.innerHTML = '<div class="b">' + esc(text) + '</div>';
+    el.innerHTML = '<div class="b">' + formatUserMessageHtml(text) + '</div>';
   } else if (type === 'system') {
     if (isModelError(text)) {
       el.className = 'msg err-card';
@@ -3678,6 +4167,76 @@ function scrollDown(force, follow) {
     setChatUnread(true);
   }
 }
+function openShortcutsModal() {
+  let ov = document.getElementById('shortcutsOverlay');
+  if (ov && !ov.hidden) { ov.hidden = true; return; }
+  const zh = lang === 'zh';
+  const sections = [
+    {
+      title: zh ? '对话与长文本' : 'Chat & Long-Form',
+      rows: [
+        ['Ctrl+K', zh ? '命令面板 & 全局搜索' : 'Command palette & search'],
+        ['Ctrl+Shift+F', zh ? '当前对话内关键词查找' : 'Find inside current chat'],
+        ['Ctrl+Shift+E', zh ? '导出对话 Markdown' : 'Export full chat (.md)'],
+        ['/compact', zh ? '立即压缩长对话记忆' : 'Compact memory now'],
+        ['Shift+Tab', zh ? '切换 自动 / 规划 / 问答' : 'Cycle Agent / Plan / Ask'],
+        ['@', zh ? '输入框快速提及并插入项目文件' : 'Mention & insert project file in composer'],
+        ['Ctrl+Enter', zh ? '任务运行中立即中途引导' : 'Steer running turn live'],
+        ['Ctrl+/', zh ? '打开 / 关闭快捷键指南' : 'Toggle shortcuts guide'],
+      ],
+    },
+    {
+      title: zh ? 'Windows 桌面与操控' : 'Windows Desktop',
+      rows: [
+        ['Ctrl+Alt+C', zh ? '全局随时唤醒 / 隐藏' : 'Global summon / hide'],
+        ['Ctrl+Shift+D', zh ? '打开 Windows 操控中心' : 'Open Control Center'],
+        ['Ctrl+,', zh ? '打开设置面板' : 'Open settings'],
+        ['Ctrl+= / - / 0', zh ? '界面放大 / 缩小 / 重置' : 'Zoom in / out / reset'],
+        ['悬停最大化键', zh ? 'Win11 Snap 分屏布局' : 'Win11 Snap Layouts'],
+      ],
+    },
+    {
+      title: zh ? 'ConPTY 交互终端' : 'ConPTY Terminal',
+      rows: [
+        ['Ctrl+J', zh ? '展开 / 收起内嵌终端' : 'Toggle terminal drawer'],
+        ['Ctrl+F', zh ? '终端输出内联搜索高亮' : 'Search terminal output'],
+        ['Enter / Shift+Enter', zh ? '切换上 / 下匹配' : 'Next / prev match'],
+        ['Ctrl+Shift+C', zh ? '复制选中或全部输出' : 'Copy selection / all'],
+        ['鼠标右键', zh ? '有选区复制，无选区粘贴' : 'Right-click copy / paste'],
+      ],
+    },
+  ];
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'shortcutsOverlay';
+    ov.className = 'kbd-guide-overlay';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.addEventListener('click', e => { if (e.target === ov) ov.hidden = true; });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && ov && !ov.hidden) ov.hidden = true; });
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML =
+    '<div class="kbd-guide-modal">' +
+      '<div class="kbd-guide-hdr">' +
+        '<div><h3>' + esc(zh ? '键盘快捷键指南' : 'Keyboard Shortcuts') + '</h3>' +
+        '<p>' + esc(zh ? '覆盖长对话检索、Windows 原生桌面操控与 ConPTY 终端' : 'Long conversations, Windows shell, and ConPTY terminal') + '</p></div>' +
+        '<button type="button" class="kbd-guide-close" aria-label="关闭">×</button>' +
+      '</div>' +
+      '<div class="kbd-guide-grid">' +
+        sections.map(sec =>
+          '<section class="kbd-guide-sec"><h4>' + esc(sec.title) + '</h4>' +
+          sec.rows.map(([k, desc]) =>
+            '<div class="kbd-guide-row"><span>' + esc(desc) + '</span><kbd>' + esc(k) + '</kbd></div>'
+          ).join('') +
+          '</section>'
+        ).join('') +
+      '</div>' +
+    '</div>';
+  ov.querySelector('.kbd-guide-close')?.addEventListener('click', () => { ov.hidden = true; });
+  ov.hidden = false;
+}
+
 function setChatUnread(on) {
   chatUnread = on;
   const btn = $('jumpLatest');

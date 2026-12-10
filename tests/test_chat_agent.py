@@ -1,5 +1,6 @@
 """Agentic chat loop: the model can call tools (terminal) mid-conversation."""
 import asyncio
+import os
 
 from ccode import web as webmod
 
@@ -29,7 +30,7 @@ def test_extract_tool_call_fenced_and_bare() -> None:
 def test_chat_runs_terminal_tool_then_answers(monkeypatch) -> None:
     fake = FakeLlm([
         '```json\n{"tool": "terminal_run", "reason": "check echo", '
-        '"command": "printf agent-loop-ok"}\n```',
+        '"command": "echo agent-loop-ok"}\n```',
         "最终回答：命令执行成功。",
     ])
     monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
@@ -54,7 +55,7 @@ def test_chat_invalid_action_gets_feedback_and_recovers(monkeypatch) -> None:
     fake = FakeLlm([
         '```json\n{"tool": "terminal_run"}\n```',  # missing reason -> invalid
         '```json\n{"tool": "terminal_run", "reason": "fixed", '
-        '"command": "printf recovered"}\n```',
+        '"command": "echo recovered"}\n```',
         "回答完成。",
     ])
     monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
@@ -240,7 +241,7 @@ def test_reasoning_text_strips_json_and_keeps_prose() -> None:
 def test_progress_feed_records_steps_and_done(monkeypatch) -> None:
     fake = FakeLlm([
         '```json\n{"tool": "terminal_run", "reason": "echo", '
-        '"command": "printf feed-ok"}\n```',
+        '"command": "echo feed-ok"}\n```',
         "完成。",
     ])
     monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
@@ -302,8 +303,11 @@ def test_inline_approval_resumes_and_denial_does_not_execute(tmp_path, monkeypat
     async def scenario(allow):
         marker = tmp_path / ('allow-file' if allow else 'deny-file')
         marker.write_text('test')
-        marker.chmod(0o600)
-        command = 'chmod u+x ' + shlex.quote(str(marker)) + '; printf approval-result'
+        if os.name == 'nt':
+            command = f"Remove-Item -LiteralPath '{marker}'; Write-Output approval-result"
+        else:
+            marker.chmod(0o600)
+            command = 'chmod u+x ' + shlex.quote(str(marker)) + '; printf approval-result'
         import json
         fake = FakeLlm([json.dumps({'tool':'terminal_run','reason':'test approval','command':command}),
                         '返回 approval-result。' if allow else '操作已拒绝，命令没有执行。'])
@@ -324,7 +328,10 @@ def test_inline_approval_resumes_and_denial_does_not_execute(tmp_path, monkeypat
         actions = [s for s in result['steps'] if s.get('type') != 'think']
         assert len(actions) == 1
         assert actions[0]['status'] == ('completed' if allow else 'denied')
-        assert bool(marker.stat().st_mode & 0o100) is allow
+        if os.name == 'nt':
+            assert (not marker.exists()) is allow
+        else:
+            assert bool(marker.stat().st_mode & 0o100) is allow
     asyncio.run(scenario(True))
     asyncio.run(scenario(False))
 
@@ -364,7 +371,7 @@ def test_named_home_config_is_read_instead_of_returning_template_json(tmp_path, 
     from ccode import chat_agent
     from ccode.chat_support import may_need_tools, requested_home_file
     assert may_need_tools('我的vimrc')
-    assert requested_home_file('看看我的zhsrc').endswith('/.zshrc')
+    assert requested_home_file('看看我的zhsrc').replace('\\', '/').endswith('/.zshrc')
     config = tmp_path / '.vimrc'
     config.write_text('set number\nset expandtab\n')
     monkeypatch.setattr(chat_agent, 'requested_home_file', lambda message: str(config))

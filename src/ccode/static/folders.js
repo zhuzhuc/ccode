@@ -77,7 +77,7 @@
       const data = await projectRequest(cid || 'new');
       if (epoch !== contextEpoch || cid !== conversation()) return;
       const project = data.isolation?.source || data.root;
-      const name = project.split('/').filter(Boolean).at(-1) || project;
+      const name = project.split(/[\\/]/).filter(Boolean).at(-1) || project;
       contextBadge.textContent = [name, data.branch, data.root].filter(Boolean).join(' · ');
       contextBadge.title = data.root;
       contextBadge.hidden = false;
@@ -162,7 +162,8 @@
   dialog.className = 'folder-dialog';
   dialog.setAttribute('aria-label', '读取文件夹');
   const path = node('input');
-  path.placeholder = '本地文件夹路径，例如 ~/Desktop/项目';
+  const isWin = Boolean(document.documentElement?.classList?.contains('win-client')) || (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || ''));
+  path.placeholder = isWin ? '本地文件夹路径，例如 C:\\Users\\你的用户名\\Desktop\\项目' : '本地文件夹路径，例如 ~/Desktop/项目';
   path.setAttribute('aria-label', '文件夹路径');
   const status = node('p');
   status.setAttribute('role', 'status');
@@ -175,7 +176,9 @@
 
   const launch = button('文件夹', () => {
     if (isChatBusy()) { toast(busyMessage(), 'inf'); return; }
-    if (window.webkit?.messageHandlers?.chooseFolder) {
+    if (window.ccodeNative?.chooseFolder) {
+      window.ccodeNative.chooseFolder();
+    } else if (window.webkit?.messageHandlers?.chooseFolder) {
       window.webkit.messageHandlers.chooseFolder.postMessage('choose');
     } else {
       show(cached(conversation()) || '');
@@ -184,6 +187,7 @@
   });
   launch.id = 'attachFolderBtn'; launch.className = 'composer-ext';
   launch.title = '选择整个文件夹（包含子目录）';
+  launch.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>文件夹</span>';
   document.getElementById('composerModel').after(launch);
   const badge = button('', () => show(cached(conversation()) || ''));
   badge.className = 'folder-badge'; badge.hidden = true;
@@ -360,7 +364,7 @@
     const value = cached(conversation());
     badge.hidden = !value;
     if (value) {
-      const folderName = value.split('/').filter(Boolean).pop() || value;
+      const folderName = value.split(/[\\/]/).filter(Boolean).pop() || value;
       badge.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>' + folderName.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</span>';
     } else {
       badge.textContent = '';
@@ -403,7 +407,15 @@
     show(value);
     await read();
   };
-  // Legacy conversation switching has no stable event; sync only when the id changes.
-  setInterval(refresh, 700);
+  // Legacy conversation switching has no stable event; sync only when visible and id changes.
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    refresh();
+  }, 1200);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refresh();
+    });
+  }
   refresh();
 })();

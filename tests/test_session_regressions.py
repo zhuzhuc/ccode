@@ -1,5 +1,6 @@
 """Real regressions at the model/terminal/conversation boundaries."""
 import asyncio
+import os
 from pathlib import Path
 
 import httpx
@@ -82,7 +83,12 @@ def test_background_approval_starts_job_not_foreground(tmp_path, monkeypatch):
         term = TerminalSession(cwd=str(tmp_path), policy='safe')
         term.audit_path = tmp_path / 'audit'
         monkeypatch.setattr(web, '_terminal', lambda session_id=None: term)
-        queued = await term.start_job('chmod u+x .; printf background-approved')
+        cmd = (
+            'Remove-Item -ErrorAction SilentlyContinue __ccode_missing__; Write-Output background-approved'
+            if os.name == 'nt'
+            else 'chmod u+x .; printf background-approved'
+        )
+        queued = await term.start_job(cmd)
         assert queued['approval_id'] in term.pending
         result = await web.terminal_approve(web.TerminalApproveRequest(id=queued['approval_id'], allow=True))
         assert result['approved'] is True
@@ -97,27 +103,39 @@ def test_background_approval_starts_job_not_foreground(tmp_path, monkeypatch):
 
 def test_truncation_keeps_cwd_exit_status_and_notice(tmp_path):
     async def scenario():
+        target = tmp_path / 'sub'
+        target.mkdir()
         term = TerminalSession(cwd=str(tmp_path), policy='trust')
         term.audit_path = tmp_path / 'audit'
         term.max_output = 64
-        result = await term.run("printf '%300s' x; cd /tmp; false")
-        assert result['cwd'].rstrip('/') == '/tmp'
+        if os.name == 'nt':
+            cmd = f"Write-Output ('x' * 300); Set-Location -LiteralPath '{target}'; $global:LASTEXITCODE = 1"
+            pwd_cmd = "(Get-Location).Path"
+        else:
+            cmd = f"printf '%300s' x; cd '{target}'; false"
+            pwd_cmd = "pwd"
+        result = await term.run(cmd)
+        assert Path(result['cwd']).resolve() == target.resolve()
         assert result['exit_code'] == 1
         assert 'output truncated' in result['output']
         assert '__CF_DONE_' not in result['output']
-        assert Path((await term.run('pwd'))['output']).resolve() == Path('/tmp').resolve()
+        term.max_output = 4096
+        assert Path((await term.run(pwd_cmd))['output'].strip()).resolve() == target.resolve()
     asyncio.run(scenario())
 
 
 def test_terminal_sessions_isolate_and_restore_cwd(tmp_path, monkeypatch):
     monkeypatch.setenv('CYBERFOX_DATA_DIR', str(tmp_path))
+    target = tmp_path / 'isolated'
+    target.mkdir()
     async def scenario():
         one, two = get_terminal('isolate-one'), get_terminal('isolate-two')
         original = two.cwd
-        await one.run('cd /tmp')
-        assert one.cwd == '/tmp' and two.cwd == original
+        cd_cmd = f"Set-Location -LiteralPath '{target}'" if os.name == 'nt' else f"cd '{target}'"
+        await one.run(cd_cmd)
+        assert Path(one.cwd).resolve() == target.resolve() and two.cwd == original
         await close_terminals()  # process shutdown preserves cwd
-        assert get_terminal('isolate-one').cwd == '/tmp'
+        assert Path(get_terminal('isolate-one').cwd).resolve() == target.resolve()
         await close_terminals('isolate-one')  # deleting a chat removes cwd too
         assert get_terminal('isolate-one').cwd == original
         await close_terminals()
@@ -155,7 +173,8 @@ def test_background_long_line_does_not_break_reader(tmp_path):
     async def scenario():
         term = TerminalSession(cwd=str(tmp_path), policy='trust')
         term.audit_path = tmp_path / 'audit'
-        result = await term.start_job("printf '%100000s' x")
+        cmd = "Write-Output ('x' * 100000)" if os.name == 'nt' else "printf '%100000s' x"
+        result = await term.start_job(cmd)
         await asyncio.wait_for(asyncio.gather(*term._pump_tasks), timeout=3)
         job = term.jobs[result['job_id']]
         assert job.status == 'exited'
@@ -195,5 +214,5 @@ def test_terminal_cancel_endpoint_finishes_manual_command(tmp_path, monkeypatch)
         assert (await web.terminal_cancel())['status'] == 'cancelling'
         result = await asyncio.wait_for(running, timeout=2)
         assert result['status'] == 'cancelled'
-        assert (await term.run('printf ready'))['ok']
+        assert (await term.run('echo ready'))['ok']
     asyncio.run(scenario())

@@ -223,6 +223,8 @@ class Action(BaseModel):
     path: str | None = None
     log_id: str | None = None
     offset: int = Field(default=0, ge=0)
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
     edits: list[dict[str, str]] | None = Field(default=None, min_length=1, max_length=100)
     content: str | None = None
     expected_sha256: str | None = None
@@ -246,6 +248,16 @@ class Action(BaseModel):
     approved: bool = False
     severity: Literal["critical", "high", "medium", "low", "info"] = "info"
     vuln_title: str | None = None
+    action: str | None = None
+    hwnd: int | None = None
+    pid: int | None = None
+    keys: str | None = None
+    x: int | None = None
+    y: int | None = None
+    width: int | None = None
+    height: int | None = None
+    reveal: bool = False
+    title: str | None = None
 
 
 @dataclass
@@ -260,7 +272,8 @@ class ToolResult:
 PROJECT_TOOL_ARGS = {
     'tool_output_read': ({'log_id', 'offset'}, {'log_id'}),
     'project_file_search': ({'query', 'path'}, {'query'}),
-    'project_file_read': ({'path', 'offset'}, {'path'}),
+    'project_file_outline': ({'path'}, {'path'}),
+    'project_file_read': ({'path', 'offset', 'start_line', 'end_line'}, {'path'}),
     'project_file_patch': ({'path', 'edits', 'expected_sha256'}, {'path', 'edits', 'expected_sha256'}),
     'project_file_write': ({'path', 'content', 'expected_sha256'}, {'path', 'content'}),
     'host_folder_read': ({'path', 'offset'}, {'path'}),
@@ -704,9 +717,10 @@ def _action_to_mcp_args(action: "Action") -> dict[str, Any]:
 
 
 from ccode.terminal_tools import TerminalTools
+from ccode.windows_tools import WindowsToolsMixin
 
 
-class ToolRegistry(TerminalTools):
+class ToolRegistry(TerminalTools, WindowsToolsMixin):
     def __init__(self, target: str, scope: Scope,
                  proxy_url: str = "", rate_limit_ms: int = 0,
                  mcp: Any = None, terminal_session_id: str | None = None) -> None:
@@ -792,7 +806,8 @@ class ToolRegistry(TerminalTools):
             {"tool": "host_info", "description": "Gather local host system info: OS, hostname, user, interfaces, disk, memory.", "args": {}},
             {"tool": "host_file_read", "description": "Read a local file on the ccode host machine (text preview).", "args": {"path": "/etc/hosts"}},
             {"tool": "project_file_search", "description": "Search text across UTF-8 files in the selected project and return matching path:line snippets. Prefer this before reading files so you only load relevant code.", "args": {"query": "def main", "path": "."}},
-            {"tool": "project_file_read", "description": "Read a UTF-8 file inside the selected project and return its sha256. Follow next_offset until the complete file is read before replacing existing files.", "args": {"path": "src/main.py", "offset": 0}},
+            {"tool": "project_file_outline", "description": "Extract a compact symbol outline (classes, functions, headings and exact line numbers) plus total line count for a project file. Prefer this before reading large files.", "args": {"path": "src/main.py"}},
+            {"tool": "project_file_read", "description": "Read a UTF-8 project file (supports streaming line-range slicing via start_line/end_line even for large files >1 MiB, or legacy offset paging) and return its sha256 for patching.", "args": {"path": "src/main.py", "start_line": 1, "end_line": 120, "offset": 0}},
             {"tool": "project_file_patch", "description": "Edit only selected portions of an existing project file. Supply current expected_sha256 and ordered edits with old_text/new_text; each old_text must match exactly once. All edits succeed atomically or none are written. Prefer this for existing large files.", "args": {"path": "src/main.py", "edits": [{"old_text": "old code", "new_text": "new code"}], "expected_sha256": ""}},
             {"tool": "project_file_write", "description": "Create or replace a UTF-8 file within the selected project. For an existing file supply expected_sha256 from project_file_read. Creates parent folders; rejects conflicts and paths outside the project.", "args": {"path": "src/main.py", "content": "print('hello')", "expected_sha256": ""}},
             {"tool": "host_folder_read", "description": "Recursively read a whole local folder, including text files in subdirectories. Returns a bounded page and next_offset; continue with offset until no next page. Reports exclusions and limits. Use for understanding a project or reading a folder.", "args": {"path": ".", "offset": 0}},
@@ -821,6 +836,20 @@ class ToolRegistry(TerminalTools):
             {"tool": "note", "description": "Record observation.", "args": {"message": "text"}},
             {"tool": "finish", "description": "Stop the scan.", "args": {"message": "summary"}},
         ]
+        if os.name == "nt":
+            base.extend([
+                {"tool": "win_system_info", "description": "Get live Windows system telemetry: OS, uptime, CPU cores & usage %, RAM used/total, disk drives, IPv4 addresses.", "args": {}},
+                {"tool": "win_window_list", "description": "List visible Windows desktop windows with HWND, PID, process name, bounds and active/minimized state.", "args": {"query": ""}},
+                {"tool": "win_window_control", "description": "Control a Windows desktop window: focus, minimize, maximize, restore, close, or move/resize by query or hwnd.", "args": {"action": "focus|minimize|maximize|restore|close|move", "query": "Notepad", "hwnd": 0, "x": 100, "y": 100, "width": 1200, "height": 800}},
+                {"tool": "win_process_list", "description": "List running Windows processes sorted by memory usage (PID, name, RAM MB, CPU, window title).", "args": {"query": ""}},
+                {"tool": "win_process_kill", "description": "Terminate a non-critical Windows user process by PID or process name.", "args": {"pid": 0, "query": "notepad"}},
+                {"tool": "win_open", "description": "Open a Windows app (notepad, calc, explorer, taskmgr, settings), file, folder, URL, or reveal a path in Explorer (reveal=true).", "args": {"path": "notepad", "reveal": False}},
+                {"tool": "win_clipboard", "description": "Read or write UTF-8 text on the Windows clipboard (action='get' or 'set').", "args": {"action": "get|set", "content": ""}},
+                {"tool": "win_screenshot", "description": "Capture the Windows desktop or a specific window (optional hwnd) as a PNG image.", "args": {"hwnd": 0}},
+                {"tool": "win_notify", "description": "Display a native Windows desktop notification toast/balloon.", "args": {"title": "ccode", "message": "任务已完成"}},
+                {"tool": "win_input", "description": "Send Windows mouse (move/click/double_click/right_click) or keyboard (hotkey/type) input.", "args": {"action": "click|hotkey|type|move", "keys": "ctrl+c", "content": "", "x": 0, "y": 0}},
+                {"tool": "win_network_services", "description": "Inspect Windows listening TCP ports with owning processes and Windows services.", "args": {"query": ""}},
+            ])
         # External MCP tools join the advertised set (mcp__<server>__<tool>).
         if self.mcp is not None:
             try:
@@ -876,6 +905,7 @@ class ToolRegistry(TerminalTools):
             "host_file_list": self._host_file_list,
             "host_folder_read": self._host_folder_read,
             "project_file_search": self._project_file_search,
+            "project_file_outline": self._project_file_outline,
             "project_file_read": self._project_file_read,
             "project_file_write": self._project_file_write,
             "project_file_patch": self._project_file_patch,
@@ -902,6 +932,17 @@ class ToolRegistry(TerminalTools):
             "note": lambda a: ToolResult(ok=True, output=a.message or ""),
             "view_session": self._view_session,
             "clear_session": self._clear_session,
+            "win_system_info": self._win_system_info,
+            "win_window_list": self._win_window_list,
+            "win_window_control": self._win_window_control,
+            "win_process_list": self._win_process_list,
+            "win_process_kill": self._win_process_kill,
+            "win_open": self._win_open,
+            "win_clipboard": self._win_clipboard,
+            "win_screenshot": self._win_screenshot,
+            "win_notify": self._win_notify,
+            "win_input": self._win_input,
+            "win_network_services": self._win_network_services,
         }
         handler = tool_map.get(action.tool)
         if handler is None:
@@ -3657,21 +3698,39 @@ class ToolRegistry(TerminalTools):
         except (ValueError, OSError) as exc:
             return ToolResult(ok=False, output=str(exc))
 
-    def _project_file_read(self, action: Action) -> ToolResult:
-        from ccode.project_files import read_project_file
+    def _project_file_outline(self, action: Action) -> ToolResult:
+        from ccode.project_files import outline_project_file
         try:
-            result = read_project_file(action.path or '')
-            content = result.pop('content')
-            if action.offset > len(content):
-                raise ValueError('分页位置已失效，请从 offset=0 重新读取')
-            page = content[action.offset:action.offset + 4200]
-            start_line = content[:action.offset].count('\n') + 1
-            end_line = start_line + max(0, page.count('\n') - (1 if page.endswith('\n') else 0))
-            result.update(offset=action.offset, total_chars=len(content),
-                          start_line=start_line, end_line=end_line,
-                          next_offset=action.offset + len(page) if action.offset + len(page) < len(content) else None)
+            result = outline_project_file(action.path or '')
+            symbols = result.get('symbols') or []
+            lines = [
+                f"Outline: {result['path']} ({result['language']} · {result['total_lines']} lines · {result['size_bytes']:,} bytes · {len(symbols)} symbols"
+                + (" [truncated]" if result.get('truncated') else "") + ")"
+            ]
+            for sym in symbols:
+                span = f"L{sym['start_line']}-L{sym['end_line']}" if sym.get('end_line') and sym['end_line'] != sym['start_line'] else f"L{sym['start_line']}"
+                lines.append(f"  {span} [{sym['kind']}] {sym['name']}")
+            if not symbols:
+                lines.append("  (未检测到顶层符号，可直接用 project_file_read 按 start_line/end_line 分段阅读)")
+            return ToolResult(ok=True, output='\n'.join(lines), metadata=result)
+        except (ValueError, OSError, UnicodeError) as exc:
+            return ToolResult(ok=False, output=str(exc))
+
+    def _project_file_read(self, action: Action) -> ToolResult:
+        from ccode.project_files import read_project_file_slice
+        try:
+            result = read_project_file_slice(
+                action.path or '',
+                start_line=action.start_line,
+                end_line=action.end_line,
+                offset=action.offset,
+            )
+            page = str(result.pop('page', ''))
             output = json.dumps(result, ensure_ascii=False) + '\n' + page
-            if result['next_offset'] is not None:
+            if result.get('mode') == 'lines':
+                if result.get('has_more'):
+                    output += f"\n[已读取第 {result['start_line']}–{result['end_line']} 行（共 {result['total_lines']} 行）；可传 start_line={result['next_start_line']} 继续阅读]"
+            elif result.get('next_offset') is not None:
                 output += '\n[请使用 next_offset 继续读取；尚未读取完整文件]'
             return ToolResult(ok=True, output=output, metadata=result)
         except (ValueError, OSError, UnicodeError) as exc:

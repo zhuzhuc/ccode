@@ -13,7 +13,7 @@ _PROP_TYPES = {
     "query": "string", "search_query": "string", "log_id": "string", "expected_sha256": "string",
     "content": "string",
     "params": "object", "headers": "object", "data": "object", "json_data": "object",
-    "timeout": "integer", "offset": "integer",
+    "timeout": "integer", "offset": "integer", "start_line": "integer", "end_line": "integer",
     "approved": "boolean",
     "edits": "array", "wordlist": "array", "ports": "array",
 }
@@ -57,10 +57,12 @@ def may_need_tools(message: str, has_file: bool = False) -> bool:
     if has_file or requested_home_file(message) or re.search(r"vimdc", message, re.I):
         return True
     return bool(re.search(
-        r"执行|运行|命令|终端|文件|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"执行|运行|命令|终端|控制台|文件|目录|桌面|下载|文档|本机|打开|浏览|查看|看看|检查|分析|"
+        r"窗口|进程|截屏|截图|剪贴板|通知|系统|内存|磁盘|关闭|最小化|最大化|切换|启动|结束|杀死|点击|按键|快捷键|服务|网络|"
         r"扫描|审计|测试|抓包|端口|目标|漏洞|项目|仓库|读取|写入|修复|列出|列举|跑|解码|解密|提取|重放|探测|本地|联网|搜索|"
-        r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|files?|directory|"
-        r"desktop|open|list|inspect|analy[sz]e|scan|audit|test|target|repository|repo|"
+        r"https?://|(?:^|\s)[~/][\w.]|\b(?:run|execute|terminal|shell|powershell|cmd|files?|directory|"
+        r"desktop|open|launch|window|process|kill|focus|minimize|maximize|screenshot|clipboard|notify|hotkey|"
+        r"list|inspect|analy[sz]e|scan|audit|test|target|repository|repo|"
         r"command|read|write|fix|capture|ctf|flag|solve|exploit|recon|attack|discover|decrypt|extract)\b", message, re.I))
 
 
@@ -168,7 +170,7 @@ def _progress_done(cid: str) -> None:
 
 
 def _is_think(step: dict) -> bool:
-    return step.get("type") == "think"
+    return step.get("type") in {"think", "reasoning", "steer"}
 
 
 def _tool_schemas(descriptions: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -216,6 +218,12 @@ _LS_LINE = re.compile(
     r"^([dlbcps-][rwxStTs-]{9})[@+]?\s+\d+\s+\S+\s+\S+\s+([\d,]+)\s+"
     r"((?:[A-Z][a-z]{2}|\d{1,2}月?)\s+\d{1,2}\s+(?:[\d:]{4,5}|\d{4})|\d{4}-\d{2}-\d{2}\s+[\d:]+)\s+(.+)$")
 
+_PS_LS_DIR_LINE = re.compile(
+    r"^([dl][a-z-]{4,5})\s+\S+\s+\d{1,2}:\d{2}(?:\s*[AP]M)?\s+(.+)$")
+
+_PS_LS_FILE_LINE = re.compile(
+    r"^(-[a-z-]{4,5})\s+\S+\s+\d{1,2}:\d{2}(?:\s*[AP]M)?\s+(\d+)\s+(.+)$")
+
 
 def _parse_ls(steps: list[dict[str, object]]):
     """(command, folders, files) for the last `ls` step, or None."""
@@ -224,22 +232,34 @@ def _parse_ls(steps: list[dict[str, object]]):
     if not last:
         return None
     command = str(last.get("summary") or "")
-    if not re.match(r"^(?:LC_ALL=\S+\s+)?ls\b", command.lstrip()):
+    if not re.match(r"^(?:LC_ALL=\S+\s+)?(?:ls|dir|Get-ChildItem)\b", command.lstrip(), re.I):
         return None
     folders: list[str] = []
     files: list[tuple[str, int]] = []
     for line in str(last["output"]).splitlines():
-        match = _LS_LINE.match(line.strip())
-        if not match:
+        stripped = line.strip()
+        match = _LS_LINE.match(stripped)
+        if match:
+            mode, size, _when, name = match.groups()
+            name = name.strip()
+            if name in (".", ".."):
+                continue
+            if mode.startswith("d"):
+                folders.append(name)
+            else:
+                files.append((name, int(size.replace(",", "") or 0)))
             continue
-        mode, size, _when, name = match.groups()
-        name = name.strip()
-        if name in (".", ".."):
+        ps_dir = _PS_LS_DIR_LINE.match(stripped)
+        if ps_dir:
+            name = ps_dir.group(2).strip()
+            if name and name not in (".", ".."):
+                folders.append(name)
             continue
-        if mode.startswith("d"):
-            folders.append(name)
-        else:
-            files.append((name, int(size.replace(",", "") or 0)))
+        ps_file = _PS_LS_FILE_LINE.match(stripped)
+        if ps_file:
+            size, name = ps_file.group(2), ps_file.group(3).strip()
+            if name and name not in (".", ".."):
+                files.append((name, int(size or 0)))
     if not folders and not files:
         return None
     return command, folders, files

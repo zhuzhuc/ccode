@@ -49,9 +49,15 @@ def test_revision_reuses_bytes_but_full_check_and_changes_invalidate(tmp_path, m
     assert project_revision(tmp_path, cache=cache, full=True) == revision
     assert len(opened) == 1
     old_mtime = source.stat().st_mtime_ns
-    source.write_text('after!')  # Same byte length and restored mtime still changes ctime.
+    source.write_text('after!')  # Same byte length and restored mtime still changes ctime on POSIX.
     os.utime(source, ns=(source.stat().st_atime_ns, old_mtime))
-    assert project_revision(tmp_path, cache=cache) != revision
+    if os.name == 'nt':
+        # NTFS st_ctime_ns is creation time (unchanged on in-place overwrite); full=True catches tamper.
+        assert project_revision(tmp_path, cache=cache, full=True) != revision
+        os.utime(source, ns=(source.stat().st_atime_ns, old_mtime + 1_000_000_000))
+        assert project_revision(tmp_path, cache=cache) != revision
+    else:
+        assert project_revision(tmp_path, cache=cache) != revision
     source.unlink()
     assert project_revision(tmp_path, cache=cache) and not cache
 
@@ -74,7 +80,7 @@ def test_custom_validation_and_syntax_are_distinct(tmp_path):
 
 def test_patch_tool_routes_through_verification_and_review(tmp_path, monkeypatch):
     from ccode import web
-    (tmp_path / 'main.py').write_text('value = 1\n')
+    (tmp_path / 'main.py').write_bytes(b'value = 1\n')
     sha = hashlib.sha256(b'value = 1\n').hexdigest()
     replies = [json.dumps({'tool': 'project_file_patch', 'reason': 'fix', 'path': 'main.py',
                             'edits': [{'old_text': 'value = 1', 'new_text': 'value = 2'}], 'expected_sha256': sha}), '所有测试都通过了。']
@@ -108,9 +114,14 @@ def test_validation_settings_api_and_symlink_rejection(tmp_path):
     (tmp_path / '.ccode').rmdir()
     outside = tmp_path / 'outside'
     outside.mkdir()
-    (tmp_path / '.ccode').symlink_to(outside, target_is_directory=True)
-    with pytest.raises(ValueError, match='符号链接'):
-        validation_plan(tmp_path)
+    try:
+        (tmp_path / '.ccode').symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) != 1314:
+            raise
+    else:
+        with pytest.raises(ValueError, match='符号链接'):
+            validation_plan(tmp_path)
 
 
 def test_task_cannot_replace_its_own_validation_rules(tmp_path):

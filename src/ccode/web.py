@@ -20,7 +20,7 @@ from datetime import datetime
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, UploadFile, File, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from starlette.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -54,11 +54,12 @@ from ccode.chat_support import (
 )
 from ccode.build_info import BUILD_ID
 from ccode.configuration import connect_sqlite, data_dir, env as cfg_env
-from ccode.conversations import ConversationStore, context_window, fork_cut, memory_status
+from ccode.conversations import ConversationStore, compact_memory, context_window, fork_cut, memory_status, model_context_budget
 from ccode.forensics import analyze_file_header as _forensic_header, determine_file_type, extract_strings
 from ccode.terminal import terminal_context, close_terminals
 from ccode.api_models import (StartRunRequest, ChatRequest, QuickScanRequest,
-                                 TerminalRunRequest, TerminalApproveRequest, TerminalPolicyRequest)
+                                 TerminalRunRequest, TerminalApproveRequest, TerminalPolicyRequest,
+                                 TerminalShellRequest)
 from ccode.chat_agent import run_chat_turn
 from ccode.memory import Memory, clear_run_notifier, get_run_notifier
 from ccode.orchestrator import Orchestrator
@@ -68,7 +69,8 @@ from ccode.llm import (CLOUD_MODELS, LlmError, close_http_pools, create_llm, get
 # Desktop proxy clients (Clash/Surge) export HTTP(S)_PROXY for the whole login
 # session; without NO_PROXY every 127.0.0.1 call takes a detour and dies with
 # "502 Bad Gateway". Make loopback local by default for every library we use.
-for _env_key in ("NO_PROXY", "no_proxy"):
+_NO_PROXY_KEYS = ("NO_PROXY",) if os.name == "nt" else ("NO_PROXY", "no_proxy")
+for _env_key in _NO_PROXY_KEYS:
     _current = os.environ.get(_env_key, "")
     _parts = [p.strip() for p in _current.split(",") if p.strip()]
     for _host in ("localhost", "127.0.0.1", "::1"):
@@ -151,6 +153,178 @@ class CacheControlledStaticFiles(StaticFiles):
 app.mount("/static", CacheControlledStaticFiles(directory=STATIC_DIR), name="static")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver", "test"}
+
+
+def _expected_auth_token() -> str:
+    return (os.environ.get("CCODE_AUTH_TOKEN") or "").strip()
+
+
+def _extract_host_name(raw_host: str) -> str:
+    host = (raw_host or "").strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 0 else host
+    if ":" in host:
+        return host.split(":", 1)[0]
+    return host
+
+
+def _is_loopback_host(raw_host: str) -> bool:
+    return _extract_host_name(raw_host) in _LOOPBACK_HOSTS
+
+
+def _is_allowed_origin(raw_origin: str) -> bool:
+    origin = (raw_origin or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    return parsed.hostname.lower() in _LOOPBACK_HOSTS
+
+
+def _cookie_value(cookie_header: str, name: str) -> str:
+    for chunk in (cookie_header or "").split(";"):
+        if "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        if k.strip() == name:
+            return v.strip()
+    return ""
+
+
+def _query_token(query_bytes: bytes) -> str:
+    if not query_bytes:
+        return ""
+    from urllib.parse import parse_qs
+    params = parse_qs(query_bytes.decode("latin-1"), keep_blank_values=False)
+    vals = params.get("token")
+    return vals[0].strip() if vals else ""
+
+
+class LocalAuthMiddleware:
+    """Defense-in-depth guard for the loopback backend (HTTP + WebSocket).
+
+    1. Always rejects non-loopback `Host` (DNS rebinding) and cross-origin
+       browser `Origin` headers (CSRF / cross-site WebSocket hijacking).
+    2. When `CCODE_AUTH_TOKEN` is set (automatically generated per launch by
+       the native desktop host), requires a constant-time token match via
+       `X-CCode-Token`, `Authorization: Bearer`, `ccode_auth` HttpOnly cookie,
+       or bootstrap `?token=` on `GET /` (which sets an `HttpOnly; SameSite=Strict`
+       session cookie) and `/ws/*`.
+    """
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    @staticmethod
+    async def _send_json_error(send, status: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json; charset=utf-8"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        headers: dict[bytes, str] = {}
+        for k, v in scope.get("headers") or ():
+            lk = k.lower()
+            if lk == b"cookie" and lk in headers:
+                headers[lk] = headers[lk] + "; " + v.decode("latin-1")
+            else:
+                headers[lk] = v.decode("latin-1")
+
+        host = headers.get(b"host", "")
+        if host and not _is_loopback_host(host):
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 4403, "reason": "Forbidden host"})
+            else:
+                await self._send_json_error(send, 403, "Forbidden host")
+            return
+
+        origin = headers.get(b"origin", "")
+        if origin and not _is_allowed_origin(origin):
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 4403, "reason": "Cross-origin request blocked"})
+            else:
+                await self._send_json_error(send, 403, "Cross-origin request blocked")
+            return
+
+        expected = _expected_auth_token()
+        if not expected:
+            await self.app(scope, receive, send)
+            return
+
+        import hmac
+        path = scope.get("path") or ""
+        method = (scope.get("method") or "GET").upper()
+        if scope_type == "http" and method in {"GET", "HEAD"} and (
+            path.startswith("/static/") or path == "/favicon.ico"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        header_tok = headers.get(b"x-ccode-token", "").strip()
+        auth_hdr = headers.get(b"authorization", "").strip()
+        bearer_tok = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        cookie_tok = _cookie_value(headers.get(b"cookie", ""), "ccode_auth")
+        q_tok = _query_token(scope.get("query_string") or b"") if (
+            scope_type == "websocket" or (scope_type == "http" and method == "GET" and path == "/")
+        ) else ""
+
+        def _matches(val: str) -> bool:
+            return bool(val) and hmac.compare_digest(val, expected)
+
+        authed_via_query = _matches(q_tok)
+        authed = _matches(header_tok) or _matches(bearer_tok) or _matches(cookie_tok) or authed_via_query
+
+        if not authed:
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 4401, "reason": "Unauthorized"})
+            else:
+                await self._send_json_error(send, 401, "Unauthorized: missing or invalid local session token")
+            return
+
+        if scope_type == "http" and authed_via_query and path == "/":
+            cookie_val = f"ccode_auth={expected}; HttpOnly; SameSite=Strict; Path=/".encode("ascii")
+
+            async def send_with_cookie(message):
+                if message.get("type") == "http.response.start":
+                    hdrs = list(message.get("headers") or [])
+                    hdrs.append((b"set-cookie", cookie_val))
+                    hdrs.append((b"cache-control", b"no-store"))
+                    message = {**message, "headers": hdrs}
+                await send(message)
+
+            await self.app(scope, receive, send_with_cookie)
+            return
+
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(LocalAuthMiddleware)
+
 runs: dict[str, RunState] = {}
 run_tasks: dict[str, asyncio.Task[None]] = {}
 files: dict[str, FileInfo] = {}
@@ -166,18 +340,46 @@ mcp_server = CCodeMcpServer()
 from contextlib import asynccontextmanager
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Cross-platform check whether a process with the given PID is still running."""
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _terminate_self() -> None:
+    import signal
+    if os.name == "nt":
+        os._exit(0)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 async def _watch_parent_pid(parent_pid: int) -> None:
     """Exit cleanly if the launching native app disappears unexpectedly."""
-    import signal
     while True:
         await asyncio.sleep(3.0)
-        if os.getppid() != parent_pid:
-            os.kill(os.getpid(), signal.SIGTERM)
+        if os.name != "nt" and os.getppid() != parent_pid:
+            _terminate_self()
             return
-        try:
-            os.kill(parent_pid, 0)
-        except OSError:
-            os.kill(os.getpid(), signal.SIGTERM)
+        if not _pid_is_alive(parent_pid):
+            _terminate_self()
             return
 
 
@@ -866,7 +1068,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             "reported_tok_per_sec": round(real_out / elapsed_s, 1) if real_out else None,
             "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
             if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
-            "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / 48000) * 100))),
+            "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model)[0])) * 100))),
             "duration_ms": int(elapsed_s * 1000),
         }
         try:
@@ -1051,6 +1253,29 @@ async def chat_history_page(conversation_id: str, before: int | None = None, lim
                                       anchor_type=anchor_type, anchor_text=anchor_text, same_after=same_after)
 
 
+@app.get('/api/chats/search')
+async def global_chats_search(q: str = '', limit: int = 30):
+    if not 1 <= limit <= 60:
+        raise HTTPException(400, 'Invalid search limit')
+    if len(q) > 400:
+        raise HTTPException(400, 'Search query is too long')
+    return conversation_store.search_all(q, limit=limit)
+
+
+@app.get('/api/chat/{conversation_id}/search')
+async def chat_history_search(conversation_id: str, q: str = '', limit: int = 30):
+    if not 1 <= limit <= 100:
+        raise HTTPException(400, 'Invalid search limit')
+    if len(q) > 400:
+        raise HTTPException(400, 'Search query is too long')
+    return conversation_store.search(conversation_id, q, limit=limit)
+
+
+@app.get('/api/chat/{conversation_id}/export')
+async def chat_history_export(conversation_id: str, title: str | None = None, lang: str = 'zh'):
+    return conversation_store.export_markdown(conversation_id, title=title, lang=lang)
+
+
 @app.get("/api/usage")
 async def get_usage() -> dict[str, object]:
     return usage_tracker.summary()
@@ -1060,6 +1285,15 @@ async def get_usage() -> dict[str, object]:
 async def chat_memory(conversation_id: str) -> dict[str, object]:
     return memory_status(conversation_store, conversation_id, _conversation(conversation_id),
                          include_summary=True)
+
+
+@app.post("/api/chat/{conversation_id}/memory/compact")
+async def chat_memory_compact(conversation_id: str, keep_recent: int = 8) -> dict[str, object]:
+    if conversation_id in _chat_tasks:
+        raise HTTPException(status_code=409, detail="This conversation already has a running turn")
+    conv = _conversation(conversation_id)
+    await compact_memory(conversation_store, conversation_id, conv, client=None, keep_recent=keep_recent)
+    return memory_status(conversation_store, conversation_id, conv, include_summary=True)
 
 
 @app.post("/api/chat/{conversation_id}/fork")
@@ -1167,6 +1401,177 @@ async def current_project(conversation_id: str):
     branch = await asyncio.to_thread(workspaces.branch, root)
     return {'root': root, 'folder_path': saved['root'] if saved else None,
             'conversation_id': conversation_id, 'isolation': isolation, 'branch': branch}
+
+
+_MENTION_SKIP_DIRS = {
+    '.git', 'node_modules', '.venv', 'venv', '__pycache__', 'target', 'build',
+    'dist', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.idea', '.vscode',
+    '.next', '.nuxt', 'coverage', 'out', 'vendor',
+}
+
+_MENTION_SKIP_EXTS = {
+    'ttf', 'woff', 'woff2', 'eot', 'otf', 'dll', 'exe', 'pdb', 'lib', 'ico',
+    'icns', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'zip', 'tar', 'gz',
+    '7z', 'pdf', 'pyc', 'pyd', 'so', 'dylib', 'o', 'obj', 'wasm',
+}
+
+
+def _scan_project_files(root_path: str, query: str = '', limit: int = 24) -> list[dict[str, str]]:
+    root = Path(root_path)
+    if not root.is_dir():
+        return []
+    ql = query.strip().lower().replace('\\', '/')
+    limit = max(1, min(60, int(limit or 24)))
+    scored: list[tuple[int, int, str, dict[str, str]]] = []
+    scanned = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _MENTION_SKIP_DIRS and not d.startswith('.'))
+        rel_dir = os.path.relpath(dirpath, root)
+        rel_dir_norm = '' if rel_dir == '.' else rel_dir.replace('\\', '/')
+        depth = 0 if not rel_dir_norm else rel_dir_norm.count('/') + 1
+        for fname in filenames:
+            ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
+            if ext in _MENTION_SKIP_EXTS:
+                continue
+            scanned += 1
+            if scanned > 3000:
+                break
+            rel = f'{rel_dir_norm}/{fname}' if rel_dir_norm else fname
+            low_rel = rel.lower()
+            low_name = fname.lower()
+            if ql:
+                if low_name.startswith(ql):
+                    rank = 0
+                elif ql in low_name:
+                    rank = 1
+                elif ql in low_rel:
+                    rank = 2
+                else:
+                    # Ordered subsequence fuzzy match (e.g. "hjs" -> "harness.js")
+                    it = iter(low_rel)
+                    if all(ch in it for ch in ql):
+                        rank = 3
+                    else:
+                        continue
+            else:
+                rank = 0
+            scored.append((rank, depth, low_rel, {
+                'path': rel,
+                'name': fname,
+                'dir': rel_dir_norm or '.',
+                'ext': ext,
+            }))
+        if scanned > 3000:
+            break
+    scored.sort(key=lambda item: (item[0], item[1], len(item[2]), item[2]))
+    return [item[3] for item in scored[:limit]]
+
+
+@app.get('/api/project/files')
+async def list_project_files(conversation_id: str = '', q: str = '', limit: int = 24):
+    root = resolve_project(conversation_id or 'default')
+    files_list = await asyncio.to_thread(_scan_project_files, root, q, limit)
+    return {'root': root, 'files': files_list}
+
+
+_TREE_ALLOW_DOTFILES = {'.gitignore', '.env.example', '.editorconfig', '.prettierrc', '.eslintrc', '.dockerignore'}
+
+
+def _list_project_tree_dir(root_path: str, subpath: str = '') -> dict[str, object]:
+    root = Path(root_path).resolve()
+    if not root.is_dir():
+        return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': []}
+    clean_sub = str(subpath or '').strip().replace('\\', '/').strip('/')
+    target = (root / clean_sub).resolve() if clean_sub else root
+    if not target.is_relative_to(root) or not target.is_dir():
+        raise HTTPException(400, 'Invalid directory path')
+    dirs: list[dict[str, object]] = []
+    files_out: list[dict[str, object]] = []
+    try:
+        entries = list(os.scandir(target))
+    except OSError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    for entry in entries:
+        name = entry.name
+        is_dir = False
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_dir:
+            if name in _MENTION_SKIP_DIRS or name.startswith('.'):
+                continue
+            rel = f'{clean_sub}/{name}' if clean_sub else name
+            has_children = False
+            try:
+                with os.scandir(entry.path) as sub_it:
+                    for sub in sub_it:
+                        sname = sub.name
+                        if sname in _MENTION_SKIP_DIRS:
+                            continue
+                        if sname.startswith('.') and sname not in _TREE_ALLOW_DOTFILES:
+                            continue
+                        has_children = True
+                        break
+            except OSError:
+                has_children = False
+            dirs.append({
+                'name': name,
+                'path': rel,
+                'full_path': str(Path(entry.path)),
+                'kind': 'dir',
+                'has_children': has_children,
+            })
+        else:
+            if name.startswith('.') and name not in _TREE_ALLOW_DOTFILES:
+                continue
+            rel = f'{clean_sub}/{name}' if clean_sub else name
+            ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+            try:
+                size = entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                size = 0
+            files_out.append({
+                'name': name,
+                'path': rel,
+                'full_path': str(Path(entry.path)),
+                'kind': 'file',
+                'ext': ext,
+                'size': size,
+            })
+    dirs.sort(key=lambda x: str(x['name']).lower())
+    files_out.sort(key=lambda x: str(x['name']).lower())
+    return {
+        'root': str(root),
+        'root_name': root.name or str(root),
+        'subpath': clean_sub,
+        'entries': (dirs + files_out)[:300],
+    }
+
+
+@app.get('/api/project/tree')
+async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str = ''):
+    root = resolve_project(conversation_id or 'default')
+    if q and q.strip():
+        matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), 60)
+        root_p = Path(root).resolve()
+        return {
+            'root': str(root_p),
+            'root_name': root_p.name or str(root_p),
+            'query': q.strip(),
+            'entries': [
+                {
+                    'name': m['name'],
+                    'path': m['path'],
+                    'dir': m['dir'],
+                    'full_path': str((root_p / m['path']).resolve()),
+                    'kind': 'file',
+                    'ext': m['ext'],
+                }
+                for m in matches
+            ],
+        }
+    return await asyncio.to_thread(_list_project_tree_dir, root, subpath)
 
 
 @app.post('/api/project')
@@ -1401,6 +1806,272 @@ async def terminal_approve(request: TerminalApproveRequest) -> dict[str, object]
 @app.post("/api/terminal/policy")
 async def terminal_policy(request: TerminalPolicyRequest) -> dict[str, object]:
     return {"ok": True, "policy": _terminal(request.session_id).set_policy(request.policy)}
+
+
+@app.post("/api/terminal/shell")
+async def terminal_shell(request: TerminalShellRequest) -> dict[str, object]:
+    return {"ok": True, "shell": _terminal(request.session_id).set_shell(request.shell)}
+
+
+# ---- Windows Native Control Center API ----
+
+class WinWindowActionRequest(BaseModel):
+    action: Literal["focus", "minimize", "maximize", "restore", "close", "move"] = "focus"
+    hwnd: int | None = None
+    query: str = ""
+    x: int | None = None
+    y: int | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+class WinProcessKillRequest(BaseModel):
+    pid: int | None = None
+    name: str = ""
+
+
+class WinOpenRequest(BaseModel):
+    target: str = Field(min_length=1, max_length=2048)
+    reveal: bool = False
+
+
+class WinClipboardRequest(BaseModel):
+    text: str = Field(default="", max_length=200000)
+
+
+class WinNotifyRequest(BaseModel):
+    title: str = Field(default="ccode", max_length=120)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WinScreenshotRequest(BaseModel):
+    hwnd: int | None = None
+
+
+class WinLaunchTerminalRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=128)
+    shell: str | None = None
+
+
+@app.get("/api/windows/overview")
+async def windows_overview(q: str = "") -> dict[str, object]:
+    if os.name != "nt":
+        return {"supported": False, "platform": os.name}
+    from ccode.windows_tools import get_system_overview, list_processes, list_windows
+    sys_info, windows, procs = await asyncio.gather(
+        asyncio.to_thread(get_system_overview),
+        asyncio.to_thread(list_windows, q),
+        asyncio.to_thread(list_processes, q, 30),
+    )
+    return {
+        "supported": True,
+        "system": sys_info,
+        "windows": windows[:40],
+        "processes": procs[:30],
+    }
+
+
+@app.post("/api/windows/window-action")
+async def windows_window_action(body: WinWindowActionRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import control_window
+    return await asyncio.to_thread(
+        control_window,
+        body.action,
+        hwnd=body.hwnd,
+        query=body.query,
+        x=body.x,
+        y=body.y,
+        width=body.width,
+        height=body.height,
+    )
+
+
+@app.get("/api/windows/process-detail")
+async def windows_process_detail(pid: int) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import get_process_detail
+    return await asyncio.to_thread(get_process_detail, pid)
+
+
+@app.post("/api/windows/process-kill")
+async def windows_process_kill(body: WinProcessKillRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import kill_process
+    return await asyncio.to_thread(kill_process, pid=body.pid, name=body.name)
+
+
+@app.get("/api/windows/clipboard")
+async def windows_clipboard_read() -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import clipboard_get
+    try:
+        text = await asyncio.to_thread(clipboard_get)
+        return {"ok": True, "text": text}
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@app.post("/api/windows/clipboard")
+async def windows_clipboard_write(body: WinClipboardRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import clipboard_set
+    try:
+        await asyncio.to_thread(clipboard_set, body.text)
+        return {"ok": True, "length": len(body.text)}
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
+@app.post("/api/windows/open")
+async def windows_open(body: WinOpenRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import open_target
+    return await asyncio.to_thread(open_target, body.target, body.reveal)
+
+
+@app.post("/api/windows/launch-terminal")
+async def windows_launch_terminal(body: WinLaunchTerminalRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import launch_external_terminal
+    term = _terminal(body.session_id)
+    return await asyncio.to_thread(launch_external_terminal, term.cwd, body.shell or term.shell)
+
+
+@app.websocket("/ws/terminal/pty")
+async def windows_terminal_pty(
+    websocket: WebSocket,
+    session_id: str = "",
+    shell: str = "powershell",
+    cols: int = 100,
+    rows: int = 24,
+) -> None:
+    await websocket.accept()
+    if os.name != "nt":
+        await websocket.send_json({"type": "error", "message": "仅 Windows 支持原生 ConPTY 交互终端"})
+        await websocket.close()
+        return
+
+    from ccode.win_pty import WindowsConPty, conpty_supported
+    if not conpty_supported():
+        await websocket.send_json({"type": "error", "message": "当前系统不支持 Windows ConPTY"})
+        await websocket.close()
+        return
+
+    term = _terminal(session_id or None)
+    try:
+        pty = await asyncio.to_thread(
+            WindowsConPty,
+            cwd=term.cwd,
+            shell=shell or term.shell,
+            cols=cols,
+            rows=rows,
+        )
+    except Exception as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.close()
+        return
+
+    await websocket.send_json({"type": "ready", "pid": pty.pid, "cwd": str(term.cwd), "shell": shell or term.shell})
+
+    async def _pump_output() -> None:
+        decoder = __import__("codecs").getincrementaldecoder("utf-8")(errors="replace")
+        while True:
+            chunk = await asyncio.to_thread(pty.read_chunk, 4096)
+            if not chunk:
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    await websocket.send_json({"type": "output", "data": tail})
+                await websocket.send_json({"type": "exit", "code": pty.exit_code()})
+                break
+            text = decoder.decode(chunk, final=False)
+            if text:
+                await websocket.send_json({"type": "output", "data": text})
+
+    reader_task = asyncio.create_task(_pump_output())
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            kind = str(msg.get("type") or "")
+            if kind == "input":
+                raw = str(msg.get("data") or "")
+                if raw:
+                    await asyncio.to_thread(pty.write, raw.encode("utf-8"))
+            elif kind == "resize":
+                await asyncio.to_thread(
+                    pty.resize,
+                    int(msg.get("cols") or 100),
+                    int(msg.get("rows") or 24),
+                )
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        await asyncio.to_thread(pty.close)
+        reader_task.cancel()
+        try:
+            await reader_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+@app.post("/api/windows/notify")
+async def windows_notify(body: WinNotifyRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import send_notification
+    return await asyncio.to_thread(send_notification, body.title, body.message)
+
+
+@app.get("/api/windows/network-services")
+async def windows_network_services(q: str = "") -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import list_network_and_services
+    return await asyncio.to_thread(list_network_and_services, q)
+
+
+@app.post("/api/windows/screenshot")
+async def windows_screenshot(body: WinScreenshotRequest) -> dict[str, object]:
+    if os.name != "nt":
+        raise HTTPException(400, "仅支持 Windows 平台")
+    from ccode.windows_tools import capture_screenshot
+    res = await asyncio.to_thread(capture_screenshot, UPLOAD_DIR, body.hwnd)
+    if not res.get("ok"):
+        raise HTTPException(500, str(res.get("error", "截屏失败")))
+    file_path = Path(res["path"])
+    raw = file_path.read_bytes()
+    file_id = uuid.uuid4().hex[:10]
+    info = FileInfo(
+        id=file_id,
+        filename=res["filename"],
+        size=len(raw),
+        uploaded_at=datetime.now().isoformat(),
+        file_path=file_path,
+        file_type="image/png",
+        md5=hashlib.md5(raw).hexdigest(),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    files[file_id] = info
+    try:
+        persist_file(info)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "file_id": file_id,
+        "filename": info.filename,
+        "size": info.size,
+        "width": res.get("width", 0),
+        "height": res.get("height", 0),
+        "path": str(file_path),
+    }
 
 
 @app.post("/api/terminal/reset")
@@ -1937,7 +2608,10 @@ async def mcp_add_server(request: McpConfigRequest) -> dict[str, object]:
     data = request.model_dump(exclude={"command_line"})
     if request.command_line:
         try:
-            parts = shlex.split(request.command_line)
+            parts = [
+                tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {"'", '"'} else tok
+                for tok in shlex.split(request.command_line, posix=(os.name != "nt"))
+            ]
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid command: {exc}") from exc
         if not parts:
@@ -2029,7 +2703,14 @@ def main() -> None:
         _PARENT_PID = args.parent_pid
         os.environ["CCODE_PARENT_PID"] = str(args.parent_pid)
 
-    uvicorn.run("ccode.web:app", host=args.host, port=args.port, reload=args.reload)
+    access_log = str(cfg_env("ACCESS_LOG", "") or "").strip().lower() in {"1", "true", "yes"}
+    uvicorn.run(
+        "ccode.web:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        access_log=access_log,
+    )
 
 
 

@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,23 @@ def writable_config_path(candidates: list[Path]) -> Path:
     return next((path for path in candidates if path.is_file()), candidates[0])
 
 
+def replace_file_atomic(src: str | Path, dst: str | Path) -> None:
+    """Atomic file replacement resilient to transient Windows Defender / Indexer locks."""
+    if os.name != "nt":
+        os.replace(src, dst)
+        return
+    delay = 0.015
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(delay)
+            delay *= 2
+
+
 def write_json_atomic(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -53,7 +71,7 @@ def write_json_atomic(path: Path, value: Any) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        replace_file_atomic(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -75,4 +93,6 @@ def connect_sqlite(path: str | Path, timeout: float = 10.0) -> sqlite3.Connectio
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute(f"PRAGMA busy_timeout={max(1000, int(timeout * 1000))}")
     db.execute("PRAGMA temp_store=MEMORY")
+    db.execute("PRAGMA cache_size=-4000")
+    db.execute("PRAGMA foreign_keys=ON")
     return db
