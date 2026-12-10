@@ -15,24 +15,24 @@ pub struct StartupPayload {
 /// Returns the initial HTML document for the boot screen, matching the saved
 /// theme background immediately with zero white flash.
 pub fn render_html(dark: bool) -> String {
-    let bg = if dark { "#13161d" } else { "#ffffff" };
-    let fg = if dark { "#eef1f8" } else { "#1b202b" };
-    let muted = if dark { "#8e97aa" } else { "#647084" };
-    let surface = if dark { "#1b202b" } else { "#f5f7fb" };
+    let bg = if dark { "#0f0f11" } else { "#ffffff" };
+    let fg = if dark { "#ececf0" } else { "#18181b" };
+    let muted = if dark { "#8b8b93" } else { "#6b7280" };
+    let surface = if dark { "#18181b" } else { "#f5f5f7" };
     let border = if dark {
-        "rgba(255, 255, 255, 0.09)"
+        "rgba(255, 255, 255, 0.08)"
     } else {
-        "rgba(15, 23, 42, 0.09)"
+        "rgba(15, 23, 42, 0.08)"
     };
     let soft = if dark {
-        "rgba(255, 255, 255, 0.07)"
+        "rgba(255, 255, 255, 0.06)"
     } else {
-        "rgba(15, 23, 42, 0.06)"
+        "rgba(15, 23, 42, 0.05)"
     };
     let halo = if dark {
-        "rgba(77, 107, 254, 0.16)"
+        "rgba(255, 255, 255, 0.045)"
     } else {
-        "rgba(77, 107, 254, 0.09)"
+        "rgba(15, 23, 42, 0.04)"
     };
     let err_bg = if dark {
         "rgba(248, 81, 73, 0.10)"
@@ -385,13 +385,13 @@ pub fn render_html(dark: bool) -> String {
       latestState = state || latestState;
       if (typeof state.dark === 'boolean') {{
         const root = document.documentElement.style;
-        root.setProperty('--bg', state.dark ? '#13161d' : '#ffffff');
-        root.setProperty('--fg', state.dark ? '#eef1f8' : '#1b202b');
-        root.setProperty('--muted', state.dark ? '#8e97aa' : '#647084');
-        root.setProperty('--surface', state.dark ? '#1b202b' : '#f5f7fb');
-        root.setProperty('--border', state.dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.09)');
-        root.setProperty('--soft', state.dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.06)');
-        root.setProperty('--halo', state.dark ? 'rgba(77, 107, 254, 0.16)' : 'rgba(77, 107, 254, 0.09)');
+        root.setProperty('--bg', state.dark ? '#0f0f11' : '#ffffff');
+        root.setProperty('--fg', state.dark ? '#ececf0' : '#18181b');
+        root.setProperty('--muted', state.dark ? '#8b8b93' : '#6b7280');
+        root.setProperty('--surface', state.dark ? '#18181b' : '#f5f5f7');
+        root.setProperty('--border', state.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)');
+        root.setProperty('--soft', state.dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)');
+        root.setProperty('--halo', state.dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.04)');
       }}
       caption.textContent = state.caption || '准备工作区';
       const hasFailure = Boolean(state.failure);

@@ -272,11 +272,33 @@ def _available_windows_shells() -> list[str]:
     return shells or ["powershell", "cmd"]
 
 
+def _available_posix_shells() -> list[str]:
+    shells: list[str] = []
+    for name in ("zsh", "bash", "sh"):
+        if shutil.which(name) or os.path.exists(f"/bin/{name}"):
+            shells.append(name)
+    return shells or ["sh"]
+
+
+def _posix_shell_executable(shell: str) -> str | None:
+    s = (shell or "").strip().lower()
+    if s in {"zsh", "bash", "sh"}:
+        found = shutil.which(s)
+        if found:
+            return found
+        candidate = f"/bin/{s}"
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
 def _default_shell_name() -> str:
     if os.name == "nt":
         avail = _available_windows_shells()
         return "powershell" if "powershell" in avail else avail[0]
-    return Path(os.environ.get("SHELL", "/bin/sh")).name or "sh"
+    env_name = Path(os.environ.get("SHELL", "/bin/sh")).name.lower()
+    avail = _available_posix_shells()
+    return env_name if env_name in avail else avail[0]
 
 
 class TerminalSession:
@@ -305,7 +327,8 @@ class TerminalSession:
             valid = set(_available_windows_shells())
             self.shell = chosen_shell if chosen_shell in valid else default_shell
         else:
-            self.shell = chosen_shell
+            valid = set(_available_posix_shells())
+            self.shell = chosen_shell if chosen_shell in valid else default_shell
         self.history: list[TermEntry] = []
         self.pending: dict[int, TermEntry] = {}
         self._approval_results: dict[int, dict] = {}
@@ -335,9 +358,7 @@ class TerminalSession:
         return self.policy
 
     def set_shell(self, shell: str) -> str:
-        if os.name != "nt":
-            return self.shell
-        valid = _available_windows_shells()
+        valid = _available_windows_shells() if os.name == "nt" else _available_posix_shells()
         candidate = (shell or "").strip().lower()
         if candidate in valid:
             previous = self.shell
@@ -519,6 +540,7 @@ class TerminalSession:
                         script,
                         cwd=run_cwd,
                         env=env,
+                        executable=_posix_shell_executable(self.shell),
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT,
                         stdin=asyncio.subprocess.DEVNULL,
@@ -855,8 +877,9 @@ class TerminalSession:
         return {
             "policy": self.policy,
             "shell": self.shell,
-            "shells": _available_windows_shells() if os.name == "nt" else [self.shell],
+            "shells": _available_windows_shells() if os.name == "nt" else _available_posix_shells(),
             "platform": "windows" if os.name == "nt" else platform.system().lower(),
+            "pty": True,
             "running": bool(self._foreground_proc and self._foreground_proc.returncode is None),
             "cwd": self.cwd,
             "last_id": self._seq,

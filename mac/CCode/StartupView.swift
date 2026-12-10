@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 func launchBackground(dark: Bool) -> Color {
-    dark ? Color(red: 24.0 / 255, green: 25.0 / 255, blue: 27.0 / 255) : .white
+    dark ? Color(red: 15.0 / 255, green: 15.0 / 255, blue: 17.0 / 255) : .white
 }
 
 struct SetupView: View {
@@ -32,6 +32,8 @@ struct StartupScreen: View {
     var retryPage: () -> Void = {}
     var staticPreview = false
     @State private var details = false
+    @State private var spinning = false
+    @State private var barPhase: CGFloat = -0.35
 
     var retriesPage: Bool {
         if case .running = phase { return pageFailure != nil }
@@ -42,6 +44,7 @@ struct StartupScreen: View {
         if case .failed(let message) = phase { return message }
         return retriesPage ? pageFailure : nil
     }
+
     private var caption: String {
         if case .failed = phase { return "本地服务启动失败" }
         if retriesPage { return "工作区页面暂未就绪" }
@@ -55,10 +58,34 @@ struct StartupScreen: View {
         }
     }
 
+    private var surfaceColor: Color {
+        dark ? Color(red: 24.0 / 255, green: 24.0 / 255, blue: 27.0 / 255)
+             : Color(red: 245.0 / 255, green: 245.0 / 255, blue: 247.0 / 255)
+    }
+
+    private var hairlineColor: Color {
+        dark ? Color.white.opacity(0.09) : Color(red: 15.0 / 255, green: 23.0 / 255, blue: 42.0 / 255).opacity(0.09)
+    }
+
+    private var accentStart: Color { Color(red: 77.0 / 255, green: 107.0 / 255, blue: 254.0 / 255) }
+    private var accentEnd: Color { Color(red: 99.0 / 255, green: 102.0 / 255, blue: 241.0 / 255) }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 launchBackground(dark: dark).ignoresSafeArea()
+                // Ambient halo matching the Windows boot screen
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [accentStart.opacity(dark ? 0.18 : 0.10), .clear],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 230
+                        )
+                    )
+                    .frame(width: 460, height: 280)
+                    .allowsHitTesting(false)
                 if staticPreview {
                     launchContent(minHeight: geometry.size.height)
                 } else {
@@ -70,20 +97,85 @@ struct StartupScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, dark ? .dark : .light)
+        .onAppear {
+            guard !staticPreview else { return }
+            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+            withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: false)) {
+                barPhase = 1.05
+            }
+        }
     }
 
     private func launchContent(minHeight: CGFloat) -> some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 24)
-            Text(caption)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(failureMessage == nil ? [] : .isHeader)
+        VStack(spacing: 16) {
+            Spacer(minLength: 28)
+
+            // Brand emblem + wordmark (parity with win/src/startup.rs)
+            VStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(colors: [accentStart, accentEnd],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 56, height: 56)
+                        .shadow(color: accentStart.opacity(0.32), radius: 16, y: 8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                        )
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                Text("ccode")
+                    .font(.system(size: 20, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(.primary)
+            }
+
+            // Status pill with spinner
+            HStack(spacing: 10) {
+                if failureMessage == nil {
+                    Circle()
+                        .trim(from: 0.08, to: 0.72)
+                        .stroke(
+                            AngularGradient(colors: [accentStart, accentEnd], center: .center),
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                        )
+                        .frame(width: 14, height: 14)
+                        .rotationEffect(.degrees(spinning ? 360 : 0))
+                }
+                Text(caption)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(failureMessage == nil ? [] : .isHeader)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(surfaceColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(hairlineColor, lineWidth: 1))
+
+            if failureMessage == nil {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(hairlineColor)
+                        Capsule()
+                            .fill(LinearGradient(colors: [accentStart, accentEnd],
+                                                 startPoint: .leading, endPoint: .trailing))
+                            .frame(width: geo.size.width * 0.36)
+                            .offset(x: staticPreview ? geo.size.width * 0.25 : geo.size.width * barPhase)
+                    }
+                    .clipShape(Capsule())
+                }
+                .frame(width: 220, height: 3)
+            }
+
             if let message = failureMessage { failure(message) }
             if !logs.isEmpty || previousFailure != nil { diagnostics }
-            Spacer(minLength: 24)
+            Spacer(minLength: 28)
         }
-        .frame(maxWidth: 430)
+        .frame(maxWidth: 468)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, minHeight: minHeight)
     }
@@ -101,7 +193,7 @@ struct StartupScreen: View {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                         .rotationEffect(.degrees(details ? 90 : 0))
-                    Text("启动详情").font(.system(size: 10))
+                    Text("启动详情").font(.system(size: 11))
                 }
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 4)
@@ -118,11 +210,12 @@ struct StartupScreen: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                 }
-                .frame(height: 105)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .frame(height: 115)
+                .background(surfaceColor, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hairlineColor, lineWidth: 1))
             }
         }
-        .frame(maxWidth: 430)
+        .frame(maxWidth: 440)
         .opacity(logs.isEmpty && previousFailure == nil ? 0 : 1)
         .disabled(logs.isEmpty && previousFailure == nil)
     }
@@ -130,12 +223,13 @@ struct StartupScreen: View {
     private func failure(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(message)
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .foregroundStyle(Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-            HStack(spacing: 12) {
-                Button(retriesPage ? "重新载入页面" : "重新启动", action: retriesPage ? retryPage : retryServer).buttonStyle(.borderedProminent)
+            HStack(spacing: 10) {
+                Button(retriesPage ? "重新载入页面" : "重新启动", action: retriesPage ? retryPage : retryServer)
+                    .buttonStyle(.borderedProminent)
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(([message] + diagnosticLines(logs)).joined(separator: "\n"), forType: .string)
@@ -144,15 +238,15 @@ struct StartupScreen: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
             }
             .controlSize(.small)
         }
         .padding(18)
-        .frame(maxWidth: 430, alignment: .leading)
-        .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.red.opacity(0.15), lineWidth: 1))
+        .frame(maxWidth: 440, alignment: .leading)
+        .background(Color.red.opacity(dark ? 0.11 : 0.07), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.red.opacity(0.26), lineWidth: 1))
     }
 }

@@ -1,9 +1,22 @@
-// ─── Windows Control Center & Native Desktop UX Enhancements ─────────────────
+// ─── Desktop Control Center & Native Desktop UX Enhancements (Windows & macOS) ─
 (function () {
   const isWinPlatform =
     document.documentElement.classList.contains('win-client') ||
     /Win/i.test(navigator.platform || '') ||
     /Windows/i.test(navigator.userAgent || '');
+  const isMacPlatform =
+    !isWinPlatform &&
+    (document.documentElement.classList.contains('mac-client') ||
+      /Mac/i.test(navigator.platform || '') ||
+      /Macintosh|Mac OS X/i.test(navigator.userAgent || ''));
+  const isDesktopPlatform = isWinPlatform || isMacPlatform;
+
+  const OS_NAME = isMacPlatform ? 'macOS' : 'Windows';
+  const FILE_MGR = isMacPlatform ? 'Finder' : '资源管理器';
+  const MOD_LABEL = isMacPlatform ? '⌘' : 'Ctrl+';
+  const MOD_SHIFT_LABEL = isMacPlatform ? '⌘⇧' : 'Ctrl+Shift+';
+  const MOD_ALT_LABEL = isMacPlatform ? '⌘⌥' : 'Ctrl+Alt+';
+  const GLOBAL_HOTKEY_LABEL = isMacPlatform ? '⌃⌥C' : 'Ctrl+Alt+C';
 
   function h(tag, cls, text) {
     const el = document.createElement(tag);
@@ -21,28 +34,46 @@
     return `${hrs}小时 ${mins}分`;
   }
 
-  // Normalize macOS shortcut glyphs (⌘/⌥/⇧) to Windows labels (Ctrl/Alt/Shift)
-  function normalizeWindowsShortcuts(root) {
-    if (!isWinPlatform || !root) return;
-    const replaceGlyphs = (str) =>
-      str
-        .replace(/⌘⇧|⇧⌘/g, 'Ctrl+Shift+')
-        .replace(/⌘⌥|⌥⌘/g, 'Ctrl+Alt+')
-        .replace(/⌘/g, 'Ctrl+')
-        .replace(/⌥/g, 'Alt+')
-        .replace(/⇧/g, 'Shift+');
-    root.querySelectorAll('[title]').forEach((el) => {
-      const t = el.getAttribute('title');
-      if (t && /[⌘⌥⇧]/.test(t)) el.setAttribute('title', replaceGlyphs(t));
-    });
-    root.querySelectorAll('.cp-kbd-key, kbd, .cmdk-kbd').forEach((el) => {
-      if (el.textContent === '⌘') el.textContent = 'Ctrl';
-      else if (el.textContent === '⌥') el.textContent = 'Alt';
-      else if (el.textContent === '⇧') el.textContent = 'Shift';
-      else if (el.textContent && /[⌘⌥⇧]/.test(el.textContent)) {
-        el.textContent = replaceGlyphs(el.textContent);
+  // Normalize shortcut labels to match host OS (Windows: Ctrl/Alt/Shift, macOS: ⌘/⌥/⇧)
+  function normalizeDesktopShortcuts(root) {
+    if (!isDesktopPlatform || !root) return;
+    if (isWinPlatform) {
+      const replaceGlyphs = (str) =>
+        str
+          .replace(/⌘⇧|⇧⌘/g, 'Ctrl+Shift+')
+          .replace(/⌘⌥|⌥⌘/g, 'Ctrl+Alt+')
+          .replace(/⌘/g, 'Ctrl+')
+          .replace(/⌥/g, 'Alt+')
+          .replace(/⇧/g, 'Shift+');
+      root.querySelectorAll('[title]').forEach((el) => {
+        const t = el.getAttribute('title');
+        if (t && /[⌘⌥⇧]/.test(t)) el.setAttribute('title', replaceGlyphs(t));
+      });
+      root.querySelectorAll('.cp-kbd-key, kbd, .cmdk-kbd').forEach((el) => {
+        if (el.textContent === '⌘') el.textContent = 'Ctrl';
+        else if (el.textContent === '⌥') el.textContent = 'Alt';
+        else if (el.textContent === '⇧') el.textContent = 'Shift';
+        else if (el.textContent && /[⌘⌥⇧]/.test(el.textContent)) {
+          el.textContent = replaceGlyphs(el.textContent);
+        }
+      });
+    } else if (isMacPlatform) {
+      const toMacGlyphs = (str) =>
+        str
+          .replace(/Ctrl\+Shift\+/g, '⌘⇧')
+          .replace(/Ctrl\+Alt\+/g, '⌘⌥')
+          .replace(/Ctrl\+Enter/g, '⌘↩')
+          .replace(/Ctrl\+\//g, '⌘/')
+          .replace(/Ctrl\+([A-Za-z,])/g, '⌘$1');
+      root.querySelectorAll('[title]').forEach((el) => {
+        const t = el.getAttribute('title');
+        if (t && /Ctrl\+/.test(t) && !/Ctrl\+C/.test(t)) el.setAttribute('title', toMacGlyphs(t));
+      });
+      const steerText = root.querySelector ? root.querySelector('#composerSteerText') : null;
+      if (steerText && steerText.textContent && /Ctrl\+Enter/.test(steerText.textContent)) {
+        steerText.textContent = '执行中 · ↩ 排队下一轮 · ⌘↩ 立即引导';
       }
-    });
+    }
   }
 
   const SVG = {
@@ -65,17 +96,23 @@
     winMax: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>',
     winRestore: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="3.5" width="6.5" height="6.5" rx="1"/><path d="M4 3.5V2.3c0-.4.3-.8.8-.8h4.9c.4 0 .8.3.8.8v4.9c0 .4-.3.8-.8.8H8.5"/></svg>',
     winClose: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>',
+    platformLogo: isMacPlatform
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>',
+    platformLogoSm: isMacPlatform
+      ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>'
+      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>',
   };
 
-  // Inject interactive Windows quick-starter cards into the empty chat view
+  // Inject interactive native quick-starter cards into the empty chat view
   function enhanceEmptyThread() {
-    if (!isWinPlatform) return;
+    if (!isDesktopPlatform) return;
     const inner = document.querySelector('.empty-thread .empty-inner');
     if (!inner || inner.querySelector('.win-starters-wrap')) return;
 
     const wrap = h('div', 'win-starters-wrap');
     const head = h('div', 'win-starters-head');
-    head.append(h('span', 'win-starters-kicker', 'Windows 原生能力'));
+    head.append(h('span', 'win-starters-kicker', `${OS_NAME} 原生能力`));
     const openLink = h('button', 'win-starters-link', '打开操控中心 →');
     openLink.type = 'button';
     openLink.addEventListener('click', () => openControlCenter());
@@ -87,13 +124,13 @@
         icon: SVG.cpu,
         title: '查看本机系统与进程',
         desc: '实时检查 CPU、内存、磁盘与高占用进程',
-        prompt: '帮我查看当前 Windows 系统的 CPU、内存、磁盘占用情况以及内存占用前 10 的进程。',
+        prompt: `帮我查看当前 ${OS_NAME} 系统的 CPU、内存、磁盘占用情况以及内存占用前 10 的进程。`,
       },
       {
         icon: SVG.window,
         title: '管理当前桌面窗口',
-        desc: '列出可见桌面窗口并支持置顶、整理或关闭',
-        prompt: '列出当前 Windows 桌面上所有可见窗口的标题、进程和尺寸。',
+        desc: '列出可见桌面窗口并支持切换、整理或关闭',
+        prompt: `列出当前 ${OS_NAME} 桌面上所有可见窗口和运行中应用的标题、进程与尺寸。`,
       },
       {
         icon: SVG.network,
@@ -104,8 +141,8 @@
       {
         icon: SVG.camera,
         title: '截屏并分析当前屏幕',
-        desc: '截取 Windows 桌面保存并分析画面内容',
-        prompt: '帮我截取当前 Windows 屏幕并告诉我截图路径与分辨率。',
+        desc: `截取 ${OS_NAME} 桌面保存并分析画面内容`,
+        prompt: `帮我截取当前 ${OS_NAME} 屏幕并告诉我截图路径与分辨率。`,
       },
     ];
 
@@ -141,13 +178,15 @@
   let expandedProcPid = null;
   const procDetailCache = new Map();
   let miniPillEnabled = (() => {
-    try { return localStorage.getItem(MINI_PILL_STORAGE) !== '0'; } catch (_) { return true; }
+    try { return localStorage.getItem(MINI_PILL_STORAGE) === '1'; } catch (_) { return false; }
   })();
   let miniPillEl = null;
   let miniPillTimer = null;
   let winState = {
     maximized: Boolean(window.ccodeNative?.maximized),
     closeToTray: Boolean(window.ccodeNative?.closeToTray),
+    showMenuBar: window.ccodeNative?.showMenuBar !== undefined ? Boolean(window.ccodeNative.showMenuBar) : true,
+    hotKeyEnabled: Boolean(window.ccodeNative?.hotKeyEnabled),
     followSystemTheme: Boolean(window.ccodeNative?.followSystemTheme),
     autostart: Boolean(window.ccodeNative?.autostart),
     contextMenu: Boolean(window.ccodeNative?.contextMenu),
@@ -174,6 +213,8 @@
       }
     };
     syncPair('closeToTray', winState.closeToTray, '✓ 已开启', '关闭');
+    syncPair('showMenuBar', winState.showMenuBar, '✓ 显示', '隐藏');
+    syncPair('hotKeyEnabled', winState.hotKeyEnabled, '✓ 已开启', '关闭');
     syncPair('followSystemTheme', winState.followSystemTheme, '✓ 已开启', '关闭');
     syncPair('autostart', winState.autostart, '✓ 已开启', '关闭');
     syncPair('contextMenu', winState.contextMenu, '✓ 已开启', '关闭');
@@ -185,6 +226,8 @@
     if (!patch || typeof patch !== 'object') return;
     if (typeof patch.maximized === 'boolean') winState.maximized = patch.maximized;
     if (typeof patch.closeToTray === 'boolean') winState.closeToTray = patch.closeToTray;
+    if (typeof patch.showMenuBar === 'boolean') winState.showMenuBar = patch.showMenuBar;
+    if (typeof patch.hotKeyEnabled === 'boolean') winState.hotKeyEnabled = patch.hotKeyEnabled;
     if (typeof patch.followSystemTheme === 'boolean') winState.followSystemTheme = patch.followSystemTheme;
     if (typeof patch.autostart === 'boolean') winState.autostart = patch.autostart;
     if (typeof patch.contextMenu === 'boolean') winState.contextMenu = patch.contextMenu;
@@ -197,10 +240,10 @@
     if (typeof patch.maximized === 'boolean' || patch.dpiChanged) scheduleMaxButtonRectSync();
   };
 
-  // Sync Windows native taskbar progress (ITaskbarList3) & background completion notification
+  // Sync native taskbar/Dock progress & background completion notification
   function installTaskbarProgressObserver() {
     if (!window.ccodeNative?.setTaskbarProgress) return;
-    const statusEl = document.getElementById('agentStatus');
+    const statusEl = document.getElementById('statusLabel') || document.getElementById('agentStatus');
     if (!statusEl || statusEl.dataset.winTaskbarObserved) return;
     statusEl.dataset.winTaskbarObserved = '1';
     let wasBusy = false;
@@ -525,8 +568,8 @@
     const mem = sys.memory || {};
     const net = sys.network || {};
     const lines = [
-      `## Windows 系统实时诊断快照 (${formatClock(new Date())})`,
-      `- 主机 / 系统：${sys.hostname || '--'} · ${sys.os || 'Windows'} (${sys.arch || 'x64'}) · 运行时间 ${formatUptime(sys.uptime_seconds)}`,
+      `## ${OS_NAME} 系统实时诊断快照 (${formatClock(new Date())})`,
+      `- 主机 / 系统：${sys.hostname || '--'} · ${sys.os || OS_NAME} (${sys.arch || ''}) · 运行时间 ${formatUptime(sys.uptime_seconds)}`,
       `- CPU / 内存：CPU ${sys.cpu_percent ?? 0}% (${sys.cpu_cores || 1} 逻辑核心) · 内存 ${mem.used_gb ?? 0}/${mem.total_gb ?? 0} GiB (${mem.percent ?? 0}%)`,
       `- 实时网络：下载 ${formatNetRate(net.rx_kbps)} · 上传 ${formatNetRate(net.tx_kbps)} · IPv4：${(sys.ipv4 || []).join(', ') || '127.0.0.1'}`,
     ];
@@ -557,17 +600,16 @@
     const modal = h('div', 'wcc-modal');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-label', 'Windows 操控中心');
+    modal.setAttribute('aria-label', `${OS_NAME} 操控中心`);
 
     // Header
     const hdr = h('div', 'wcc-hdr');
     const titleGroup = h('div', 'wcc-title-group');
     const logo = h('div', 'wcc-logo');
-    logo.innerHTML =
-      '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>';
+    logo.innerHTML = SVG.platformLogo;
     const ttext = h('div');
     ttext.append(
-      h('h2', '', 'Windows 控制台与操控中心'),
+      h('h2', '', `${OS_NAME} 控制台与操控中心`),
       h('p', '', '系统监控 · 窗口操控 · 进程管理 · 截屏与剪贴板 · 外部终端')
     );
     titleGroup.append(logo, ttext);
@@ -677,8 +719,8 @@
     const footKeys = h('div', 'wcc-foot-keys');
     footKeys.innerHTML =
       '<span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 切页</span>' +
-      '<span><kbd>Ctrl+Shift+D</kbd> 开关</span>' +
-      '<span><kbd>Ctrl+Alt+C</kbd> 全局唤醒</span>' +
+      `<span><kbd>${MOD_SHIFT_LABEL}D</kbd> 开关</span>` +
+      `<span><kbd>${GLOBAL_HOTKEY_LABEL}</kbd> 全局唤醒</span>` +
       '<span><kbd>Esc</kbd> 关闭</span>';
     const footActs = h('div', 'wcc-foot-acts');
     const copyReportBtn = h('button', 'wcc-btn', '复制诊断报告');
@@ -695,7 +737,7 @@
       if (!md) return showToast('尚未读取到系统数据', 'inf');
       const input = document.getElementById('userInput');
       if (!input) return;
-      input.value = `请结合以下本机 Windows 实时诊断快照，帮我分析系统健康状况、高占用进程及潜在优化建议：\n\n${md}`;
+      input.value = `请结合以下本机 ${OS_NAME} 实时诊断快照，帮我分析系统健康状况、高占用进程及潜在优化建议：\n\n${md}`;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       closeControlCenter();
       input.focus();
@@ -723,9 +765,9 @@
       pushTelemetrySample(cachedOverview);
       const netDue = !cachedNet || Date.now() - lastNetFetchTs >= 2500;
       if (activeTab === 'processes' && (!silent || netDue)) await loadNetServices(silent);
-      if (showNotice) showToast('Windows 系统状态已刷新', 'ok');
+      if (showNotice) showToast(`${OS_NAME} 系统状态已刷新`, 'ok');
     } catch (err) {
-      if (!silent) showToast('读取 Windows 状态失败：' + err.message, 'err');
+      if (!silent) showToast(`读取 ${OS_NAME} 状态失败：` + err.message, 'err');
     } finally {
       loading = false;
       syncLiveControls();
@@ -755,7 +797,7 @@
 
   async function takeScreenshot(hwnd = null) {
     try {
-      showToast('正在截取 Windows 屏幕…', 'inf');
+      showToast(`正在截取 ${OS_NAME} 屏幕…`, 'inf');
       const res = await api('/api/windows/screenshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -792,11 +834,11 @@
     body.innerHTML = '';
 
     if (loading && !cachedOverview) {
-      body.append(h('div', 'wcc-empty', '正在读取本机 Windows 状态…'));
+      body.append(h('div', 'wcc-empty', `正在读取本机 ${OS_NAME} 状态…`));
       return;
     }
     if (!cachedOverview || cachedOverview.supported === false) {
-      body.append(h('div', 'wcc-empty', '当前后端未运行在 Windows 环境中。'));
+      body.append(h('div', 'wcc-empty', '当前后端未运行在受支持的桌面环境中。'));
       return;
     }
 
@@ -914,10 +956,10 @@
     const memPct = Number(mem.percent || 0);
     const cpuColor = cpuPct >= 88 ? '#f85149' : cpuPct >= 72 ? '#d29922' : '#4d6bfe';
     const memColor = memPct >= 88 ? '#f85149' : memPct >= 72 ? '#d29922' : '#2dd4bf';
-    const osTag = (sys.os || 'Windows')
+    const osTag = (sys.os || OS_NAME)
       .replace(/\s*\([^)]*\)/g, '')
       .replace(/^Windows\s+/i, 'Win ')
-      .trim() || 'Windows';
+      .trim() || OS_NAME;
 
     const net = sys.network || {};
     kpi.append(
@@ -1014,9 +1056,13 @@
         showToast(`已启动 ${r.launcher || '外部终端'}`, 'ok');
       } catch (e) { showToast(e.message, 'err'); }
     });
-    addTile(SVG.folder, '资源管理器打开目录', async () => {
+    addTile(SVG.folder, `${FILE_MGR} 打开目录`, async () => {
       try {
         const dir = (typeof window.ccodeFolderPath === 'function' && window.ccodeFolderPath()) || '.';
+        if (window.ccodeNative?.revealPath && dir && dir !== '.') {
+          window.ccodeNative.revealPath(dir);
+          return;
+        }
         const r = await api('/api/windows/open', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1026,12 +1072,19 @@
       } catch (e) { showToast(e.message, 'err'); }
     });
 
-    const apps = [
-      [SVG.note, '记事本', 'notepad'],
-      [SVG.calc, '计算器', 'calc'],
-      [SVG.activity, '任务管理器', 'taskmgr'],
-      [SVG.sliders, 'Windows 设置', 'settings'],
-    ];
+    const apps = isMacPlatform
+      ? [
+          [SVG.note, '文本编辑', 'textedit'],
+          [SVG.calc, '计算器', 'calc'],
+          [SVG.activity, '活动监视器', 'activity'],
+          [SVG.sliders, '系统设置', 'settings'],
+        ]
+      : [
+          [SVG.note, '记事本', 'notepad'],
+          [SVG.calc, '计算器', 'calc'],
+          [SVG.activity, '任务管理器', 'taskmgr'],
+          [SVG.sliders, 'Windows 设置', 'settings'],
+        ];
     apps.forEach(([ico, name, target]) => {
       addTile(ico, `启动${name}`, async () => {
         try {
@@ -1052,7 +1105,7 @@
     // Clipboard panel
     const clipSec = h('div', 'wcc-section');
     const clipHdr = h('div', 'wcc-section-hdr');
-    clipHdr.append(h('h3', '', 'Windows 剪贴板协同'));
+    clipHdr.append(h('h3', '', `${OS_NAME} 剪贴板协同`));
     clipSec.append(clipHdr);
 
     const clipBox = h('div', 'wcc-clip-box');
@@ -1069,7 +1122,7 @@
         const r = await api('/api/windows/clipboard');
         ta.value = r.text || '';
         clipDraft = ta.value;
-        showToast('已读取 Windows 剪贴板', 'ok');
+        showToast(`已读取 ${OS_NAME} 剪贴板`, 'ok');
       } catch (e) { showToast(e.message, 'err'); }
     });
 
@@ -1082,7 +1135,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: ta.value }),
         });
-        showToast('已写入 Windows 剪贴板', 'ok');
+        showToast(`已写入 ${OS_NAME} 剪贴板`, 'ok');
       } catch (e) { showToast(e.message, 'err'); }
     });
 
@@ -1104,9 +1157,9 @@
         await api('/api/windows/notify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'ccode', message: ta.value.trim() || 'Windows 操控中心已就绪' }),
+          body: JSON.stringify({ title: 'ccode', message: ta.value.trim() || `${OS_NAME} 操控中心已就绪` }),
         });
-        showToast('已发送 Windows 桌面通知', 'ok');
+        showToast(`已发送 ${OS_NAME} 桌面通知`, 'ok');
       } catch (e) { showToast(e.message, 'err'); }
     });
 
@@ -1481,11 +1534,11 @@
           (sv) => !q || String(sv.name || '').toLowerCase().includes(q) || String(sv.display || '').toLowerCase().includes(q)
         );
         const shdr = h('div', 'wcc-section-hdr');
-        shdr.append(h('h3', '', `Windows 服务 (${filteredSvcs.length})`));
+        shdr.append(h('h3', '', `${OS_NAME} 服务 (${filteredSvcs.length})`));
         svcsSec.append(shdr);
         const slist = h('div', 'wcc-list');
         if (!filteredSvcs.length) {
-          slist.append(h('div', 'wcc-empty', '没有匹配的 Windows 服务'));
+          slist.append(h('div', 'wcc-empty', `没有匹配的 ${OS_NAME} 服务`));
         } else {
           filteredSvcs.slice(0, 16).forEach((sv) => {
             const row = h('div', 'wcc-row');
@@ -1604,28 +1657,28 @@
 
     const native = window.ccodeNative;
     addGroup('工作区与项目', [
-      ['新建对话', 'Ctrl+N', () => document.getElementById('newThreadBtn')?.click()],
+      ['新建对话', `${MOD_LABEL}N`, () => document.getElementById('newThreadBtn')?.click()],
       ['选择项目文件夹…', '', () => native?.chooseFolder ? native.chooseFolder() : document.getElementById('attachFolderBtn')?.click()],
-      ['在资源管理器中显示项目', '', () => {
+      [`在 ${FILE_MGR} 中显示项目`, '', () => {
         const dir = window.ccodeFolderPath?.() || '';
         if (native?.revealPath) native.revealPath(dir);
         else api('/api/windows/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: dir || '.', reveal: true }) }).catch(e => showToast(e.message, 'err'));
       }],
-      ['切换控制台', 'Ctrl+J', () => document.getElementById('tbTerminal')?.click()],
-      ['打开设置…', 'Ctrl+,', () => document.getElementById('tbSettings')?.click()],
+      ['切换控制台', `${MOD_LABEL}J`, () => document.getElementById('tbTerminal')?.click()],
+      ['打开设置…', `${MOD_LABEL},`, () => document.getElementById('tbSettings')?.click()],
     ]);
 
-    addGroup('Windows 能力', [
-      ['Windows 操控中心', 'Ctrl+Shift+D', () => openControlCenter()],
-      ['截取全屏并附加', 'Ctrl+Shift+X', () => takeScreenshot(null)],
-      ['打开外部终端', 'Ctrl+Alt+T', () => window.ccodeWinControl.launchExternalTerminal()],
+    addGroup(`${OS_NAME} 能力`, [
+      [`${OS_NAME} 操控中心`, `${MOD_SHIFT_LABEL}D`, () => openControlCenter()],
+      ['截取全屏并附加', `${MOD_SHIFT_LABEL}X`, () => takeScreenshot(null)],
+      ['打开外部终端', `${MOD_ALT_LABEL}T`, () => window.ccodeWinControl.launchExternalTerminal()],
       ['打开本地数据目录', '', () => native?.openDataDir?.()],
     ]);
 
     addGroup('视图与会话', [
-      ['任务工作台', 'Ctrl+Shift+W', () => document.getElementById('openTaskStudio')?.click()],
-      ['在当前对话中查找', 'Ctrl+Shift+F', () => window.CcodeLongform?.toggleSearch(true)],
-      ['导出对话为 Markdown', 'Ctrl+Shift+E', () => window.CcodeLongform?.exportMarkdown()],
+      ['任务工作台', `${MOD_SHIFT_LABEL}W`, () => document.getElementById('openTaskStudio')?.click()],
+      ['在当前对话中查找', `${MOD_SHIFT_LABEL}F`, () => window.CcodeLongform?.toggleSearch(true)],
+      ['导出对话为 Markdown', `${MOD_SHIFT_LABEL}E`, () => window.CcodeLongform?.exportMarkdown()],
       ['顶栏实时状态胶囊', '', () => {
         miniPillEnabled = !miniPillEnabled;
         try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
@@ -1633,22 +1686,35 @@
         syncNativeStateUI();
         startMiniTelemetryLoop();
       }, false, 'miniPill'],
-      ['放大 / 缩小 / 重置缩放', 'Ctrl +/-/0', () => native?.zoom?.('reset')],
-      ['重新加载页面', 'Ctrl+R', () => native?.reload ? native.reload() : location.reload()],
+      ['放大 / 缩小 / 重置缩放', isMacPlatform ? '⌘ +/-/0' : 'Ctrl +/-/0', () => native?.zoom?.('reset')],
+      ['重新加载页面', `${MOD_LABEL}R`, () => native?.reload ? native.reload() : location.reload()],
     ]);
 
     if (native) {
-      addGroup('桌面与本地服务', [
-        ['关闭窗口时最小化到托盘', '', () => native.toggleCloseToTray?.(), false, 'closeToTray'],
-        ['开机自动启动（静默到托盘）', '', () => native.toggleAutostart?.(), false, 'autostart'],
-        ['右键菜单「使用 ccode 打开」', '', () => native.toggleContextMenu?.(), false, 'contextMenu'],
-        ['主题跟随 Windows 系统', '', () => native.toggleFollowSystemTheme?.(), false, 'followSystemTheme'],
-        ['本地服务状态…', '', () => native.serviceStatus?.()],
-        ['重启本地服务', '', () => native.restartServer?.()],
-        ['切换安全渲染模式（解决黑屏）', '', () => native.toggleSafeRender?.()],
-        ['清理渲染缓存并重启…', '', () => native.clearCacheAndRestart?.()],
-        ['退出 ccode', 'Alt+F4', () => native.quit?.(), true],
-      ]);
+      if (isMacPlatform) {
+        addGroup('桌面与本地服务', [
+          ['在菜单栏显示 ccode', '', () => native.toggleMenuBar?.(), false, 'showMenuBar'],
+          ['全局热键 ⌃⌥C 唤起 ccode', '', () => native.toggleHotKey?.(), false, 'hotKeyEnabled'],
+          ['登录时自动启动', '', () => native.toggleAutostart?.(), false, 'autostart'],
+          ['主题跟随 macOS 系统', '', () => native.toggleFollowSystemTheme?.(), false, 'followSystemTheme'],
+          ['本地服务状态…', '', () => native.serviceStatus?.()],
+          ['重启本地服务', '', () => native.restartServer?.()],
+          ['打开 macOS 原生设置…', '', () => native.openNativeSettings?.()],
+          ['退出 ccode', '⌘Q', () => native.quit?.(), true],
+        ]);
+      } else {
+        addGroup('桌面与本地服务', [
+          ['关闭窗口时最小化到托盘', '', () => native.toggleCloseToTray?.(), false, 'closeToTray'],
+          ['开机自动启动（静默到托盘）', '', () => native.toggleAutostart?.(), false, 'autostart'],
+          ['右键菜单「使用 ccode 打开」', '', () => native.toggleContextMenu?.(), false, 'contextMenu'],
+          ['主题跟随 Windows 系统', '', () => native.toggleFollowSystemTheme?.(), false, 'followSystemTheme'],
+          ['本地服务状态…', '', () => native.serviceStatus?.()],
+          ['重启本地服务', '', () => native.restartServer?.()],
+          ['切换安全渲染模式（解决黑屏）', '', () => native.toggleSafeRender?.()],
+          ['清理渲染缓存并重启…', '', () => native.clearCacheAndRestart?.()],
+          ['退出 ccode', 'Alt+F4', () => native.quit?.(), true],
+        ]);
+      }
     }
     syncNativeStateUI();
 
@@ -1682,6 +1748,15 @@
     navBtn.hidden = false;
     body.dataset.winMounted = '1';
 
+    if (isMacPlatform) {
+      const icoSpan = navBtn.querySelector('.settings-nav-icon');
+      if (icoSpan) icoSpan.innerHTML = SVG.platformLogoSm;
+      const lblSpan = navBtn.querySelector('span:last-child');
+      if (lblSpan) lblSpan.textContent = 'macOS 桌面';
+      const titleEl = body.querySelector('.settings-section-title');
+      if (titleEl) titleEl.textContent = 'macOS 桌面与系统集成';
+    }
+
     const native = window.ccodeNative;
     const toggleList = h('div', 'win-set-list');
 
@@ -1701,60 +1776,107 @@
       toggleList.append(row);
     };
 
-    addSwitch(
-      'closeToTray',
-      '关闭窗口时最小化到托盘',
-      '点击关闭按钮隐藏到系统托盘，全局热键 Ctrl+Alt+C 随时唤醒',
-      () => native.toggleCloseToTray?.(),
-      true
-    );
-    addSwitch(
-      'autostart',
-      '开机自动启动（静默最小化）',
-      '写入当前用户 HKCU 启动项（无需管理员权限），开机后台静默待命',
-      () => {
-        native.toggleAutostart?.();
-        showToast('已更新开机自启设置', 'ok');
-      },
-      true
-    );
-    addSwitch(
-      'contextMenu',
-      '资源管理器右键「使用 ccode 打开」',
-      '在文件夹及目录空白处右键直接以当前目录打开 ccode（HKCU 免提权）',
-      () => {
-        native.toggleContextMenu?.();
-        showToast('已更新资源管理器右键菜单', 'ok');
-      },
-      true
-    );
-    addSwitch(
-      'followSystemTheme',
-      '主题自动跟随 Windows 系统',
-      '监听 Windows 深色/浅色系统主题变化并实时同步窗口边框与界面',
-      () => native.toggleFollowSystemTheme?.(),
-      true
-    );
-    addSwitch(
-      'miniPill',
-      '顶栏常驻实时负载胶囊',
-      '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
-      () => {
-        miniPillEnabled = !miniPillEnabled;
-        try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
-        if (miniPillEl) miniPillEl.hidden = !miniPillEnabled;
-        syncNativeStateUI();
-        startMiniTelemetryLoop();
-      },
-      false
-    );
-    addSwitch(
-      'safeRender',
-      '安全渲染模式（禁用 GPU 硬件加速）',
-      '若遇到显卡驱动兼容导致的黑屏/闪烁，可切换此项并自动重启',
-      () => native.toggleSafeRender?.(),
-      true
-    );
+    if (isMacPlatform) {
+      addSwitch(
+        'showMenuBar',
+        '在菜单栏显示 ccode',
+        '在 macOS 顶部菜单栏常驻快捷图标，随时显示/隐藏窗口或打开操控中心',
+        () => native.toggleMenuBar?.(),
+        true
+      );
+      addSwitch(
+        'hotKeyEnabled',
+        '全局热键 ⌃⌥C 唤起 ccode',
+        '任意应用中按 Control+Option+C 立即呼出并聚焦 ccode 窗口',
+        () => native.toggleHotKey?.(),
+        true
+      );
+      addSwitch(
+        'autostart',
+        '登录时自动打开 ccode',
+        '注册为当前用户 macOS 登录项（SMAppService），开机自动就绪',
+        () => {
+          native.toggleAutostart?.();
+          showToast('已更新登录项设置', 'ok');
+        },
+        true
+      );
+      addSwitch(
+        'followSystemTheme',
+        '主题自动跟随 macOS 系统',
+        '监听 macOS 外观深色/浅色切换并实时同步窗口与工作区主题',
+        () => native.toggleFollowSystemTheme?.(),
+        true
+      );
+      addSwitch(
+        'miniPill',
+        '顶栏常驻实时负载胶囊',
+        '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
+        () => {
+          miniPillEnabled = !miniPillEnabled;
+          try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
+          if (miniPillEl) miniPillEl.hidden = !miniPillEnabled;
+          syncNativeStateUI();
+          startMiniTelemetryLoop();
+        },
+        false
+      );
+    } else {
+      addSwitch(
+        'closeToTray',
+        '关闭窗口时最小化到托盘',
+        '点击关闭按钮隐藏到系统托盘，全局热键 Ctrl+Alt+C 随时唤醒',
+        () => native.toggleCloseToTray?.(),
+        true
+      );
+      addSwitch(
+        'autostart',
+        '开机自动启动（静默最小化）',
+        '写入当前用户 HKCU 启动项（无需管理员权限），开机后台静默待命',
+        () => {
+          native.toggleAutostart?.();
+          showToast('已更新开机自启设置', 'ok');
+        },
+        true
+      );
+      addSwitch(
+        'contextMenu',
+        '资源管理器右键「使用 ccode 打开」',
+        '在文件夹及目录空白处右键直接以当前目录打开 ccode（HKCU 免提权）',
+        () => {
+          native.toggleContextMenu?.();
+          showToast('已更新资源管理器右键菜单', 'ok');
+        },
+        true
+      );
+      addSwitch(
+        'followSystemTheme',
+        '主题自动跟随 Windows 系统',
+        '监听 Windows 深色/浅色系统主题变化并实时同步窗口边框与界面',
+        () => native.toggleFollowSystemTheme?.(),
+        true
+      );
+      addSwitch(
+        'miniPill',
+        '顶栏常驻实时负载胶囊',
+        '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
+        () => {
+          miniPillEnabled = !miniPillEnabled;
+          try { localStorage.setItem(MINI_PILL_STORAGE, miniPillEnabled ? '1' : '0'); } catch (_) {}
+          if (miniPillEl) miniPillEl.hidden = !miniPillEnabled;
+          syncNativeStateUI();
+          startMiniTelemetryLoop();
+        },
+        false
+      );
+      addSwitch(
+        'safeRender',
+        '安全渲染模式（禁用 GPU 硬件加速）',
+        '若遇到显卡驱动兼容导致的黑屏/闪烁，可切换此项并自动重启',
+        () => native.toggleSafeRender?.(),
+        true
+      );
+    }
     body.append(toggleList);
 
     const acts = h('div', 'win-set-actions');
@@ -1764,7 +1886,7 @@
       b.addEventListener('click', fn);
       acts.append(b);
     };
-    addAct('打开 Windows 操控中心', () => {
+    addAct(`打开 ${OS_NAME} 操控中心`, () => {
       document.getElementById('settingsClose')?.click();
       openControlCenter();
     });
@@ -1772,34 +1894,38 @@
       addAct('查看本地服务状态', () => native.serviceStatus?.());
       addAct('重启本地服务', () => native.restartServer?.());
       addAct('打开本地数据目录', () => native.openDataDir?.());
-      addAct('清理渲染缓存并重启', () => native.clearCacheAndRestart?.());
+      if (isMacPlatform) {
+        addAct('打开原生系统设置窗口', () => native.openNativeSettings?.());
+      } else {
+        addAct('清理渲染缓存并重启', () => native.clearCacheAndRestart?.());
+      }
     }
     body.append(acts);
     syncNativeStateUI();
   }
 
   function mountTriggers() {
-    if (!isWinPlatform) return;
+    if (!isDesktopPlatform) return;
 
     mountAppMenu();
     mountWindowsSettingsTab();
     installTaskbarProgressObserver();
 
-    // 0. Centered topbar Command Palette search trigger (Ctrl+K)
+    // 0. Centered topbar Command Palette search trigger (⌘K / Ctrl+K)
     const topbar = document.querySelector('.topbar');
     const topActions = document.querySelector('.topbar .agent-actions');
     if (topbar && topActions && !document.getElementById('tbCmdkBar')) {
       const cmdBtn = h('button', 'tb-cmdk-bar');
       cmdBtn.id = 'tbCmdkBar';
       cmdBtn.type = 'button';
-      cmdBtn.title = '打开命令面板 (Ctrl+K)';
+      cmdBtn.title = `打开命令面板 (${MOD_LABEL}K)`;
       cmdBtn.setAttribute('aria-label', '搜索命令、对话或操作');
       const ico = h('span', 'tb-cmdk-ico');
       ico.innerHTML = SVG.search;
       cmdBtn.append(
         ico,
         h('span', 'tb-cmdk-placeholder', '搜索命令、对话或操作…'),
-        h('kbd', 'tb-cmdk-kbd', 'Ctrl+K')
+        h('kbd', 'tb-cmdk-kbd', `${MOD_LABEL}K`)
       );
       cmdBtn.addEventListener('click', () => {
         const pal = document.getElementById('cpPaletteBtn');
@@ -1808,14 +1934,14 @@
       topbar.insertBefore(cmdBtn, topActions);
     }
 
-    // 1. Topbar quick theme toggle + Windows Control pill + Optional Live Telemetry Pill
+    // 1. Topbar quick theme toggle + Control Center pill + Optional Live Telemetry Pill
     if (topActions && !document.getElementById('openWinControlBtn')) {
-      const pill = h('button', 'tb-win-pill');
+      const pill = h('button', 'tb-btn tb-win-pill');
       pill.id = 'openWinControlBtn';
       pill.type = 'button';
-      pill.title = 'Windows 操控中心 (Ctrl+Shift+D)';
-      pill.innerHTML =
-        '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg><span>操控</span>';
+      pill.title = `${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`;
+      pill.setAttribute('aria-label', `${OS_NAME} 操控中心`);
+      pill.innerHTML = `${SVG.platformLogoSm}`;
       pill.addEventListener('click', () => openControlCenter());
       topActions.prepend(pill);
     }
@@ -1867,48 +1993,9 @@
       topActions.prepend(tbtn);
     }
 
-    // 1b. Native Frameless Window Caption Buttons & Drag Region (only inside ccode.exe)
-    if (window.ccodeNative?.frameless && topbar && !document.getElementById('winCaptionControls')) {
-      document.documentElement.classList.add('win-frameless');
-      const cap = h('div', 'win-cap-controls');
-      cap.id = 'winCaptionControls';
-
-      const minBtn = h('button', 'win-cap-btn');
-      minBtn.type = 'button';
-      minBtn.title = '最小化';
-      minBtn.setAttribute('aria-label', '最小化');
-      minBtn.innerHTML = SVG.winMin;
-      minBtn.addEventListener('click', () => window.ccodeNative.windowMinimize?.());
-
-      winMaxBtnEl = h('button', 'win-cap-btn');
-      winMaxBtnEl.type = 'button';
-      winMaxBtnEl.setAttribute('aria-label', '最大化或还原');
-      winMaxBtnEl.addEventListener('click', () => window.ccodeNative.windowToggleMaximize?.());
-
-      const closeBtn = h('button', 'win-cap-btn is-close');
-      closeBtn.type = 'button';
-      closeBtn.title = '关闭';
-      closeBtn.setAttribute('aria-label', '关闭');
-      closeBtn.innerHTML = SVG.winClose;
-      closeBtn.addEventListener('click', () => window.ccodeNative.windowClose?.());
-
-      cap.append(minBtn, winMaxBtnEl, closeBtn);
-      topbar.append(cap);
-      syncNativeStateUI();
-      scheduleMaxButtonRectSync();
-      window.addEventListener('resize', scheduleMaxButtonRectSync);
-      if (typeof ResizeObserver === 'function') {
-        try {
-          new ResizeObserver(scheduleMaxButtonRectSync).observe(winMaxBtnEl);
-        } catch (_) {}
-      }
-      // Keep HTMAXBUTTON disabled whenever Settings / Command Palette / Control Center modal opens
-      const modalObserver = new MutationObserver(scheduleMaxButtonRectSync);
-      ['settingsPanel', 'cpOverlay'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) modalObserver.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] });
-      });
-
+    // 1b. Native Frameless Topbar Drag / Zoom (Windows & macOS) + Windows Caption Controls
+    if (window.ccodeNative?.frameless && topbar && !topbar.dataset.framelessBound) {
+      topbar.dataset.framelessBound = '1';
       topbar.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         if (e.target.closest('button, a, input, select, .win-menu-pop, .more-menu, .win-cap-controls')) return;
@@ -1919,23 +2006,65 @@
         window.ccodeNative.windowToggleMaximize?.();
       });
 
-      // 8-direction invisible edge & corner resize grips for native OS resizing across WebView2
-      if (!document.getElementById('winResizeLayer')) {
-        const layer = h('div', 'win-resize-layer');
-        layer.id = 'winResizeLayer';
-        layer.setAttribute('aria-hidden', 'true');
-        ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].forEach((dir) => {
-          const grip = h('div', `win-rz win-rz-${dir}`);
-          grip.dataset.rzDir = dir;
-          grip.addEventListener('mousedown', (e) => {
-            if (e.button !== 0 || winState.maximized) return;
-            e.preventDefault();
-            e.stopPropagation();
-            window.ccodeNative.windowResize?.(dir);
-          });
-          layer.append(grip);
+      if (isWinPlatform && !document.getElementById('winCaptionControls')) {
+        document.documentElement.classList.add('win-frameless');
+        const cap = h('div', 'win-cap-controls');
+        cap.id = 'winCaptionControls';
+
+        const minBtn = h('button', 'win-cap-btn');
+        minBtn.type = 'button';
+        minBtn.title = '最小化';
+        minBtn.setAttribute('aria-label', '最小化');
+        minBtn.innerHTML = SVG.winMin;
+        minBtn.addEventListener('click', () => window.ccodeNative.windowMinimize?.());
+
+        winMaxBtnEl = h('button', 'win-cap-btn');
+        winMaxBtnEl.type = 'button';
+        winMaxBtnEl.setAttribute('aria-label', '最大化或还原');
+        winMaxBtnEl.addEventListener('click', () => window.ccodeNative.windowToggleMaximize?.());
+
+        const closeBtn = h('button', 'win-cap-btn is-close');
+        closeBtn.type = 'button';
+        closeBtn.title = '关闭';
+        closeBtn.setAttribute('aria-label', '关闭');
+        closeBtn.innerHTML = SVG.winClose;
+        closeBtn.addEventListener('click', () => window.ccodeNative.windowClose?.());
+
+        cap.append(minBtn, winMaxBtnEl, closeBtn);
+        topbar.append(cap);
+        syncNativeStateUI();
+        scheduleMaxButtonRectSync();
+        window.addEventListener('resize', scheduleMaxButtonRectSync);
+        if (typeof ResizeObserver === 'function') {
+          try {
+            new ResizeObserver(scheduleMaxButtonRectSync).observe(winMaxBtnEl);
+          } catch (_) {}
+        }
+        // Keep HTMAXBUTTON disabled whenever Settings / Command Palette / Control Center modal opens
+        const modalObserver = new MutationObserver(scheduleMaxButtonRectSync);
+        ['settingsPanel', 'cpOverlay'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) modalObserver.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] });
         });
-        document.body.append(layer);
+
+        // 8-direction invisible edge & corner resize grips for native OS resizing across WebView2
+        if (!document.getElementById('winResizeLayer')) {
+          const layer = h('div', 'win-resize-layer');
+          layer.id = 'winResizeLayer';
+          layer.setAttribute('aria-hidden', 'true');
+          ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].forEach((dir) => {
+            const grip = h('div', `win-rz win-rz-${dir}`);
+            grip.dataset.rzDir = dir;
+            grip.addEventListener('mousedown', (e) => {
+              if (e.button !== 0 || winState.maximized) return;
+              e.preventDefault();
+              e.stopPropagation();
+              window.ccodeNative.windowResize?.(dir);
+            });
+            layer.append(grip);
+          });
+          document.body.append(layer);
+        }
       }
     }
 
@@ -1945,15 +2074,14 @@
       const btn = h('button', 'ir-btn');
       btn.id = 'irWinControl';
       btn.type = 'button';
-      btn.title = 'Windows 操控中心 (Ctrl+Shift+D)';
-      btn.setAttribute('aria-label', 'Windows 操控中心');
-      btn.innerHTML =
-        '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5zm8.5-1.2L21 3v8.5h-9.5V4.3zM3 12.5h7.5v7.1L3 18.5v-6zm8.5 0H21V21l-9.5-1.3v-7.2z"/></svg>';
+      btn.title = `${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`;
+      btn.setAttribute('aria-label', `${OS_NAME} 操控中心`);
+      btn.innerHTML = SVG.platformLogo;
       btn.addEventListener('click', () => openControlCenter());
       railSpacer.before(btn);
     }
 
-    // 3. Make conversation project strip clickable to reveal folder in Explorer
+    // 3. Make conversation project strip clickable to reveal folder in Finder / Explorer
     const projBar = document.getElementById('conversationProject');
     if (projBar && !projBar.dataset.winRevealBound) {
       projBar.dataset.winRevealBound = '1';
@@ -1987,7 +2115,7 @@
   let lastToggleTs = 0;
 
   function init() {
-    normalizeWindowsShortcuts(document);
+    normalizeDesktopShortcuts(document);
     mountTriggers();
     enhanceEmptyThread();
 
@@ -2008,7 +2136,7 @@
     }
     const cmdk = document.getElementById('cmdkList');
     if (cmdk) {
-      new MutationObserver(() => normalizeWindowsShortcuts(cmdk)).observe(cmdk, {
+      new MutationObserver(() => normalizeDesktopShortcuts(cmdk)).observe(cmdk, {
         childList: true,
         subtree: true,
       });
@@ -2027,7 +2155,7 @@
           normRaf = requestAnimationFrame(() => {
             normRaf = 0;
             pendingNodes.forEach((n) => {
-              if (n.isConnected) normalizeWindowsShortcuts(n);
+              if (n.isConnected) normalizeDesktopShortcuts(n);
             });
             pendingNodes.clear();
           });
@@ -2072,8 +2200,8 @@
           }
         }
       }
-      if (!isWinPlatform || e.repeat) return;
-      const mod = e.ctrlKey || e.metaKey;
+      if (!isDesktopPlatform || e.repeat) return;
+      const mod = isMacPlatform ? e.metaKey : (e.ctrlKey || e.metaKey);
       const k = (e.key || '').toLowerCase();
       if (mod && e.shiftKey && k === 'd') {
         const now = Date.now();

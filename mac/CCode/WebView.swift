@@ -17,6 +17,21 @@ import WebKit
 import AppKit
 import SwiftUI
 
+/// Callbacks wired by the macOS App shell so `window.ccodeNative` in the web UI
+/// can inspect and toggle native macOS desktop controls (parity with Windows).
+struct NativeShellBridge {
+    var getState: () -> [String: Bool] = { [:] }
+    var openDataDir: () -> Void = {}
+    var showServiceStatus: () -> Void = {}
+    var restartServer: () -> Void = {}
+    var toggleMenuBar: () -> Void = {}
+    var toggleHotKey: () -> Void = {}
+    var toggleFollowSystemTheme: () -> Void = {}
+    var toggleAutostart: () -> Void = {}
+    var openNativeSettings: () -> Void = {}
+    var openNativeDesktopControl: () -> Void = {}
+}
+
 /// Process-wide handle so menu commands can reach the live web view.
 final class WebViewHub: ObservableObject {
     @Published var threadTitle = "新对话"
@@ -24,10 +39,38 @@ final class WebViewHub: ObservableObject {
     static let shared = WebViewHub()
 
     weak var webView: WKWebView?
+    var nativeBridge = NativeShellBridge()
+    var authToken: String?
+    private var projectPageOrigin: URL?
+    private var pendingProjectFolder: URL?
+    private var pendingUploadFiles: [URL] = []
+    private let zoomKey = "ccode_page_zoom"
 
     private init() {}
 
     var isLoaded: Bool { webView != nil }
+
+    func pushNativeState() {
+        let state = nativeBridge.getState()
+        guard let data = try? JSONSerialization.data(withJSONObject: state),
+              let json = String(data: data, encoding: .utf8) else { return }
+        evaluate("window.__ccodeWinState && window.__ccodeWinState(\(json));")
+    }
+
+    func queueDroppedOrOpenedFiles(_ urls: [URL]) {
+        pendingUploadFiles.append(contentsOf: urls)
+        flushPendingFiles()
+    }
+
+    private func flushPendingFiles() {
+        guard !pendingUploadFiles.isEmpty, let projectPageOrigin,
+              hasLoadedSameOrigin(as: projectPageOrigin),
+              let droppable = webView as? DroppableWebView,
+              let onDrop = droppable.onFilesDropped else { return }
+        let batch = pendingUploadFiles
+        pendingUploadFiles.removeAll()
+        onDrop(batch)
+    }
 
     static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         guard let lScheme = lhs.scheme?.lowercased(),
@@ -65,6 +108,53 @@ final class WebViewHub: ObservableObject {
         DispatchQueue.main.async {
             self.webView?.reload()
         }
+    }
+
+    var pageZoom: CGFloat {
+        let saved = UserDefaults.standard.object(forKey: zoomKey) as? Double ?? 1
+        return CGFloat(min(max(saved, 0.6), 2))
+    }
+
+    func changeZoom(by delta: Double) {
+        let zoom = min(max((Double(pageZoom) + delta) * 10, 6), 20).rounded() / 10
+        UserDefaults.standard.set(zoom, forKey: zoomKey)
+        webView?.pageZoom = CGFloat(zoom)
+    }
+
+    func resetZoom() {
+        UserDefaults.standard.removeObject(forKey: zoomKey)
+        webView?.pageZoom = 1
+    }
+
+    func previewProjectFolder(_ folder: URL) {
+        pendingProjectFolder = folder
+        showPendingProjectFolder()
+    }
+
+    fileprivate func setProjectPageOrigin(_ origin: URL?) {
+        projectPageOrigin = origin
+        showPendingProjectFolder()
+        flushPendingFiles()
+    }
+
+    private func showPendingProjectFolder() {
+        guard let folder = pendingProjectFolder, let projectPageOrigin,
+              hasLoadedSameOrigin(as: projectPageOrigin), let webView else { return }
+        pendingProjectFolder = nil
+        webView.evaluateJavaScript("window.ccodeAttachFolder?.(" + jsStringLiteral(folder.path) + ")")
+    }
+
+    var canAttachScreenshot: Bool {
+        guard let projectPageOrigin, hasLoadedSameOrigin(as: projectPageOrigin),
+              let webView = webView as? DroppableWebView else { return false }
+        return webView.onScreenshotCaptured != nil
+    }
+
+    func attachScreenshot(_ file: URL) -> Bool {
+        guard canAttachScreenshot, let webView = webView as? DroppableWebView,
+              let upload = webView.onScreenshotCaptured else { return false }
+        upload(file)
+        return true
     }
 
     @MainActor
@@ -111,6 +201,33 @@ final class WebViewHub: ObservableObject {
             self.webView?.evaluateJavaScript(javascript)
         }
     }
+
+    @MainActor
+    func insertDesktopDraft(_ text: String) async throws {
+        guard let projectPageOrigin, hasLoadedSameOrigin(as: projectPageOrigin), let webView else {
+            throw DesktopDraftError.workspaceUnavailable
+        }
+        let inserted = try await webView.callAsyncJavaScript(Self.insertDraftScript,
+            arguments: ["draft": text, "expectedOrigin": projectPageOrigin.absoluteString],
+            in: nil, contentWorld: .defaultClient) as? Bool
+        guard inserted == true else { throw DesktopDraftError.workspaceUnavailable }
+        webView.window?.makeKeyAndOrderFront(nil)
+    }
+
+    static let insertDraftScript = """
+        if (location.origin !== new URL(expectedOrigin).origin) return false;
+        const input = document.getElementById('userInput');
+        if (!(input instanceof HTMLTextAreaElement) || input.disabled || input.readOnly) return false;
+        input.setRangeText(draft, input.selectionStart, input.selectionEnd, 'end');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        return true;
+        """
+
+    private enum DesktopDraftError: LocalizedError {
+        case workspaceUnavailable
+        var errorDescription: String? { "请先打开可编辑的对话工作区。" }
+    }
 }
 
 /// Weak proxy so WKUserContentController never strongly retains Coordinator.
@@ -132,6 +249,7 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 final class DroppableWebView: WKWebView {
     /// Called on the main thread with the dropped file URLs.
     var onFilesDropped: (([URL]) -> Void)?
+    var onScreenshotCaptured: ((URL) -> Void)?
     private var dropRegistered = false
 
     override func viewDidMoveToWindow() {
@@ -175,7 +293,56 @@ struct WebView: NSViewRepresentable {
     var onLoaded: ((UUID) -> Void)?
     var onFailed: ((UUID, String) -> Void)?
 
-    private static let messageHandlerNames = ["threadTitle", "themeChanged", "chooseFolder"]
+    private static let messageHandlerNames = ["threadTitle", "themeChanged", "chooseFolder", "ccodeNative"]
+    static let nativeBridgeScript = """
+        (function() {
+          if (window.ccodeNative) return;
+          function post(payload) {
+            try { window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ccodeNative && window.webkit.messageHandlers.ccodeNative.postMessage(payload); } catch (_) {}
+          }
+          window.ccodeNative = {
+            platform: 'macos',
+            frameless: true,
+            maximized: false,
+            showMenuBar: true,
+            hotKeyEnabled: false,
+            autostart: false,
+            followSystemTheme: false,
+            chooseFolder: () => post({ type: 'chooseFolder' }),
+            revealPath: (path) => post({ type: 'revealPath', path: String(path || '') }),
+            openDataDir: () => post({ type: 'openDataDir' }),
+            zoom: (dir) => post({ type: 'zoom', dir: String(dir || 'reset') }),
+            reload: () => post({ type: 'reloadPage' }),
+            serviceStatus: () => post({ type: 'serviceStatus' }),
+            restartServer: () => post({ type: 'restartServer' }),
+            windowDrag: () => post({ type: 'windowDrag' }),
+            windowToggleMaximize: () => post({ type: 'windowToggleMaximize' }),
+            windowMinimize: () => post({ type: 'windowMinimize' }),
+            windowClose: () => post({ type: 'windowClose' }),
+            setTaskbarProgress: (state, value, total) => post({ type: 'setTaskbarProgress', state: String(state || 'none'), value: value ?? 0, total: total ?? 0 }),
+            notifyBackground: (title, body) => post({ type: 'notifyBackground', title: String(title || 'ccode'), body: String(body || '') }),
+            toggleMenuBar: () => post({ type: 'toggleMenuBar' }),
+            toggleHotKey: () => post({ type: 'toggleHotKey' }),
+            toggleFollowSystemTheme: () => post({ type: 'toggleFollowSystemTheme' }),
+            toggleAutostart: () => post({ type: 'toggleAutostart' }),
+            openNativeSettings: () => post({ type: 'openNativeSettings' }),
+            openNativeDesktopControl: () => post({ type: 'openNativeDesktopControl' }),
+            quit: () => post({ type: 'quitApp' }),
+          };
+        })();
+        """
+    static let terminalDirectoryScript = """
+        for (const button of document.querySelectorAll('[data-mac-terminal-action]')) {
+          button.hidden = false;
+          button.addEventListener('click', event => {
+            if (!event.isTrusted || button.disabled) return;
+            const path = document.getElementById('termCwd')?.dataset.directory;
+            if (path) window.webkit.messageHandlers.terminalDirectory.postMessage({
+              action: button.dataset.macTerminalAction, path
+            });
+          });
+        }
+        """
 
     /// Origin (scheme://host:port) of the embedded server, for the upload bridge.
     private var serverOrigin: URL? {
@@ -192,9 +359,16 @@ struct WebView: NSViewRepresentable {
         for name in Self.messageHandlerNames {
             webView.configuration.userContentController.add(weakHandler, name: name)
         }
+        let content = webView.configuration.userContentController
+        content.addUserScript(WKUserScript(source: Self.nativeBridgeScript,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        content.add(weakHandler, contentWorld: .defaultClient, name: "terminalDirectory")
+        content.addUserScript(WKUserScript(source: Self.terminalDirectoryScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsMagnification = false
+        webView.pageZoom = WebViewHub.shared.pageZoom
         // Keep the native window feeling: no text-selection cursor artefacts.
         webView.setValue(false, forKey: "drawsBackground")
         WebViewHub.shared.webView = webView
@@ -205,6 +379,13 @@ struct WebView: NSViewRepresentable {
                 coordinator.uploadDroppedFiles(urls, to: origin, from: webView)
             }
         }
+        webView.onScreenshotCaptured = { [weak webView, weak coordinator = context.coordinator] file in
+            guard let webView, let coordinator else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            coordinator.attachScreenshot(file, in: webView)
+        }
 
         webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
                                 timeoutInterval: 30))
@@ -212,6 +393,7 @@ struct WebView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
+        context.coordinator.serverOrigin = serverOrigin
         context.coordinator.preparationScript = preparationScript
         context.coordinator.onStarted = onStarted
         context.coordinator.onLoaded = onLoaded
@@ -227,17 +409,23 @@ struct WebView: NSViewRepresentable {
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         coordinator.invalidate()
         (nsView as? DroppableWebView)?.onFilesDropped = nil
+        (nsView as? DroppableWebView)?.onScreenshotCaptured = nil
         nsView.stopLoading()
         nsView.navigationDelegate = nil
         nsView.uiDelegate = nil
         for name in Self.messageHandlerNames {
             nsView.configuration.userContentController.removeScriptMessageHandler(forName: name)
         }
-        if WebViewHub.shared.webView === nsView { WebViewHub.shared.webView = nil }
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "terminalDirectory", contentWorld: .defaultClient)
+        if WebViewHub.shared.webView === nsView {
+            WebViewHub.shared.webView = nil
+            WebViewHub.shared.setProjectPageOrigin(nil)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator()
+        coordinator.serverOrigin = serverOrigin
         coordinator.preparationScript = preparationScript
         coordinator.onStarted = onStarted
         coordinator.onLoaded = onLoaded
@@ -249,7 +437,7 @@ struct WebView: NSViewRepresentable {
         static let maxUploadBytes: Int64 = 50 * 1024 * 1024
 
         enum UploadResult: Equatable {
-            case uploaded(String)
+            case uploaded(name: String, id: String?)
             case failed(String)
         }
 
@@ -262,6 +450,28 @@ struct WebView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "ccodeNative" {
+                guard message.frameInfo.isMainFrame, let serverOrigin,
+                      let frameURL = message.frameInfo.request.url,
+                      WebViewHub.sameOrigin(frameURL, serverOrigin),
+                      let webView = message.webView, let currentURL = webView.url,
+                      WebViewHub.sameOrigin(currentURL, serverOrigin),
+                      let body = message.body as? [String: Any],
+                      let kind = body["type"] as? String else { return }
+                handleNativeBridgeMessage(kind, body: body, in: webView)
+                return
+            }
+            if message.name == "terminalDirectory" {
+                guard message.frameInfo.isMainFrame, let serverOrigin,
+                      let frameURL = message.frameInfo.request.url,
+                      WebViewHub.sameOrigin(frameURL, serverOrigin),
+                      let webView = message.webView, let currentURL = webView.url,
+                      WebViewHub.sameOrigin(currentURL, serverOrigin),
+                      let body = message.body as? [String: String],
+                      let action = body["action"], let path = body["path"] else { return }
+                openTerminalDirectory(path, action: action, in: webView)
+                return
+            }
             if message.name == "chooseFolder", message.frameInfo.isMainFrame,
                let webView = message.webView,
                ["127.0.0.1", "localhost"].contains(message.frameInfo.securityOrigin.host) {
@@ -285,6 +495,133 @@ struct WebView: NSViewRepresentable {
             WebViewHub.shared.threadTitle = String(title.prefix(200))
         }
 
+        private func handleNativeBridgeMessage(_ kind: String, body: [String: Any], in webView: WKWebView) {
+            let bridge = WebViewHub.shared.nativeBridge
+            switch kind {
+            case "windowDrag":
+                if let event = NSApp.currentEvent {
+                    webView.window?.performDrag(with: event)
+                }
+            case "windowToggleMaximize":
+                webView.window?.performZoom(nil)
+            case "windowMinimize":
+                webView.window?.miniaturize(nil)
+            case "windowClose":
+                webView.window?.performClose(nil)
+            case "chooseFolder":
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.allowsMultipleSelection = false
+                panel.prompt = "选择文件夹"
+                panel.begin { result in
+                    if result == .OK, let url = panel.url {
+                        webView.evaluateJavaScript("window.ccodeAttachFolder?.(" + jsStringLiteral(url.path) + ")")
+                    }
+                }
+            case "revealPath":
+                let raw = (body["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if raw.isEmpty {
+                    Task { @MainActor in WebViewHub.shared.revealProject() }
+                } else {
+                    let expanded = (raw as NSString).expandingTildeInPath
+                    if FileManager.default.fileExists(atPath: expanded) {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expanded)])
+                    } else {
+                        showDirectoryError("找不到路径：\(raw)", in: webView)
+                    }
+                }
+            case "openDataDir":
+                bridge.openDataDir()
+            case "reloadPage":
+                webView.reload()
+            case "zoom":
+                let dir = body["dir"] as? String ?? "reset"
+                if dir == "in" { WebViewHub.shared.changeZoom(by: 0.1) }
+                else if dir == "out" { WebViewHub.shared.changeZoom(by: -0.1) }
+                else { WebViewHub.shared.resetZoom() }
+                let pct = Int((Double(WebViewHub.shared.pageZoom) * 100.0).rounded())
+                let label = pct == 100 ? "界面缩放已重置为 100%" : "界面缩放 \(pct)%"
+                webView.evaluateJavaScript("typeof toast === 'function' && toast(\(jsStringLiteral(label)), 'ok');")
+            case "serviceStatus":
+                bridge.showServiceStatus()
+            case "restartServer":
+                bridge.restartServer()
+            case "setTaskbarProgress":
+                let state = body["state"] as? String ?? "none"
+                switch state {
+                case "indeterminate", "normal":
+                    NSApp.dockTile.badgeLabel = "●"
+                case "error":
+                    NSApp.dockTile.badgeLabel = "!"
+                default:
+                    NSApp.dockTile.badgeLabel = nil
+                }
+            case "notifyBackground":
+                let title = (body["title"] as? String ?? "ccode")
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = (body["body"] as? String ?? "后台任务已完成")
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                NSApp.requestUserAttention(.informationalRequest)
+                DispatchQueue.global(qos: .utility).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    proc.arguments = ["-e", "display notification \"\(msg)\" with title \"\(title)\""]
+                    try? proc.run()
+                }
+            case "toggleMenuBar":
+                bridge.toggleMenuBar()
+            case "toggleHotKey":
+                bridge.toggleHotKey()
+            case "toggleFollowSystemTheme":
+                bridge.toggleFollowSystemTheme()
+            case "toggleAutostart":
+                bridge.toggleAutostart()
+            case "openNativeSettings":
+                bridge.openNativeSettings()
+            case "openNativeDesktopControl":
+                bridge.openNativeDesktopControl()
+            case "quitApp":
+                NSApp.terminate(nil)
+            default:
+                break
+            }
+        }
+
+        private func openTerminalDirectory(_ path: String, action: String, in webView: WKWebView) {
+            guard action == "finder" || action == "terminal" else { return }
+            var isDirectory: ObjCBool = false
+            guard path.hasPrefix("/"), !path.utf8.contains(0),
+                  FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                showDirectoryError("找不到当前终端目录。", in: webView)
+                return
+            }
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            let workspace = NSWorkspace.shared
+            let bundleID = action == "finder" ? "com.apple.finder" : "com.apple.Terminal"
+            guard let application = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
+                showDirectoryError("找不到用于打开目录的应用。", in: webView)
+                return
+            }
+            workspace.open([directory], withApplicationAt: application, configuration: .init()) { [weak self, weak webView] _, error in
+                guard let error else { return }
+                DispatchQueue.main.async {
+                    guard let self, let webView else { return }
+                    self.showDirectoryError(error.localizedDescription, in: webView)
+                }
+            }
+        }
+
+        private func showDirectoryError(_ message: String, in webView: WKWebView) {
+            let alert = NSAlert()
+            alert.messageText = message
+            present(alert, in: webView) { _ in }
+        }
+
+        var serverOrigin: URL?
         var preparationScript = ""
         var onStarted: ((UUID) -> Void)?
         var onLoaded: ((UUID) -> Void)?
@@ -293,6 +630,7 @@ struct WebView: NSViewRepresentable {
         private var attempt = UUID()
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            if WebViewHub.shared.webView === webView { WebViewHub.shared.setProjectPageOrigin(nil) }
             self.navigation = navigation
             attempt = UUID()
             onStarted?(attempt)
@@ -323,10 +661,15 @@ struct WebView: NSViewRepresentable {
             });
             return true;
             """
-            webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
+            webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self, weak webView] result in
                 guard let self, self.attempt == token else { return }
                 switch result {
-                case .success: self.onLoaded?(token)
+                case .success:
+                    if let webView, WebViewHub.shared.webView === webView {
+                        WebViewHub.shared.setProjectPageOrigin(self.serverOrigin)
+                        WebViewHub.shared.pushNativeState()
+                    }
+                    self.onLoaded?(token)
                 case .failure(let error): self.reportFailure("工作区初始化失败：" + error.localizedDescription)
                 }
             }
@@ -346,6 +689,7 @@ struct WebView: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if WebViewHub.shared.webView === webView { WebViewHub.shared.setProjectPageOrigin(nil) }
             reportFailure("工作区页面进程已停止，请重试载入页面。")
         }
 
@@ -478,7 +822,7 @@ struct WebView: NSViewRepresentable {
                     let message: String
                     let kind: String
                     switch result {
-                    case .uploaded(let filename):
+                    case .uploaded(let filename, _):
                         message = "文件已上传: " + filename
                         kind = "ok"
                     case .failed(let reason):
@@ -492,6 +836,39 @@ struct WebView: NSViewRepresentable {
                     if (typeof toast === 'function') toast(\(msgLiteral), \(kindLiteral)); })()
                     """
                     webView?.evaluateJavaScript(script)
+                }
+            }
+        }
+
+        func attachScreenshot(_ file: URL, in webView: WKWebView) {
+            guard let origin = serverOrigin, let current = webView.url,
+                  WebViewHub.sameOrigin(current, origin) else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            webView.evaluateJavaScript("window.ensureConversationId?.()") { [weak self, weak webView] value, _ in
+                guard let self, let webView, let current = webView.url,
+                      WebViewHub.sameOrigin(current, origin), let cid = value as? String, !cid.isEmpty else {
+                    try? FileManager.default.removeItem(at: file)
+                    return
+                }
+                self.uploadFile(file, to: origin) { [weak webView] result in
+                    try? FileManager.default.removeItem(at: file)
+                    guard let webView, let current = webView.url, WebViewHub.sameOrigin(current, origin) else { return }
+                    switch result {
+                    case .uploaded(let name, let id):
+                        let arguments = ["cid": cid, "id": id ?? "", "name": name]
+                        let script = """
+                            await window.loadFiles?.();
+                            if (id && typeof conversationId !== 'undefined' && conversationId === cid) {
+                              window.selectFile?.(id);
+                            }
+                            window.toast?.('已上传截屏：' + name, 'ok');
+                            """
+                        webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
+                    case .failed(let reason):
+                        webView.evaluateJavaScript("window.toast?.(" + jsStringLiteral(reason) + ", 'err')")
+                    }
                 }
             }
         }
@@ -521,6 +898,9 @@ struct WebView: NSViewRepresentable {
                 request.httpMethod = "POST"
                 request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
                 request.setValue("\(bodySize)", forHTTPHeaderField: "Content-Length")
+                if let token = WebViewHub.shared.authToken, !token.isEmpty {
+                    request.setValue(token, forHTTPHeaderField: "X-CCode-Token")
+                }
 
                 URLSession.shared.uploadTask(with: request, fromFile: tempURL) { data, response, error in
                     try? FileManager.default.removeItem(at: tempURL)
@@ -535,7 +915,7 @@ struct WebView: NSViewRepresentable {
                         return
                     }
                     DispatchQueue.main.async {
-                        completion(.uploaded(name))
+                        completion(.uploaded(name: name, id: json["file_id"] as? String))
                     }
                 }.resume()
             }

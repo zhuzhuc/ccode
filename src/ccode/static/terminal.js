@@ -15,7 +15,7 @@ function resetTerminalView() {
   if ($('termInput')) $('termInput').value = '';
   if ($('termCancelBtn')) $('termCancelBtn').hidden = true;
   for (const id of ['termLog', 'termPending', 'termJobs']) if ($(id)) $(id).innerHTML = '';
-  if ($('termCwd')) $('termCwd').textContent = '~';
+  updateTermCwd('');
   if (termOpen) pollTerminal(true);
 }
 let termOpen = false;
@@ -42,14 +42,38 @@ function shortCwd(p) {
   return p;
 }
 
+function updateTermCwd(directory, projectRoot) {
+  termRawCwd = directory;
+  const label = $('termCwd');
+  if (!label) return;
+  label.textContent = shortCwd(directory);
+  label.title = projectRoot && directory ? '项目：' + projectRoot + '\n当前目录：' + directory : directory || '点击复制当前目录';
+  label.dataset.directory = directory;
+  for (const id of ['termOpenFinderBtn', 'termOpenMacTerminalBtn']) {
+    const button = $(id);
+    if (button) button.disabled = !directory;
+  }
+}
+
 function updateTermPromptSign() {
   const prompt = $('termPrompt');
   if (!prompt) return;
   if (termPlatform === 'windows') {
     prompt.textContent = termCurrentShell === 'cmd' ? 'CMD>' : 'PS>';
+  } else if (termCurrentShell === 'zsh') {
+    prompt.textContent = '%';
   } else {
     prompt.textContent = '$';
   }
+}
+
+function resolveQuickChipCmd(chip) {
+  if (!chip) return '';
+  if (termPlatform === 'windows') {
+    const sh = $('termShell')?.value || termCurrentShell || 'powershell';
+    return sh === 'cmd' ? (chip.dataset.qcmdCmd || chip.dataset.qcmd || '') : (chip.dataset.qcmd || '');
+  }
+  return chip.dataset.qcmdMac || chip.dataset.qcmd || '';
 }
 
 function setupTerminalResizer(drawer) {
@@ -144,7 +168,7 @@ function setupTerminal() {
     qbar.addEventListener('click', e => {
       const chip = e.target.closest('.term-qchip');
       if (!chip || !input) return;
-      const cmd = termCurrentShell === 'cmd' ? (chip.dataset.qcmdCmd || chip.dataset.qcmd) : chip.dataset.qcmd;
+      const cmd = resolveQuickChipCmd(chip);
       if (!cmd) return;
       input.value = cmd;
       runTerminalInput();
@@ -296,25 +320,28 @@ async function pollTerminal(reset) {
     if ($('termCancelBtn')) $('termCancelBtn').hidden = !d.running;
     renderTermJobs(d.jobs || []);
     renderTermPending(d.pending || []);
-    if ($('termCwd') && d.cwd) {
-      termRawCwd = d.cwd;
-      $('termCwd').textContent = shortCwd(d.cwd);
-      $('termCwd').title = d.project_root ? '项目：' + d.project_root + '\n当前目录：' + d.cwd : d.cwd;
-    }
+    updateTermCwd(d.cwd || '', d.project_root);
     if (d.platform) {
       termPlatform = d.platform;
       const isWin = d.platform === 'windows';
-      if ($('termShellWrap')) $('termShellWrap').hidden = !isWin;
-      if ($('termQuickbar')) $('termQuickbar').hidden = !isWin;
-      drawer.querySelectorAll('.term-win-only').forEach(el => { el.hidden = !isWin; });
-      if (isWin && $('termShell') && Array.isArray(d.shells) && d.shells.length) {
+      const isMac = d.platform === 'darwin';
+      const isDesktop = isWin || isMac;
+      const isMacNative = document.documentElement.classList.contains('mac-client');
+      if ($('termShellWrap')) $('termShellWrap').hidden = !(isDesktop && Array.isArray(d.shells) && d.shells.length > 0);
+      if ($('termQuickbar')) $('termQuickbar').hidden = !isDesktop;
+      if ($('termPtyToggle')) $('termPtyToggle').hidden = !(d.pty || isDesktop);
+      drawer.querySelectorAll('.term-win-only').forEach(el => {
+        el.hidden = isWin ? false : (isMac && !isMacNative ? false : true);
+      });
+      if (isMac && $('termOpenExplorerBtn')) $('termOpenExplorerBtn').textContent = 'Finder';
+      if ($('termShell') && Array.isArray(d.shells) && d.shells.length) {
         const sel = $('termShell');
         Array.from(sel.options).forEach(opt => {
           const allowed = d.shells.includes(opt.value);
           opt.hidden = !allowed;
           opt.disabled = !allowed;
         });
-        if (d.shell) { sel.value = d.shell; termCurrentShell = d.shell; }
+        if (d.shell && d.shells.includes(d.shell)) { sel.value = d.shell; termCurrentShell = d.shell; }
       }
       updateTermPromptSign();
     }
@@ -562,12 +589,14 @@ function connectPty() {
     ? new window.CcodeVtScreen(cols, rows, 400)
     : null;
   termPtyLastSize = `${cols}x${rows}`;
+  const ptyLabel = termPlatform === 'windows' ? 'ConPTY' : 'PTY';
   if (screen) {
-    appendPtyOutput('\x1b[90m正在连接 Windows 原生 ConPTY 交互终端…\x1b[0m\r\n');
+    appendPtyOutput(`\x1b[90m正在连接原生交互式 ${ptyLabel} 终端…\x1b[0m\r\n`);
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sid = typeof ensureConversationId === 'function' ? ensureConversationId() : '';
-  const sh = $('termShell')?.value || termCurrentShell || 'powershell';
+  const defaultShell = termPlatform === 'windows' ? 'powershell' : 'zsh';
+  const sh = $('termShell')?.value || termCurrentShell || defaultShell;
   const url = `${proto}//${location.host}/ws/terminal/pty?session_id=${encodeURIComponent(sid)}&shell=${encodeURIComponent(sh)}&cols=${cols}&rows=${rows}`;
   try {
     const ws = new WebSocket(url);
@@ -577,11 +606,11 @@ function connectPty() {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'ready') {
           if (termPtyVt) termPtyVt.reset();
-          appendPtyOutput(`\x1b[32m[ConPTY 已连接 · ${msg.shell} · PID ${msg.pid} · ${msg.cwd}]\x1b[0m\r\n`);
+          appendPtyOutput(`\x1b[32m[${ptyLabel} 已连接 · ${msg.shell} · PID ${msg.pid} · ${msg.cwd}]\x1b[0m\r\n`);
         } else if (msg.type === 'output') {
           appendPtyOutput(msg.data);
         } else if (msg.type === 'error') {
-          appendPtyOutput(`\r\n\x1b[31m[ConPTY 错误] ${msg.message}\x1b[0m\r\n`);
+          appendPtyOutput(`\r\n\x1b[31m[${ptyLabel} 错误] ${msg.message}\x1b[0m\r\n`);
         } else if (msg.type === 'exit') {
           appendPtyOutput(`\r\n\x1b[33m[Shell 已退出，exit=${msg.code ?? 0}]\x1b[0m\r\n`);
         }
@@ -617,8 +646,9 @@ function setTermPtyMode(enabled) {
   if (log) log.hidden = termPtyMode;
   if (pending) pending.hidden = termPtyMode;
   if (input) {
+    const ptyLabel = termPlatform === 'windows' ? 'ConPTY' : 'PTY';
     input.placeholder = termPtyMode
-      ? 'ConPTY 交互模式：输入后按 Enter 发送（或点击上方终端区直接按键 / Ctrl+C）'
+      ? `${ptyLabel} 交互模式：输入后按 Enter 发送（或点击上方终端区直接按键 / Ctrl+C）`
       : '输入命令，Enter 运行（↑↓ 历史，Ctrl+C 停止）';
   }
   if (termPtyMode) {
@@ -644,7 +674,7 @@ function setTermPtyMode(enabled) {
         termPtyResizeTimer = setTimeout(sendPtyResize, 120);
       }).observe(termBody);
     }
-    // Route quick chips directly into ConPTY when interactive mode is active
+    // Route quick chips directly into interactive PTY when active
     const quickbar = $('termQuickbar');
     if (quickbar) {
       quickbar.addEventListener('click', (e) => {
@@ -653,8 +683,7 @@ function setTermPtyMode(enabled) {
         if (!chip) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        const sh = $('termShell')?.value || termCurrentShell || 'powershell';
-        const cmd = sh === 'cmd' ? (chip.dataset.qcmdCmd || chip.dataset.qcmd) : chip.dataset.qcmd;
+        const cmd = resolveQuickChipCmd(chip);
         if (cmd) sendPtyInput(cmd + '\r');
       }, true);
     }
@@ -827,16 +856,19 @@ function setTermPtyMode(enabled) {
       screen.addEventListener('keydown', (e) => {
         if (!termPtyMode) return;
         const low = e.key.toLowerCase();
-        if (e.ctrlKey && !e.shiftKey && low === 'f') {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && low === 'f') {
           e.preventDefault();
           searchInput?.focus();
           searchInput?.select();
           return;
         }
-        if (e.ctrlKey && e.shiftKey && low === 'c') {
-          e.preventDefault();
-          copyPtyText(true);
-          return;
+        if ((e.ctrlKey && e.shiftKey && low === 'c') || (e.metaKey && !e.shiftKey && low === 'c')) {
+          const sel = window.getSelection?.()?.toString();
+          if (sel || e.ctrlKey) {
+            e.preventDefault();
+            copyPtyText(true);
+            return;
+          }
         }
         if (e.ctrlKey && !e.shiftKey && low === 'c') {
           const sel = window.getSelection?.()?.toString();
@@ -849,7 +881,7 @@ function setTermPtyMode(enabled) {
           sendPtyInput('\x03');
           return;
         }
-        if (e.ctrlKey && low === 'v') return;
+        if ((e.ctrlKey || e.metaKey) && low === 'v') return;
         if (e.ctrlKey && !e.shiftKey && !e.altKey) {
           const ctrlMap = { l: '\x0c', d: '\x04', z: '\x1a', a: '\x01', e: '\x05', u: '\x15', w: '\x17' };
           if (ctrlMap[low]) {

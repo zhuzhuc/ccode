@@ -78,7 +78,7 @@
       if (epoch !== contextEpoch || cid !== conversation()) return;
       const project = data.isolation?.source || data.root;
       const name = project.split(/[\\/]/).filter(Boolean).at(-1) || project;
-      contextBadge.textContent = [name, data.branch, data.root].filter(Boolean).join(' · ');
+      contextBadge.textContent = [name, data.branch].filter(Boolean).join(' · ');
       contextBadge.title = data.root;
       contextBadge.hidden = false;
     } catch { /* The selected path remains visible while offline. */ }

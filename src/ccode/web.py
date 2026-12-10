@@ -5,6 +5,7 @@ import subprocess
 import time
 import uuid
 import os
+import sys
 import re
 import struct
 import hashlib
@@ -1853,18 +1854,30 @@ class WinLaunchTerminalRequest(BaseModel):
     shell: str | None = None
 
 
+def _desktop_tools_module():
+    """Return the platform-native desktop control module (Windows or macOS), or None."""
+    if os.name == "nt":
+        from ccode import windows_tools
+        return windows_tools, "windows"
+    if sys.platform == "darwin":
+        from ccode import macos_tools
+        return macos_tools, "macos"
+    return None, os.name
+
+
 @app.get("/api/windows/overview")
 async def windows_overview(q: str = "") -> dict[str, object]:
-    if os.name != "nt":
-        return {"supported": False, "platform": os.name}
-    from ccode.windows_tools import get_system_overview, list_processes, list_windows
+    mod, plat = _desktop_tools_module()
+    if mod is None:
+        return {"supported": False, "platform": plat}
     sys_info, windows, procs = await asyncio.gather(
-        asyncio.to_thread(get_system_overview),
-        asyncio.to_thread(list_windows, q),
-        asyncio.to_thread(list_processes, q, 30),
+        asyncio.to_thread(mod.get_system_overview),
+        asyncio.to_thread(mod.list_windows, q),
+        asyncio.to_thread(mod.list_processes, q, 30),
     )
     return {
         "supported": True,
+        "platform": plat,
         "system": sys_info,
         "windows": windows[:40],
         "processes": procs[:30],
@@ -1873,11 +1886,11 @@ async def windows_overview(q: str = "") -> dict[str, object]:
 
 @app.post("/api/windows/window-action")
 async def windows_window_action(body: WinWindowActionRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import control_window
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
     return await asyncio.to_thread(
-        control_window,
+        mod.control_window,
         body.action,
         hwnd=body.hwnd,
         query=body.query,
@@ -1890,27 +1903,27 @@ async def windows_window_action(body: WinWindowActionRequest) -> dict[str, objec
 
 @app.get("/api/windows/process-detail")
 async def windows_process_detail(pid: int) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import get_process_detail
-    return await asyncio.to_thread(get_process_detail, pid)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    return await asyncio.to_thread(mod.get_process_detail, pid)
 
 
 @app.post("/api/windows/process-kill")
 async def windows_process_kill(body: WinProcessKillRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import kill_process
-    return await asyncio.to_thread(kill_process, pid=body.pid, name=body.name)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    return await asyncio.to_thread(mod.kill_process, pid=body.pid, name=body.name)
 
 
 @app.get("/api/windows/clipboard")
 async def windows_clipboard_read() -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import clipboard_get
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
     try:
-        text = await asyncio.to_thread(clipboard_get)
+        text = await asyncio.to_thread(mod.clipboard_get)
         return {"ok": True, "text": text}
     except Exception as exc:
         raise HTTPException(500, str(exc))
@@ -1918,11 +1931,11 @@ async def windows_clipboard_read() -> dict[str, object]:
 
 @app.post("/api/windows/clipboard")
 async def windows_clipboard_write(body: WinClipboardRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import clipboard_set
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
     try:
-        await asyncio.to_thread(clipboard_set, body.text)
+        await asyncio.to_thread(mod.clipboard_set, body.text)
         return {"ok": True, "length": len(body.text)}
     except Exception as exc:
         raise HTTPException(500, str(exc))
@@ -1930,56 +1943,71 @@ async def windows_clipboard_write(body: WinClipboardRequest) -> dict[str, object
 
 @app.post("/api/windows/open")
 async def windows_open(body: WinOpenRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import open_target
-    return await asyncio.to_thread(open_target, body.target, body.reveal)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    return await asyncio.to_thread(mod.open_target, body.target, body.reveal)
 
 
 @app.post("/api/windows/launch-terminal")
 async def windows_launch_terminal(body: WinLaunchTerminalRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import launch_external_terminal
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
     term = _terminal(body.session_id)
-    return await asyncio.to_thread(launch_external_terminal, term.cwd, body.shell or term.shell)
+    return await asyncio.to_thread(mod.launch_external_terminal, term.cwd, body.shell or term.shell)
 
 
 @app.websocket("/ws/terminal/pty")
 async def windows_terminal_pty(
     websocket: WebSocket,
     session_id: str = "",
-    shell: str = "powershell",
+    shell: str = "",
     cols: int = 100,
     rows: int = 24,
 ) -> None:
     await websocket.accept()
-    if os.name != "nt":
-        await websocket.send_json({"type": "error", "message": "仅 Windows 支持原生 ConPTY 交互终端"})
-        await websocket.close()
-        return
-
-    from ccode.win_pty import WindowsConPty, conpty_supported
-    if not conpty_supported():
-        await websocket.send_json({"type": "error", "message": "当前系统不支持 Windows ConPTY"})
-        await websocket.close()
-        return
-
     term = _terminal(session_id or None)
-    try:
-        pty = await asyncio.to_thread(
-            WindowsConPty,
-            cwd=term.cwd,
-            shell=shell or term.shell,
-            cols=cols,
-            rows=rows,
-        )
-    except Exception as exc:
-        await websocket.send_json({"type": "error", "message": str(exc)})
-        await websocket.close()
-        return
+    effective_shell = shell or term.shell
 
-    await websocket.send_json({"type": "ready", "pid": pty.pid, "cwd": str(term.cwd), "shell": shell or term.shell})
+    if os.name == "nt":
+        from ccode.win_pty import WindowsConPty, conpty_supported
+        if not conpty_supported():
+            await websocket.send_json({"type": "error", "message": "当前系统不支持 Windows ConPTY"})
+            await websocket.close()
+            return
+        try:
+            pty = await asyncio.to_thread(
+                WindowsConPty,
+                cwd=term.cwd,
+                shell=effective_shell or "powershell",
+                cols=cols,
+                rows=rows,
+            )
+        except Exception as exc:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close()
+            return
+    else:
+        from ccode.posix_pty import PosixPty, posix_pty_supported
+        if not posix_pty_supported():
+            await websocket.send_json({"type": "error", "message": "当前系统不支持 POSIX PTY 交互终端"})
+            await websocket.close()
+            return
+        try:
+            pty = await asyncio.to_thread(
+                PosixPty,
+                cwd=term.cwd,
+                shell=effective_shell or "zsh",
+                cols=cols,
+                rows=rows,
+            )
+        except Exception as exc:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close()
+            return
+
+    await websocket.send_json({"type": "ready", "pid": pty.pid, "cwd": str(term.cwd), "shell": effective_shell})
 
     async def _pump_output() -> None:
         decoder = __import__("codecs").getincrementaldecoder("utf-8")(errors="replace")
@@ -2023,26 +2051,26 @@ async def windows_terminal_pty(
 
 @app.post("/api/windows/notify")
 async def windows_notify(body: WinNotifyRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import send_notification
-    return await asyncio.to_thread(send_notification, body.title, body.message)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    return await asyncio.to_thread(mod.send_notification, body.title, body.message)
 
 
 @app.get("/api/windows/network-services")
 async def windows_network_services(q: str = "") -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import list_network_and_services
-    return await asyncio.to_thread(list_network_and_services, q)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    return await asyncio.to_thread(mod.list_network_and_services, q)
 
 
 @app.post("/api/windows/screenshot")
 async def windows_screenshot(body: WinScreenshotRequest) -> dict[str, object]:
-    if os.name != "nt":
-        raise HTTPException(400, "仅支持 Windows 平台")
-    from ccode.windows_tools import capture_screenshot
-    res = await asyncio.to_thread(capture_screenshot, UPLOAD_DIR, body.hwnd)
+    mod, _ = _desktop_tools_module()
+    if mod is None:
+        raise HTTPException(400, "仅支持 Windows / macOS 桌面平台")
+    res = await asyncio.to_thread(mod.capture_screenshot, UPLOAD_DIR, body.hwnd)
     if not res.get("ok"):
         raise HTTPException(500, str(res.get("error", "截屏失败")))
     file_path = Path(res["path"])

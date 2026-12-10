@@ -506,7 +506,7 @@ fn main() {
         .with_html(&boot_html)
         .with_initialization_script(&init_script)
         .with_background_color(if prefs.is_dark {
-            (19, 22, 29, 255)
+            (15, 15, 17, 255)
         } else {
             (255, 255, 255, 255)
         })

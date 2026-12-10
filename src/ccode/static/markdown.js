@@ -333,14 +333,35 @@
       }
       const list=line.match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
       if(list){
-        const indent=list[1].length,ordered=/\d/.test(list[2]),tag=ordered?'ol':'ul';let items='',hasTask=false;
+        const indent=list[1].length,ordered=/\d/.test(list[2]),tag=ordered?'ol':'ul';
+        const startNum=ordered?parseInt(list[2],10):1;
+        let items='',hasTask=false;
         while(i<lines.length){
-          const item=lines[i].match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
+          let peek=i;
+          while(peek<lines.length&&!lines[peek].trim())peek++;
+          const item=(lines[peek]||'').match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
           if(!item||item[1].length!==indent||/\d/.test(item[2])!==ordered)break;
+          i=peek;
           const taskMatch=!ordered?item[3].match(/^\[([ xX])\]\s+(.+)$/):null;
           let body=taskMatch?inline(taskMatch[2]):inline(item[3]);
           i++;const nested=[];
-          while(i<lines.length&&lines[i].trim()&&(lines[i].match(/^\s*/)[0].length>indent)){nested.push(lines[i++].slice(indent+2));}
+          while(i<lines.length){
+            if(!lines[i].trim()){
+              let np=i+1;
+              while(np<lines.length&&!lines[np].trim())np++;
+              if(np<lines.length&&(lines[np].match(/^\s*/)[0].length>indent)){
+                nested.push('');
+                i++;
+                continue;
+              }
+              break;
+            }
+            if(lines[i].match(/^\s*/)[0].length>indent){
+              nested.push(lines[i++].slice(indent+2));
+            }else{
+              break;
+            }
+          }
           if(nested.length)body+=renderBlocks(nested.join('\n'));
           if(taskMatch){
             hasTask=true;
@@ -350,7 +371,8 @@
             items+='<li>'+body+'</li>';
           }
         }
-        html+='<'+tag+(hasTask?' class="md-task-list"':'')+'>'+items+'</'+tag+'>';continue;
+        const attrs=(ordered&&startNum>1?' start="'+startNum+'"':'')+(hasTask?' class="md-task-list"':'');
+        html+='<'+tag+attrs+'>'+items+'</'+tag+'>';continue;
       }
       const paragraph=[line];i++;
       while(i<lines.length&&lines[i].trim()&&!starts(i))paragraph.push(lines[i++]);

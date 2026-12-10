@@ -26,12 +26,26 @@ def digest(data):
 
 
 MAX_ENTRIES = 10000
-IGNORED_DIRS = {'.git', '.venv', 'venv', 'node_modules', 'build', 'dist', 'archive', '__pycache__', '.pytest_cache', '.mypy_cache'}
+IGNORED_DIRS = {
+    '.git', '.venv', 'venv', 'node_modules', 'build', 'dist', 'archive',
+    '__pycache__', '.pytest_cache', '.mypy_cache',
+    'cyberfox_runs', 'cyberfox_uploads', 'WebView2',
+}
+IGNORED_SUFFIXES = (
+    '.pem', '.key', '.sqlite', '.sqlite3', '.sqlite3-wal', '.sqlite3-shm',
+    '.db-wal', '.db-shm', '.db-journal',
+)
 
 
 def excluded_name(name):
     path = Path(name)
-    return any(part in IGNORED_DIRS for part in path.parts) or path.name.startswith('.env') or path.name in {'mcp.json', 'skills.json'} or name.endswith(('.pem', '.key'))
+    low = name.lower()
+    return (
+        any(part in IGNORED_DIRS for part in path.parts)
+        or path.name.startswith('.env')
+        or path.name in {'mcp.json', 'skills.json', '.DS_Store', 'Thumbs.db', 'server-port.json', 'win-prefs.json'}
+        or low.endswith(IGNORED_SUFFIXES)
+    )
 
 
 def snapshot(root):

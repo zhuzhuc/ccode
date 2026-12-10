@@ -615,3 +615,23 @@ test('Markdown renders semantic Callout alerts, Task list checkboxes, and Window
   }, false, false);
   assert.ok(outlineHtml.includes('Outlined') && outlineHtml.includes('web.py') && outlineHtml.includes('42 symbols'));
 });
+
+test('Markdown keeps loose ordered lists with nested bullets inside a single <ol> and respects start', () => {
+  const md = [
+    '1. 检查改动：',
+    '   - 确认所有改动已应用',
+    '',
+    '2. 运行测试：',
+    '   - 执行单元测试',
+    '',
+    '3. 验证结果：',
+    '   - 核对输出',
+  ].join('\n');
+  const html = render(md);
+  assert.equal((html.match(/<ol\b/g) || []).length, 1);
+  assert.equal((html.match(/<\/ol>/g) || []).length, 1);
+  assert.ok(html.includes('检查改动') && html.includes('运行测试') && html.includes('验证结果'));
+
+  const started = render('3. 第三步\n\n4. 第四步');
+  assert.ok(started.includes('<ol start="3">'));
+});

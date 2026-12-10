@@ -1,50 +1,51 @@
-// CCodeApp.swift — app entry, a clean native Toolbar, and the boot screen.
-//
-// Design: a single, standard native chrome (title bar + Toolbar in Liquid
-// Glass) above the embedded web UI — which already provides its own sidebar
-// (threads) + chat + panels. No competing native sidebar, so the layout stays
-// clean. Native Settings (⌘,) and a user-info menu carry the account/profile
-// display. Everything drives the page through WebViewHub.
+// CCodeApp.swift — app entry, unified frameless desktop chrome, native menus,
+// and macOS system integration (1:1 visual & feature parity with Windows).
 
 import SwiftUI
 import AppKit
+import Carbon
 import QuickLook
+import ServiceManagement
 
 @main
 struct CCodeApp: App {
+    @NSApplicationDelegateAdaptor(DesktopServices.self) private var desktopServices
     @StateObject private var server = ServerProcess()
     @State private var previewFile: URL?
     @State private var capturingRegion = false
+    @AppStorage("ccode_show_menu_bar") private var showMenuBar = true
+    @AppStorage("ccode_theme_v4") private var storedTheme: String = "dark"
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("ccode", id: "main") {
-            VStack(spacing: 0) {
-                TopBar(server: server)
-                ContentView()
-            }
-            .ignoresSafeArea(.container, edges: .top)
-            .environmentObject(server)
-            .quickLookPreview($previewFile)
-            .frame(minWidth: 1180, minHeight: 720)
-            .onAppear {
-                if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-                   let icon = NSImage(contentsOf: url) { NSApp.applicationIconImage = icon }
-                if CommandLine.arguments.contains("--check-startup-window") {
-                    Task { @MainActor in
-                        for _ in 0..<100 {
-                            if NSApp.windows.contains(where: { $0.isVisible && $0.isMainWindow }) {
-                                print("Startup window ready")
-                                NSApp.terminate(nil)
-                                return
+            ContentView()
+                .ignoresSafeArea(.container, edges: .top)
+                .environmentObject(server)
+                .quickLookPreview($previewFile)
+                .frame(minWidth: 960, minHeight: 620)
+                .onAppear {
+                    let open = openWindow
+                    desktopServices.showMainWindow = { open(id: "main") }
+                    wireNativeBridge(open: open)
+                    if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                       let icon = NSImage(contentsOf: url) { NSApp.applicationIconImage = icon }
+                    if CommandLine.arguments.contains("--check-startup-window") {
+                        Task { @MainActor in
+                            for _ in 0..<100 {
+                                if NSApp.windows.contains(where: { $0.isVisible && $0.isMainWindow }) {
+                                    print("Startup window ready")
+                                    NSApp.terminate(nil)
+                                    return
+                                }
+                                try? await Task.sleep(nanoseconds: 100_000_000)
                             }
-                            try? await Task.sleep(nanoseconds: 100_000_000)
+                            NSApp.terminate(nil)
                         }
-                        NSApp.terminate(nil)
+                    } else {
+                        server.start()
                     }
-                } else {
-                    server.start()
                 }
-            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 880)
@@ -68,6 +69,16 @@ struct CCodeApp: App {
                     .keyboardShortcut("r")
                 Button("切换会话侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
                     .keyboardShortcut("s", modifiers: [.command, .control])
+                Button("macOS 操控中心") { WebViewHub.shared.evaluate("window.ccodeWinControl?.open()") }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("原生桌面控制窗口…") { openWindow(id: "desktop") }
+                Divider()
+                Button("放大页面") { WebViewHub.shared.changeZoom(by: 0.1) }
+                    .keyboardShortcut("=")
+                Button("缩小页面") { WebViewHub.shared.changeZoom(by: -0.1) }
+                    .keyboardShortcut("-")
+                Button("恢复默认缩放") { WebViewHub.shared.resetZoom() }
+                    .keyboardShortcut("0")
                 Divider()
                 Button("设置扫描目标") { WebViewHub.shared.evaluate(PageJS.focusTarget) }
                     .keyboardShortcut("l")
@@ -79,9 +90,21 @@ struct CCodeApp: App {
                 Button("English") { WebViewHub.shared.evaluate(PageJS.setLang("en")) }
             }
             CommandMenu("主题") {
-                Button("跟随系统") { WebViewHub.shared.evaluate(PageJS.setTheme("system")) }
-                Button("☀ 浅色") { WebViewHub.shared.evaluate(PageJS.setTheme("light")) }
-                Button("☾ 深色") { WebViewHub.shared.evaluate(PageJS.setTheme("dark")) }
+                Button("跟随系统") {
+                    storedTheme = "system"
+                    WebViewHub.shared.evaluate(PageJS.setTheme("system"))
+                    WebViewHub.shared.pushNativeState()
+                }
+                Button("☀ 浅色") {
+                    storedTheme = "light"
+                    WebViewHub.shared.evaluate(PageJS.setTheme("light"))
+                    WebViewHub.shared.pushNativeState()
+                }
+                Button("☾ 深色") {
+                    storedTheme = "dark"
+                    WebViewHub.shared.evaluate(PageJS.setTheme("dark"))
+                    WebViewHub.shared.pushNativeState()
+                }
             }
             CommandMenu("扩展") {
                 Button("任务工作台") { WebViewHub.shared.evaluate("document.getElementById('openTaskStudio')?.click()") }
@@ -98,6 +121,9 @@ struct CCodeApp: App {
                 Divider()
                 Button("截取屏幕区域到剪贴板…") { captureRegion() }
                     .disabled(capturingRegion)
+                Button("截取主屏幕并附加") { captureDisplay() }
+                    .keyboardShortcut("x", modifiers: [.command, .shift])
+                    .disabled(capturingRegion)
             }
             CommandMenu("会话") {
                 Button("在当前对话中查找") { WebViewHub.shared.evaluate("window.CcodeLongform?.toggleSearch(true)") }
@@ -112,7 +138,119 @@ struct CCodeApp: App {
         Settings {
             SettingsView()
                 .environmentObject(server)
+                .environmentObject(desktopServices)
         }
+
+        Window("桌面控制中心", id: "desktop") {
+            DesktopControlView(workspace: .init(
+                revealProject: { WebViewHub.shared.revealProject() },
+                openDataDirectory: { NSWorkspace.shared.open(server.appSupportDir) },
+                insertDraft: { try await WebViewHub.shared.insertDesktopDraft($0) },
+                service: AnyView(DesktopServiceStatus(server: server))
+            ))
+        }
+        .defaultSize(width: 760, height: 500)
+
+        MenuBarExtra("ccode", systemImage: "chevron.left.forwardslash.chevron.right", isInserted: $showMenuBar) {
+            Button("显示 ccode") {
+                openWindow(id: "main")
+                NSApp.activate()
+            }
+            Button("隐藏 ccode") { NSApp.hide(nil) }
+            Button("macOS 操控中心") {
+                openWindow(id: "main")
+                NSApp.activate()
+                WebViewHub.shared.evaluate("window.ccodeWinControl?.open()")
+            }
+            Button("原生桌面控制窗口…") { openWindow(id: "desktop"); NSApp.activate() }
+            Button("打开设置…") { openNativeSettings() }
+            Button("打开本地数据目录") { NSWorkspace.shared.open(server.appSupportDir) }
+            Divider()
+            Button("退出 ccode") { NSApp.terminate(nil) }
+        }
+    }
+
+    @MainActor
+    private func wireNativeBridge(open: OpenWindowAction) {
+        let srv = server
+        let services = desktopServices
+        WebViewHub.shared.nativeBridge = NativeShellBridge(
+            getState: {
+                let status = SMAppService.mainApp.status
+                let autostart = (status == .enabled || status == .requiresApproval)
+                let menuBar = UserDefaults.standard.object(forKey: "ccode_show_menu_bar") as? Bool ?? true
+                let followSys = (UserDefaults.standard.string(forKey: "ccode_theme_v4") == "system")
+                return [
+                    "showMenuBar": menuBar,
+                    "hotKeyEnabled": services.hotKeyEnabled,
+                    "autostart": autostart,
+                    "followSystemTheme": followSys,
+                    "maximized": WebViewHub.shared.webView?.window?.isZoomed ?? false
+                ]
+            },
+            openDataDir: {
+                NSWorkspace.shared.open(srv.appSupportDir)
+            },
+            showServiceStatus: {
+                let alert = NSAlert()
+                alert.messageText = "ccode 本地服务状态"
+                let urlLine: String
+                if case .running(let url) = srv.phase, let host = url.host, let port = url.port {
+                    urlLine = "http://\(host):\(port)/?client=macos"
+                } else {
+                    urlLine = "未就绪"
+                }
+                let tail = srv.logs.suffix(12).joined(separator: "\n")
+                alert.informativeText = """
+                \(HostInfo.appVersionLine) · \(HostInfo.osVersion)
+
+                服务状态：\(srv.statusShort)
+                服务地址：\(urlLine)
+                数据目录：\(srv.appSupportDir.path)
+
+                最近日志：
+                \(tail.isEmpty ? "（无日志）" : tail)
+                """
+                alert.addButton(withTitle: "好")
+                if let win = NSApp.keyWindow { alert.beginSheetModal(for: win) }
+                else { alert.runModal() }
+            },
+            restartServer: {
+                srv.retry()
+            },
+            toggleMenuBar: {
+                let current = UserDefaults.standard.object(forKey: "ccode_show_menu_bar") as? Bool ?? true
+                UserDefaults.standard.set(!current, forKey: "ccode_show_menu_bar")
+                WebViewHub.shared.pushNativeState()
+            },
+            toggleHotKey: {
+                services.setHotKeyEnabled(!services.hotKeyEnabled)
+                WebViewHub.shared.pushNativeState()
+            },
+            toggleFollowSystemTheme: {
+                let current = UserDefaults.standard.string(forKey: "ccode_theme_v4")
+                let next = (current == "system") ? (WebViewHub.shared.isDark ? "dark" : "light") : "system"
+                UserDefaults.standard.set(next, forKey: "ccode_theme_v4")
+                WebViewHub.shared.evaluate(PageJS.setTheme(next))
+                WebViewHub.shared.pushNativeState()
+            },
+            toggleAutostart: {
+                let status = SMAppService.mainApp.status
+                let enabled = (status == .enabled || status == .requiresApproval)
+                do {
+                    if enabled { try SMAppService.mainApp.unregister() }
+                    else { try SMAppService.mainApp.register() }
+                } catch {}
+                WebViewHub.shared.pushNativeState()
+            },
+            openNativeSettings: {
+                openNativeSettings()
+            },
+            openNativeDesktopControl: {
+                open(id: "desktop")
+                NSApp.activate()
+            }
+        )
     }
 
     @MainActor
@@ -129,13 +267,41 @@ struct CCodeApp: App {
 
     @MainActor
     private func captureRegion() {
+        captureScreen(arguments: ["-i", "-s", "-c"]) { _ in }
+    }
+
+    @MainActor
+    private func captureDisplay() {
+        guard WebViewHub.shared.canAttachScreenshot else {
+            let alert = NSAlert()
+            alert.messageText = "请先打开本地工作区。"
+            alert.runModal()
+            return
+        }
+        let screenshot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screenshot-\(UUID().uuidString.prefix(8)).png")
+        captureScreen(arguments: ["-x", "-m", "-t", "png", screenshot.path]) { success in
+            if success && WebViewHub.shared.attachScreenshot(screenshot) { return }
+            try? FileManager.default.removeItem(at: screenshot)
+            let alert = NSAlert()
+            alert.messageText = success ? "本地工作区已关闭。" : "截屏失败，请检查系统的屏幕录制权限。"
+            alert.runModal()
+        }
+    }
+
+    @MainActor
+    private func captureScreen(arguments: [String], completion: @escaping @MainActor (Bool) -> Void) {
         guard !capturingRegion else { return }
         let capture = Process()
         capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-i", "-s", "-c"]
+        capture.arguments = arguments
         capturingRegion = true
-        capture.terminationHandler = { _ in
-            Task { @MainActor in capturingRegion = false }
+        capture.terminationHandler = { process in
+            let succeeded = process.terminationStatus == 0
+            Task { @MainActor in
+                capturingRegion = false
+                completion(succeeded)
+            }
         }
         do {
             try capture.run()
@@ -147,8 +313,127 @@ struct CCodeApp: App {
 
 }
 
+@MainActor
+final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
+    var showMainWindow: (() -> Void)?
+    @Published private(set) var hotKeyEnabled = false
+    @Published private(set) var hotKeyError: String?
+    private var hotKey: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private let hotKeyPreference = "ccode_global_hotkey"
+    private static let hotKeyID = EventHotKeyID(signature: 0x43434F44, id: 1)
+
+    private var themeObserver: NSObjectProtocol?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+        if UserDefaults.standard.bool(forKey: hotKeyPreference) { setHotKeyEnabled(true) }
+        themeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            if UserDefaults.standard.string(forKey: "ccode_theme_v4") == "system" {
+                WebViewHub.shared.evaluate(PageJS.setTheme("system"))
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let themeObserver {
+            DistributedNotificationCenter.default().removeObserver(themeObserver)
+            self.themeObserver = nil
+        }
+        removeHotKey()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        showMainWindow?()
+        NSApp.activate()
+        var uploadBatch: [URL] = []
+        for url in urls {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                WebViewHub.shared.previewProjectFolder(url)
+            } else {
+                WebViewHub.shared.previewProjectFolder(url.deletingLastPathComponent())
+                uploadBatch.append(url)
+            }
+        }
+        if !uploadBatch.isEmpty {
+            WebViewHub.shared.queueDroppedOrOpenedFiles(uploadBatch)
+        }
+    }
+
+    func setHotKeyEnabled(_ enabled: Bool) {
+        hotKeyError = nil
+        guard enabled else {
+            removeHotKey()
+            UserDefaults.standard.removeObject(forKey: hotKeyPreference)
+            return
+        }
+        guard hotKey == nil else { return }
+        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let target = GetApplicationEventTarget()
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let installed = InstallEventHandler(target, { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            var pressedID = EventHotKeyID()
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &pressedID)
+            guard status == noErr, pressedID.signature == DesktopServices.hotKeyID.signature,
+                  pressedID.id == DesktopServices.hotKeyID.id else { return OSStatus(eventNotHandledErr) }
+            let services = Unmanaged<DesktopServices>.fromOpaque(context).takeUnretainedValue()
+            DispatchQueue.main.async {
+                services.showMainWindow?()
+                NSApp.activate()
+            }
+            return noErr
+        }, 1, &pressed, context, &hotKeyHandler)
+        if installed == noErr,
+           RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey | optionKey), Self.hotKeyID,
+                               target, 0, &hotKey) == noErr {
+            hotKeyEnabled = true
+            UserDefaults.standard.set(true, forKey: hotKeyPreference)
+        } else {
+            removeHotKey()
+            hotKeyError = "无法注册 ⌃⌥C，可能已被其他应用占用。"
+        }
+    }
+
+    private func removeHotKey() {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+        hotKey = nil
+        hotKeyHandler = nil
+        hotKeyEnabled = false
+    }
+
+    @objc(openProjectFolder:userData:error:)
+    func openProjectFolder(_ pasteboard: NSPasteboard, userData: String?,
+                           error: AutoreleasingUnsafeMutablePointer<NSString?>?) {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        guard let urls, urls.count == 1, let folder = urls.first,
+              (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            error?.pointee = "请选择一个项目文件夹。"
+            return
+        }
+        showMainWindow?()
+        NSApp.activate()
+        WebViewHub.shared.previewProjectFolder(folder)
+    }
+}
+
+enum NativeSettingsSection: String {
+    case appearance, desktop, account, service
+    static let preference = "ccode_native_settings_section"
+}
+
 /// Opens the native Settings window (works across macOS 13+).
-func openNativeSettings() {
+func openNativeSettings(section: NativeSettingsSection? = nil) {
+    if let section { UserDefaults.standard.set(section.rawValue, forKey: NativeSettingsSection.preference) }
     let selector = Selector(("showSettingsWindow:"))
     if NSApp.responds(to: selector) {
         NSApp.sendAction(selector, to: nil, from: nil)
@@ -157,48 +442,9 @@ func openNativeSettings() {
     }
 }
 
-// MARK: - Native Toolbar (Liquid Glass)
+// MARK: - Window Chrome & Appearance Sync
 
-/// A solid, flat top bar (no Liquid Glass) with the Codex-style nav controls.
-struct TopBar: View {
-    @ObservedObject var server: ServerProcess
-    @ObservedObject private var hub = WebViewHub.shared
-
-    var body: some View {
-        ZStack {
-            WindowDragArea()
-                .background(hub.isDark ? Color(red: 0.067, green: 0.071, blue: 0.086) : Color(red: 0.992, green: 0.992, blue: 0.990))
-            HStack(spacing: 4) {
-                ToolbarIcon("sidebar.left", help: "切换侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
-                ToolbarIcon("magnifyingglass", help: "搜索对话") { hub.evaluate("document.getElementById('wsSearch')?.click()") }
-                Spacer(minLength: 16)
-                ToolbarIcon("square.grid.2x2", help: "任务工作台") { hub.evaluate("document.getElementById('openTaskStudio')?.click()") }
-                ToolbarIcon("rectangle.righthalf.inset.filled", help: "工作区面板") { hub.evaluate("window.ccodeToggleWorkspacePane?.()") }
-                ToolbarIcon("terminal", help: "终端 ⌘J") { hub.evaluate("document.getElementById('tbTerminal')?.click()") }
-                ToolbarIcon("gearshape", help: "设置") { hub.evaluate("document.getElementById('tbSettings')?.click()") }
-            }
-            .padding(.leading, 78)   // clear the floating traffic lights
-            .padding(.trailing, 14)
-            Text(hub.threadTitle)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hub.isDark ? Color(red: 0.78, green: 0.80, blue: 0.86) : Color(red: 0.36, green: 0.39, blue: 0.42))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 460)
-                .padding(.horizontal, 240)
-                .allowsHitTesting(false)
-                .help(hub.threadTitle)
-        }
-        .frame(height: 48)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(hub.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06))
-                .frame(height: 1)
-        }
-    }
-}
-
-/// Background view that lets the user drag the window by the top bar.
+/// Background view that lets the user drag the window during startup.
 final class DragBackgroundView: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
 }
@@ -208,33 +454,37 @@ struct WindowDragArea: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// A clean toolbar icon button.
-struct ToolbarIcon: View {
-    @ObservedObject private var hub = WebViewHub.shared
-    @State private var isHovered = false
-    let system: String
-    let help: String
-    let action: () -> Void
+/// Synchronizes NSWindow title, dark/light NSAppearance, and frameless titlebar
+/// transparency with the unified web UI topbar (parity with Windows).
+private struct WindowAppearanceSync: NSViewRepresentable {
+    let isDark: Bool
+    let threadTitle: String
 
-    init(_ system: String, help: String, action: @escaping () -> Void) {
-        self.system = system
-        self.help = help
-        self.action = action
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(to: view.window) }
+        return view
     }
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(hub.isDark ? Color(red: 0.65, green: 0.68, blue: 0.75) : Color(red: 0.32, green: 0.35, blue: 0.38))
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { apply(to: nsView.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if window.appearance?.name != appearance?.name {
+            window.appearance = appearance
         }
-        .buttonStyle(.plain)
-        .background(RoundedRectangle(cornerRadius: 6).fill((hub.isDark ? Color.white : Color.black).opacity(isHovered ? 0.08 : 0)))
-        .onHover { isHovered = $0 }
-        .accessibilityLabel(help)
-        .help(help)
+        let clean = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextTitle = (clean.isEmpty || clean.caseInsensitiveCompare("ccode") == .orderedSame)
+            ? "ccode"
+            : "\(clean) — ccode"
+        if window.title != nextTitle {
+            window.title = nextTitle
+        }
     }
 }
 
@@ -316,6 +566,7 @@ struct UserMenu: View {
 
 struct ContentView: View {
     @EnvironmentObject var server: ServerProcess
+    @ObservedObject private var hub = WebViewHub.shared
     @AppStorage("ccode_theme_v4") private var theme: String = "dark"
     @StateObject private var launch = LaunchState()
     @State private var hasAppeared = false
@@ -323,6 +574,13 @@ struct ContentView: View {
     private var showWeb: Bool {
         if case .running = server.phase { return launch.pageReady }
         return false
+    }
+
+    private var effectiveDark: Bool {
+        if theme == "system" {
+            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return showWeb ? hub.isDark : (theme == "dark")
     }
 
     private var preparation: String {
@@ -333,7 +591,9 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            launchBackground(dark: theme == "dark").ignoresSafeArea()
+            launchBackground(dark: effectiveDark).ignoresSafeArea()
+            WindowAppearanceSync(isDark: effectiveDark, threadTitle: hub.threadTitle)
+                .frame(width: 0, height: 0)
             if case .running(let url) = server.phase {
                 WebView(url: url, preparationScript: preparation,
                         onStarted: { launch.beginPage($0) },
@@ -344,11 +604,15 @@ struct ContentView: View {
                     .accessibilityHidden(!showWeb)
             }
             if !showWeb {
-                SetupView(dark: theme == "dark", pageFailure: launch.pageError, retryPage: retryPage)
+                ZStack(alignment: .top) {
+                    SetupView(dark: effectiveDark, pageFailure: launch.pageError, retryPage: retryPage)
+                    WindowDragArea().frame(height: 44)
+                }
             }
         }
         .onAppear {
             if case .running(let url) = server.phase {
+                WebViewHub.shared.authToken = server.authToken
                 if launch.pageError == nil && WebViewHub.shared.hasLoadedSameOrigin(as: url) {
                     let token = UUID()
                     launch.beginPage(token)
@@ -364,6 +628,7 @@ struct ContentView: View {
             hasAppeared = true
         }
         .onChange(of: server.phase) { _, phase in
+            WebViewHub.shared.authToken = server.authToken
             if case .running = phase { launch.ensurePageStarted() }
             else { launch.resetPage() }
         }
@@ -380,18 +645,96 @@ struct ContentView: View {
 
 // MARK: - Native Settings scene
 
-struct SettingsView: View {
-    @EnvironmentObject var server: ServerProcess
-    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
-    @AppStorage("cyberfox_lang") private var lang: String = "zh"
+private struct DesktopServiceStatus: View {
+    @ObservedObject var server: ServerProcess
 
     var body: some View {
-        TabView {
-            appearanceTab.tabItem { Label("外观", systemImage: "paintbrush") }
-            accountTab.tabItem { Label("账户", systemImage: "person.crop.circle") }
-            serviceTab.tabItem { Label("服务", systemImage: "gearshape.2") }
+        Form {
+            Section("本地服务") {
+                LabeledContent("状态", value: server.statusShort)
+                if case .running(let url) = server.phase, let host = url.host, let port = url.port {
+                    LabeledContent("监听地址", value: "\(host):\(port)")
+                }
+                Button("打开服务设置…") { openNativeSettings(section: .service) }
+            }
+            Section("近期启动日志") {
+                if server.logs.isEmpty { Text("暂无日志").foregroundStyle(.secondary) }
+                ForEach(Array(server.logs.suffix(20).enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var server: ServerProcess
+    @EnvironmentObject private var desktopServices: DesktopServices
+    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
+    @AppStorage("cyberfox_lang") private var lang: String = "zh"
+    @AppStorage("ccode_show_menu_bar") private var showMenuBar = true
+    @AppStorage(NativeSettingsSection.preference) private var section = NativeSettingsSection.appearance
+    @State private var loginStatus = SMAppService.Status.notRegistered
+    @State private var loginError: String?
+
+    var body: some View {
+        TabView(selection: $section) {
+            appearanceTab.tabItem { Label("外观", systemImage: "paintbrush") }.tag(NativeSettingsSection.appearance)
+            desktopTab.tabItem { Label("桌面", systemImage: "macwindow") }.tag(NativeSettingsSection.desktop)
+            accountTab.tabItem { Label("账户", systemImage: "person.crop.circle") }.tag(NativeSettingsSection.account)
+            serviceTab.tabItem { Label("服务", systemImage: "gearshape.2") }.tag(NativeSettingsSection.service)
         }
         .frame(width: 520, height: 420)
+    }
+
+    private var desktopTab: some View {
+        Form {
+            Section("桌面") {
+                Toggle("在菜单栏显示 ccode", isOn: $showMenuBar)
+                    .onChange(of: showMenuBar) { _, _ in WebViewHub.shared.pushNativeState() }
+                Toggle("用 ⌃⌥C 唤起 ccode", isOn: Binding(
+                    get: { desktopServices.hotKeyEnabled },
+                    set: { desktopServices.setHotKeyEnabled($0); WebViewHub.shared.pushNativeState() }
+                ))
+                if let hotKeyError = desktopServices.hotKeyError {
+                    Text(hotKeyError).foregroundStyle(.secondary)
+                }
+            }
+            Section("登录项") {
+                Toggle("登录时打开 ccode", isOn: Binding(
+                    get: { loginStatus == .enabled || loginStatus == .requiresApproval },
+                    set: setLoginItem
+                ))
+                if loginStatus == .requiresApproval {
+                    Button("在系统设置中允许登录项…") { SMAppService.openSystemSettingsLoginItems() }
+                }
+                if let loginError {
+                    Text(loginError).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear(perform: refreshLoginItem)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLoginItem()
+        }
+    }
+
+    private func refreshLoginItem() {
+        loginStatus = SMAppService.mainApp.status
+    }
+
+    private func setLoginItem(_ enabled: Bool) {
+        loginError = nil
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            loginError = error.localizedDescription
+        }
+        refreshLoginItem()
+        WebViewHub.shared.pushNativeState()
     }
 
     private var appearanceTab: some View {
@@ -405,6 +748,7 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: theme) { _, new in
                     WebViewHub.shared.evaluate(PageJS.setTheme(new))
+                    WebViewHub.shared.pushNativeState()
                 }
             }
             Section("语言") {

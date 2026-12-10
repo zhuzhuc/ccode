@@ -146,7 +146,7 @@ function formatStepRichHtml(merged, running, pending) {
   }
   if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
     const verb = running ? 'Reading' : 'Read';
-    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${escapeStepHtml(file)}</span>`;
+    return `<span class="hs-verb">${verb}</span> <span class="hs-folder-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="hs-file-name">${escapeStepHtml(file)}</span></span>`;
   }
   if (tool === 'terminal_run') {
     const cmd = String(merged?.summary || merged?.reason || 'command').trim();
@@ -174,10 +174,8 @@ class HarnessTurn {
     this.root.dataset.mode = this.mode;
     this.root.setAttribute('aria-label', lang === 'zh' ? '助手回复' : 'Assistant response');
     const pendingText = this.mode === 'plan'
-      ? (lang === 'zh' ? '正在只读分析并制定方案…' : 'Exploring and planning…')
-      : this.mode === 'ask'
-        ? (lang === 'zh' ? '正在思考回复…' : 'Thinking…')
-        : (lang === 'zh' ? '正在思考与准备执行…' : 'Thinking…');
+      ? (lang === 'zh' ? '正在分析并规划方案…' : 'Planning…')
+      : (lang === 'zh' ? '正在思考…' : 'Thinking…');
     this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span class="hp-shimmer">' + pendingText + '</span></div>' +
       '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-meta"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
       '<div class="harness-answer text" hidden></div>';
@@ -398,6 +396,13 @@ class HarnessTurn {
     this._liveCodePre = null;
     this._liveCodeNode = null;
     this.answerEl.textContent = '';
+    this.answerEl.classList.remove('is-streaming');
+    this.root.classList.remove('is-streaming');
+    if (!this.finished && !this.steps.size && !this.events.length) {
+      this.pending.hidden = false;
+      this.answerEl.hidden = true;
+    }
+    this.updateHeading();
   }
   renderAnswerText() {
     const text = this.text;
@@ -516,9 +521,16 @@ class HarnessTurn {
   delta(text) {
     if (!text || this.finished) return;
     this.pending.hidden = true; this.answerEl.hidden = false;
+    const wasEmpty = !this.text;
     this.text += text;
     this.answerEl.classList.add('is-streaming');
     this.root.classList.add('is-streaming');
+    if (wasEmpty && this.steps.size) {
+      const vals = [...this.steps.values()];
+      const stillActive = vals.some(s => s.status === 'running' || s.status === 'pending' || s.status === 'failed');
+      if (!stillActive) this.activity.open = false;
+      this.updateHeading();
+    }
     if (this._trailingTimer) return;
     if (typeof requestAnimationFrame === 'undefined') {
       this._flushStreamRender();
@@ -538,15 +550,15 @@ class HarnessTurn {
     const values = [...this.steps.values()];
     const pending = values.some(s => s.status === 'pending');
     const failed = values.filter(s => s.status === 'failed').length;
-    const activeStep = [...values].reverse().find(s => s.status === 'running') || values.at(-1);
-    const activeFile = activeStep ? shortTargetName(activeStep.path || activeStep.summary || '') : '';
+    const runningStep = [...values].reverse().find(s => s.status === 'running') || null;
+    const activeFile = runningStep ? shortTargetName(runningStep.path || runningStep.summary || '') : '';
     const label = this.activity.querySelector('.ha-label');
     const metaEl = this.activity.querySelector('.ha-meta');
 
     let reads = 0, edits = 0, cmds = 0;
     for (const s of values) {
       const tool = String(s.tool || '');
-      if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list'].includes(tool)) reads++;
+      if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list', 'host_info', 'mac_system_info', 'win_system_info'].includes(tool)) reads++;
       else if (['project_file_write', 'project_file_patch'].includes(tool)) edits++;
       else if (tool === 'terminal_run') cmds++;
     }
@@ -554,19 +566,23 @@ class HarnessTurn {
     if (!this.finished) {
       if (pending) {
         label.textContent = zh ? '等待你的批准' : 'Waiting for approval';
-      } else if (['project_file_write', 'project_file_patch'].includes(activeStep?.tool) && activeFile) {
+      } else if (runningStep && ['project_file_write', 'project_file_patch'].includes(runningStep.tool) && activeFile) {
         label.textContent = zh ? `正在编辑 ${activeFile}` : `Editing ${activeFile}`;
-      } else if (activeStep?.tool === 'project_file_outline' && activeFile) {
+      } else if (runningStep && runningStep.tool === 'project_file_outline' && activeFile) {
         label.textContent = zh ? `正在提取 ${activeFile} 大纲` : `Outlining ${activeFile}`;
-      } else if (['project_file_read', 'host_file_read'].includes(activeStep?.tool) && activeFile) {
+      } else if (runningStep && ['project_file_read', 'host_file_read'].includes(runningStep.tool) && activeFile) {
         label.textContent = zh ? `正在分析 ${activeFile}` : `Analyzing ${activeFile}`;
-      } else if (activeStep?.tool === 'terminal_run') {
-        const shortCmd = String(activeStep.summary || '').trim().slice(0, 34);
+      } else if (runningStep && ['host_info', 'mac_system_info', 'win_system_info'].includes(runningStep.tool)) {
+        label.textContent = zh ? '正在读取本机配置' : 'Reading system info';
+      } else if (runningStep && runningStep.tool === 'terminal_run') {
+        const shortCmd = String(runningStep.summary || '').trim().slice(0, 34);
         label.textContent = zh ? `正在执行 ${shortCmd || '命令'}` : `Running ${shortCmd || 'command'}`;
+      } else if (this.text) {
+        label.textContent = zh ? '正在生成回复' : 'Writing response';
       } else if (this.mode === 'plan') {
-        label.textContent = zh ? '正在只读调研并规划方案' : 'Exploring and planning';
+        label.textContent = zh ? '正在规划方案' : 'Planning';
       } else {
-        label.textContent = zh ? '正在执行任务' : 'Working';
+        label.textContent = zh ? '正在思考…' : 'Thinking…';
       }
       label.classList.add('is-shimmer');
     } else {
@@ -627,11 +643,11 @@ class HarnessTurn {
       if (step.status === 'running' || (step.status === 'pending' && ['cancelled','failed'].includes(status))) this.step({...step, call_id:key, type:undefined, status:'cancelled', ok:false});
     }
     const values = [...this.steps.values()];
-    const hasProblem = status !== 'completed' || values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
-    // Antigravity + Claude + Codex ergonomics: cleanly auto-collapse a healthy trace
-    // into one summary pill on completion so the final answer & diff card take focus.
+    const hasStepProblem = values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
+    // Antigravity + Claude + Codex ergonomics: keep healthy traces cleanly collapsed
+    // into a compact summary pill so the answer or error card takes clear visual focus.
     if (!this._userToggledActivity) {
-      this.activity.open = hasProblem;
+      this.activity.open = hasStepProblem;
     }
     this.activity.dataset.state = status;
     this.updateHeading();
@@ -654,6 +670,9 @@ class HarnessTurn {
   }
   showVerification(value) {
     if (!value || !['passed','failed','not_verified'].includes(value.status)) return;
+    const checks = value.checks || [];
+    // Never clutter casual chat or unedited turns with an empty "自动验证：未验证" box.
+    if (value.status === 'not_verified' && !checks.length) return;
     this.verification = value;
     if (!this.verificationEl) {
       this.verificationEl = document.createElement('details');
@@ -663,7 +682,6 @@ class HarnessTurn {
     if (this.verificationEl.parentNode !== result) result.append(this.verificationEl);
     const labels = lang === 'zh' ? {passed:'已通过',failed:'未通过',not_verified:'未验证'} : {passed:'Passed',failed:'Failed',not_verified:'Not verified'};
     const summary = document.createElement('summary');
-    const checks = value.checks || [];
     const passed = checks.filter(check => check.ok === true && check.exit_code === 0).length;
     const failed = checks.filter(check => check.ok === false || (check.exit_code != null && check.exit_code !== 0)).length;
     const tally = checks.length ? (lang === 'zh' ? ` · ${passed} 项通过 · ${failed} 项失败` : ` · ${passed} passed · ${failed} failed`) : '';
@@ -671,7 +689,7 @@ class HarnessTurn {
     const reason = document.createElement('p'); reason.textContent = value.reason || '';
     this.verificationEl.dataset.status = value.status;
     this.verificationEl.replaceChildren(summary, reason);
-    for (const check of value.checks || []) {
+    for (const check of checks) {
       const output = document.createElement('pre');
       output.textContent = `${check.command || ''}\nexit ${check.exit_code ?? '—'}\n${check.output || ''}`;
       this.verificationEl.append(output);
@@ -680,12 +698,30 @@ class HarnessTurn {
   setChanges(changes, taskId) {
     this.showChanges(changes, taskId);
   }
+  static filterRealChanges(changes) {
+    if (!Array.isArray(changes)) return [];
+    return changes.filter(c => {
+      if (!c || !c.path) return false;
+      const p = String(c.path).toLowerCase();
+      if (/(?:^|\/)(?:cyberfox_runs|cyberfox_uploads)\//.test(p)) return false;
+      if (/\.(?:sqlite|sqlite3|sqlite3-wal|sqlite3-shm|db-wal|db-shm)$/.test(p)) return false;
+      const added = Number(c.added || 0);
+      const removed = Number(c.removed || 0);
+      const hasDiff = Boolean(c.diff && String(c.diff).trim());
+      if (added === 0 && removed === 0 && !hasDiff && (!c.status || c.status === 'modified')) return false;
+      return true;
+    });
+  }
   showChanges(changes, taskId) {
-    if (!Array.isArray(changes) || (!changes.length && !taskId)) return;
-    this.changes = changes;
+    const real = HarnessTurn.filterRealChanges(changes);
+    if (!real.length) {
+      if (this.changesEl) { this.changesEl.remove(); this.changesEl = null; }
+      return;
+    }
+    this.changes = real;
     if (taskId) this.taskId = taskId;
     if (this.changesEl) this.changesEl.remove();
-    this.changesEl = renderChangesCard(changes, this.taskId);
+    this.changesEl = renderChangesCard(real, this.taskId);
     const tools = this.answerEl.querySelector('.msg-tools');
     if (tools) tools.before(this.changesEl);
     else this.answerEl.appendChild(this.changesEl);
@@ -700,8 +736,8 @@ class HarnessTurn {
       bar.innerHTML =
         '<div class="hnb-info"><span class="hnb-badge">Plan</span><span>' + (zh ? '规划已就绪 · 本轮未修改任何文件' : 'Plan ready · No files modified yet') + '</span></div>' +
         '<div class="hnb-actions">' +
-          '<button type="button" class="hnb-btn is-primary" data-hnb="approve-plan">▶ ' + (zh ? '批准并开始执行' : 'Approve & Execute') + '</button>' +
-          '<button type="button" class="hnb-btn" data-hnb="revise-plan">✎ ' + (zh ? '补充修改意见' : 'Revise plan') + '</button>' +
+          '<button type="button" class="hnb-btn is-primary" data-hnb="approve-plan">' + (zh ? '批准并执行' : 'Approve & Execute') + '</button>' +
+          '<button type="button" class="hnb-btn" data-hnb="revise-plan">' + (zh ? '调整计划' : 'Revise plan') + '</button>' +
         '</div>';
       bar.querySelector('[data-hnb="approve-plan"]')?.addEventListener('click', () => window.ccodeApprovePlan?.());
       bar.querySelector('[data-hnb="revise-plan"]')?.addEventListener('click', () => {
@@ -714,22 +750,25 @@ class HarnessTurn {
       this.root.appendChild(bar);
       return;
     }
+    const realChanges = HarnessTurn.filterRealChanges(finalChanges);
     const chips = [];
     if (verification?.status === 'failed') {
       chips.push({
-        label: zh ? '🔧 自动修复失败项' : '🔧 Fix verification errors',
+        label: zh ? '修复失败项' : 'Fix verification errors',
         primary: true,
         run: () => submitMessage(zh ? '请根据以上未通过的验证报错修复问题，并重新运行验证。' : 'Fix the failing verification checks above and re-verify.'),
       });
     }
-    if (Array.isArray(finalChanges) && finalChanges.length) {
+    if (realChanges.length && !verification?.checks?.length) {
       chips.push({
-        label: zh ? '✓ 运行测试验证' : '✓ Run tests & verify',
+        label: zh ? '运行测试验证' : 'Run tests & verify',
         primary: false,
         run: () => submitMessage(zh ? '请运行相关测试并验证以上改动是否全部通过。' : 'Run relevant tests to verify the changes above.'),
       });
+    }
+    if (realChanges.length) {
       chips.push({
-        label: zh ? '👁 展开内联 Diff' : '👁 Toggle inline diffs',
+        label: zh ? '展开 Diff' : 'Toggle diffs',
         primary: false,
         run: () => {
           const diffs = this.changesEl?.querySelectorAll('.hc-diff');
@@ -811,10 +850,51 @@ class HarnessTurn {
   }
   error(message) {
     this.finish('failed');
-    const error = document.createElement('div'); error.className = 'harness-error';
-    error.setAttribute('role','alert'); error.textContent = message;
-    this.root.appendChild(error);
-    chatHistory.push({type:'system', text:message}); saveChatHistory();
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    const raw = String(message || '');
+    const cleanMsg = raw.replace(/^(?:对话错误|Chat error)\s*[:：]\s*/i, '').trim() || raw;
+    const isModelOrConnErr = /404|401|403|ollama|model|api key|模型|接口|连接|connect|not found|timeout/i.test(cleanMsg);
+
+    const card = document.createElement('div');
+    card.className = 'harness-error';
+    card.setAttribute('role', 'alert');
+
+    const head = document.createElement('div');
+    head.className = 'he-head';
+    head.innerHTML =
+      '<span class="he-ico" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span>' +
+      '<span class="he-title">' + escapeStepHtml(zh ? (isModelOrConnErr ? '模型请求失败' : '请求未完成') : 'Request failed') + '</span>';
+
+    const body = document.createElement('div');
+    body.className = 'he-body';
+    body.textContent = cleanMsg;
+
+    const actions = document.createElement('div');
+    actions.className = 'he-actions';
+    if (typeof regenerateLast === 'function') {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'he-btn is-primary';
+      retryBtn.textContent = zh ? '重试' : 'Retry';
+      retryBtn.addEventListener('click', () => regenerateLast());
+      actions.appendChild(retryBtn);
+    }
+    if (isModelOrConnErr) {
+      const setBtn = document.createElement('button');
+      setBtn.type = 'button';
+      setBtn.className = 'he-btn';
+      setBtn.textContent = zh ? '检查模型设置' : 'Model settings';
+      setBtn.addEventListener('click', () => {
+        document.getElementById('tbSettings')?.click();
+        document.querySelector('[data-settings-section="model"]')?.click();
+      });
+      actions.appendChild(setBtn);
+    }
+
+    card.append(head, body);
+    if (actions.childElementCount) card.appendChild(actions);
+    this.root.appendChild(card);
+    chatHistory.push({type:'system', text:raw}); saveChatHistory();
   }
 }
 function changeFileIcon(filename) {

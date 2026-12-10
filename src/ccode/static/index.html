@@ -8,13 +8,13 @@
 <script>(function(){var p=new URLSearchParams(location.search);var c=p.get('client');if(c==='macos')document.documentElement.classList.add('mac-client');else if(c==='windows')document.documentElement.classList.add('win-client');if(p.has('token')){p.delete('token');var q=p.toString();try{history.replaceState(null,'',location.pathname+(q?'?'+q:'')+location.hash);}catch(_){}}})();</script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
 <link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/styles.css?v=20261117-ui3">
+<link rel="stylesheet" href="/static/styles.css?v=20261210-macsync1">
 <link rel="stylesheet" href="/static/workspace.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/harness.css?v=20261205-ui2">
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/win-ui.css?v=20261210-win36">
+<link rel="stylesheet" href="/static/win-ui.css?v=20261210-obsidian1">
 </head>
 <body class="theme-dark">
 <div class="app">
@@ -175,17 +175,22 @@
       <div class="term-hdr">
         <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="term-title" data-i18n="terminal">控制台</span>
-        <label class="term-shell-wrap" id="termShellWrap" title="切换 Windows Shell" hidden>
+        <label class="term-shell-wrap" id="termShellWrap" title="切换终端 Shell" hidden>
           <select id="termShell" aria-label="选择终端 Shell">
             <option value="powershell">PowerShell</option>
             <option value="pwsh">PS 7</option>
             <option value="cmd">CMD</option>
+            <option value="zsh">Zsh</option>
+            <option value="bash">Bash</option>
+            <option value="sh">Sh</option>
           </select>
         </label>
         <button class="term-cwd" id="termCwd" type="button" title="点击复制当前目录">~</button>
-        <button class="term-act term-win-only" id="termPtyToggle" type="button" title="切换 Windows 原生 ConPTY 真交互终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
-        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在资源管理器中打开当前目录" hidden>目录</button>
-        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开 Windows Terminal / PowerShell" hidden>外部窗口</button>
+        <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
+        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
+        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
+        <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
+        <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
         <span class="term-spacer"></span>
         <span class="term-jobs" id="termJobs"></span>
         <label class="term-policy" title="命令权限策略">
@@ -201,11 +206,11 @@
         <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (Ctrl+J)" aria-label="关闭终端">&times;</button>
       </div>
       <div class="term-quickbar" id="termQuickbar" hidden>
-        <button class="term-qchip" type="button" data-qcmd="Get-ChildItem -Force | Select-Object Mode,Length,Name" data-qcmd-cmd="dir /a">目录列表</button>
-        <button class="term-qchip" type="button" data-qcmd="Get-Process | Sort-Object WorkingSet64 -Desc | Select-Object -First 12 Id,ProcessName,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB,1)}}" data-qcmd-cmd="tasklist /FI &quot;STATUS eq RUNNING&quot;">高占用进程</button>
-        <button class="term-qchip" type="button" data-qcmd="Get-NetTCPConnection -State Listen | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize" data-qcmd-cmd="netstat -ano | findstr LISTENING">监听端口</button>
-        <button class="term-qchip" type="button" data-qcmd="ipconfig | Select-String 'IPv4|适配器|adapter'" data-qcmd-cmd="ipconfig">网络 IP</button>
-        <button class="term-qchip" type="button" data-qcmd="Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,@{n='FreeGB';e={[math]::Round($_.FreePhysicalMemory/1MB,2)}},@{n='TotalGB';e={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}" data-qcmd-cmd="systeminfo | findstr /B /C:&quot;OS&quot; /C:&quot;物理内存&quot;">系统摘要</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-ChildItem -Force | Select-Object Mode,Length,Name" data-qcmd-cmd="dir /a" data-qcmd-mac="ls -la">目录列表</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-Process | Sort-Object WorkingSet64 -Desc | Select-Object -First 12 Id,ProcessName,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB,1)}}" data-qcmd-cmd="tasklist /FI &quot;STATUS eq RUNNING&quot;" data-qcmd-mac="ps -axo pid,rss,comm -m | head -n 15">高占用进程</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-NetTCPConnection -State Listen | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize" data-qcmd-cmd="netstat -ano | findstr LISTENING" data-qcmd-mac="lsof -nP -iTCP -sTCP:LISTEN | head -n 20">监听端口</button>
+        <button class="term-qchip" type="button" data-qcmd="ipconfig | Select-String 'IPv4|适配器|adapter'" data-qcmd-cmd="ipconfig" data-qcmd-mac="ifconfig | grep 'inet ' | grep -v 127.0.0.1">网络 IP</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,@{n='FreeGB';e={[math]::Round($_.FreePhysicalMemory/1MB,2)}},@{n='TotalGB';e={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}" data-qcmd-cmd="systeminfo | findstr /B /C:&quot;OS&quot; /C:&quot;物理内存&quot;" data-qcmd-mac="sw_vers && uptime && sysctl -n hw.memsize | awk '{printf &quot;RAM: %.1f GB\n&quot;,$1/1073741824}'">系统摘要</button>
       </div>
       <div class="term-body" id="termBody">
         <div class="term-pending" id="termPending"></div>
@@ -258,7 +263,7 @@
         <div class="composer-main" id="composerMain" data-mode="agent">
           <div class="composer-steer-bar" id="composerSteerBar" hidden>
             <span class="csb-dot" aria-hidden="true"></span>
-            <span class="csb-text" id="composerSteerText">任务执行中 · Enter 排队下一轮 · Ctrl+Enter 立即插话引导</span>
+            <span class="csb-text" id="composerSteerText">执行中 · Enter 排队下一轮 · Ctrl+Enter 立即引导</span>
           </div>
           <textarea aria-label="向 ccode 发送消息" id="userInput" data-i18n-placeholder="input_placeholder" placeholder="向 ccode 发送消息..." autocomplete="off" rows="1"></textarea>
           <div class="composer-extensions">
@@ -281,7 +286,7 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
               <span id="composerTargetLabel">未设置目标</span>
             </button>
-            <button class="composer-steer-btn" id="composerSteerBtn" type="button" title="立即中途引导当前任务 (Ctrl+Enter)" hidden>⚡ 引导</button>
+            <button class="composer-steer-btn" id="composerSteerBtn" type="button" title="立即中途引导当前任务" hidden>引导</button>
             <button class="composer-stop" id="composerStopBtn" type="button" aria-label="停止当前回复" title="停止当前回复" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
             <button class="cp-send" id="sendBtn" type="button" title="发送" aria-label="发送消息">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
@@ -592,12 +597,12 @@
 <input type="file" id="skillImportInput" accept=".json,application/json" hidden>
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
-<script src="/static/markdown.js?v=20261210-win35"></script>
-<script src="/static/harness.js?v=20261210-win37"></script>
+<script src="/static/markdown.js?v=20261210-obsidian2"></script>
+<script src="/static/harness.js?v=20261210-obsidian2"></script>
 <script src="/static/code-viewer.js?v=20261210-win36"></script>
 <script src="/static/chat.js?v=20261210-win33"></script>
 <script src="/static/vt-screen.js?v=20261209-win32"></script>
-<script src="/static/terminal.js?v=20261209-win32"></script>
+<script src="/static/terminal.js?v=20261210-macsync1"></script>
 <script src="/static/files.js?v=20261209-win32"></script>
 <script src="/static/history-rail.js?v=20261209-win32"></script>
 <script src="/static/app.js?v=20261210-win35"></script>
@@ -616,7 +621,7 @@
     </div>
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
-<script src="/static/folders.js?v=20261208-opt1"></script>
-<script src="/static/win-control.js?v=20261209-win32"></script>
+<script src="/static/folders.js?v=20261210-obsidian1"></script>
+<script src="/static/win-control.js?v=20261210-obsidian1"></script>
 </body>
 </html>

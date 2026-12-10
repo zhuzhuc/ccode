@@ -72,7 +72,13 @@ struct NativeStartupRegression {
     }
 
     @MainActor static func webChecks() async throws {
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 650))
+        let configuration = WKWebViewConfiguration()
+        let terminalMessages = TerminalMessageCounter()
+        let content = configuration.userContentController
+        content.add(terminalMessages, contentWorld: .defaultClient, name: "terminalDirectory")
+        content.addUserScript(WKUserScript(source: WebView.terminalDirectoryScript,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 650), configuration: configuration)
         let coordinator = WebView.Coordinator()
         web.navigationDelegate = coordinator
         let state = LaunchState()
@@ -81,12 +87,47 @@ struct NativeStartupRegression {
         coordinator.onLoaded = { state.ready($0) }
         coordinator.onFailed = { state.failed($0, message: $1) }
         coordinator.preparationScript = "document.body.classList.add('theme-dark'); window.fixturePrepared = true;"
-        web.loadHTMLString("<html><body><input id='userInput'><h1 id='workspaceThreadTitle'>Fixture</h1></body></html>", baseURL: URL(string:"http://127.0.0.1"))
+        web.loadHTMLString("""
+            <html><body><textarea id='userInput'>one two</textarea><h1 id='workspaceThreadTitle'>Fixture</h1>
+            <button id='termCwd' data-directory='/tmp'>/tmp</button>
+            <button id='finder' data-mac-terminal-action='finder' hidden>Finder</button>
+            </body></html>
+            """, baseURL: URL(string:"http://127.0.0.1"))
         try await wait({ state.pageReady || state.pageError != nil }, "WebKit never finished preparation")
         try check(state.pageReady, "Valid page failed: \(state.pageError ?? "unknown")")
         let prepared = try await web.evaluateJavaScript("window.fixturePrepared === true && document.body.classList.contains('theme-dark')") as? Bool
         try check(prepared == true, "Readiness fired before theme/identity preparation")
         print("PASS real WebKit prepares the theme before revealing the page")
+
+        let directoryButton = try await web.evaluateJavaScript("""
+            const finder = document.getElementById('finder');
+            finder.click();
+            !finder.hidden && !window.webkit?.messageHandlers?.terminalDirectory;
+            """) as? Bool
+        try await Task.sleep(nanoseconds: 50_000_000)
+        try check(directoryButton == true, "Directory action is missing or leaked into the page world")
+        try check(terminalMessages.count == 0, "Synthetic click reached the native directory handler")
+        print("PASS directory action is isolated and requires a user click")
+
+        _ = try await web.evaluateJavaScript("""
+            const input = document.getElementById('userInput');
+            input.setSelectionRange(4, 7);
+            window.draftEdits = 0;
+            input.addEventListener('input', () => window.draftEdits++);
+            """)
+        let draft = "quoted \"text\" and\n新的一行"
+        let wrongOrigin = try await web.callAsyncJavaScript(WebViewHub.insertDraftScript,
+            arguments: ["draft": draft, "expectedOrigin": "http://127.0.0.1:9001"],
+            in: nil, contentWorld: .defaultClient) as? Bool
+        try check(wrongOrigin == false, "Clipboard draft crossed the workspace origin boundary")
+        let inserted = try await web.callAsyncJavaScript(WebViewHub.insertDraftScript,
+            arguments: ["draft": draft, "expectedOrigin": "http://127.0.0.1"],
+            in: nil, contentWorld: .defaultClient) as? Bool
+        let updatedDraft = try await web.evaluateJavaScript("document.getElementById('userInput').value") as? String
+        let editCount = try await web.evaluateJavaScript("window.draftEdits") as? Int
+        try check(inserted == true && updatedDraft == "one " + draft && editCount == 1,
+                  "Clipboard draft did not replace the selection as a single edit")
+        print("PASS clipboard drafts honor the workspace origin and preserve text")
 
         web.loadHTMLString("<html><body>Error page without workspace</body></html>", baseURL: URL(string:"http://127.0.0.1"))
         try await wait({ state.pageError != nil }, "Missing workspace did not report failure")
@@ -108,6 +149,14 @@ struct NativeStartupRegression {
         state.stop()
         try check(web.navigationDelegate == nil, "Native teardown retained its delegate")
         print("PASS retry, web process failure and native delegate cleanup")
+    }
+
+    final class TerminalMessageCounter: NSObject, WKScriptMessageHandler {
+        private(set) var count = 0
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            count += 1
+        }
     }
 
     @MainActor static func hygieneChecks() throws {

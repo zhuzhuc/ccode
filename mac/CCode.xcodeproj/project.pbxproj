@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000026 /* LaunchState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* LaunchState.swift */; };
+		A10000000000000000000027 /* DesktopControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* DesktopControlView.swift */; };
 		A10000000000000000000025 /* StartupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* StartupView.swift */; };
 		A10000000000000000000020 /* CCodeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000010 /* CCodeApp.swift */; };
 		A10000000000000000000021 /* ServerProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* ServerProcess.swift */; };
@@ -22,6 +23,7 @@
 
 /* Begin PBXFileReference section */
 		A10000000000000000000017 /* LaunchState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchState.swift; sourceTree = "<group>"; };
+		A10000000000000000000018 /* DesktopControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopControlView.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* StartupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupView.swift; sourceTree = "<group>"; };
 		A10000000000000000000010 /* CCodeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CCodeApp.swift; sourceTree = "<group>"; };
 		A10000000000000000000011 /* ServerProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerProcess.swift; sourceTree = "<group>"; };
@@ -68,6 +70,7 @@
 				A10000000000000000000012 /* WebView.swift */,
 				A10000000000000000000016 /* StartupView.swift */,
 				A10000000000000000000017 /* LaunchState.swift */,
+				A10000000000000000000018 /* DesktopControlView.swift */,
 			);
 			path = CCode;
 			sourceTree = "<group>";
@@ -191,6 +194,7 @@
 				A10000000000000000000022 /* WebView.swift in Sources */,
 				A10000000000000000000025 /* StartupView.swift in Sources */,
 				A10000000000000000000026 /* LaunchState.swift in Sources */,
+				A10000000000000000000027 /* DesktopControlView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -14,6 +14,7 @@
 import Foundation
 import Combine
 import CryptoKit
+import Security
 import Darwin
 import AppKit
 
@@ -49,8 +50,8 @@ enum ServerError: LocalizedError {
 final class ServerProcess: ObservableObject {
     @Published private(set) var phase: ServerPhase = .idle
     @Published private(set) var logs: [String] = []
-
     @Published private(set) var previousFailure: String?
+    private(set) var authToken: String?
 
     func beginRetry(after message: String) {
         previousFailure = message
@@ -59,11 +60,15 @@ final class ServerProcess: ObservableObject {
 
     private var process: Process?
     private var didStart = false
+    private var intentionalStop = false
+    private var recoveryAttempts = 0
+    private var lastHealthyStart: Date?
 
     private struct PortRecord {
         let port: Int
         let pid: Int?
         let buildID: String?
+        let authToken: String?
     }
 
     private static var portFileURL: URL {
@@ -80,7 +85,14 @@ final class ServerProcess: ObservableObject {
         }
         let pid = (object["pid"] as? NSNumber)?.intValue
         let buildID = object["build_id"] as? String
-        return PortRecord(port: port, pid: pid, buildID: buildID)
+        let token = object["auth_token"] as? String
+        return PortRecord(port: port, pid: pid, buildID: buildID, authToken: token)
+    }
+
+    private static func generateAuthToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Port probed on launch: if a ccode server already answers here we
@@ -117,7 +129,7 @@ final class ServerProcess: ObservableObject {
 
     // MARK: - Locations
 
-    private var appSupportDir: URL {
+    var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("CyberFox", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -340,6 +352,7 @@ final class ServerProcess: ObservableObject {
     func start() {
         guard !didStart else { return }
         didStart = true
+        intentionalStop = false
         setPhase(.locatingPython)
         Task.detached(priority: .userInitiated) { [weak self] in
             self?.boot()
@@ -350,6 +363,7 @@ final class ServerProcess: ObservableObject {
     func retry() {
         if case .failed(let message) = phase { beginRetry(after: message) }
         else { logs = []; previousFailure = nil }
+        recoveryAttempts = 0
         stop()
         didStart = false
         start()
@@ -401,12 +415,15 @@ final class ServerProcess: ObservableObject {
         let expected = bundledBuildID
 
         for port in candidatePorts {
-            guard let version = fetchServerVersion(port: port, timeout: 1.2),
+            let candidateToken = (record?.port == port) ? record?.authToken : nil
+            guard let version = fetchServerVersion(port: port, timeout: 1.2, token: candidateToken),
                   let remoteBuildID = version["build_id"] as? String else {
                 continue
             }
             if !expected.isEmpty && remoteBuildID == expected {
-                return URL(string: "http://127.0.0.1:\(port)/?client=macos")
+                authToken = candidateToken
+                let suffix = (candidateToken?.isEmpty == false) ? "&token=\(candidateToken!)" : ""
+                return URL(string: "http://127.0.0.1:\(port)/?client=macos\(suffix)")
             }
             if !expected.isEmpty && remoteBuildID != expected {
                 log("检测到旧构建本地服务（端口 \(port)），正在回收端口…")
@@ -416,8 +433,12 @@ final class ServerProcess: ObservableObject {
         return nil
     }
 
-    private func fetchServerVersion(port: Int, timeout: TimeInterval) -> [String: Any]? {
+    private func fetchServerVersion(port: Int, timeout: TimeInterval, token: String? = nil) -> [String: Any]? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/api/version") else { return nil }
+        var request = URLRequest(url: url)
+        if let token, !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "X-CCode-Token")
+        }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 0.5
@@ -426,7 +447,7 @@ final class ServerProcess: ObservableObject {
 
         let semaphore = DispatchSemaphore(value: 0)
         var versionObject: [String: Any]?
-        session.dataTask(with: url) { data, response, _ in
+        session.dataTask(with: request) { data, response, _ in
             if let http = response as? HTTPURLResponse, http.statusCode == 200,
                let data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -514,6 +535,8 @@ final class ServerProcess: ObservableObject {
             "--port", String(requestedPort),
             "--parent-pid", parentPID
         ]
+        let token = Self.generateAuthToken()
+        authToken = token
         var env = ProcessInfo.processInfo.environment
         env["PYTHONPATH"] = serverDir.path
         env["PYTHONUNBUFFERED"] = "1"
@@ -521,6 +544,7 @@ final class ServerProcess: ObservableObject {
         env["CYBERFOX_UI_HOST"] = "127.0.0.1"
         env["CCODE_DATA_DIR"] = appSupportDir.path
         env["CYBERFOX_DATA_DIR"] = appSupportDir.path
+        env["CCODE_AUTH_TOKEN"] = token
         proc.environment = env
         // Runs and uploads live next to the user's data, never inside the bundle.
         proc.currentDirectoryURL = appSupportDir
@@ -530,8 +554,10 @@ final class ServerProcess: ObservableObject {
         proc.standardError = pipe
 
         let state = PortState()
-        proc.terminationHandler = { _ in
+        proc.terminationHandler = { [weak self] terminatedProc in
             state.markTerminated()
+            guard let self else { return }
+            self.handleUnexpectedExit(of: terminatedProc)
         }
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -562,33 +588,56 @@ final class ServerProcess: ObservableObject {
         // Wake immediately as soon as Uvicorn prints its bound port (or exits).
         let port = state.waitForPort(timeout: 90)
 
-        guard let port, waitForServerReady(port: port, process: proc, timeout: 15) else {
+        guard let port, waitForServerReady(port: port, process: proc, timeout: 15, token: token) else {
             terminateProcess(proc)
             process = nil
             setPhase(.failed("本地服务启动超时。请查看上方日志了解详情。"))
             return
         }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/?client=macos") else {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/?client=macos&token=\(token)") else {
             setPhase(.failed("内部错误：无效的服务地址"))
             return
         }
-        log("本地服务已就绪：\(url.absoluteString)")
+        log("本地服务已就绪：http://127.0.0.1:\(port)/?client=macos")
         let portFile = appSupportDir.appendingPathComponent("server-port.json")
         let payload: [String: Any] = [
             "port": port,
             "pid": Int(proc.processIdentifier),
-            "build_id": bundledBuildID
+            "build_id": bundledBuildID,
+            "auth_token": token
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
             try? data.write(to: portFile, options: .atomic)
         }
+        lastHealthyStart = Date()
         setPhase(.running(url))
     }
 
-    private func waitForServerReady(port: Int, process proc: Process, timeout: TimeInterval) -> Bool {
+    private func handleUnexpectedExit(of terminatedProc: Process) {
+        guard !intentionalStop, process === terminatedProc else { return }
+        if let started = lastHealthyStart, Date().timeIntervalSince(started) > 30 {
+            recoveryAttempts = 0
+        }
+        guard case .running = phase else { return }
+        process = nil
+        if recoveryAttempts < 3 {
+            recoveryAttempts += 1
+            log("本地服务意外退出（第 \(recoveryAttempts) 次自动恢复）…")
+            setPhase(.startingServer)
+            Task.detached(priority: .userInitiated) { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !self.intentionalStop else { return }
+                self.boot()
+            }
+        } else {
+            setPhase(.failed("本地服务意外退出且多次自动恢复失败，请查看日志后点击重新启动。"))
+        }
+    }
+
+    private func waitForServerReady(port: Int, process proc: Process, timeout: TimeInterval, token: String? = nil) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if fetchServerVersion(port: port, timeout: 1.0) != nil {
+            if fetchServerVersion(port: port, timeout: 1.0, token: token) != nil {
                 return true
             }
             if !proc.isRunning {
@@ -614,6 +663,7 @@ final class ServerProcess: ObservableObject {
     }
 
     func stop() {
+        intentionalStop = true
         guard let proc = process else { return }
         guard proc.isRunning else { process = nil; return }
         log("正在停止本地服务…")

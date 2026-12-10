@@ -3392,6 +3392,23 @@ html.win-frameless body .app .topbar {
   user-select: none;
 }
 
+html.mac-client {
+  --win-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --win-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, ui-monospace, monospace;
+}
+
+html.mac-client body .app .topbar {
+  padding-left: 78px;
+  padding-right: 12px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html.mac-client .tb-cmdk-bar {
+  width: clamp(200px, 20vw, 280px);
+  left: 48%;
+}
+
 .win-cap-controls {
   display: inline-flex;
   align-items: stretch;
@@ -6635,4 +6652,747 @@ body .app .code-viewer .cv-empty-editor {
 
 body .app .code-viewer .cv-empty-editor {
   margin-top: 14vh;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Obsidian Minimalist Desktop System (Codex × Claude × Antigravity Aesthetic)
+   Neutral charcoal canvas · Quiet chrome · Borderless inline trace · Clean composer
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --h-bg: #ffffff;
+  --h-sidebar: #f7f7f8;
+  --h-soft: #f1f1f4;
+  --h-composer: #ffffff;
+  --h-line: rgba(24, 24, 27, 0.08);
+  --h-ink: #18181b;
+  --h-muted: #71717a;
+  --win-card: #ffffff;
+  --win-card-2: #fafafa;
+  --win-border: rgba(24, 24, 27, 0.09);
+  --win-border-strong: rgba(24, 24, 27, 0.16);
+  --win-accent: #5b7cfa;
+  --win-accent-soft: rgba(91, 124, 250, 0.10);
+  --win-accent-border: rgba(91, 124, 250, 0.30);
+}
+
+body.theme-dark {
+  --h-bg: #0f0f11;
+  --h-sidebar: #141416;
+  --h-soft: #212126;
+  --h-composer: #1a1a1e;
+  --h-line: rgba(255, 255, 255, 0.07);
+  --h-ink: #ececf1;
+  --h-muted: #8b8b96;
+  --bg: #0f0f11;
+  --main-bg: #0f0f11;
+  --sidebar-bg: #141416;
+  --panel: #16161a;
+  --panel-strong: #1e1e23;
+  --border: rgba(255, 255, 255, 0.075);
+  --border2: rgba(255, 255, 255, 0.06);
+  --win-card: #17171b;
+  --win-card-2: #1c1c21;
+  --win-border: rgba(255, 255, 255, 0.08);
+  --win-border-strong: rgba(255, 255, 255, 0.14);
+  --win-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+/* 1. Quiet Single-Layer Topbar & Slim Subbar */
+body .app .topbar {
+  background: var(--h-sidebar) !important;
+  border-bottom: 1px solid var(--h-line) !important;
+}
+
+body .app .topbar .agent-status {
+  display: none !important;
+}
+
+body .app .topbar .tb-cmdk-bar {
+  background: color-mix(in srgb, var(--h-ink) 3.5%, transparent) !important;
+  border: 1px solid var(--h-line) !important;
+  box-shadow: none !important;
+  height: 28px !important;
+  border-radius: 8px !important;
+  color: var(--h-muted) !important;
+}
+
+body .app .topbar .tb-cmdk-bar:hover {
+  background: color-mix(in srgb, var(--h-ink) 6%, transparent) !important;
+  border-color: var(--win-border-strong) !important;
+  color: var(--h-ink) !important;
+}
+
+body .app .topbar .tb-win-pill,
+body .app .topbar .studio-launch {
+  height: 28px !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--h-muted) !important;
+  border-radius: 7px !important;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}
+
+body .app .topbar .tb-win-pill {
+  width: 28px !important;
+  padding: 0 !important;
+  justify-content: center;
+}
+
+body .app .topbar .tb-win-pill:hover,
+body .app .topbar .studio-launch:hover {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+}
+
+body .app .icon-rail {
+  width: 44px !important;
+  min-width: 44px !important;
+  flex-basis: 44px !important;
+  background: var(--h-sidebar) !important;
+  border-right: 1px solid var(--h-line) !important;
+}
+
+body .app .icon-rail .ir-btn {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 8px !important;
+  color: var(--h-muted) !important;
+  border: 0 !important;
+}
+
+body .app .icon-rail .ir-btn.on,
+body .app .icon-rail .ir-btn.is-current {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+  box-shadow: none !important;
+}
+
+body .app .workspace-subbar {
+  min-height: 34px !important;
+  padding: 4px 20px !important;
+  background: transparent !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--h-line) 65%, transparent) !important;
+}
+
+body .app .conversation-project {
+  max-width: min(320px, 42vw) !important;
+  font-size: 12px !important;
+  color: var(--h-muted) !important;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 2px 6px !important;
+}
+
+body .app .conversation-project:hover {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+}
+
+body .app .ws-session-tools {
+  gap: 2px !important;
+}
+
+body .app .ws-tool-pill {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--h-muted) !important;
+  height: 26px !important;
+  padding: 0 8px !important;
+  border-radius: 7px !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+}
+
+body .app .ws-tool-pill:hover {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+}
+
+/* 2. Calm, Focused Conversation Stream (Codex × Claude × Antigravity) */
+body .app .chat {
+  padding: 22px 28px 32px !important;
+}
+
+body .app .msgs {
+  max-width: 760px !important;
+  margin: 0 auto !important;
+}
+
+body .app .msg.u {
+  margin: 14px 0 20px auto !important;
+  max-width: min(78%, 580px) !important;
+}
+
+body .app .msg.u .b {
+  background: #f2f2f5 !important;
+  color: #18181b !important;
+  border: 0 !important;
+  border-radius: 18px !important;
+  padding: 9px 16px !important;
+  font-size: 14.5px !important;
+  line-height: 1.62 !important;
+  box-shadow: none !important;
+}
+
+body.theme-dark .app .msg.u .b {
+  background: #232328 !important;
+  color: #f0f0f5 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+body .app .harness-turn {
+  margin: 0 0 26px !important;
+}
+
+/* Subtle Monochrome Thinking Indicator (replaces loud blue dot) */
+body .app .harness-pending {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 0 8px !important;
+  font-size: 13.5px !important;
+  color: var(--h-muted) !important;
+}
+
+body .app .harness-orbit {
+  width: 13px !important;
+  height: 13px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  border: 1.6px solid color-mix(in srgb, var(--h-muted) 32%, transparent) !important;
+  border-top-color: var(--h-ink) !important;
+  animation: agyOrbitSpin 0.85s linear infinite !important;
+  box-shadow: none !important;
+}
+
+@keyframes agyOrbitSpin {
+  to { transform: rotate(360deg); }
+}
+
+body .app .hp-shimmer,
+body .app .harness-activity .ha-label.is-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--h-muted) 0%,
+    var(--h-muted) 36%,
+    var(--h-ink) 50%,
+    var(--h-muted) 64%,
+    var(--h-muted) 100%
+  ) !important;
+  background-size: 240% 100% !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  color: transparent !important;
+  animation: agyShimmer 2.1s linear infinite !important;
+  font-weight: 500 !important;
+}
+
+/* Borderless Inline Execution Trace (True Codex / Antigravity minimalism) */
+body .app .harness-activity {
+  border-radius: 10px !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 0 12px !important;
+}
+
+body .app .harness-activity[open] {
+  padding: 2px 0 4px !important;
+  background: transparent !important;
+}
+
+body .app .harness-activity > summary {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 7px;
+  width: auto !important;
+  max-width: 100%;
+  min-height: 26px !important;
+  padding: 3px 8px 3px 2px !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  color: var(--h-muted) !important;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+body .app .harness-activity > summary:hover {
+  color: var(--h-ink) !important;
+  background: color-mix(in srgb, var(--h-ink) 4.5%, transparent) !important;
+}
+
+body .app .harness-activity > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--h-muted) 55%, transparent);
+  flex: none;
+}
+
+body .app .harness-activity.is-running > summary::before {
+  background: var(--h-ink);
+  animation: winLiveDotPulse 1.4s ease-in-out infinite;
+}
+
+body .app .harness-activity[data-state="failed"] > summary::before {
+  background: var(--win-danger);
+}
+
+body .app .harness-activity > summary .ha-duration {
+  margin-left: 2px !important;
+  padding-left: 0 !important;
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+body .app .harness-activity .ha-meta {
+  font: 500 11.5px/1 var(--win-font) !important;
+  color: var(--h-muted) !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+
+body .app .harness-activity .ha-meta::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.55;
+}
+
+body .app .harness-activity > summary > svg {
+  width: 12px !important;
+  height: 12px !important;
+  opacity: 0.5;
+  flex: none;
+}
+
+body .app .harness-steps {
+  border-left: 1px solid var(--h-line) !important;
+  margin: 6px 0 4px 5px !important;
+  padding: 2px 0 2px 14px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+body .app .harness-plan {
+  margin: 0 !important;
+  padding: 0;
+}
+
+body .app .harness-plan summary {
+  min-height: 24px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--h-muted);
+}
+
+body .app .harness-plan summary:hover {
+  background: color-mix(in srgb, var(--h-ink) 4%, transparent);
+}
+
+body .app .harness-plan .hp-text {
+  font-size: 12.5px;
+  color: var(--h-muted);
+}
+
+body .app .harness-step {
+  padding: 0 !important;
+}
+
+body .app .harness-step details > summary {
+  min-height: 27px;
+  padding: 2px 7px !important;
+  margin-left: -7px;
+  border-radius: 6px;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+body .app .harness-step .hs-title {
+  gap: 6px;
+  font-size: 12.5px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+body .app .harness-step .hs-verb {
+  color: var(--h-muted);
+  font-weight: 450;
+  flex: none;
+}
+
+body .app .harness-step .hs-folder-pill,
+body .app .harness-step .hs-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--h-line);
+  background: color-mix(in srgb, var(--h-ink) 3.5%, transparent);
+  color: var(--h-ink);
+  font-size: 12px;
+  line-height: 1.35;
+  max-width: min(360px, 46vw);
+  overflow: hidden;
+}
+
+body .app .harness-step .hs-folder-pill svg {
+  color: var(--h-muted);
+  flex: none;
+}
+
+body .app .harness-step .hs-file-name {
+  font-weight: 500;
+  color: var(--h-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Crisp Assistant Answer & Hover-Revealed Turn Footer */
+body .app .harness-answer {
+  font-size: 15px !important;
+  line-height: 1.74 !important;
+  color: var(--h-ink);
+}
+
+body .app .harness-answer p {
+  margin: 0 0 11px;
+}
+
+body .app .harness-answer p:last-child {
+  margin-bottom: 0;
+}
+
+body .app .harness-turn .msg-tools {
+  opacity: 0.42;
+  transition: opacity 0.16s ease;
+  margin-top: 10px !important;
+}
+
+body .app .harness-turn:hover .msg-tools,
+body .app .harness-turn:focus-within .msg-tools {
+  opacity: 1;
+}
+
+body .app .harness-turn .msg-tools .turn-meta-pill {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  color: var(--h-muted) !important;
+  font-size: 11.5px !important;
+}
+
+/* Clean Changes Card (only rendered on real code diffs) */
+body .app .harness-changes {
+  border: 1px solid var(--win-border) !important;
+  background: var(--win-card) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  margin: 14px 0 8px !important;
+}
+
+body .app .harness-next-bar.is-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+body .app .harness-next-bar .hnb-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--win-border);
+  background: transparent;
+  color: var(--h-muted);
+  font: 500 12px/1 var(--win-font);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .harness-next-bar .hnb-btn:hover {
+  background: var(--h-soft);
+  border-color: var(--win-border-strong);
+  color: var(--h-ink);
+}
+
+body .app .harness-next-bar .hnb-btn.is-primary {
+  background: var(--h-ink);
+  border-color: var(--h-ink);
+  color: var(--h-bg);
+}
+
+/* Structured Error Callout Card */
+body .app .harness-error {
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--win-danger) 26%, transparent);
+  background: color-mix(in srgb, var(--win-danger) 6.5%, var(--win-card));
+  color: var(--h-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+body.theme-dark .app .harness-error {
+  background: color-mix(in srgb, var(--win-danger) 9%, #16161a);
+  border-color: rgba(248, 81, 73, 0.25);
+}
+
+body .app .harness-error .he-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--win-danger);
+}
+
+body .app .harness-error .he-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+body .app .harness-error .he-body {
+  font-size: 13px;
+  line-height: 1.62;
+  color: color-mix(in srgb, var(--h-ink) 88%, var(--h-muted));
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+body .app .harness-error .he-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+body .app .harness-error .he-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--win-border-strong);
+  background: var(--win-card);
+  color: var(--h-ink);
+  font: 500 12px/1 var(--win-font);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+body .app .harness-error .he-btn:hover {
+  background: var(--h-soft);
+}
+
+body .app .harness-error .he-btn.is-primary {
+  background: var(--h-ink);
+  border-color: var(--h-ink);
+  color: var(--h-bg);
+}
+
+/* 3. Iconic Claude / Codex Composer + Zero-Overlap Jump Buttons */
+body .app .input-area {
+  padding: 6px 24px 18px !important;
+  background: linear-gradient(to top, var(--h-bg) 78%, transparent) !important;
+}
+
+body .app .input-wrap {
+  max-width: 760px !important;
+  margin: 0 auto !important;
+}
+
+body .app .composer-main {
+  border-radius: 20px !important;
+  border: 1px solid var(--win-border) !important;
+  background: var(--h-composer) !important;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.14) !important;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body:not(.theme-dark) .app .composer-main {
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06) !important;
+}
+
+body .app .composer-main:focus-within {
+  border-color: var(--win-border-strong) !important;
+  box-shadow: 0 6px 28px rgba(0, 0, 0, 0.20) !important;
+}
+
+/* Quiet minimal steer hint (no loud dark-blue rectangular strip) */
+body .app .composer-steer-bar {
+  padding: 7px 16px 6px !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border-bottom: 1px solid var(--h-line) !important;
+  background: color-mix(in srgb, var(--h-ink) 2.5%, transparent) !important;
+  color: var(--h-muted) !important;
+  font-size: 11.5px !important;
+  font-weight: 450 !important;
+}
+
+body .app .composer-steer-bar .csb-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--win-accent);
+  opacity: 0.85;
+}
+
+body .app .composer-main textarea#userInput {
+  padding: 14px 16px 8px !important;
+  font-size: 14.5px !important;
+  line-height: 1.55 !important;
+}
+
+body .app .composer-foot {
+  padding: 6px 10px 9px !important;
+  gap: 4px !important;
+}
+
+body .app .composer-foot .cp-add,
+body .app .composer-foot .cp-model,
+body .app .composer-foot .cp-mode,
+body .app .composer-foot #attachFolderBtn {
+  height: 29px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--h-muted) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+body .app .composer-foot .cp-add:hover,
+body .app .composer-foot .cp-model:hover,
+body .app .composer-foot .cp-mode:hover,
+body .app .composer-foot #attachFolderBtn:hover {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+}
+
+/* Monochrome Circular Send & Sleek Circular Stop Buttons (Codex / Claude style) */
+body .app .composer-foot .cp-send {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 999px !important;
+  background: var(--h-ink) !important;
+  color: var(--h-bg) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  transition: opacity 0.14s ease, transform 0.12s ease !important;
+}
+
+body .app .composer-foot .cp-send:hover {
+  opacity: 0.88 !important;
+  transform: scale(1.03);
+}
+
+body .app .composer-foot .cp-send:disabled {
+  opacity: 0.25 !important;
+}
+
+body .app .composer-foot .composer-stop {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 999px !important;
+  background: var(--h-ink) !important;
+  color: var(--h-bg) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  transition: opacity 0.14s ease, transform 0.12s ease !important;
+}
+
+body .app .composer-foot .composer-stop:hover {
+  opacity: 0.84 !important;
+}
+
+body .app .composer-foot .composer-steer-btn {
+  height: 29px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--win-border-strong) !important;
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+  font-size: 12px !important;
+  padding: 0 11px !important;
+}
+
+/* Compact minimal context indicator in composer footer (full speed/cache on hover tooltip) */
+body .app .composer-foot #composerInlineRing {
+  gap: 5px !important;
+  padding: 2px 6px !important;
+  opacity: 0.72;
+  transition: opacity 0.14s ease, background 0.14s ease;
+  border-radius: 7px;
+}
+
+body .app .composer-foot #composerInlineRing:hover {
+  opacity: 1;
+  background: var(--h-soft);
+}
+
+body .app .composer-foot #composerInlineRing .cir-speed,
+body .app .composer-foot #composerInlineRing .cir-cache {
+  display: none !important;
+}
+
+body .app .composer-foot #composerInlineRing .cir-context {
+  font-size: 11.5px !important;
+  color: var(--h-muted) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fix Floating Jump-to-Top / Jump-to-Latest Buttons: move cleanly to right gutter */
+body .app .jump-top,
+body .app .jump-latest {
+  left: auto !important;
+  right: 22px !important;
+  transform: translateY(8px) !important;
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--win-border) !important;
+  background: var(--win-card) !important;
+  color: var(--h-muted) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22) !important;
+}
+
+body .app .jump-top {
+  bottom: 204px !important;
+}
+
+body .app .jump-latest {
+  bottom: 164px !important;
+}
+
+body .app .jump-top.show,
+body .app .jump-latest.show {
+  transform: translateY(0) !important;
+}
+
+body .app .jump-top:hover,
+body .app .jump-latest:hover {
+  color: var(--h-ink) !important;
+  border-color: var(--win-border-strong) !important;
+  transform: translateY(-1px) !important;
 }

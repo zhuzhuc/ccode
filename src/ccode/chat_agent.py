@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from ccode.api_models import ChatRequest
 from ccode.conversations import context_window, memory_prompt, refresh_memory
 from ccode.chat_support import (
-    is_conversation_only, may_need_tools, requested_home_file, clean_reply, directory_result, _progress_delta,
+    is_conversation_only, may_need_tools, requested_home_file, clean_reply, directory_result, _progress_delta, _progress_reset,
     _PROP_TYPES,
     _PLACEHOLDER_RE,
     _DIR_WORDS,
@@ -74,7 +74,10 @@ def _native_tools_unsupported(error: Exception) -> bool:
         if response is not None:
             if response.status_code not in {400, 404, 422, 501}:
                 return False
-            messages.append(response.text[:2000])
+            try:
+                messages.append(response.text[:2000])
+            except Exception:
+                pass
         messages.append(str(cause))
         cause = cause.__cause__
     text = ' '.join(messages).lower()
@@ -87,6 +90,9 @@ _HOST_CORE_TOOLS = {
     "win_system_info", "win_window_list", "win_window_control",
     "win_process_list", "win_process_kill", "win_open", "win_clipboard",
     "win_screenshot", "win_notify", "win_input", "win_network_services",
+    "mac_system_info", "mac_window_list", "mac_window_control",
+    "mac_process_list", "mac_process_kill", "mac_open", "mac_clipboard",
+    "mac_screenshot", "mac_notify", "mac_network_services",
     "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
     "http_request", "note", "finish",
@@ -188,6 +194,24 @@ def _needs_web_tools(request: ChatRequest) -> bool:
     ))
 
 
+def _is_host_machine_query(message: str) -> bool:
+    """True when the user asks about this computer's OS/hardware/system specs."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    # Exclude specific dotfiles like .vimrc / .zshrc which have their own reader.
+    if requested_home_file(text):
+        return False
+    return bool(re.search(
+        r"(?:本机|电脑|机器|主机|设备|系统|mac|windows|pc)(?:的)?(?:配置|信息|参数|规格|硬件|状态)|"
+        r"(?:硬件|系统)(?:配置|信息|参数|规格)|"
+        r"(?:查看|读取|获取|看看).{0,6}(?:本机|电脑|系统|硬件).{0,4}(?:配置|信息|参数)|"
+        r"\b(?:system\s+info|machine\s+specs?|hardware\s+(?:info|specs?)|host\s+info|my\s+(?:mac|pc|computer)\s+specs?)\b",
+        text,
+        re.I,
+    ))
+
+
 def _find_named_project_file(root_p: Path, message: str) -> str | None:
     """Resolve a mentioned filename inside root_p using a pruned os.walk."""
     if not root_p.is_dir():
@@ -247,8 +271,10 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         client = create_llm(provider=request.provider, model=request.model,
                             base_url=base, api_key=request.api_key)
 
+        pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
+        host_machine_query = _is_host_machine_query(request.message)
         tools = None
-        if not is_ask_mode and request.use_tools and (request.folder_path or is_plan_mode or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and not pure_chitchat and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
@@ -316,9 +342,11 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
                 await tools.close()
                 _progress_done(conversation_id)
 
+        _host_info_tools = {"host_info", "mac_system_info", "win_system_info"}
         descriptions = tools.descriptions() if tools is not None else []
         if request.folder_path:
-            descriptions = [d for d in descriptions if d.get('tool') in PROJECT_TOOL_ARGS]
+            allowed_set = set(PROJECT_TOOL_ARGS) | (_host_info_tools if host_machine_query else set())
+            descriptions = [d for d in descriptions if d.get('tool') in allowed_set]
         elif config_path:
             descriptions = [d for d in descriptions if d.get("tool") in {"host_file_read", "host_file_list", "terminal_run"}]
         elif not _needs_web_tools(request):
@@ -331,7 +359,7 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
             _mutating = {"project_file_write", "project_file_patch", "terminal_run"}
             descriptions = [d for d in descriptions if d.get("tool") not in _mutating]
 
-        schemas = (project_tool_schemas(descriptions) if request.folder_path else _tool_schemas(descriptions)) if tools is not None else []
+        schemas = (project_tool_schemas(descriptions) if (request.folder_path and not host_machine_query) else _tool_schemas(descriptions)) if tools is not None else []
         native = bool(schemas) and hasattr(client, "chat_tools") and not config_path
 
         tool_lines = ""
@@ -532,19 +560,28 @@ with legal, authorized security research and CTFs!
                         if delta:
                             content_parts.append(delta)
                             joined = "".join(content_parts)
-                            if not emitted and joined.lstrip().startswith(("{", "`", "<")):
-                                buffered = True
+                            if not buffered:
+                                if not emitted and joined.lstrip().startswith(("{", "`", "<")):
+                                    buffered = True
+                                elif '```json' in joined or '{"tool"' in joined or '"tool":' in joined:
+                                    # Stop streaming raw tool-call JSON into the user bubble.
+                                    buffered = True
                             if not buffered and not tool_calls:
                                 _progress_delta(conversation_id, delta)
                                 emitted = True
                     if _chat_steering.get(conversation_id):
-                        _chat_progress.setdefault(conversation_id, {}).setdefault("deltas", []).append({"reset": True})
+                        _progress_reset(conversation_id)
                         continue
                     full_content = "".join(content_parts).strip()
                     full_reasoning = "".join(reasoning_parts).strip()
-                    if buffered and full_content and not tool_calls:
+                    extracted_text_tool = (not tool_calls and full_content and _extract_tool_call(full_content) is not None)
+                    if (tool_calls or extracted_text_tool) and emitted:
+                        _progress_reset(conversation_id)
+                        emitted = False
+                    elif buffered and full_content and not tool_calls and not extracted_text_tool:
                         _progress_delta(conversation_id, full_content)
-                    out_dict: dict[str, Any] = {"content": full_content, "tool_calls": tool_calls}
+                        emitted = True
+                    out_dict: dict[str, Any] = {"content": full_content, "tool_calls": tool_calls, "emitted": emitted}
                     if full_reasoning:
                         out_dict["reasoning_content"] = full_reasoning
                         out_dict["reasoning_id"] = r_id
@@ -707,7 +744,19 @@ with legal, authorized security research and CTFs!
                 pending_call = None
                 text = ""
                 protocol_error = None
-                if request.folder_path and turn == 0:
+                round_emitted = False
+                if host_machine_query and not named_file and turn == 0 and tools is not None:
+                    avail = {d.get("tool") for d in descriptions}
+                    sys_tool = (
+                        "mac_system_info" if "mac_system_info" in avail
+                        else "win_system_info" if "win_system_info" in avail
+                        else "host_info" if "host_info" in avail
+                        else None
+                    )
+                    if sys_tool:
+                        data = {"tool": sys_tool, "reason": "读取本机系统与硬件配置信息"}
+                        text = json.dumps(data, ensure_ascii=False)
+                elif request.folder_path and turn == 0:
                     if named_file:
                         data = {"tool": "project_file_read", "reason": f"读取目标文件 {named_file}", "path": named_file, "offset": 0}
                     else:
@@ -732,6 +781,7 @@ with legal, authorized security research and CTFs!
                         _progress_add(conversation_id, {'type': 'diagnostic', 'category': 'tool_protocol',
                                                        'summary': '模型不支持原生工具调用，已切换为经过参数校验的文本工具协议。'})
                     else:
+                        round_emitted = bool(out.get("emitted"))
                         text = str(out.get("content") or "").strip()
                         pending_reasoning = out.get("reasoning_content")
                         if pending_reasoning and str(pending_reasoning).strip():
@@ -786,6 +836,8 @@ with legal, authorized security research and CTFs!
                     data = None if final_round else _extract_tool_call(response)
 
                 if protocol_error:
+                    if round_emitted:
+                        _progress_reset(conversation_id)
                     add_observation(text, 'Invalid tool call: ' + protocol_error, pending_call)
                     continue
 
@@ -804,12 +856,16 @@ with legal, authorized security research and CTFs!
                             pending_call = None
                 if data is None:
                     if await verify_before_finish(text, can_repair=not final_round):
+                        if round_emitted:
+                            _progress_reset(conversation_id)
                         response = ''
                         continue
                     # Dodge guard: the model ran a tool (or botched one) and then
                     # closed with a greeting/deflection instead of the answer.
                     # Push it back once with the concrete failure, if any.
                     if steps and _is_dodge(text) and turn < max_tool_calls - 1:
+                        if round_emitted:
+                            _progress_reset(conversation_id)
                         failed = next((s for s in reversed(steps) if not s.get("ok")), None)
                         detail = ""
                         if failed:
@@ -819,10 +875,9 @@ with legal, authorized security research and CTFs!
                                       "directory, a supported tool) and try again.")
                         nudge = ("Answer rejected: the user asked a concrete question and "
                                  "you replied with a greeting. Do not greet, do not ask "
-                                 "what they need — answer the question they asked using "
-                                 "the tool results above, or run the tool that gets the "
-                                 "data. e.g. {\"tool\": \"terminal_run\", "
-                                 "\"reason\": \"list\", \"command\": \"ls -la ~/Desktop\"}"
+                                 "what they need — answer the user's latest question directly "
+                                 "using the tool results above, or call the appropriate tool "
+                                 "for their actual request."
                                  + detail)
                         conversation.append({"role": "assistant", "content": text})
                         conversation.append({"role": "observation", "content": nudge})
@@ -836,12 +891,12 @@ with legal, authorized security research and CTFs!
                     # asking for shell status is inventing data. Push it back to
                     # actually fetch the data before shipping a fabricated answer.
                     if _looks_ungrounded(text, steps) and turn < max_tool_calls - 1:
+                        if round_emitted:
+                            _progress_reset(conversation_id)
                         nudge = ("Answer rejected: the tool results above contain no actual "
-                                 "data, so the items in your reply are invented. Never "
-                                 "fabricate output. terminal_list only reports shell state and "
-                                 "does NOT list files. Call a tool that really produces the "
-                                 'data, e.g. {"tool": "terminal_run", "reason": "list desktop", '
-                                 '"command": "ls -la ~/Desktop"}')
+                                 "data, so the placeholder items in your reply are invented. "
+                                 "Never fabricate output. Call the real tool needed to answer "
+                                 "the user's actual request.")
                         conversation.append({"role": "assistant", "content": text})
                         conversation.append({"role": "observation", "content": nudge})
                         if native and native_msgs is not None:
@@ -852,8 +907,12 @@ with legal, authorized security research and CTFs!
                         continue
                     break  # plain text = final answer
 
+                if round_emitted:
+                    _progress_reset(conversation_id)
+
                 try:
-                    action = validate_project_action(data) if request.folder_path else Action.model_validate(data)
+                    use_project_validator = bool(request.folder_path) and str(data.get("tool") or "") not in _host_info_tools
+                    action = validate_project_action(data) if use_project_validator else Action.model_validate(data)
                 except Exception as validate_error:
                     error_note = ("Invalid tool call: " + str(validate_error) +
                                   ". Fix the arguments (must include 'reason') "
@@ -1005,7 +1064,13 @@ with legal, authorized security research and CTFs!
                                f"Output:\n{obs}")
                 if action.tool == "project_file_read" and ok and meta.get("sha256") and action.path:
                     last_read_sha[action.path] = str(meta["sha256"])
-                if request.folder_path and turn == 0:
+                if host_machine_query and turn == 0 and action.tool in _host_info_tools:
+                    observation += (
+                        f"\n\n[User task]: {request.message}\n"
+                        "You already have the real machine configuration above. "
+                        "Summarize the key hardware, OS, memory, disk, and runtime specs clearly in plain text now. Do not call additional tools unless essential."
+                    )
+                elif request.folder_path and turn == 0:
                     sha_val = meta.get("sha256")
                     sha_note = f', "expected_sha256": "{sha_val}"' if sha_val else ""
                     if named_file:

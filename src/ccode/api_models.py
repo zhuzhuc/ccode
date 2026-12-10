@@ -73,4 +73,4 @@ class TerminalPolicyRequest(BaseModel):
 
 class TerminalShellRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
-    shell: Literal["powershell", "pwsh", "cmd"]
+    shell: Literal["powershell", "pwsh", "cmd", "zsh", "bash", "sh"]

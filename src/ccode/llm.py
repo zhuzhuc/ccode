@@ -198,18 +198,52 @@ def check_generation(data: dict[str, Any], kind: str | None = None) -> None:
             '如果仍然截断，请缩短上下文或检查模型自身上限。')
 
 
+def _extract_response_error_detail(response: httpx.Response | None) -> str:
+    """Safely extract a concise error message from an HTTP error response."""
+    if response is None:
+        return ""
+    try:
+        raw_body = (response.text or "").strip()
+    except Exception:
+        return ""
+    if not raw_body:
+        return ""
+    if raw_body.startswith("{"):
+        try:
+            parsed = json.loads(raw_body)
+            err_obj = parsed.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("message"):
+                return str(err_obj["message"]).strip()[:300]
+            if isinstance(err_obj, str) and err_obj.strip():
+                return err_obj.strip()[:300]
+            if parsed.get("detail"):
+                return str(parsed["detail"]).strip()[:300]
+            if parsed.get("message"):
+                return str(parsed["message"]).strip()[:300]
+        except Exception:
+            pass
+    return raw_body.splitlines()[0].strip()[:240]
+
+
 def format_provider_error(error: httpx.HTTPStatusError, provider: str) -> LlmError:
     """Turn common provider failures into actionable UI-facing errors."""
     status = error.response.status_code
     label = PROVIDER_DEFAULTS.get(provider, {}).get("label", provider)
+    detail = _extract_response_error_detail(error.response)
     if status == 401:
         return LlmError(f"{label} API Key 无效或未填写，请在模型配置中检查 API Key")
     if status == 403:
         return LlmError(f"{label} 拒绝了请求（403）：API Key 可能没有该模型的访问权限")
     if status == 404:
+        if provider == "ollama" and detail and "model" in detail.lower() and "not found" in detail.lower():
+            return LlmError(f"Ollama 未找到该模型（{detail}）。请在「设置 → 模型」中选择已安装的模型，或在终端执行 ollama pull 下载。")
+        if detail:
+            return LlmError(f"{label} 模型或接口不存在（{detail}），请检查模型名称和 API 地址: {error.request.url}")
         return LlmError(f"模型或接口不存在，请检查模型名称和 API 地址: {error.request.url}")
     if status == 429:
         return LlmError(f"{label} 触发速率限制（429），请稍后重试或降低并发")
+    if detail:
+        return LlmError(f"{label} 请求失败 ({status}): {detail}")
     return LlmError(f"{label} 请求失败 ({status}): {error}")
 
 
@@ -275,7 +309,12 @@ class LLMProvider(ABC):
             headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
             async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    await response.aread()
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as error:
+                        raise format_provider_error(error, self.provider_id) from error
                 # Some compatibility servers ignore stream=true and return JSON.
                 if "application/json" in response.headers.get("content-type", ""):
                     data = json.loads(await response.aread())
@@ -448,7 +487,12 @@ class OllamaProvider(LLMProvider):
         }
         async with client_session(self.base_url, timeout=TEXT_TIMEOUT) as client:
             async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    await response.aread()
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as error:
+                        raise format_provider_error(error, self.provider_id) from error
                 if "application/json" in response.headers.get("content-type", ""):
                     data = json.loads(await response.aread())
                     check_generation(data, "tool" if tools else "text")

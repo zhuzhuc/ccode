@@ -283,6 +283,9 @@ PROJECT_TOOL_ARGS = {
     'terminal_stop': ({'job_id', 'signal'}, {'job_id'}),
     'terminal_list': (set(), set()),
     'terminal_tools': (set(), set()),
+    'host_info': (set(), set()),
+    'mac_system_info': (set(), set()),
+    'win_system_info': (set(), set()),
     'note': ({'message'}, set()),
     'finish': ({'message'}, set()),
 }
@@ -716,11 +719,13 @@ def _action_to_mcp_args(action: "Action") -> dict[str, Any]:
     return args
 
 
+import sys
+from ccode.macos_tools import MacOSToolsMixin
 from ccode.terminal_tools import TerminalTools
 from ccode.windows_tools import WindowsToolsMixin
 
 
-class ToolRegistry(TerminalTools, WindowsToolsMixin):
+class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def __init__(self, target: str, scope: Scope,
                  proxy_url: str = "", rate_limit_ms: int = 0,
                  mcp: Any = None, terminal_session_id: str | None = None) -> None:
@@ -850,6 +855,19 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin):
                 {"tool": "win_input", "description": "Send Windows mouse (move/click/double_click/right_click) or keyboard (hotkey/type) input.", "args": {"action": "click|hotkey|type|move", "keys": "ctrl+c", "content": "", "x": 0, "y": 0}},
                 {"tool": "win_network_services", "description": "Inspect Windows listening TCP ports with owning processes and Windows services.", "args": {"query": ""}},
             ])
+        elif sys.platform == "darwin":
+            base.extend([
+                {"tool": "mac_system_info", "description": "Get live macOS system telemetry: OS, uptime, CPU cores & usage %, RAM used/total, disk volumes, IPv4 addresses.", "args": {}},
+                {"tool": "mac_window_list", "description": "List visible macOS desktop windows and running GUI apps with PID, app name, bounds and active state.", "args": {"query": ""}},
+                {"tool": "mac_window_control", "description": "Control a macOS desktop window/app: focus, minimize, maximize, restore, close, or move/resize by query or hwnd.", "args": {"action": "focus|minimize|maximize|restore|close|move", "query": "Finder", "hwnd": 0, "x": 100, "y": 100, "width": 1200, "height": 800}},
+                {"tool": "mac_process_list", "description": "List running macOS processes sorted by memory usage (PID, name, RAM MB, CPU).", "args": {"query": ""}},
+                {"tool": "mac_process_kill", "description": "Terminate a non-critical macOS user process by PID or process name.", "args": {"pid": 0, "query": "TextEdit"}},
+                {"tool": "mac_open", "description": "Open a macOS app (textedit, calc, finder, activity, settings, terminal), file, folder, URL, or reveal a path in Finder (reveal=true).", "args": {"path": "finder", "reveal": False}},
+                {"tool": "mac_clipboard", "description": "Read or write UTF-8 text on the macOS clipboard (action='get' or 'set').", "args": {"action": "get|set", "content": ""}},
+                {"tool": "mac_screenshot", "description": "Capture the macOS desktop as a PNG image.", "args": {}},
+                {"tool": "mac_notify", "description": "Display a native macOS desktop notification.", "args": {"title": "ccode", "message": "任务已完成"}},
+                {"tool": "mac_network_services", "description": "Inspect macOS listening TCP ports with owning processes and launchctl services.", "args": {"query": ""}},
+            ])
         # External MCP tools join the advertised set (mcp__<server>__<tool>).
         if self.mcp is not None:
             try:
@@ -943,6 +961,16 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin):
             "win_notify": self._win_notify,
             "win_input": self._win_input,
             "win_network_services": self._win_network_services,
+            "mac_system_info": self._mac_system_info,
+            "mac_window_list": self._mac_window_list,
+            "mac_window_control": self._mac_window_control,
+            "mac_process_list": self._mac_process_list,
+            "mac_process_kill": self._mac_process_kill,
+            "mac_open": self._mac_open,
+            "mac_clipboard": self._mac_clipboard,
+            "mac_screenshot": self._mac_screenshot,
+            "mac_notify": self._mac_notify,
+            "mac_network_services": self._mac_network_services,
         }
         handler = tool_map.get(action.tool)
         if handler is None:

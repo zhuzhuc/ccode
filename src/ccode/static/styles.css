@@ -4235,56 +4235,17 @@ body.theme-dark .empty-start:hover { background: #fff; }
   100% { background: transparent; }
 }
 
-/* macOS client: the native titlebar owns window actions; keep the browser
-   shell useful without rendering a second toolbar inside the WebKit window.
-   The window uses a hidden title bar, so the top-left traffic lights
-   (~76×40pt) need clearance in the icon rail and sidebar header. */
-html.mac-client .topbar { display: none; }
-html.mac-client .app { height: 100vh; }
-html.mac-client .icon-rail { width: 54px; min-width: 54px; padding-top: 42px; gap: 6px; }
-html.mac-client .ir-btn { width: 36px; height: 36px; }
-html.mac-client .sidebar { width: 246px; min-width: 246px; }
-html.mac-client .rightbar { width: 310px; min-width: 310px; }
-html.mac-client .ws-hdr { padding-top: 42px; min-height: 84px; }
-html.mac-client .chat { overscroll-behavior: contain; }
-html.mac-client .input-area { padding-bottom: 22px; }
-html.mac-client .input-wrap { box-shadow: 0 5px 22px rgba(0, 0, 0, .045); }
-html.mac-client .empty-thread { min-height: min(500px, 60vh); }
-html.mac-client .empty-inner { gap: 16px; }
-html.mac-client .empty-eyebrow {
-  font: 650 .7rem var(--mono);
-  letter-spacing: .08em;
-  color: var(--fg3);
-}
-html.mac-client .empty-title { font-size: 1.7rem; letter-spacing: -.035em; }
-html.mac-client .empty-sub { font-size: .92rem; }
-html.mac-client .empty-hint { margin-top: -6px; font-size: .74rem; }
-html.mac-client :is(button, input, select, textarea):focus-visible {
-  outline: 2px solid rgba(0, 0, 0, 0.35);
-  outline-offset: 2px;
-}
-/* The composer's own :focus-within already draws a neutral ring on the
-   input-wrap — don't double-box the textarea with its own outline. */
-html.mac-client .input-wrap textarea:focus-visible { outline: none; }
-/* Windows native WebView2 client: keeps the unified topbar and adds desktop scroll/focus polish. */
+/* macOS & Windows native desktop clients: both share the unified topbar and
+   modern desktop scroll/focus polish. macOS reserves left topbar clearance for
+   the native traffic-light window controls (styled in win-ui.css). */
+html.mac-client .app,
 html.win-client .app { height: 100vh; }
+html.mac-client .chat,
 html.win-client .chat { overscroll-behavior: contain; }
+html.mac-client .input-area,
 html.win-client .input-area { padding-bottom: 18px; }
+html.mac-client .input-wrap textarea:focus-visible,
 html.win-client .input-wrap textarea:focus-visible { outline: none; }
-@media (max-width: 1100px) {
-  html.mac-client .rightbar { top: 0; height: 100vh; }
-}
-@media (max-width: 1000px) {
-  html.mac-client .rightbar { width: min(340px, 72vw); }
-  html.mac-client .sidebar { width: 220px; min-width: 220px; }
-  html.mac-client .chat-rail { display: none; }
-}
-/* The off-canvas drawers start below the (hidden) top bar in browser mode;
-   in the Mac client there is no top bar, so they span the full height. */
-@media (max-width: 800px) {
-  html.mac-client .sidebar { top: 0; height: 100vh; }
-  html.mac-client .rightbar { top: 0; height: 100vh; }
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    v20261102 — Client UX upgrade (Codex/Claude/DeepSeek parity)
@@ -5038,7 +4999,6 @@ body.theme-codex .es-kicker { text-align: center; }
 }
 .toast { max-width: 100%; }
 .toast .toast-msg { overflow-wrap: anywhere; }
-html.mac-client .toasts { top: 14px; }
 
 /* ═══ Toast placement, round 2 (ui11) ══════════════════════════════════════
    Below-the-bar + right-aligned still collides with the chat header's
@@ -5053,7 +5013,6 @@ html.mac-client .toasts { top: 14px; }
   max-width: min(480px, calc(100vw - 32px));
 }
 .toast { max-width: 100%; }
-html.mac-client .toasts { top: 14px; }
 
 /* Narrow windows: centering can reach the header title on the left —
    fall back to right-aligned, one extra row below the header line. */
@@ -5079,7 +5038,6 @@ html.mac-client .toasts { top: 14px; }
   width: auto;
   max-width: min(380px, calc(100vw - 40px));
 }
-html.mac-client .toasts { top: 56px; }
 @media (max-width: 1099px) {
   .toasts {
     top: calc(var(--topbar-h, 44px) + 56px);

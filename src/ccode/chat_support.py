@@ -81,6 +81,14 @@ def _progress_delta(cid: str, text: str) -> None:
     _notify_progress(cid)
 
 
+def _progress_reset(cid: str) -> None:
+    if not cid:
+        return
+    entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
+    entry.setdefault("deltas", []).append({"reset": True})
+    _notify_progress(cid)
+
+
 def _is_dodge(answer: str) -> bool:
     """True when the reply greets/deflects instead of answering.
 
@@ -418,13 +426,23 @@ def _raw_output_answer(steps: list[dict[str, object]], chinese: bool) -> str:
     return f"{head}\n\n```\n{body}\n```"
 
 
-def _looks_ungrounded(answer: str, steps: list[dict[str, object]]) -> bool:
-    """True when the reply lists items that no tool output contains.
+_PLACEHOLDER_BULLET_RE = re.compile(
+    r"^(?:文件|文档|目录|文件夹|项目|示例|测试|file|folder|dir|item|doc|example|sample|test)[\s_-]*\d+(?:\.[a-z0-9]+)?$",
+    re.I,
+)
 
-    Catches the classic small-model hallucination: it answers "文件1 / 文件2 /
-    文件3" (or invents hosts, ports, CVE ids) after a tool call that returned no
-    real data. Grounding check: every bullet must appear somewhere in an output.
+
+def _looks_ungrounded(answer: str, steps: list[dict[str, object]]) -> bool:
+    """True when the reply invents placeholder list items after a data-less tool call.
+
+    Only checks turns that actually invoked non-think tools and either called a
+    status-only tool (`terminal_list`) without listing real data, or emitted
+    obvious fabricated placeholder names ("文件1 / 文件2 / file1"). Never rejects
+    normal prose explanations, plans, or checklists.
     """
+    real_steps = [s for s in steps if s.get("tool") != "think" and not _is_think(s)]
+    if not real_steps:
+        return False
     text = answer or ""
     bullets = [line.strip().lstrip("-*•0123456789. ").strip()
                for line in text.splitlines()
@@ -432,8 +450,11 @@ def _looks_ungrounded(answer: str, steps: list[dict[str, object]]) -> bool:
     bullets = [b for b in bullets if len(b) >= 2]
     if len(bullets) < 3:
         return False
-    blob = "\n".join(str(s.get("output") or "") for s in steps
-                     if s.get("tool") != "think" and not _is_think(s))
+    blob = "\n".join(str(s.get("output") or "") for s in real_steps)
+    used_only_status = all(s.get("tool") == "terminal_list" for s in real_steps)
+    placeholder_hits = sum(1 for b in bullets if _PLACEHOLDER_BULLET_RE.match(b))
+    if not used_only_status and placeholder_hits < 2:
+        return False
     if len(blob) < 120:
         return True                     # no data at all to ground on
     hits = sum(1 for b in bullets if b and b in blob)
