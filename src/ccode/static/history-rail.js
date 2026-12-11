@@ -8,24 +8,54 @@
   let chatEventsBound = false;
   let railEventsBound = false;
 
-  // Pin the message-nav rail to the right edge of the content area, staying clear
-  // of the right window resize grip and any docked rightbar panel.
+  let railResizeObs = null;
+
+  function railMaxVisible() {
+    const viewport = $('chatScroll')?.getBoundingClientRect?.();
+    const availH = viewport && viewport.height > 0
+      ? Math.max(100, Math.min(360, Math.round(viewport.height - 40)))
+      : 320;
+    return Math.max(6, Math.min(28, Math.floor((availH - 12) / 13)));
+  }
+
+  // Pin the message-nav rail cleanly inside the free right gutter of the chat area.
+  // Automatically hides when rightbar / narrow viewport leaves < 40px gutter so it
+  // NEVER overlaps code blocks, SVG previews, or the scrollbar.
   function positionChatRail() {
     const rail = $('chatRail');
-    const bar = $('rightbar');
+    const chat = $('chatScroll');
+    const msgs = $('chatMessages');
     if (!rail) return;
-    const viewport = $('chatScroll')?.getBoundingClientRect();
-    if (viewport) {
+    const viewport = chat?.getBoundingClientRect?.();
+    const msgsRect = msgs?.getBoundingClientRect?.();
+    const availH = viewport && viewport.height > 0
+      ? Math.max(100, Math.min(360, Math.round(viewport.height - 40)))
+      : 320;
+    if (viewport && viewport.height > 0) {
       rail.style.top = Math.round(viewport.top + viewport.height / 2) + 'px';
-      rail.style.maxHeight = Math.max(120, Math.min(380, Math.round(viewport.height - 32))) + 'px';
+      rail.style.maxHeight = availH + 'px';
     }
-    const gap = 18;
-    const docked = bar && bar.classList.contains('open') && window.innerWidth > 1100;
-    if (docked) {
-      const left = bar.getBoundingClientRect().left;
-      rail.style.right = Math.round(window.innerWidth - left + gap) + 'px';
+    if (viewport && viewport.width > 0 && msgsRect && msgsRect.width > 0) {
+      const gutterRight = viewport.right - msgsRect.right;
+      const crowded = gutterRight < 40;
+      rail.classList.toggle('is-crowded', crowded);
+      if (crowded) {
+        closeChatRailCards();
+        return;
+      }
+      const railOffset = Math.max(16, Math.min(gutterRight - 22, Math.round(gutterRight / 2 - 12)));
+      rail.style.right = Math.round(window.innerWidth - viewport.right + railOffset) + 'px';
     } else {
-      rail.style.right = gap + 'px';
+      rail.classList.remove('is-crowded');
+      const bar = $('rightbar');
+      const gap = 18;
+      const docked = bar && bar.classList.contains('open') && window.innerWidth > 1100;
+      if (docked) {
+        const left = bar.getBoundingClientRect().left;
+        rail.style.right = Math.round(window.innerWidth - left + gap) + 'px';
+      } else {
+        rail.style.right = gap + 'px';
+      }
     }
   }
 
@@ -186,13 +216,17 @@
       });
     });
 
+    const alignedHistory = userHistory.length > userElements.length
+      ? userHistory.slice(-userElements.length)
+      : userHistory;
+    const baseTurnOffset = Math.max(0, userHistory.length - userElements.length);
     const entries = userElements.map((element, index) => {
-      const message = userHistory[index] || {};
+      const message = alignedHistory[index] || {};
       const clean = String(message.text || element.innerText || element.textContent || '')
         .replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
       return {
         element,
-        turnNum: index + 1,
+        turnNum: baseTurnOffset + index + 1,
         chars: message.chars || clean.length,
         hasCode: Boolean(message.hasCode),
         title: clean.slice(0, 88) || ((typeof lang === 'undefined' || lang === 'zh') ? '本轮对话' : 'Conversation'),
@@ -212,7 +246,7 @@
     rail.classList.remove('is-empty');
     rail.style.removeProperty('height');
     positionChatRail();
-    const visibleEntries = entries.slice(-36);
+    const visibleEntries = entries.slice(-railMaxVisible());
     currentEntries = visibleEntries;
     if (pinnedRailIndex >= visibleEntries.length) pinnedRailIndex = -1;
 
@@ -320,6 +354,13 @@
         startRailAnimation();
       });
       chat.addEventListener('scroll', scheduleChatRailViewportUpdate, { passive: true });
+      if (typeof ResizeObserver === 'function' && !railResizeObs) {
+        railResizeObs = new ResizeObserver(() => positionChatRail());
+        try {
+          railResizeObs.observe(chat);
+          railResizeObs.observe(messages);
+        } catch {}
+      }
     }
   }
 
@@ -338,11 +379,14 @@
     const messages = $('chatMessages');
     if (!rail || !chat || !messages) return;
     const marks = [...rail.querySelectorAll('.rail-mark')];
-    const entries = [...messages.querySelectorAll('.msg.u')].slice(-36);
+    const entries = currentEntries.length
+      ? currentEntries.map(e => e.element)
+      : [...messages.querySelectorAll('.msg.u')].slice(-railMaxVisible());
     const viewport = chat.getBoundingClientRect();
     let nearest = -1;
     let nearestDistance = Infinity;
     entries.forEach((entry, index) => {
+      if (!entry || typeof entry.getBoundingClientRect !== 'function') return;
       const box = entry.getBoundingClientRect();
       const center = box.top + box.height / 2;
       const distance = Math.abs(center - (viewport.top + viewport.height / 2));

@@ -1183,3 +1183,39 @@ test('Code Viewer formats single-line and multi-line @file#L citations and token
   assert.ok(chipHtml.includes('data-end-line="25"'));
   assert.ok(chipHtml.includes('web.py#L10-L25'));
 });
+
+test('history rail hides automatically (is-crowded) when right gutter is too narrow and reappears with clean margin', () => {
+  const cls = new Set();
+  const rail = {
+    style: { _p: {}, setProperty(k, v) { this._p[k] = v; }, removeProperty(k) { delete this._p[k]; } },
+    classList: {
+      add(x) { cls.add(x); },
+      remove(x) { cls.delete(x); },
+      toggle(x, f) { if (f) cls.add(x); else cls.delete(x); },
+      contains(x) { return cls.has(x); },
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  let chatRect = { top: 80, left: 60, right: 820, bottom: 720, width: 760, height: 640 };
+  let msgsRect = { top: 80, left: 80, right: 800, bottom: 720, width: 720, height: 640 }; // gutterRight = 20px < 40px
+  const chat = { getBoundingClientRect: () => chatRect };
+  const msgs = { getBoundingClientRect: () => msgsRect };
+  const win = { innerWidth: 1280, innerHeight: 800 };
+  const ctx = vm.createContext({
+    window: win,
+    document: { addEventListener() {} },
+    $: id => ({ chatRail: rail, chatScroll: chat, chatMessages: msgs, rightbar: null }[id] || null),
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/history-rail.js', import.meta.url), 'utf8'), ctx);
+  win.CcodeHistoryRail.position();
+  assert.equal(cls.has('is-crowded'), true, 'should hide rail when gutter < 40px to prevent overlapping code/SVG cards');
+
+  // Now widen right gutter (e.g. rightbar closed): gutterRight = 140px >= 40px
+  chatRect = { top: 80, left: 60, right: 1240, bottom: 720, width: 1180, height: 640 };
+  msgsRect = { top: 80, left: 260, right: 1020, bottom: 720, width: 760, height: 640 };
+  win.CcodeHistoryRail.position();
+  assert.equal(cls.has('is-crowded'), false, 'should show rail cleanly when right gutter has room');
+  assert.ok(parseInt(rail.style.right, 10) > 40);
+});

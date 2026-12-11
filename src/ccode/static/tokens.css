@@ -405,3 +405,8 @@ body .app .code-viewer .cv-line.is-selected {
   cursor: pointer;
 }
 .cv-sb-pos:hover { background: var(--h-soft); color: var(--ink); }
+
+/* Hide history rail whenever right gutter is too narrow so it never overlaps code/SVG cards or scrollbars */
+body .app .chat-rail.is-crowded {
+  display: none !important;
+}
