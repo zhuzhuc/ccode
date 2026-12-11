@@ -1503,7 +1503,9 @@ function highlightCodeLine(line, ext) {
       if (!s.tool) continue;
       stepNum++;
       const tool = String(s.tool);
-      const displayTool = tool === 'terminal_run' ? 'pwsh' : tool;
+      const isMacHost = (typeof document !== 'undefined' && document.documentElement?.classList?.contains('mac-client'))
+        || (typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || ''));
+      const displayTool = tool === 'terminal_run' ? (isMacHost ? 'zsh' : 'pwsh') : tool;
       const argsPreview = formatToolArgsPreview(s);
       const out = String(s.output || '').trim();
       const previewLine = out.replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 2).join(' ');

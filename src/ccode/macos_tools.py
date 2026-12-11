@@ -311,6 +311,63 @@ def _read_drives() -> list[dict[str, Any]]:
     return drives[:8]
 
 
+_CPU_NAME_CACHE: str | None = None
+_GPU_CACHE: list[dict[str, Any]] | None = None
+
+
+def _read_cpu_name() -> str:
+    """Read human-readable macOS CPU/Apple Silicon model name via sysctl (cached)."""
+    global _CPU_NAME_CACHE
+    if _CPU_NAME_CACHE is not None:
+        return _CPU_NAME_CACHE
+    rc, out, _ = _run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=2.0)
+    name = out.strip() if rc == 0 else ""
+    if not name:
+        name = platform.processor() or platform.machine() or ""
+    _CPU_NAME_CACHE = name
+    return name
+
+
+def _parse_vram_gb(raw: str) -> float | None:
+    m = re.search(r"([\d.]+)\s*(GB|GiB|MB|MiB)", str(raw or ""), re.IGNORECASE)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit.startswith("m"):
+        return round(val / 1024.0, 2)
+    return round(val, 2)
+
+
+def _read_gpus() -> list[dict[str, Any]]:
+    """Read macOS GPU / Apple Silicon graphics adapters via system_profiler (cached once)."""
+    global _GPU_CACHE
+    if _GPU_CACHE is not None:
+        return list(_GPU_CACHE)
+    gpus: list[dict[str, Any]] = []
+    rc, out, _ = _run_cmd(["system_profiler", "SPDisplaysDataType", "-json"], timeout=4.0)
+    if rc == 0 and out.strip():
+        try:
+            data = json.loads(out)
+            for item in data.get("SPDisplaysDataType") or []:
+                if not isinstance(item, dict):
+                    continue
+                model = str(item.get("sppci_model") or item.get("_name") or "").strip()
+                if not model:
+                    continue
+                cores = str(item.get("sppci_cores") or "").strip()
+                vram = _parse_vram_gb(item.get("spdisplays_vram") or item.get("spdisplays_vram_shared") or "")
+                label = f"{model} ({cores}-core)" if cores and cores not in model else model
+                entry: dict[str, Any] = {"name": label}
+                if vram is not None:
+                    entry["vram_gb"] = vram
+                gpus.append(entry)
+        except Exception:
+            pass
+    _GPU_CACHE = gpus
+    return list(gpus)
+
+
 def get_system_overview() -> dict[str, Any]:
     """Return structured macOS host telemetry matching windows_tools schema."""
     _require_macos()
@@ -319,8 +376,10 @@ def get_system_overview() -> dict[str, Any]:
         "os": _macos_label(),
         "hostname": hostname,
         "arch": platform.machine() or "arm64",
+        "cpu_name": _read_cpu_name(),
         "cpu_cores": os.cpu_count() or 1,
         "cpu_percent": _sample_cpu_percent(),
+        "gpus": _read_gpus(),
         "uptime_seconds": _read_uptime_seconds(),
         "memory": _read_memory_info(),
         "drives": _read_drives(),
@@ -332,13 +391,26 @@ def get_system_overview() -> dict[str, Any]:
 def format_system_overview(info: dict[str, Any]) -> str:
     mem = info.get("memory") or {}
     net = info.get("network") or {}
+    cpu_name = str(info.get("cpu_name") or "").strip()
+    cpu_desc = f"{cpu_name} · " if cpu_name else ""
     lines = [
         f"系统：{info.get('os', 'macOS')} ({info.get('arch', '')})",
         f"主机：{info.get('hostname', '')}  |  运行时间：{int(info.get('uptime_seconds', 0)) // 3600} 小时",
-        f"CPU：{info.get('cpu_percent', 0)}% ({info.get('cpu_cores', 1)} 逻辑核心)",
+        f"CPU：{cpu_desc}{info.get('cpu_percent', 0)}% ({info.get('cpu_cores', 1)} 逻辑核心)",
+    ]
+    gpus = info.get("gpus") or []
+    if gpus:
+        gpu_parts = [
+            f"{g['name']} ({g['vram_gb']} GB)" if g.get("vram_gb") else str(g.get("name") or "")
+            for g in gpus
+            if g.get("name")
+        ]
+        if gpu_parts:
+            lines.append(f"显卡：{' / '.join(gpu_parts)}")
+    lines.extend([
         f"内存：{mem.get('used_gb', 0)} / {mem.get('total_gb', 0)} GiB ({mem.get('percent', 0)}%)",
         f"网络：↓ {net.get('rx_kbps', 0)} KB/s  ↑ {net.get('tx_kbps', 0)} KB/s  IPv4: {', '.join(info.get('ipv4') or ['127.0.0.1'])}",
-    ]
+    ])
     for d in info.get("drives") or []:
         lines.append(f"磁盘 {d['drive']}：{d['free_gb']} GB 可用 / {d['total_gb']} GB ({d['percent']}%)")
     return "\n".join(lines)

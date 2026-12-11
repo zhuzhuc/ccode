@@ -6,6 +6,8 @@ import ctypes
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -166,6 +168,52 @@ def _dpapi_unprotect(encoded: str) -> str:
         return ""
 
 
+_MAC_KEYCHAIN_SERVICE = "ccode.api_key"
+
+
+def _use_mac_keychain() -> bool:
+    """Use macOS Keychain unless tests/caller explicitly isolate CREDENTIALS_PATH."""
+    return sys.platform == "darwin" and not env("CREDENTIALS_PATH")
+
+
+def _keychain_set(provider: str, plaintext: str) -> bool:
+    if not _use_mac_keychain():
+        return False
+    try:
+        r = subprocess.run(
+            ["/usr/bin/security", "add-generic-password", "-U", "-s", _MAC_KEYCHAIN_SERVICE, "-a", provider, "-w", plaintext],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _keychain_get(provider: str) -> str:
+    if not _use_mac_keychain():
+        return ""
+    try:
+        r = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", provider, "-w"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _keychain_delete(provider: str) -> None:
+    if not _use_mac_keychain():
+        return
+    try:
+        subprocess.run(
+            ["/usr/bin/security", "delete-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", provider],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except Exception:
+        pass
+
+
 def credentials_path() -> Path:
     """Resolve local credential vault path outside project repositories."""
     explicit = env("CREDENTIALS_PATH")
@@ -210,6 +258,8 @@ def get_saved_api_key(provider: str) -> str:
         return ""
     enc = str(entry.get("enc") or "")
     val = str(entry.get("v") or "")
+    if enc == "keychain":
+        return _keychain_get(prov)
     if not val:
         return ""
     if enc == "dpapi":
@@ -225,10 +275,13 @@ def set_saved_api_key(provider: str, api_key: str) -> dict[str, dict[str, Any]]:
     clean = (api_key or "").strip()
     if not clean:
         store.pop(prov, None)
+        _keychain_delete(prov)
     else:
         protected = _dpapi_protect(clean)
         if protected:
             store[prov] = {"enc": "dpapi", "v": protected, "updated_at": int(time.time())}
+        elif _keychain_set(prov, clean):
+            store[prov] = {"enc": "keychain", "v": "", "updated_at": int(time.time())}
         else:
             store[prov] = {"enc": "plain", "v": clean, "updated_at": int(time.time())}
     path = credentials_path()
@@ -249,7 +302,7 @@ def list_saved_credentials() -> dict[str, dict[str, Any]]:
         env_name = _PROVIDER_ENV_KEYS.get(prov, "")
         env_val = os.environ.get(env_name, "").strip() if env_name else ""
         entry = store.get(prov)
-        encrypted = isinstance(entry, dict) and entry.get("enc") == "dpapi"
+        encrypted = isinstance(entry, dict) and entry.get("enc") in {"dpapi", "keychain"}
         result[prov] = {
             "saved": bool(saved_val),
             "masked": mask_api_key(saved_val) if saved_val else (mask_api_key(env_val) if env_val else ""),

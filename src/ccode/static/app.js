@@ -4362,25 +4362,36 @@ function openShortcutsModal() {
   let ov = document.getElementById('shortcutsOverlay');
   if (ov && !ov.hidden) { ov.hidden = true; return; }
   const zh = lang === 'zh';
+  const isMac = document.documentElement.classList.contains('mac-client')
+    || (typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || ''));
+  const mod = isMac ? '⌘' : 'Ctrl+';
+  const modShift = isMac ? '⌘⇧' : 'Ctrl+Shift+';
   const sections = [
     {
       title: zh ? '对话与长文本' : 'Chat & Long-Form',
       rows: [
-        ['Ctrl+K', zh ? '命令面板 & 全局搜索' : 'Command palette & search'],
-        ['Ctrl+Shift+F', zh ? '当前对话内关键词查找' : 'Find inside current chat'],
-        ['Ctrl+Shift+E', zh ? '导出对话 Markdown' : 'Export full chat (.md)'],
+        [mod + 'K', zh ? '命令面板 & 全局搜索' : 'Command palette & search'],
+        [modShift + 'F', zh ? '当前对话内关键词查找' : 'Find inside current chat'],
+        [modShift + 'E', zh ? '导出对话 Markdown' : 'Export full chat (.md)'],
         ['/compact', zh ? '立即压缩长对话记忆' : 'Compact memory now'],
         ['Shift+Tab', zh ? '切换 自动 / 规划 / 问答' : 'Cycle Agent / Plan / Ask'],
         ['@', zh ? '输入框快速提及并插入项目文件' : 'Mention & insert project file in composer'],
-        ['Ctrl+Enter', zh ? '任务运行中立即中途引导' : 'Steer running turn live'],
+        [mod + (isMac ? '↩' : 'Enter'), zh ? '任务运行中立即中途引导' : 'Steer running turn live'],
         ['↑', zh ? '空输入框召回上一条提问' : 'Recall last prompt when empty'],
         ['Esc ×2', zh ? '快速停止正在生成的回复' : 'Double-press Esc to stop stream'],
-        ['Ctrl+/', zh ? '打开 / 关闭快捷键指南' : 'Toggle shortcuts guide'],
+        [mod + '/', zh ? '打开 / 关闭快捷键指南' : 'Toggle shortcuts guide'],
       ],
     },
     {
-      title: zh ? 'Windows 桌面与操控' : 'Windows Desktop',
-      rows: [
+      title: zh ? (isMac ? 'macOS 桌面与操控' : 'Windows 桌面与操控') : (isMac ? 'macOS Desktop' : 'Windows Desktop'),
+      rows: isMac ? [
+        ['⌃⌥C', zh ? '全局随时唤醒 / 隐藏' : 'Global summon / hide'],
+        ['⌘⇧D', zh ? '打开 macOS 操控中心' : 'Open Control Center'],
+        ['⌘⇧T', zh ? '切换 Chat / Trajectory 轨迹视图' : 'Toggle Chat / Trajectory'],
+        ['⌘\\', zh ? '展开 / 收起右侧产物与工具栏' : 'Toggle right panel'],
+        ['⌘,', zh ? '打开设置面板' : 'Open settings'],
+        ['⌘= / - / 0', zh ? '界面放大 / 缩小 / 重置' : 'Zoom in / out / reset'],
+      ] : [
         ['Ctrl+Alt+C', zh ? '全局随时唤醒 / 隐藏' : 'Global summon / hide'],
         ['Ctrl+Shift+D', zh ? '打开 Windows 操控中心' : 'Open Control Center'],
         ['Ctrl+,', zh ? '打开设置面板' : 'Open settings'],
@@ -4389,12 +4400,12 @@ function openShortcutsModal() {
       ],
     },
     {
-      title: zh ? 'ConPTY 交互终端' : 'ConPTY Terminal',
+      title: zh ? (isMac ? '原生 PTY 交互终端' : 'ConPTY 交互终端') : (isMac ? 'Native PTY Terminal' : 'ConPTY Terminal'),
       rows: [
-        ['Ctrl+J', zh ? '展开 / 收起内嵌终端' : 'Toggle terminal drawer'],
-        ['Ctrl+F', zh ? '终端输出内联搜索高亮' : 'Search terminal output'],
+        [mod + 'J', zh ? '展开 / 收起内嵌终端' : 'Toggle terminal drawer'],
+        [mod + 'F', zh ? '终端输出内联搜索高亮' : 'Search terminal output'],
         ['Enter / Shift+Enter', zh ? '切换上 / 下匹配' : 'Next / prev match'],
-        ['Ctrl+Shift+C', zh ? '复制选中或全部输出' : 'Copy selection / all'],
+        [modShift + 'C', zh ? '复制选中或全部输出' : 'Copy selection / all'],
         ['鼠标右键', zh ? '有选区复制，无选区粘贴' : 'Right-click copy / paste'],
       ],
     },
@@ -4413,7 +4424,7 @@ function openShortcutsModal() {
     '<div class="kbd-guide-modal">' +
       '<div class="kbd-guide-hdr">' +
         '<div><h3>' + esc(zh ? '键盘快捷键指南' : 'Keyboard Shortcuts') + '</h3>' +
-        '<p>' + esc(zh ? '覆盖长对话检索、Windows 原生桌面操控与 ConPTY 终端' : 'Long conversations, Windows shell, and ConPTY terminal') + '</p></div>' +
+        '<p>' + esc(zh ? (isMac ? '覆盖长对话检索、macOS 原生桌面操控与交互式 PTY 终端' : '覆盖长对话检索、Windows 原生桌面操控与 ConPTY 终端') : (isMac ? 'Long conversations, macOS shell, and PTY terminal' : 'Long conversations, Windows shell, and ConPTY terminal')) + '</p></div>' +
         '<button type="button" class="kbd-guide-close" aria-label="关闭">×</button>' +
       '</div>' +
       '<div class="kbd-guide-grid">' +

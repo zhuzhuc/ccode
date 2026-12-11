@@ -69,9 +69,17 @@ struct CCodeApp: App {
                     .keyboardShortcut("r")
                 Button("切换会话侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
                     .keyboardShortcut("s", modifiers: [.command, .control])
+                Button("切换右侧产物与工具栏") { WebViewHub.shared.evaluate(PageJS.togglePanel) }
+                    .keyboardShortcut("\\", modifiers: [.command])
+                Button("切换 Chat / Trajectory 视图") { WebViewHub.shared.evaluate(PageJS.toggleTrajectory) }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("切换内嵌终端") { WebViewHub.shared.evaluate(PageJS.toggleTerminal) }
+                    .keyboardShortcut("j", modifiers: [.command])
                 Button("macOS 操控中心") { WebViewHub.shared.evaluate("window.ccodeWinControl?.open()") }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("原生桌面控制窗口…") { openWindow(id: "desktop") }
+                Button("键盘快捷键指南") { WebViewHub.shared.evaluate(PageJS.openShortcuts) }
+                    .keyboardShortcut("/", modifiers: [.command])
                 Divider()
                 Button("放大页面") { WebViewHub.shared.changeZoom(by: 0.1) }
                     .keyboardShortcut("=")
@@ -880,6 +888,9 @@ private enum PageJS {
     static let clearChat = "(function(){var b=document.getElementById('moreClearChat');if(b)b.click();})()"
     static let toggleSidebar = "(function(){var b=document.getElementById('tbSidebar');if(b)b.click();})()"
     static let togglePanel = "(function(){var b=document.getElementById('tbPanel');if(b)b.click();})()"
+    static let toggleTerminal = "(function(){var b=document.getElementById('tbTerminal');if(b)b.click();})()"
+    static let toggleTrajectory = "(function(){var cur=document.body.dataset.chatSubview==='trace'?'chat':'trace';if(window.ccodeSetChatSubView)window.ccodeSetChatSubView(cur);})()"
+    static let openShortcuts = "(function(){if(typeof openShortcutsModal==='function')openShortcutsModal();})()"
 
     static func setLang(_ code: String) -> String {
         "(function(){var s=document.querySelector('#langSwitch [data-lang=\"\(code)\"]');if(s)s.click();})()"
