@@ -252,7 +252,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
         ollama_url:getBaseUrl(), api_key:$('apiKey').value, conversation_id:cid,
         mode: effectiveMode,
-        deep_think:!!deepThink, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId,
+        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId,
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     });

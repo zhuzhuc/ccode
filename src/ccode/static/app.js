@@ -2711,9 +2711,8 @@ function shortModelName(model) {
   var s = String(model);
   var slash = s.lastIndexOf('/');
   if (slash >= 0 && slash < s.length - 1) s = s.substring(slash + 1);
-  var colon = s.indexOf(':');
-  if (colon > 0) s = s.substring(0, colon);
-  if (s.length > 18) s = s.substring(0, 17) + '…';
+  if (s.endsWith(':latest')) s = s.substring(0, s.length - 7);
+  if (s.length > 24) s = s.substring(0, 23) + '…';
   return s;
 }
 

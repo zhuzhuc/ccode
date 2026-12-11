@@ -1052,6 +1052,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         real_in = int(raw_usage.get("prompt_tokens") or 0)
         real_out = int(raw_usage.get("completion_tokens") or 0)
         real_cached = int(raw_usage.get("cached_tokens") or 0)
+        eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
         out_tokens = real_out or max(1, len(task_response) // 3)
         prompt_tokens = real_in or max(1, (total_chars - len(task_response)) // 3)
         total_tokens = (real_in + real_out) if (real_in or real_out) else max(out_tokens, total_chars // 3)
@@ -1060,17 +1061,24 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         else:
             cache_hit = min(99, round((prev_chars / max(1, total_chars)) * 100)) if rounds > 1 and prev_chars > 0 else 0
         cached_tokens = real_cached or round(prompt_tokens * (cache_hit / 100.0))
+        gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
+        tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
+        reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
         result["telemetry"] = {
             "rounds": rounds,
             "steps": step_count,
             "tokens": total_tokens,
-            "tok_per_sec": min(999, max(1, round(out_tokens / elapsed_s))),
+            "output_tokens": out_tokens,
+            "out_tokens": out_tokens,
+            "tok_per_sec": tps_val,
+            "tok_per_s": tps_val,
             "cache_hit_rate": cache_hit,
-            "reported_tok_per_sec": round(real_out / elapsed_s, 1) if real_out else None,
+            "reported_tok_per_sec": reported_tps,
             "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
             if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
             "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model)[0])) * 100))),
             "duration_ms": int(elapsed_s * 1000),
+            "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
         }
         try:
             usage_tracker.record(

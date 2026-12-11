@@ -334,6 +334,11 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         base = request.ollama_url if request.provider in {"ollama", "custom"} else ""
         client = create_llm(provider=request.provider, model=request.model,
                             base_url=base, api_key=request.api_key)
+        effort = str(getattr(request, "reasoning_effort", "medium") or ("high" if request.deep_think else "medium")).strip().lower()
+        if effort not in {"low", "medium", "high"}:
+            effort = "medium"
+        if hasattr(client, "reasoning_effort"):
+            client.reasoning_effort = effort
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
@@ -660,20 +665,63 @@ with legal, authorized security research and CTFs!
                     response = ""
                     buffered = False
                     emitted = False
-                    async for chunk in client.stream_text(prompt):
-                        if _chat_steering.get(conversation_id):
-                            break
-                        response += chunk
-                        if not response.strip():
-                            continue
-                        if not emitted and response.lstrip().startswith(("{", "`", "<")):
-                            buffered = True
-                        if not buffered:
-                            _progress_delta(conversation_id, chunk)
-                            emitted = True
+                    r_parts: list[str] = []
+                    r_id = uuid.uuid4().hex[:8]
+                    r_last_emit = [0.0]
+                    r_last_len = [0]
+
+                    def _on_plain_reasoning(chunk_text: str) -> None:
+                        if not chunk_text:
+                            return
+                        r_parts.append(chunk_text)
+                        joined_r = "".join(r_parts)
+                        now_ts = time.monotonic()
+                        if (now_ts - r_last_emit[0]) >= 0.12 or (len(joined_r) - r_last_len[0]) >= 64:
+                            r_last_emit[0] = now_ts
+                            r_last_len[0] = len(joined_r)
+                            _progress_add(conversation_id, {
+                                "type": "reasoning",
+                                "id": r_id,
+                                "replace": True,
+                                "tool": "reasoning",
+                                "summary": joined_r.strip().splitlines()[0][:120] if joined_r.strip() else "",
+                                "output": joined_r[:6000],
+                                "ok": True,
+                            })
+
+                    if hasattr(client, "set_reasoning_sink"):
+                        client.set_reasoning_sink(_on_plain_reasoning)
+                    try:
+                        async for chunk in client.stream_text(prompt):
+                            if _chat_steering.get(conversation_id):
+                                break
+                            response += chunk
+                            if not response.strip():
+                                continue
+                            if not emitted and response.lstrip().startswith(("{", "`", "<")):
+                                buffered = True
+                            if not buffered:
+                                _progress_delta(conversation_id, chunk)
+                                emitted = True
+                    finally:
+                        if hasattr(client, "set_reasoning_sink"):
+                            client.set_reasoning_sink(None)
                     if _chat_steering.get(conversation_id):
                         _chat_progress.setdefault(conversation_id, {}).setdefault("deltas", []).append({"reset": True})
                         continue
+                    full_r = "".join(r_parts).strip()
+                    if full_r:
+                        r_step = {
+                            "type": "reasoning",
+                            "id": r_id,
+                            "replace": True,
+                            "tool": "reasoning",
+                            "summary": full_r.splitlines()[0][:120],
+                            "output": full_r[:6000],
+                            "ok": True,
+                        }
+                        steps.append(r_step)
+                        _progress_add(conversation_id, r_step)
                     response = clean_reply(response)
                     if buffered and response:
                         _progress_delta(conversation_id, response)

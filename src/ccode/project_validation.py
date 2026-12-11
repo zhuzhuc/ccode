@@ -11,12 +11,14 @@ import os
 import shlex
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__', '.pytest_cache',
             '.mypy_cache', '.ruff_cache', '.next', 'build', 'dist', 'target', 'coverage'}
 MAX_REPAIRS = 2
+_RACY_MTIME_WINDOW_NS = 250_000_000  # Avoid Windows/POSIX coarse mtime tick collisions on same-size rapid edits.
 
 
 def project_revision(root: Path, *, cache: dict | None = None, full: bool = False) -> str | None:
@@ -24,6 +26,7 @@ def project_revision(root: Path, *, cache: dict | None = None, full: bool = Fals
     digest = hashlib.sha256()
     count = total = 0
     errors, seen = [], set()
+    now_ns = time.time_ns()
     try:
         for parent, dirs, files in os.walk(root, followlinks=False, onerror=errors.append):
             dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (Path(parent) / d).is_symlink())
@@ -41,7 +44,8 @@ def project_revision(root: Path, *, cache: dict | None = None, full: bool = Fals
                 relative = path.relative_to(root).as_posix()
                 identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_mode)
                 previous = cache.get(relative) if cache is not None else None
-                if not full and previous and previous[0] == identity:
+                racy = abs(now_ns - stat.st_mtime_ns) < _RACY_MTIME_WINDOW_NS
+                if not full and not racy and previous and previous[0] == identity:
                     content_hash = previous[1]
                 else:
                     hasher = hashlib.sha256()

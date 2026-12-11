@@ -252,12 +252,39 @@ def format_provider_error(error: httpx.HTTPStatusError, provider: str) -> LlmErr
 class LLMProvider(ABC):
     """Base class for LLM providers."""
 
-    def __init__(self, model: str, base_url: str, api_key: str = "", provider_id: str = ""):
+    def __init__(self, model: str, base_url: str, api_key: str = "", provider_id: str = "",
+                 reasoning_effort: str = "medium"):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.provider_id = provider_id or self.__class__.__name__
-        self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+        effort = str(reasoning_effort or "medium").strip().lower()
+        self.reasoning_effort = effort if effort in {"low", "medium", "high"} else "medium"
+        self._reasoning_sink = None
+        self.usage = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cached_tokens": 0,
+            "eval_duration_ns": 0,
+            "prompt_eval_duration_ns": 0,
+        }
+
+    def set_reasoning_sink(self, sink) -> None:
+        self._reasoning_sink = sink
+
+    def _ollama_think_param(self) -> bool | None:
+        if self.reasoning_effort == "low":
+            return False
+        if self.reasoning_effort == "high":
+            return True
+        return None
+
+    @staticmethod
+    def _think_unsupported_status(status_code: int, body_text: str) -> bool:
+        if status_code not in {400, 422}:
+            return False
+        low = (body_text or "").lower()
+        return "think" in low or "unknown field" in low or "invalid" in low
 
     def _record_usage(self, data: dict[str, Any]) -> None:
         if not isinstance(data, dict):
@@ -278,6 +305,10 @@ class LLMProvider(ABC):
             self.usage["prompt_tokens"] += int(data.get("prompt_eval_count") or 0)
         if data.get("eval_count"):
             self.usage["completion_tokens"] += int(data.get("eval_count") or 0)
+        if data.get("eval_duration"):
+            self.usage["eval_duration_ns"] = int(self.usage.get("eval_duration_ns") or 0) + int(data.get("eval_duration") or 0)
+        if data.get("prompt_eval_duration"):
+            self.usage["prompt_eval_duration_ns"] = int(self.usage.get("prompt_eval_duration_ns") or 0) + int(data.get("prompt_eval_duration") or 0)
 
     def _completion_limit(self, kind: str | None = None) -> dict[str, int]:
         key = 'max_completion_tokens' if self.provider_id == 'openai' else 'max_tokens'
@@ -294,11 +325,14 @@ class LLMProvider(ABC):
         ...
 
     async def stream_text(self, prompt: str):
-        """Stream only public answer text; provider reasoning fields stay private."""
+        """Stream public answer text; forward optional thinking tokens to reasoning sink if set."""
         if self.provider_id == "ollama":
             endpoint = self.base_url + "/api/generate"
-            payload = {"model": self.model, "prompt": prompt, "stream": True,
+            payload: dict[str, Any] = {"model": self.model, "prompt": prompt, "stream": True,
                        "options": {"temperature": 0.7, "num_predict": output_budget()}}
+            think_flag = self._ollama_think_param()
+            if think_flag is not None:
+                payload["think"] = think_flag
             headers = {}
         else:
             endpoint = self.base_url + "/chat/completions"
@@ -306,49 +340,71 @@ class LLMProvider(ABC):
                        "messages": [{"role": "user", "content": prompt}]}
             if self.provider_id == "openai":
                 payload["stream_options"] = {"include_usage": True}
+                if self._supports_openai_reasoning_effort():
+                    payload["reasoning_effort"] = self.reasoning_effort
             headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as error:
-                        raise format_provider_error(error, self.provider_id) from error
-                # Some compatibility servers ignore stream=true and return JSON.
-                if "application/json" in response.headers.get("content-type", ""):
-                    data = json.loads(await response.aread())
-                    check_generation(data)
-                    self._record_usage(data)
-                    yield (data.get("response", "") if self.provider_id == "ollama" else
-                           data["choices"][0]["message"].get("content", ""))
+            for retry_plain in (False, True):
+                async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
+                    if response.status_code >= 400:
+                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                        if not retry_plain and self.provider_id == "ollama" and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
+                            payload.pop("think", None)
+                            continue
+                        if not retry_plain and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                            payload.pop("reasoning_effort", None)
+                            continue
+                        try:
+                            response.raise_for_status()
+                        except httpx.HTTPStatusError as error:
+                            raise format_provider_error(error, self.provider_id) from error
+                    # Some compatibility servers ignore stream=true and return JSON.
+                    if "application/json" in response.headers.get("content-type", ""):
+                        data = json.loads(await response.aread())
+                        check_generation(data)
+                        self._record_usage(data)
+                        if self.provider_id == "ollama" and data.get("thinking") and callable(self._reasoning_sink):
+                            self._reasoning_sink(str(data["thinking"]))
+                        yield (data.get("response", "") if self.provider_id == "ollama" else
+                               data["choices"][0]["message"].get("content", ""))
+                        return
+                    finished = False
+                    async for line in response.aiter_lines():
+                        if self.provider_id == "ollama":
+                            if line.strip():
+                                data = json.loads(line)
+                                check_generation(data)
+                                if data.get("done"):
+                                    self._record_usage(data)
+                                finished = finished or bool(data.get('done'))
+                                if data.get("thinking") and callable(self._reasoning_sink):
+                                    self._reasoning_sink(str(data["thinking"]))
+                                yield str(data.get("response") or "")
+                        elif line.startswith("data:"):
+                            raw = line[5:].strip()
+                            if raw == "[DONE]":
+                                finished = True
+                                break
+                            if raw:
+                                data = json.loads(raw)
+                                check_generation(data)
+                                if data.get("usage"):
+                                    self._record_usage(data)
+                                choices = data.get("choices") or []
+                                if choices:
+                                    finished = finished or bool(choices[0].get('finish_reason'))
+                                    delta_obj = choices[0].get("delta") or {}
+                                    r_piece = str(delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or "")
+                                    if r_piece and callable(self._reasoning_sink):
+                                        self._reasoning_sink(r_piece)
+                                    yield str(delta_obj.get("content") or "")
+                    if not finished:
+                        raise LlmError('模型响应流提前结束，未收到完成标记，本次生成未完成。')
                     return
-                finished = False
-                async for line in response.aiter_lines():
-                    if self.provider_id == "ollama":
-                        if line.strip():
-                            data = json.loads(line)
-                            check_generation(data)
-                            if data.get("done"):
-                                self._record_usage(data)
-                            finished = finished or bool(data.get('done'))
-                            yield str(data.get("response") or "")
-                    elif line.startswith("data:"):
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
-                            finished = True
-                            break
-                        if raw:
-                            data = json.loads(raw)
-                            check_generation(data)
-                            if data.get("usage"):
-                                self._record_usage(data)
-                            choices = data.get("choices") or []
-                            if choices:
-                                finished = finished or bool(choices[0].get('finish_reason'))
-                                yield str(choices[0].get("delta", {}).get("content") or "")
-                if not finished:
-                    raise LlmError('模型响应流提前结束，未收到完成标记，本次生成未完成。')
+
+    def _supports_openai_reasoning_effort(self) -> bool:
+        low_m = (self.model or "").lower()
+        return self.provider_id == "openai" and any(low_m.startswith(p) for p in ("o1", "o3", "o4", "gpt-5", "codex"))
 
     async def list_models(self) -> list[dict[str, Any]]:
         """Best-effort model listing. Falls back to a static catalogue."""
@@ -443,14 +499,27 @@ class OllamaProvider(LLMProvider):
             raise LlmError(f"Ollama returned invalid JSON: {raw[:400]}")
 
     async def complete_text(self, prompt: str) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
             "stream": False,
             "options": {"temperature": 0.7, "num_predict": output_budget()},
         }
-        response = await self._post_with_retry(
-            f"{self.base_url}/api/generate", payload, timeout=TEXT_TIMEOUT)
+        think_flag = self._ollama_think_param()
+        if think_flag is not None:
+            payload["think"] = think_flag
+        try:
+            response = await self._post_with_retry(
+                f"{self.base_url}/api/generate", payload, timeout=TEXT_TIMEOUT)
+        except LlmError as error:
+            cause = error.__cause__
+            if ("think" in payload and isinstance(cause, httpx.HTTPStatusError)
+                    and self._think_unsupported_status(cause.response.status_code, cause.response.text)):
+                payload.pop("think", None)
+                response = await self._post_with_retry(
+                    f"{self.base_url}/api/generate", payload, timeout=TEXT_TIMEOUT)
+            else:
+                raise
         data = response.json()
         check_generation(data)
         self._record_usage(data)
@@ -459,74 +528,100 @@ class OllamaProvider(LLMProvider):
     async def chat_tools(self, messages: list[dict[str, Any]],
                          tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Native tool calling through /api/chat."""
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "tools": tools,
             "stream": False,
             "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
         }
-        response = await self._post_with_retry(
-            f"{self.base_url}/api/chat", payload, timeout=TEXT_TIMEOUT)
+        think_flag = self._ollama_think_param()
+        if think_flag is not None:
+            payload["think"] = think_flag
+        try:
+            response = await self._post_with_retry(
+                f"{self.base_url}/api/chat", payload, timeout=TEXT_TIMEOUT)
+        except LlmError as error:
+            cause = error.__cause__
+            if ("think" in payload and isinstance(cause, httpx.HTTPStatusError)
+                    and self._think_unsupported_status(cause.response.status_code, cause.response.text)):
+                payload.pop("think", None)
+                response = await self._post_with_retry(
+                    f"{self.base_url}/api/chat", payload, timeout=TEXT_TIMEOUT)
+            else:
+                raise
         data = response.json()
         check_generation(data, "tool" if tools else "text")
         self._record_usage(data)
         message = data.get("message") or {}
-        return {"content": (message.get("content") or "").strip(),
-                "tool_calls": message.get("tool_calls") or []}
+        out: dict[str, Any] = {
+            "content": (message.get("content") or "").strip(),
+            "tool_calls": message.get("tool_calls") or [],
+        }
+        if message.get("thinking"):
+            out["reasoning_content"] = str(message["thinking"])
+        return out
 
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
         """Stream native tool-calling turns through /api/chat."""
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "tools": tools,
             "stream": True,
             "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
         }
+        think_flag = self._ollama_think_param()
+        if think_flag is not None:
+            payload["think"] = think_flag
         async with client_session(self.base_url, timeout=TEXT_TIMEOUT) as client:
-            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as error:
-                        raise format_provider_error(error, self.provider_id) from error
-                if "application/json" in response.headers.get("content-type", ""):
-                    data = json.loads(await response.aread())
-                    check_generation(data, "tool" if tools else "text")
-                    self._record_usage(data)
-                    message = data.get("message") or {}
-                    chunk = {
-                        "delta": (message.get("content") or ""),
-                        "tool_calls": message.get("tool_calls") or [],
-                        "done": True,
-                    }
-                    if message.get("thinking"):
-                        chunk["reasoning_content"] = str(message["thinking"])
-                    yield chunk
-                    return
-                finished = False
-                async for line in response.aiter_lines():
-                    if not line.strip():
-                        continue
-                    data = json.loads(line)
-                    check_generation(data, "tool" if tools else "text")
-                    if data.get("done"):
+            for retry_plain in (False, True):
+                async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
+                    if response.status_code >= 400:
+                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                        if not retry_plain and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
+                            payload.pop("think", None)
+                            continue
+                        try:
+                            response.raise_for_status()
+                        except httpx.HTTPStatusError as error:
+                            raise format_provider_error(error, self.provider_id) from error
+                    if "application/json" in response.headers.get("content-type", ""):
+                        data = json.loads(await response.aread())
+                        check_generation(data, "tool" if tools else "text")
                         self._record_usage(data)
-                    finished = finished or bool(data.get('done'))
-                    message = data.get("message") or {}
-                    out_chunk: dict[str, Any] = {
-                        "delta": str(message.get("content") or ""),
-                        "tool_calls": message.get("tool_calls") or [],
-                        "done": bool(data.get("done")),
-                    }
-                    if message.get("thinking"):
-                        out_chunk["reasoning_delta"] = str(message["thinking"])
-                    yield out_chunk
-                if not finished:
-                    raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                        message = data.get("message") or {}
+                        chunk = {
+                            "delta": (message.get("content") or ""),
+                            "tool_calls": message.get("tool_calls") or [],
+                            "done": True,
+                        }
+                        if message.get("thinking"):
+                            chunk["reasoning_content"] = str(message["thinking"])
+                        yield chunk
+                        return
+                    finished = False
+                    async for line in response.aiter_lines():
+                        if not line.strip():
+                            continue
+                        data = json.loads(line)
+                        check_generation(data, "tool" if tools else "text")
+                        if data.get("done"):
+                            self._record_usage(data)
+                        finished = finished or bool(data.get('done'))
+                        message = data.get("message") or {}
+                        out_chunk: dict[str, Any] = {
+                            "delta": str(message.get("content") or ""),
+                            "tool_calls": message.get("tool_calls") or [],
+                            "done": bool(data.get("done")),
+                        }
+                        if message.get("thinking"):
+                            out_chunk["reasoning_delta"] = str(message["thinking"])
+                        yield out_chunk
+                    if not finished:
+                        raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                    return
 
     async def list_models(self) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -670,82 +765,89 @@ class OpenAICompatProvider(LLMProvider):
         }
         if self.provider_id == "openai":
             payload["stream_options"] = {"include_usage": True}
+            if self._supports_openai_reasoning_effort():
+                payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
         endpoint = f"{self.base_url}/chat/completions"
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as error:
-                        raise format_provider_error(error, self.provider_id) from error
-                if "application/json" in response.headers.get("content-type", ""):
-                    data = json.loads(await response.aread())
-                    check_generation(data, mode)
-                    self._record_usage(data)
-                    message = (data.get("choices") or [{}])[0].get("message") or {}
-                    chunk: dict[str, Any] = {
-                        "delta": (message.get("content") or ""),
-                        "tool_calls": message.get("tool_calls") or [],
-                        "done": True,
-                    }
-                    if message.get("reasoning_content"):
-                        chunk["reasoning_content"] = message["reasoning_content"]
-                    yield chunk
-                    return
-                finished = False
-                pending_calls: dict[int, dict[str, Any]] = {}
-                reasoning_parts: list[str] = []
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if raw == "[DONE]":
-                        finished = True
-                        break
-                    if not raw:
-                        continue
-                    data = json.loads(raw)
-                    check_generation(data, mode)
-                    if data.get("usage"):
+            for retry_plain in (False, True):
+                async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        if not retry_plain and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                            payload.pop("reasoning_effort", None)
+                            continue
+                        try:
+                            response.raise_for_status()
+                        except httpx.HTTPStatusError as error:
+                            raise format_provider_error(error, self.provider_id) from error
+                    if "application/json" in response.headers.get("content-type", ""):
+                        data = json.loads(await response.aread())
+                        check_generation(data, mode)
                         self._record_usage(data)
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    choice = choices[0]
-                    if choice.get("finish_reason"):
-                        finished = True
-                    delta = choice.get("delta") or {}
-                    r_piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
-                    if r_piece:
-                        reasoning_parts.append(r_piece)
-                        yield {"delta": "", "reasoning_delta": r_piece, "tool_calls": [], "done": False}
-                    for tc in delta.get("tool_calls") or []:
-                        idx = int(tc.get("index", len(pending_calls)))
-                        slot = pending_calls.setdefault(idx, {
-                            "id": tc.get("id") or "",
-                            "type": tc.get("type") or "function",
-                            "function": {"name": "", "arguments": ""},
-                        })
-                        if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["function"]["name"] += str(fn["name"])
-                        if fn.get("arguments"):
-                            slot["function"]["arguments"] += str(fn["arguments"])
-                    content_piece = str(delta.get("content") or "")
-                    if content_piece:
-                        yield {"delta": content_piece, "tool_calls": [], "done": False}
-                if not finished:
-                    raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
-                final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
-                final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
-                if reasoning_parts:
-                    final_chunk["reasoning_content"] = "".join(reasoning_parts)
-                yield final_chunk
+                        message = (data.get("choices") or [{}])[0].get("message") or {}
+                        chunk: dict[str, Any] = {
+                            "delta": (message.get("content") or ""),
+                            "tool_calls": message.get("tool_calls") or [],
+                            "done": True,
+                        }
+                        if message.get("reasoning_content"):
+                            chunk["reasoning_content"] = message["reasoning_content"]
+                        yield chunk
+                        return
+                    finished = False
+                    pending_calls: dict[int, dict[str, Any]] = {}
+                    reasoning_parts: list[str] = []
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            finished = True
+                            break
+                        if not raw:
+                            continue
+                        data = json.loads(raw)
+                        check_generation(data, mode)
+                        if data.get("usage"):
+                            self._record_usage(data)
+                        choices = data.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        if choice.get("finish_reason"):
+                            finished = True
+                        delta = choice.get("delta") or {}
+                        r_piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                        if r_piece:
+                            reasoning_parts.append(r_piece)
+                            yield {"delta": "", "reasoning_delta": r_piece, "tool_calls": [], "done": False}
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index", len(pending_calls)))
+                            slot = pending_calls.setdefault(idx, {
+                                "id": tc.get("id") or "",
+                                "type": tc.get("type") or "function",
+                                "function": {"name": "", "arguments": ""},
+                            })
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["function"]["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                slot["function"]["arguments"] += str(fn["arguments"])
+                        content_piece = str(delta.get("content") or "")
+                        if content_piece:
+                            yield {"delta": content_piece, "tool_calls": [], "done": False}
+                    if not finished:
+                        raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                    final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
+                    final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
+                    if reasoning_parts:
+                        final_chunk["reasoning_content"] = "".join(reasoning_parts)
+                    yield final_chunk
+                    return
 
     async def list_models(self) -> list[dict[str, Any]]:
         try:

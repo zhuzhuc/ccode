@@ -169,3 +169,48 @@ def test_format_fallback_only_for_explicit_unsupported_format(monkeypatch):
     monkeypatch.setattr(llm, 'make_client', lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     assert asyncio.run(provider('openai').complete_json('task'))['tool'] == 'finish'
     assert len(requests) == 2 and 'response_format' not in requests[-1]
+
+
+def test_ollama_reasoning_effort_sets_think_flag_records_eval_duration_and_falls_back(monkeypatch):
+    requests = []
+
+    def handle(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if request.url.path.endswith('/api/chat') and payload.get('think') is False and len(requests) == 1:
+            return httpx.Response(400, json={'error': 'model does not support thinking'})
+        if request.url.path.endswith('/api/chat'):
+            return httpx.Response(200, json={
+                'message': {'content': 'fast answer', 'thinking': 'brief'},
+                'done': True,
+                'done_reason': 'stop',
+                'prompt_eval_count': 80,
+                'eval_count': 40,
+                'eval_duration': 1_000_000_000,
+            })
+        lines = [
+            json.dumps({'thinking': 'step 1 ', 'response': '', 'done': False}),
+            json.dumps({'thinking': '', 'response': 'hello', 'done': True, 'done_reason': 'stop', 'eval_count': 12, 'eval_duration': 500_000_000}),
+        ]
+        return httpx.Response(200, text='\n'.join(lines), headers={'content-type': 'application/x-ndjson'})
+
+    monkeypatch.setattr(llm, 'make_client', lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+
+    # 1. Low effort sends think=False, retries cleanly without think on 400, and records eval_duration_ns.
+    client_low = llm.OllamaProvider('qwen3:30b', 'http://127.0.0.1:11434', provider_id='ollama', reasoning_effort='low')
+    res = asyncio.run(client_low.chat_tools([{'role': 'user', 'content': 'hi'}], []))
+    assert res['content'] == 'fast answer'
+    assert requests[0].get('think') is False
+    assert 'think' not in requests[1]
+    assert client_low.usage['eval_duration_ns'] == 1_000_000_000
+
+    # 2. High effort sends think=True on stream_text and forwards thinking chunks to sink.
+    client_high = llm.OllamaProvider('qwen3:30b', 'http://127.0.0.1:11434', provider_id='ollama', reasoning_effort='high')
+    seen_r = []
+    client_high.set_reasoning_sink(seen_r.append)
+    async def collect():
+        return ''.join([c async for c in client_high.stream_text('explain')])
+    assert asyncio.run(collect()) == 'hello'
+    assert requests[-1].get('think') is True
+    assert seen_r == ['step 1 ']
+    assert client_high.usage['eval_duration_ns'] == 500_000_000

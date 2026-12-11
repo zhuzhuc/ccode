@@ -34,6 +34,7 @@ class ChatRequest(BaseModel):
     api_key: str = ""
     conversation_id: str | None = Field(default=None, max_length=128)
     deep_think: bool = False
+    reasoning_effort: Literal["low", "medium", "high"] = "medium"
     use_tools: bool = True
     mode: Literal["agent", "plan", "ask"] = "agent"
     target: str | None = None

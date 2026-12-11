@@ -639,3 +639,105 @@ test('Markdown keeps loose ordered lists with nested bullets inside a single <ol
   const started = render('3. 第三步\n\n4. 第四步');
   assert.ok(started.includes('<ol start="3">'));
 });
+
+test('harness deduplicates matching think/tool rows, hides redundant live footer, and formats tok/s telemetry', () => {
+  const mkEl = (tag = 'div') => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      hidden: false,
+      open: false,
+      textContent: '',
+      _html: '',
+      dataset: {},
+      children: [],
+      parentNode: null,
+      classList: {
+        _s: new Set(),
+        add(...xs) { xs.forEach(x => this._s.add(x)); },
+        remove(...xs) { xs.forEach(x => this._s.delete(x)); },
+        toggle(x, f) { if (f === undefined) { if (this._s.has(x)) this._s.delete(x); else this._s.add(x); } else if (f) this._s.add(x); else this._s.delete(x); },
+        contains(x) { return this._s.has(x); },
+      },
+      setAttribute() {},
+      addEventListener() {},
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+          this.parentNode = null;
+        }
+      },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentNode = this; this.children.push(n); } } },
+      appendChild(n) { this.append(n); return n; },
+      prepend(n) { if (n && typeof n === 'object') { n.parentNode = this; this.children.unshift(n); } },
+      before(n) { if (this.parentNode && n) this.parentNode.append(n); },
+      replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+      insertAdjacentHTML(_, h) { this._html += h; },
+      set innerHTML(v) { this._html = String(v); },
+      get innerHTML() { return this._html; },
+      querySelector(sel) {
+        if (sel === '.msg-tools') return this._tools || null;
+        if (sel === '.harness-pending') return this._pending || (this._pending = mkEl('div'));
+        if (sel === '.harness-activity') return this._activity || (this._activity = mkEl('details'));
+        if (sel === '.harness-live-foot') return this._liveFoot || (this._liveFoot = mkEl('div'));
+        if (sel === '.harness-answer') return this._answer || (this._answer = mkEl('div'));
+        if (sel === '.harness-steps') return this._steps || (this._steps = mkEl('ol'));
+        if (sel === '.ha-label') return this._haLabel || (this._haLabel = mkEl('span'));
+        if (sel === '.ha-meta') return this._haMeta || (this._haMeta = mkEl('span'));
+        if (sel === '.ha-duration') return this._haDur || (this._haDur = mkEl('span'));
+        if (sel === '.hs-icon') return this._hsIcon || (this._hsIcon = mkEl('span'));
+        if (sel === '.hs-title') return this._hsTitle || (this._hsTitle = mkEl('span'));
+        if (sel === '.hs-status') return this._hsStatus || (this._hsStatus = mkEl('span'));
+        if (sel === '.hs-reason') return this._hsReason || (this._hsReason = mkEl('p'));
+        if (sel === '.hs-output') return this._hsOutput || (this._hsOutput = mkEl('div'));
+        if (sel === '.hs-approval') return this._hsApproval || (this._hsApproval = mkEl('div'));
+        if (sel === '.hs-copy') return this._hsCopy || (this._hsCopy = mkEl('button'));
+        if (sel === '.hs-command') return this._hsCmd || null;
+        if (sel === 'pre') return this._pre || (this._pre = mkEl('pre'));
+        if (sel === 'summary') return this._sum || (this._sum = mkEl('summary'));
+        if (sel === 'details') return this._det || (this._det = mkEl('details'));
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+    return el;
+  };
+  const chatMessages = mkEl('div');
+  const ctx = vm.createContext({
+    Date, Map, Set, Array, Number, String, Boolean, Math,
+    window: {}, lang: 'zh', conversationId: 'c-dedup', chatHistory: [],
+    document: { createElement: mkEl },
+    $: (id) => id === 'chatMessages' ? chatMessages : null,
+    fmtMsg: (s) => `<p>${s}</p>`,
+    addMessageTools: (el) => { const t = mkEl('div'); el._tools = t; el.append(t); },
+    regenIcon: () => '<svg></svg>',
+    regenerateLast: () => {},
+    t: (k) => k,
+    formatTurnDuration: (ms) => Math.round(ms / 1000) + 's',
+    chatNearBottom: () => true,
+    scrollDown: () => {},
+    saveChatHistory: () => {},
+    renderChatRail: () => {},
+    copyText: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const turn = ctx.startHarness({ mode: 'agent' });
+  turn.step({ type: 'think', tool: 'think', summary: '读取本机系统与硬件配置信息', ok: true });
+  assert.equal(turn.root.querySelector('.harness-steps').children.length, 1);
+  turn.step({ type: 'tool_start', call_id: 'c1', tool: 'win_system_info', reason: '读取本机系统与硬件配置信息', summary: '读取本机系统与硬件配置信息', status: 'running' });
+  // Duplicate think DOM node was absorbed by matching tool row, leaving 1 clean row, while events keep both.
+  assert.equal(turn.root.querySelector('.harness-steps').children.length, 1);
+  assert.equal(turn.liveFoot.hidden, true);
+  assert.deepEqual(Array.from(turn.snapshot().steps, s => s.call_id || s.type), ['think', 'c1']);
+
+  turn.elapsed = 18000;
+  turn.answer('本机配置如下', { telemetry: { out_tokens: 342, tok_per_sec: 42 } });
+  const pill = turn.answerEl._tools.children.find(c => c.className === 'turn-meta-pill');
+  assert.ok(pill && pill.textContent.includes('342 tok') && pill.textContent.includes('42 tok/s'), pill?.textContent);
+
+  assert.ok(ctx.formatStepRichHtml({ tool: 'win_process_list' }, false, false).includes('本机运行进程'));
+  assert.ok(ctx.formatStepRichHtml({ tool: 'win_network_services' }, false, false).includes('监听端口与网络服务'));
+  assert.ok(ctx.formatStepRichHtml({ tool: 'project_file_search', summary: 'run_chat_turn' }, false, false).includes('Searched'));
+});

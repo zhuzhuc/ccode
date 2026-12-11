@@ -145,6 +145,27 @@ function formatStepRichHtml(merged, running, pending) {
     const detail = String(merged?.reason || (curLang === 'zh' ? '本机系统与硬件配置' : 'System & hardware specs')).trim();
     return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${escapeStepHtml(detail)}</span>`;
   }
+  if (['win_process_list', 'mac_process_list'].includes(tool)) {
+    const verb = running ? (curLang === 'zh' ? '正在查看' : 'Inspecting') : (curLang === 'zh' ? '已查看' : 'Inspected');
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${curLang === 'zh' ? '本机运行进程' : 'Running processes'}</span>`;
+  }
+  if (['win_network_services', 'mac_network_services'].includes(tool)) {
+    const verb = running ? (curLang === 'zh' ? '正在排查' : 'Scanning') : (curLang === 'zh' ? '已排查' : 'Inspected');
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${curLang === 'zh' ? '监听端口与网络服务' : 'Listening ports & services'}</span>`;
+  }
+  if (['win_window_list', 'mac_window_list', 'win_window_control', 'mac_window_control'].includes(tool)) {
+    const verb = running ? (curLang === 'zh' ? '正在操作' : 'Managing') : (curLang === 'zh' ? '已完成' : 'Managed');
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${escapeStepHtml(String(merged?.reason || (curLang === 'zh' ? '桌面窗口' : 'Desktop windows')))}</span>`;
+  }
+  if (['win_screenshot', 'mac_screenshot'].includes(tool)) {
+    const verb = running ? (curLang === 'zh' ? '正在截屏' : 'Capturing') : (curLang === 'zh' ? '已截屏' : 'Captured');
+    return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${curLang === 'zh' ? '当前桌面画面' : 'Desktop screen'}</span>`;
+  }
+  if (['project_file_search', 'search_string'].includes(tool)) {
+    const verb = running ? 'Searching' : 'Searched';
+    const q = String(merged?.summary || merged?.reason || '').trim();
+    return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(q)}</code>`;
+  }
   if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
     const verb = running ? 'Reading' : 'Read';
     return `<span class="hs-verb">${verb}</span> <span class="hs-folder-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="hs-file-name">${escapeStepHtml(file)}</span></span>`;
@@ -281,6 +302,7 @@ class HarnessTurn {
         item.append(details);
       }
       this.root.querySelector('.harness-steps').append(item);
+      this._pendingPlanRow = { el: item, text: String(this.lastPlan || '').trim(), hasProse: Boolean(proseText && proseText !== this.lastPlan) };
       this.events.push({...step});this.pending.hidden=true;this.activity.hidden=false;
       this.updateHeading();
       if(!this.finished)scrollDown();
@@ -290,6 +312,15 @@ class HarnessTurn {
     const previous = this.steps.get(key);
     const merged = {...previous, ...step, reason: step.reason || previous?.reason || this.lastPlan};
     if (step.type !== 'tool_start') merged.status = step.status || (step.ok ? 'completed' : 'failed');
+    if (this._pendingPlanRow && !this._pendingPlanRow.hasProse) {
+      const pTxt = this._pendingPlanRow.text;
+      const rTxt = String(merged.reason || '').trim();
+      const sTxt = String(merged.summary || '').trim();
+      if (pTxt && (pTxt === rTxt || pTxt === sTxt || rTxt.includes(pTxt) || pTxt.includes(rTxt))) {
+        this._pendingPlanRow.el?.remove();
+      }
+      this._pendingPlanRow = null;
+    }
     this.steps.set(key, merged);
     this.pending.hidden = true; this.activity.hidden = false;
     let item = this.rows.get(key);
@@ -612,10 +643,7 @@ class HarnessTurn {
     this.activity.querySelector('.ha-duration').textContent = formatTurnDuration(this.elapsed ?? Date.now() - this.started);
     this.activity.classList.toggle('is-running', !this.finished);
     if (this.liveFoot) {
-      this.liveFoot.hidden = this.finished;
-      if (!this.finished) {
-        this.liveFoot.textContent = zh ? `已进行 ${values.length} 个步骤…` : `${values.length} step(s) in progress…`;
-      }
+      this.liveFoot.hidden = true;
     }
   }
   finish(status, { skipFlush = false } = {}) {
@@ -817,8 +845,8 @@ class HarnessTurn {
       else if (this.mode === 'ask') metaBits.push(zh ? '问答模式' : 'Ask');
       if ((this.elapsed || 0) >= 1000) metaBits.push(formatTurnDuration(this.elapsed));
       const tel = this.telemetry || {};
-      const outTok = Number(tel.output_tokens || tel.completion_tokens || 0);
-      const tps = Number(tel.tok_per_s || tel.tokens_per_second || 0);
+      const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
+      const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
       if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
       if (tps > 0) metaBits.push(Math.round(tps) + ' tok/s');
       if (metaBits.length) {

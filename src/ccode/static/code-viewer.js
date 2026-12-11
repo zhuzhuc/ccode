@@ -1196,7 +1196,12 @@
       '<div class="mp-tier-bar">' +
         '<span class="mp-tier-label">' + (lang === 'zh' ? '推理强度' : 'Effort') + '</span>' +
         '<div class="mp-tiers">' +
-          ['Low', 'Medium', 'High'].map(tName => `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}">${tName}</button>`).join('') +
+          ['Low', 'Medium', 'High'].map(tName => {
+            const tips = lang === 'zh'
+              ? { Low: '极速直出（关闭长思考链，响应最快）', Medium: '均衡推理（使用模型默认思考链）', High: '深度思考（开启完整思考与依据摘要）' }
+              : { Low: 'Fast direct reply (disables long thinking)', Medium: 'Balanced reasoning (model default)', High: 'Deep reasoning with evidence summary' };
+            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${tName}</button>`;
+          }).join('') +
         '</div>' +
       '</div>' +
       '<div class="mp-foot">' +
