@@ -8758,3 +8758,253 @@ body .app .rightbar .rl-text {
   border: 1px solid var(--h-line) !important;
   background: var(--h-bg) !important;
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Dialogue Flow & Visual Craft Polish (Thinking live preview, streaming caret,
+   user hover actions, inline branch editor, unread stream pill, typography)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Thinking… / Thinking Card Live Preview & Shimmer */
+body .app .harness-thinking > summary {
+  gap: 8px !important;
+  min-width: 0;
+}
+
+body .app .harness-thinking .ht-title {
+  flex: none;
+  font-weight: 560;
+  color: var(--h-muted);
+}
+
+body .app .harness-thinking.is-thinking .ht-title {
+  background: linear-gradient(
+    90deg,
+    var(--h-muted) 0%,
+    var(--h-muted) 35%,
+    var(--h-ink) 50%,
+    var(--h-muted) 65%,
+    var(--h-muted) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: agyShimmer 2s linear infinite;
+}
+
+body .app .harness-thinking .ht-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 11.5px/1.3 var(--win-font);
+  color: color-mix(in srgb, var(--h-muted) 72%, transparent);
+  padding-left: 2px;
+}
+
+body .app .harness-thinking .ht-preview[hidden] {
+  display: none !important;
+}
+
+body .app .harness-thinking .ht-meta {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 2. Live Streaming Caret & Live Code Block Pill */
+@keyframes ccodeCaretBlink {
+  0%, 49% { opacity: 0.85; }
+  50%, 100% { opacity: 0.12; }
+}
+
+body .app .harness-answer.is-streaming > p:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.16em;
+  border-radius: 1px;
+  background: var(--win-accent);
+  animation: ccodeCaretBlink 0.9s ease-in-out infinite;
+}
+
+body .app .md-code-streaming-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 11px/1 var(--win-mono);
+  color: var(--h-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+body .app .md-code-streaming-pill .mcs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--win-accent);
+  animation: winLiveDotPulse 1.4s ease-in-out infinite;
+}
+
+/* 3. Smooth Entry Animation (live messages only, never bulk history restore) */
+@keyframes ccodeMsgIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+body .app .msg.is-live-enter,
+body .app .harness-turn.is-streaming {
+  animation: ccodeMsgIn 0.16s ease-out both;
+}
+
+/* 4. Spotless User Bubble Hover Actions & Obsidian Inline Branch Editor */
+body .app .msg.u .msg-tools {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  margin-top: 4px !important;
+}
+
+body .app .msg.u:hover .msg-tools,
+body .app .msg.u:focus-within .msg-tools {
+  opacity: 0.88;
+}
+
+body .app .msg.u .msg-edit {
+  margin-top: 6px;
+  border-radius: 14px !important;
+  border: 1px solid var(--win-border-strong) !important;
+  background: var(--h-composer) !important;
+  padding: 10px 12px 9px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+body .app .msg.u .msg-edit-input {
+  width: 100%;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--h-ink) !important;
+  font: 14px/1.6 var(--win-font) !important;
+  resize: none;
+  outline: none;
+}
+
+body .app .msg.u .msg-edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-line);
+}
+
+body .app .msg.u .msg-edit-hint {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--h-muted);
+}
+
+body .app .msg.u .msg-edit-cancel {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-muted);
+  font: 500 12px/1 var(--win-font);
+  cursor: pointer;
+}
+
+body .app .msg.u .msg-edit-cancel:hover {
+  color: var(--h-ink);
+  background: var(--h-soft);
+}
+
+body .app .msg.u .msg-edit-send {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--h-ink);
+  color: var(--h-bg);
+  font: 550 12px/1 var(--win-font);
+  cursor: pointer;
+}
+
+body .app .msg.u .msg-edit-send:hover {
+  opacity: 0.88;
+}
+
+body .app .msg.u .msg-edit-send kbd {
+  margin-left: 4px;
+  font: 500 10px/1 var(--win-mono);
+  opacity: 0.72;
+}
+
+/* 5. Unread Streaming Indicator on Floating Jump-to-Latest Button */
+body .app .jump-latest.is-unread {
+  border-color: var(--win-accent-border) !important;
+  color: var(--win-accent) !important;
+}
+
+body .app .jump-latest.is-unread::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--win-accent);
+  box-shadow: 0 0 0 2px var(--h-bg);
+  animation: winLiveDotPulse 1.5s ease-in-out infinite;
+}
+
+/* 6. Composer Mode Dot Semantics */
+body .app .composer-foot .cp-mode[data-mode="agent"] .cp-mode-dot { background: #5b7cfa; }
+body .app .composer-foot .cp-mode[data-mode="plan"] .cp-mode-dot { background: #a78bfa; }
+body .app .composer-foot .cp-mode[data-mode="ask"] .cp-mode-dot { background: #34d399; }
+
+/* 7. Refined Assistant Markdown Typography & Table Rhythm */
+body .app .harness-answer h1,
+body .app .harness-answer h2,
+body .app .harness-answer h3 {
+  letter-spacing: -0.015em;
+  color: var(--h-ink);
+  margin: 18px 0 8px;
+  line-height: 1.38;
+}
+
+body .app .harness-answer h1:first-child,
+body .app .harness-answer h2:first-child,
+body .app .harness-answer h3:first-child {
+  margin-top: 2px;
+}
+
+body .app .harness-answer hr {
+  border: 0;
+  border-top: 1px solid var(--h-line);
+  margin: 16px 0;
+}
+
+body .app .harness-answer blockquote {
+  margin: 10px 0;
+  padding: 4px 0 4px 13px;
+  border-left: 2.5px solid var(--win-border-strong);
+  color: color-mix(in srgb, var(--h-ink) 78%, var(--h-muted));
+}
+
+body .app .harness-answer .md-table-wrap table th {
+  background: color-mix(in srgb, var(--h-ink) 4%, transparent);
+  font-weight: 600;
+}
+
+body .app .harness-answer .md-table-wrap table tbody tr:hover {
+  background: color-mix(in srgb, var(--h-ink) 2.5%, transparent);
+}

@@ -2410,6 +2410,17 @@ function setupEvents() {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptMention(); return; }
       if (e.key === 'Escape') { e.preventDefault(); hideMentionMenu(); return; }
     }
+    // Codex parity: ArrowUp in an empty composer recalls the last user prompt for quick tweak/resend
+    if (e.key === 'ArrowUp' && !$('userInput').value && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const prev = lastUserMsg || [...chatHistory].reverse().find(m => m && m.type === 'user' && m.text)?.text || '';
+      if (prev) {
+        e.preventDefault();
+        setComposerValue(prev);
+        const inp = $('userInput');
+        if (inp) inp.setSelectionRange(prev.length, prev.length);
+      }
+      return;
+    }
     // Claude Code / Codex parity: Shift+Tab cycles Agent -> Plan -> Ask mode
     if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
@@ -2425,6 +2436,21 @@ function setupEvents() {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     sendMessage();
+  });
+  // Double-Esc during active streaming stops cleanly without accidental cancellation.
+  let lastEscStopAt = 0;
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (!(chatRequestActive || activeRunId)) { lastEscStopAt = 0; return; }
+    if (document.querySelector('#cmdkOverlay:not([hidden]), #settingsPanel.open, .out-viewer, #winControlModal.open, dialog[open], .msg.u.is-editing')) return;
+    const now = Date.now();
+    if (now - lastEscStopAt <= 1600) {
+      lastEscStopAt = 0;
+      stopActiveTask();
+    } else {
+      lastEscStopAt = now;
+      toast(lang === 'zh' ? '再按一次 Esc 停止当前回复' : 'Press Esc again to stop', 'inf');
+    }
   });
   // Cmd/Ctrl+Enter also sends; ⌘K opens the command palette; ⌘N starts a new
   // thread; Esc dismisses the tool-confirm modal and closes the palette.
@@ -4143,8 +4169,9 @@ function addChatDOM(type, text, id, activity, directory) {
     chatMsgs.appendChild(el);
   }
   if (window.__ccodeBulkRender) return;
+  el.classList.add('is-live-enter');
   renderChatRail();
-  scrollDown();
+  scrollDown(type === 'user');
   if (type === 'user') window.CcodeLongform?.decorate();
 }
 
@@ -4312,7 +4339,7 @@ function fmtMsg(text) {
     const thinking = thMatch[1].trim();
     const respMatch = text.match(/\*\*回复.*?\*\*[:\s]*([\s\S]*)$/i);
     const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
-    return renderThinkingBlock('Think', thinking) +
+    return renderThinkingBlock('Thinking', thinking) +
       (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
   }
   const enMatch = text.match(/\*\*Thinking.*?\*\*[:\s]*([\s\S]*?)(?:\*\*Response.*?\*\*|---|$)/i);
@@ -4320,7 +4347,7 @@ function fmtMsg(text) {
     const thinking = enMatch[1].trim();
     const respMatch = text.match(/\*\*Response.*?\*\*[:\s]*([\s\S]*)$/i);
     const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
-    return renderThinkingBlock('Think', thinking) +
+    return renderThinkingBlock('Thinking', thinking) +
       (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
   }
   return fmtText(text);
@@ -4360,6 +4387,8 @@ function openShortcutsModal() {
         ['Shift+Tab', zh ? '切换 自动 / 规划 / 问答' : 'Cycle Agent / Plan / Ask'],
         ['@', zh ? '输入框快速提及并插入项目文件' : 'Mention & insert project file in composer'],
         ['Ctrl+Enter', zh ? '任务运行中立即中途引导' : 'Steer running turn live'],
+        ['↑', zh ? '空输入框召回上一条提问' : 'Recall last prompt when empty'],
+        ['Esc ×2', zh ? '快速停止正在生成的回复' : 'Double-press Esc to stop stream'],
         ['Ctrl+/', zh ? '打开 / 关闭快捷键指南' : 'Toggle shortcuts guide'],
       ],
     },
@@ -4418,7 +4447,10 @@ function openShortcutsModal() {
 function setChatUnread(on) {
   chatUnread = on;
   const btn = $('jumpLatest');
-  if (btn) btn.classList.toggle('show', on);
+  if (btn) {
+    btn.classList.toggle('show', on);
+    btn.classList.toggle('is-unread', Boolean(on && chatRequestActive));
+  }
 }
 function removeMsg(id) {
   const el = document.getElementById(id);

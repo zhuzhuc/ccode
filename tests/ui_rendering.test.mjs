@@ -981,10 +981,12 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
       appendChild(n) { this.children.push(n); return n; },
       prepend(n) { this.children.unshift(n); },
       replaceChildren() { this.children = []; },
+      insertAdjacentHTML(_, h) { this._html += h; },
       set innerHTML(v) { this._html = String(v); },
       get innerHTML() { return this._html; },
       querySelector(sel) {
         if (sel === '.ht-title') return this._htTitle || (this._htTitle = mkEl('span'));
+        if (sel === '.ht-preview') return this._htPreview || (this._htPreview = mkEl('span'));
         if (sel === '.ht-meta') return this._htMeta || (this._htMeta = mkEl('span'));
         if (sel === '.ht-body') return this._htBody || (this._htBody = mkEl('div'));
         if (sel === '.harness-pending') return this._pending || (this._pending = mkEl('div'));
@@ -1020,6 +1022,7 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
     $: (id) => id === 'chatMessages' ? chatMessages : null,
     fmtMsg: render,
     formatTurnDuration: (ms) => Math.round(ms / 1000) + 's',
+    chatNearBottom: () => true,
     scrollDown: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
@@ -1028,14 +1031,19 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
   const turn = ctx.startHarness({ mode: 'agent' });
   turn.showReasoning('正在推理步骤…');
   assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking…');
+  assert.equal(turn._reasoningEl.querySelector('.ht-preview').textContent, '正在推理步骤…');
+  // Transitioning into streamed answer settles Thinking immediately without waiting for finish()
+  turn.delta('最终结论');
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking');
+  assert.equal(turn._reasoningEl.querySelector('.ht-preview').hidden, true);
   turn.finish('completed');
-  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Think');
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking');
 
   const events = ctx.window.ccodeBuildTraceEvents();
   assert.equal(events.length, 4);
   assert.deepEqual(Array.from(events, e => [e.badge, e.track, e.category]), [
     ['INPUT', 'input', 'turns'],
-    ['THINK', 'model', 'subcalls'],
+    ['THINKING', 'model', 'subcalls'],
     ['TOOL', 'tool', 'calls'],
     ['ASSISTANT', 'model', 'turns'],
   ]);

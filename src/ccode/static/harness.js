@@ -201,6 +201,9 @@ class HarnessTurn {
     this._userToggledActivity = false;
     this._reasoningEl = null;
     this._reasoningChunks = [];
+    this._thinkingStartTs = 0;
+    this._thinkingElapsedMs = 0;
+    this._thinkingDone = restored;
     this.root = document.createElement('article');
     this.root.className = restored ? 'harness-turn' : 'harness-turn is-streaming';
     this.root.dataset.mode = this.mode;
@@ -223,32 +226,74 @@ class HarnessTurn {
     else this.timer = setInterval(() => this.updateHeading(), 1000);
     this.updateHeading();
   }
-  showReasoning(text, { id = '', replace = false } = {}) {
+  _formatThinkingMeta(charCount) {
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    const ms = this._thinkingDone
+      ? (this._thinkingElapsedMs || 0)
+      : (this._thinkingStartTs ? Date.now() - this._thinkingStartTs : 0);
+    const bits = [];
+    if (ms >= 1000) bits.push(formatTurnDuration(ms));
+    if (charCount > 0) bits.push(zh ? `${charCount.toLocaleString()} 字` : `${charCount.toLocaleString()} chars`);
+    return bits.join(' · ');
+  }
+  settleThinking() {
+    if (!this._reasoningEl || this._thinkingDone) return;
+    this._thinkingDone = true;
+    if (!this._thinkingElapsedMs && this._thinkingStartTs) {
+      this._thinkingElapsedMs = Date.now() - this._thinkingStartTs;
+    }
+    this._reasoningEl.classList.remove('is-thinking');
+    const titleEl = this._reasoningEl.querySelector('.ht-title');
+    if (titleEl) titleEl.textContent = 'Thinking';
+    const prevEl = this._reasoningEl.querySelector('.ht-preview');
+    if (prevEl) { prevEl.textContent = ''; prevEl.hidden = true; }
+    const metaEl = this._reasoningEl.querySelector('.ht-meta');
+    if (metaEl) {
+      const combined = this._reasoningChunks.join('\n\n');
+      metaEl.textContent = this._formatThinkingMeta(combined.length);
+    }
+  }
+  showReasoning(text, { id = '', replace = false, durationMs = 0 } = {}) {
     const clean = String(text || '').trim();
     if (!clean) return;
+    if (!this._thinkingStartTs && !this.finished) this._thinkingStartTs = Date.now();
+    if (durationMs > 0) this._thinkingElapsedMs = Math.max(this._thinkingElapsedMs || 0, durationMs);
     if (!this._reasoningSlots) this._reasoningSlots = new Map();
     const slotKey = id ? String(id) : (replace && this._lastReasoningKey ? this._lastReasoningKey : ('r-' + this._reasoningSlots.size));
     this._lastReasoningKey = slotKey;
-    if (replace || this._reasoningSlots.has(slotKey)) {
-      this._reasoningSlots.set(slotKey, clean);
-    } else {
-      this._reasoningSlots.set(slotKey, clean);
-    }
+    this._reasoningSlots.set(slotKey, clean);
     this._reasoningChunks = [...this._reasoningSlots.values()];
     if (!this._reasoningEl) {
       this._reasoningEl = document.createElement('details');
       this._reasoningEl.className = 'harness-thinking';
-      this._reasoningEl.innerHTML = '<summary><span class="ht-dot" aria-hidden="true"></span><span class="ht-title"></span><span class="ht-meta"></span>' + harnessIcons.chevron + '</summary><div class="ht-body"></div>';
+      this._reasoningEl.innerHTML = '<summary><span class="ht-dot" aria-hidden="true"></span><span class="ht-title"></span><span class="ht-preview" hidden></span><span class="ht-meta"></span>' + harnessIcons.chevron + '</summary><div class="ht-body"></div>';
       this.answerEl.before(this._reasoningEl);
     }
-    this._reasoningEl.classList.toggle('is-thinking', !this.finished);
+    const isLive = !this.finished && !this._thinkingDone;
+    this._reasoningEl.classList.toggle('is-thinking', isLive);
     const combined = this._reasoningChunks.join('\n\n');
     const titleEl = this._reasoningEl.querySelector('.ht-title');
+    const prevEl = this._reasoningEl.querySelector('.ht-preview');
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
     const bodyEl = this._reasoningEl.querySelector('.ht-body');
-    if (titleEl) titleEl.textContent = this.finished ? 'Think' : 'Thinking…';
-    if (metaEl) metaEl.textContent = lang === 'zh' ? `${combined.length.toLocaleString()} 字` : `${combined.length.toLocaleString()} chars`;
-    if (bodyEl) bodyEl.textContent = combined;
+    if (titleEl) titleEl.textContent = isLive ? 'Thinking…' : 'Thinking';
+    if (prevEl) {
+      if (isLive) {
+        const lines = combined.split('\n').map(l => l.trim()).filter(Boolean);
+        const snippet = (lines[lines.length - 1] || '').replace(/\s+/g, ' ').slice(0, 72);
+        prevEl.textContent = snippet;
+        prevEl.hidden = !snippet;
+      } else {
+        prevEl.textContent = '';
+        prevEl.hidden = true;
+      }
+    }
+    if (metaEl) metaEl.textContent = this._formatThinkingMeta(combined.length);
+    if (bodyEl) {
+      const stick = this._reasoningEl.open && (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 48);
+      bodyEl.textContent = combined;
+      if (stick) bodyEl.scrollTop = bodyEl.scrollHeight;
+    }
     this.pending.hidden = true;
     if (!this.finished) scrollDown();
   }
@@ -263,7 +308,7 @@ class HarnessTurn {
       return;
     }
     if (step.type === 'reasoning') {
-      this.showReasoning(step.output || step.content || step.summary || '', { id: step.id || '', replace: Boolean(step.replace) });
+      this.showReasoning(step.output || step.content || step.summary || '', { id: step.id || '', replace: Boolean(step.replace), durationMs: Number(step.duration_ms || 0) || 0 });
       if (step.id) {
         const idx = this.events.findIndex(e => e.type === 'reasoning' && e.id === step.id);
         if (idx >= 0) this.events[idx] = {...step};
@@ -300,7 +345,7 @@ class HarnessTurn {
       if (this.lastPlan) {
         const details=document.createElement('details'), summary=document.createElement('summary');
         const icon=document.createElement('span');icon.className='hp-icon';icon.innerHTML=planBadgesFor(step, this.planCount++);
-        const label=document.createElement('span');label.className='hp-label';label.textContent='Think';
+        const label=document.createElement('span');label.className='hp-label';label.textContent='Thinking';
         const text=document.createElement('span');text.className='hp-text';text.textContent=formatStageLabel(this.lastPlan);
         summary.append(icon,label,text);details.append(summary);
         if (step.output && step.output !== this.lastPlan) {
@@ -523,8 +568,11 @@ class HarnessTurn {
     ) {
       const firstNl = tail.indexOf('\n');
       const codeBody = firstNl >= 0 ? tail.slice(firstNl + 1) : '';
+      const liveLines = codeBody ? codeBody.split('\n').length : 0;
+      const zh = typeof lang === 'undefined' || lang === 'zh';
       if (this._liveCodeNode && this._liveCodePre && this._liveCodePre.parentNode === this.answerEl) {
         this._liveCodeNode.textContent = codeBody;
+        if (this._liveCodeStatus) this._liveCodeStatus.textContent = zh ? `正在生成 · ${liveLines} 行` : `Generating · ${liveLines} lines`;
         return;
       }
       while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
@@ -537,7 +585,15 @@ class HarnessTurn {
       const langSpan = document.createElement('span');
       langSpan.className = 'md-code-lang';
       langSpan.textContent = openFenceLang || 'code';
-      head.appendChild(langSpan);
+      const pill = document.createElement('span');
+      pill.className = 'md-code-streaming-pill';
+      const dot = document.createElement('span');
+      dot.className = 'mcs-dot';
+      const txt = document.createElement('span');
+      txt.className = 'mcs-txt';
+      txt.textContent = zh ? `正在生成 · ${liveLines} 行` : `Generating · ${liveLines} lines`;
+      pill.append(dot, txt);
+      head.append(langSpan, pill);
       const pre = document.createElement('pre');
       const code = document.createElement('code');
       code.textContent = codeBody;
@@ -546,6 +602,7 @@ class HarnessTurn {
       this.answerEl.appendChild(wrap);
       this._liveCodePre = wrap;
       this._liveCodeNode = code;
+      this._liveCodeStatus = txt;
       return;
     }
     while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
@@ -576,6 +633,7 @@ class HarnessTurn {
   }
   delta(text) {
     if (!text || this.finished) return;
+    if (this._reasoningEl && !this._thinkingDone) this.settleThinking();
     this.pending.hidden = true; this.answerEl.hidden = false;
     const wasEmpty = !this.text;
     this.text += text;
@@ -666,6 +724,10 @@ class HarnessTurn {
 
     this.activity.querySelector('.ha-duration').textContent = formatTurnDuration(this.elapsed ?? Date.now() - this.started);
     this.activity.classList.toggle('is-running', !this.finished);
+    if (this._reasoningEl && !this._thinkingDone && !this.finished) {
+      const metaEl = this._reasoningEl.querySelector('.ht-meta');
+      if (metaEl) metaEl.textContent = this._formatThinkingMeta(this._reasoningChunks.join('\n\n').length);
+    }
     if (this.liveFoot) {
       this.liveFoot.hidden = true;
     }
@@ -685,9 +747,7 @@ class HarnessTurn {
     this.pending.hidden = true;
     if (this.liveFoot) this.liveFoot.hidden = true;
     if (this._reasoningEl) {
-      this._reasoningEl.classList.remove('is-thinking');
-      const tEl = this._reasoningEl.querySelector('.ht-title');
-      if (tEl) tEl.textContent = 'Think';
+      this.settleThinking();
     }
     if (!skipFlush && this.text && !this.answerEl.querySelector('.msg-tools')) {
       this.renderAnswerText();
@@ -718,6 +778,7 @@ class HarnessTurn {
       task_id: this.taskId,
       completed_at: this.completedAt,
       duration_ms: this.elapsed ?? Date.now() - this.started,
+      thinking_ms: this._thinkingElapsedMs || 0,
       status: this.activity.dataset.state || 'completed'
     };
   }
@@ -835,6 +896,17 @@ class HarnessTurn {
         },
       });
     }
+    if (!chips.length && typeof window !== 'undefined' && window.CcodeArtifacts?.collect && this.text) {
+      const turnArts = window.CcodeArtifacts.collect([{ type: 'agent', text: this.text }]).filter(a => !a.isFile && (a.kind === 'svg' || a.kind === 'html'));
+      const firstArt = turnArts[0];
+      if (firstArt) {
+        chips.push({
+          label: zh ? `在右侧栏查看 ${firstArt.name}` : `Preview ${firstArt.name}`,
+          primary: false,
+          run: () => window.CcodeArtifacts?.openCodeInSidebar?.({ lang: firstArt.kind, code: firstArt.text, name: firstArt.name }),
+        });
+      }
+    }
     if (!chips.length) return;
     const bar = document.createElement('div');
     bar.className = 'harness-next-bar is-chips';
@@ -879,6 +951,16 @@ class HarnessTurn {
         pill.textContent = metaBits.join(' · ');
         tools.prepend(pill);
       }
+    }
+    if ((this.steps.size || this._reasoningEl) && tools) {
+      const traceBtn = document.createElement('button');
+      traceBtn.type = 'button';
+      traceBtn.className = 'msg-tool';
+      traceBtn.title = lang === 'zh' ? '查看执行轨迹 (Trajectory)' : 'View Trajectory';
+      traceBtn.setAttribute('aria-label', traceBtn.title);
+      traceBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="10" y2="6"/><line x1="14" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="16" y2="12"/><line x1="4" y1="18" x2="12" y2="18"/><circle cx="12" cy="6" r="1.5"/><circle cx="18" cy="12" r="1.5"/><circle cx="14" cy="18" r="1.5"/></svg>';
+      traceBtn.addEventListener('click', () => window.ccodeSetChatSubView?.('trace'));
+      tools.appendChild(traceBtn);
     }
     const regen = document.createElement('button');
     regen.type = 'button'; regen.className = 'msg-tool'; regen.title = t('regenerate'); regen.setAttribute('aria-label', t('regenerate'));
@@ -1155,6 +1237,7 @@ function renderSavedHarness(text, activity, directory) {
   directory ||= directoryFromActivity(activity);
   const view = new HarnessTurn({restored:true, mode:activity.mode || 'agent'});
   view.elapsed = activity.duration_ms || 0;
+  view._thinkingElapsedMs = activity.thinking_ms || 0;
   for (const step of activity.steps || []) view.step(step);
   view.answer(text, {mode:activity.mode || 'agent', persist:false, status:activity.status, directory, verification:activity.verification, changes:activity.changes, taskId:activity.task_id, telemetry:activity.telemetry, completedAt:activity.completed_at});
 }
@@ -1331,7 +1414,7 @@ function highlightCodeLine(line, ext) {
           id: ++seqRef.n,
           track: 'model',
           category: 'subcalls',
-          badge: s.type === 'steer' ? 'STEER' : 'THINK',
+          badge: s.type === 'steer' ? 'STEER' : 'THINKING',
           badgeKind: 'subcall',
           title: oneLine.slice(0, 180),
           detail: body,
