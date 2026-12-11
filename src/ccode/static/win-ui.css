@@ -9579,12 +9579,29 @@ body .app .composer-foot .cp-memory:hover {
 }
 
 /* 5. Quiet Bottom Telemetry Strip Below Composer (DeepSeek Harness Parity) */
+body .app .input-wrap {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  width: 100% !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+body .app .composer-main {
+  width: 100% !important;
+  flex: 0 0 auto !important;
+}
+
 body .app .composer-stats-strip {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
   gap: 16px;
+  max-width: 760px;
+  margin: 0 auto;
   padding: 8px 8px 0;
   font: 450 11.5px/1.2 var(--win-font);
   color: var(--h-muted);

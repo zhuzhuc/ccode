@@ -1954,13 +1954,13 @@ function highlightCodeLine(line, ext) {
       ringBtn.innerHTML = '<span class="cir-speed"></span><span class="cir-cache"></span><svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="1.8"/><circle class="cir-arc" cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="0 31.4" transform="rotate(-90 7 7)"/></svg><span class="cir-context"></span>';
       document.getElementById('cpPaletteBtn').before(ringBtn);
     }
-    const inputWrap = document.querySelector('#inputArea .input-wrap');
-    if (inputWrap && !document.getElementById('composerStatsStrip')) {
+    const inputArea = document.getElementById('inputArea');
+    if (inputArea && !document.getElementById('composerStatsStrip')) {
       const strip = document.createElement('div');
       strip.id = 'composerStatsStrip';
       strip.className = 'composer-stats-strip';
       strip.hidden = true;
-      inputWrap.appendChild(strip);
+      inputArea.appendChild(strip);
     }
     renderTelemetry();
 
