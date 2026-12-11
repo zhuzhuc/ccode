@@ -1483,6 +1483,160 @@
     pop.hidden = true;
   });
 
+  // ─── Project File Quick-Open Fuzzy Finder (Cmd/Ctrl+P) & Goto-Line (Cmd/Ctrl+G) ───
+  let fqoOverlay = null;
+  let fqoItems = [];
+  let fqoIndex = 0;
+  let fqoSeq = 0;
+  let fqoTimer = 0;
+
+  function ensureQuickOpen() {
+    if (fqoOverlay) return fqoOverlay;
+    const ov = document.createElement('div');
+    ov.id = 'fileQuickOpen';
+    ov.className = 'fqo-overlay';
+    ov.hidden = true;
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+    ov.innerHTML =
+      '<div class="fqo-dialog">' +
+        '<div class="fqo-head">' +
+          '<span aria-hidden="true">⌕</span>' +
+          '<input type="text" class="fqo-input" id="fqoInput" autocomplete="off" spellcheck="false" placeholder="' + (zhLoc ? '输入文件名快速打开或引用项目文件…' : 'Type a filename to open or cite…') + '">' +
+        '</div>' +
+        '<div class="fqo-list" id="fqoList" role="listbox"></div>' +
+        '<div class="fqo-foot">' +
+          '<span><kbd>↑</kbd><kbd>↓</kbd> ' + (zhLoc ? '选择' : 'Move') + '</span>' +
+          '<span><kbd>Enter</kbd> ' + (zhLoc ? '在代码查看器打开' : 'Open file') + '</span>' +
+          '<span><kbd>Shift+Enter</kbd> ' + (zhLoc ? '插入 @ 引用到对话' : 'Cite @ in chat') + '</span>' +
+          '<span><kbd>Esc</kbd> ' + (zhLoc ? '关闭' : 'Close') + '</span>' +
+        '</div>' +
+      '</div>';
+    ov.addEventListener('click', ev => { if (ev.target === ov) closeQuickOpen(); });
+    const input = ov.querySelector('#fqoInput');
+    const list = ov.querySelector('#fqoList');
+    const selectRow = idx => {
+      if (!fqoItems.length) return;
+      fqoIndex = (idx + fqoItems.length) % fqoItems.length;
+      list.querySelectorAll('.fqo-item').forEach((el, i) => {
+        const on = i === fqoIndex;
+        el.classList.toggle('on', on);
+        el.setAttribute('aria-selected', String(on));
+        if (on) el.scrollIntoView({ block: 'nearest' });
+      });
+    };
+    const triggerItem = (item, citeOnly) => {
+      if (!item) return;
+      const rel = typeof item === 'string' ? item : String(item.path || item.name || '');
+      if (!rel) return;
+      closeQuickOpen();
+      if (citeOnly) {
+        const inp = document.getElementById('userInput');
+        if (inp) {
+          const cur = inp.value || '';
+          const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+          inp.value = cur + sep + '@' + rel + ' ';
+          inp.focus();
+          if (typeof autosizeComposer === 'function') autosizeComposer();
+          if (typeof updateComposerStatus === 'function') updateComposerStatus();
+          if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 @' : 'Cited @') + rel, 'ok');
+        }
+      } else if (typeof window.ccodeOpenFile === 'function') {
+        window.ccodeOpenFile(rel);
+      }
+    };
+    const renderList = () => {
+      const zhNow = typeof lang === 'undefined' || lang === 'zh';
+      if (!fqoItems.length) {
+        list.innerHTML = '<div class="fqo-empty">' + (window.ccodeFolderPath?.()
+          ? (zhNow ? '没有匹配的项目文件' : 'No matching project files')
+          : (zhNow ? '请先挂载一个项目文件夹' : 'Open a project folder first')) + '</div>';
+        return;
+      }
+      list.innerHTML = fqoItems.map((item, i) => {
+        const p = typeof item === 'string' ? item : String(item.path || '');
+        const parts = p.split('/');
+        const base = parts.pop() || p;
+        const dir = parts.join('/');
+        return `<button type="button" class="fqo-item${i === fqoIndex ? ' on' : ''}" role="option" aria-selected="${i === fqoIndex}" data-fqo-idx="${i}">` +
+          `<span class="fqo-name">${escHtml(base)}</span>` +
+          `<span class="fqo-dir">${escHtml(dir)}</span>` +
+        `</button>`;
+      }).join('');
+      list.querySelectorAll('.fqo-item').forEach(btn => {
+        btn.addEventListener('click', ev => triggerItem(fqoItems[Number(btn.dataset.fqoIdx)], ev.shiftKey));
+      });
+    };
+    const queryFiles = q => {
+      clearTimeout(fqoTimer);
+      const seq = ++fqoSeq;
+      fqoTimer = setTimeout(async () => {
+        try {
+          const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+          const r = await fetch('/api/project/files?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q) + '&limit=28');
+          if (!r.ok || seq !== fqoSeq) return;
+          const data = await r.json();
+          if (seq !== fqoSeq) return;
+          fqoItems = Array.isArray(data.files) ? data.files : [];
+          fqoIndex = 0;
+          renderList();
+        } catch {
+          fqoItems = [];
+          renderList();
+        }
+      }, q ? 65 : 0);
+    };
+    input.addEventListener('input', () => queryFiles(input.value.trim()));
+    input.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeQuickOpen(); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); selectRow(fqoIndex + 1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); selectRow(fqoIndex - 1); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); triggerItem(fqoItems[fqoIndex], ev.shiftKey); }
+    });
+    ov._queryFiles = queryFiles;
+    document.body.appendChild(ov);
+    fqoOverlay = ov;
+    return ov;
+  }
+
+  function closeQuickOpen() {
+    if (fqoOverlay) fqoOverlay.hidden = true;
+  }
+
+  window.ccodeOpenFileQuickOpen = function(initialQuery = '') {
+    const ov = ensureQuickOpen();
+    const inp = ov.querySelector('#fqoInput');
+    ov.hidden = false;
+    if (inp) {
+      inp.value = String(initialQuery || '');
+      inp.focus();
+      ov._queryFiles(inp.value.trim());
+    }
+  };
+
+  document.addEventListener('keydown', ev => {
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (!mod || ev.altKey) return;
+    const k = String(ev.key || '').toLowerCase();
+    if (k === 'p' && !ev.shiftKey) {
+      ev.preventDefault();
+      window.ccodeOpenFileQuickOpen('');
+      return;
+    }
+    if (k === 'g' && !ev.shiftKey && document.body.classList.contains('code-viewer-open')) {
+      ev.preventDefault();
+      const bar = document.getElementById('cvSearchBar');
+      const inp = document.getElementById('cvSearchInput');
+      if (bar && inp) {
+        bar.hidden = false;
+        inp.value = ':';
+        inp.focus();
+        inp.setSelectionRange(1, 1);
+      }
+    }
+  });
+
   if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', setupFooterLayout);
   else setupFooterLayout();
 })();

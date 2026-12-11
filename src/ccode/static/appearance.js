@@ -25,6 +25,8 @@
       alt,
       enter,
       palette: `${mod}K`,
+      quickOpen: `${mod}P`,
+      gotoLine: `${mod}G`,
       newChat: `${mod}N`,
       steer: mac ? '⌘↩' : 'Ctrl+Enter',
       settings: `${mod},`,

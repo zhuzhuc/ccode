@@ -125,6 +125,16 @@
         edit.addEventListener('click', ev => { ev.stopPropagation(); startEdit(el); });
         bar.appendChild(edit);
         el.appendChild(bar);
+        const bubble = el.querySelector(':scope > .b');
+        if (bubble && !bubble.dataset.dblEditBound) {
+          bubble.dataset.dblEditBound = '1';
+          bubble.title = isZh() ? '双击编辑并重发' : 'Double-click to edit & resend';
+          bubble.addEventListener('dblclick', ev => {
+            if (ev.target.closest('button, a')) return;
+            ev.preventDefault();
+            startEdit(el);
+          });
+        }
       }
       bar.querySelector('.branch-nav')?.remove();
       const siblings = siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[userIndices(chatHistory)[k]]?.seq);
@@ -160,8 +170,7 @@
     el.classList.add('is-editing');
     const editor = document.createElement('div');
     editor.className = 'msg-edit';
-    const isWin = /win/i.test(navigator.platform || navigator.userAgent || '');
-    const sendKbd = isWin ? 'Ctrl+↩' : '⌘↩';
+    const sendKbd = window.CCodeShortcuts?.steer || (/win/i.test(navigator.platform || navigator.userAgent || '') ? 'Ctrl+Enter' : '⌘↩');
     editor.innerHTML =
       '<textarea class="msg-edit-input" rows="2" spellcheck="false"></textarea>' +
       '<div class="msg-edit-bar">' +

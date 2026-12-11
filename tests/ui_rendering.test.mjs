@@ -1142,4 +1142,30 @@ test('Code Viewer formats single-line and multi-line @file#L citations and token
   assert.ok(tokensCss.includes('@media (prefers-reduced-motion: reduce)'));
   assert.ok(tokensCss.includes('--canvas: #17191d'));
   assert.ok(tokensCss.includes('.mp-status-bar'));
+  assert.ok(tokensCss.includes('.chat-unread-pill'));
+  assert.ok(tokensCss.includes('.file-chip-thumb'));
+  assert.ok(tokensCss.includes('.steer-receipt'));
+  assert.ok(tokensCss.includes('.fqo-overlay'));
+
+  const indexHtml = readFileSync(new URL('../src/ccode/static/index.html', import.meta.url), 'utf8');
+  assert.ok(indexHtml.includes('id="chatUnreadPill"'));
+  assert.ok(indexHtml.includes('id="fileChipThumb"'));
+  assert.ok(indexHtml.includes('id="srLiveStatus"'));
+  assert.ok(cvSrc.includes('window.ccodeOpenFileQuickOpen'));
+
+  const appSrc = readFileSync(new URL('../src/ccode/static/app.js', import.meta.url), 'utf8');
+  const rStart = appSrc.indexOf("const CMDK_RECENT_KEY = 'ccode.cmdk_recent';");
+  const rEnd = appSrc.indexOf('\nfunction paletteCommands()');
+  assert.ok(rStart > 0 && rEnd > rStart);
+  const store = new Map();
+  const rCtx = vm.createContext({
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+  });
+  vm.runInContext(appSrc.slice(rStart, rEnd), rCtx);
+  rCtx.rememberRecentCmd('a');
+  rCtx.rememberRecentCmd('b');
+  rCtx.rememberRecentCmd('c');
+  rCtx.rememberRecentCmd('d');
+  rCtx.rememberRecentCmd('b');
+  assert.deepEqual(Array.from(rCtx.readRecentCmdIds()), ['b', 'd', 'c']);
 });

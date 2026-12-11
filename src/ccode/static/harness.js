@@ -2116,6 +2116,32 @@ function highlightCodeLine(line, ext) {
     }
   }
 
+  window.ccodeShowSteerReceipt = msg => {
+    const clean = String(msg || '').trim();
+    if (!clean || typeof harnessTurn === 'undefined' || !harnessTurn || harnessTurn.finished) return;
+    const host = harnessTurn.root;
+    if (!host) return;
+    const existing = host.querySelectorAll('.steer-receipt');
+    for (const node of existing) {
+      if (node.dataset.steerText === clean) return;
+    }
+    const row = document.createElement('div');
+    row.className = 'steer-receipt';
+    row.dataset.steerText = clean;
+    row.setAttribute('role', 'status');
+    const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+    row.innerHTML =
+      '<span class="sr-badge">' + (zhLoc ? '已补充引导' : 'Steered') + '</span>' +
+      '<span class="sr-text"></span>';
+    row.querySelector('.sr-text').textContent = clean;
+    if (harnessTurn.answerEl && harnessTurn.answerEl.parentNode === host) {
+      host.insertBefore(row, harnessTurn.answerEl);
+    } else {
+      host.appendChild(row);
+    }
+    if (typeof scrollDown === 'function') scrollDown();
+  };
+
   window.ccodeUpdateTelemetry = data => {
     renderTelemetry(data);
     if (activeView === 'trace') renderTraceView();

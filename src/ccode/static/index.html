@@ -15,10 +15,10 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261211-ux3">
-<link rel="stylesheet" href="/static/tokens.css?v=20261211-ux3">
+<link rel="stylesheet" href="/static/tokens.css?v=20261211-ux4">
 </head>
 <body>
-<script src="/static/appearance.js?v=20261211-ux2"></script>
+<script src="/static/appearance.js?v=20261211-ux4"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -237,8 +237,10 @@
 
     <!-- Input area -->
     <div class="input-area" id="inputArea">
+      <button type="button" class="chat-unread-pill" id="chatUnreadPill" hidden><span aria-hidden="true">↓</span><span id="chatUnreadLabel">回到最新回复</span></button>
       <div class="followup-queue" id="followupQueue" aria-live="polite" hidden></div>
       <div class="file-chip" id="fileChip" style="display:none">
+        <img class="file-chip-thumb" id="fileChipThumb" alt="" hidden>
         <span class="file-chip-name" id="fileChipName"></span>
         <span class="file-chip-remove" id="fileChipRemove" title="移除文件">&times;</span>
       </div>
@@ -610,16 +612,16 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261210-obsidian2"></script>
-<script src="/static/harness.js?v=20261210-obsidian2"></script>
-<script src="/static/code-viewer.js?v=20261211-ux3"></script>
-<script src="/static/chat.js?v=20261210-win33"></script>
+<script src="/static/harness.js?v=20261211-ux4"></script>
+<script src="/static/code-viewer.js?v=20261211-ux4"></script>
+<script src="/static/chat.js?v=20261211-ux4"></script>
 <script src="/static/vt-screen.js?v=20261209-win32"></script>
 <script src="/static/terminal.js?v=20261210-macsync1"></script>
-<script src="/static/files.js?v=20261209-win32"></script>
+<script src="/static/files.js?v=20261211-ux4"></script>
 <script src="/static/history-rail.js?v=20261209-win32"></script>
-<script src="/static/app.js?v=20261211-ux3"></script>
+<script src="/static/app.js?v=20261211-ux4"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
-<script src="/static/longform.js?v=20261210-win33"></script>
+<script src="/static/longform.js?v=20261211-ux4"></script>
 <script src="/static/artifacts.js?v=20261208-win2"></script>
 <script src="/static/workspace.js?v=20261205-ui1"></script>
   <!-- File drop overlay -->

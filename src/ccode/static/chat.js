@@ -53,9 +53,10 @@ async function steerActiveNow(rawText) {
     await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/steer', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg})
     });
+    globalThis.ccodeShowSteerReceipt?.(msg);
     if (inp && rawText == null) { inp.value = ''; autosizeComposer(); hideSlashMenu(); }
     updateComposerStatus();
-    if (typeof toast === 'function') toast((typeof lang === 'undefined' || lang === 'zh') ? '⚡ 已实时引导当前任务' : '⚡ Steered active turn', 'ok');
+    if (typeof toast === 'function') toast((typeof lang === 'undefined' || lang === 'zh') ? '已实时引导当前任务' : 'Steered active turn', 'ok');
     return true;
   } catch (error) {
     if (typeof toast === 'function') toast(error.message, 'err');
@@ -86,6 +87,7 @@ async function steerFollowup(item, button) {
     await apiJson('/api/chat/'+encodeURIComponent(item.cid)+'/steer', {
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:item.text})
     });
+    globalThis.ccodeShowSteerReceipt?.(item.text);
     removeFollowup(item);
     toast(lang==='zh'?'已加入当前任务':'Added to the current task','inf');
   } catch(error) { toast(error.message,'err'); }

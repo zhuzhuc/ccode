@@ -228,8 +228,36 @@ async function loadFiles() {
 function clearSelectedFile() {
   if (selectedFileId) $('source-file-' + selectedFileId)?.classList.remove('on');
   selectedFileId = null;
+  const thumb = $('fileChipThumb');
+  if (thumb) { thumb.hidden = true; thumb.removeAttribute('src'); }
   for (const id of ['fileChip', 'fileActions']) if ($(id)) $(id).style.display = 'none';
 }
+
+function openImageLightbox(src, caption) {
+  if (!src || typeof document === 'undefined') return;
+  let ov = document.getElementById('imgLightbox');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'imgLightbox';
+    ov.className = 'img-lightbox';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.addEventListener('click', e => {
+      if (e.target === ov || e.target.closest('.img-lightbox-close')) ov.hidden = true;
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && ov && !ov.hidden) { e.stopPropagation(); ov.hidden = true; }
+    });
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML =
+    '<div class="img-lightbox-card">' +
+      '<div class="img-lightbox-head"><span>' + esc(caption || '') + '</span><button type="button" class="img-lightbox-close" aria-label="关闭">&times;</button></div>' +
+      '<img src="' + esc(src) + '" alt="' + esc(caption || '') + '">' +
+    '</div>';
+  ov.hidden = false;
+}
+globalThis.ccodeOpenImageLightbox = openImageLightbox;
 
 function selectFile(id) {
   const changed = selectedFileId !== id;
@@ -237,6 +265,21 @@ function selectFile(id) {
   selectedFileId = id;
   const info = uploadedFiles[id];
   if (info && $('fileChipName')) $('fileChipName').textContent = info.filename;
+  const thumb = $('fileChipThumb');
+  if (thumb) {
+    if (info && fileKind(info) === 'image') {
+      const rawUrl = '/api/files/' + encodeURIComponent(id) + '/raw';
+      thumb.src = rawUrl;
+      thumb.alt = info.filename || '';
+      thumb.title = lang === 'zh' ? '点击预览大图' : 'Click to preview image';
+      thumb.hidden = false;
+      thumb.onclick = () => openImageLightbox(rawUrl, info.filename);
+    } else {
+      thumb.hidden = true;
+      thumb.removeAttribute('src');
+      thumb.onclick = null;
+    }
+  }
   if ($('fileChip')) $('fileChip').style.display = 'inline-flex';
   // Highlight in rightbar file list
   $('source-file-' + id)?.classList.add('on');

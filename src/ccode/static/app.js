@@ -1714,38 +1714,53 @@ let paletteRemoteSeq = 0;
 let paletteReturnFocus = null;
 let cmdkIndex = 0;
 
+const CMDK_RECENT_KEY = 'ccode.cmdk_recent';
+function readRecentCmdIds() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(CMDK_RECENT_KEY) || '[]');
+    return Array.isArray(arr) ? arr.slice(0, 3) : [];
+  } catch { return []; }
+}
+function rememberRecentCmd(id) {
+  if (!id) return;
+  const next = [id, ...readRecentCmdIds().filter(x => x !== id)].slice(0, 3);
+  try { localStorage.setItem(CMDK_RECENT_KEY, JSON.stringify(next)); } catch {}
+}
+
 function paletteCommands() {
+  const sc = desktopShortcuts();
   return [
-    { group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: '⌘N', glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: '⌘⇧F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：规划模式 (Plan)' : 'Switch to Plan mode', glyph: '❖', run: () => { closePalette(); window.ccodeSetChatMode?.('plan'); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：自动执行 (Agent)' : 'Switch to Agent mode', glyph: '⚡', run: () => { closePalette(); window.ccodeSetChatMode?.('agent'); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：快速问答 (Ask)' : 'Switch to Ask mode', glyph: '💬', run: () => { closePalette(); window.ccodeSetChatMode?.('ask'); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '压缩当前对话记忆 (/compact)' : 'Compact conversation memory', glyph: '⇪', run: () => { closePalette(); window.CcodeLongform?.compactNow(); } },
-    { group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', kbd: '⌘⇧E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
-    { group: () => t('grp_chat'), label: () => t('cmd_clear'), glyph: '⌫', run: () => clearChatHistory() },
-    { group: () => t('grp_chat'), label: () => t('cmd_help'), glyph: '?', run: () => { closePalette(); showHelp(); } },
-    { group: () => t('grp_scan'), label: () => t('cmd_scan'), glyph: '▶', run: () => { closePalette(); startFullScan(); } },
-    { group: () => t('grp_scan'), label: () => t('cmd_stop'), glyph: '■', run: () => {
+    { id: 'quick_open', group: () => t('grp_tools'), label: () => lang === 'zh' ? '快速打开项目文件' : 'Quick open project file', kbd: sc.quickOpen || (sc.mod + 'P'), glyph: '⌕', run: () => { closePalette(); window.ccodeOpenFileQuickOpen?.(''); } },
+    { id: 'new_chat', group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: sc.newChat || (sc.mod + 'N'), glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
+    { id: 'find_chat', group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: sc.shift + 'F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
+    { id: 'mode_plan', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：规划模式 (Plan)' : 'Switch to Plan mode', glyph: '❖', run: () => { closePalette(); window.ccodeSetChatMode?.('plan'); } },
+    { id: 'mode_agent', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：自动执行 (Agent)' : 'Switch to Agent mode', glyph: '⚡', run: () => { closePalette(); window.ccodeSetChatMode?.('agent'); } },
+    { id: 'mode_ask', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：快速问答 (Ask)' : 'Switch to Ask mode', glyph: '💬', run: () => { closePalette(); window.ccodeSetChatMode?.('ask'); } },
+    { id: 'compact', group: () => t('grp_chat'), label: () => lang === 'zh' ? '压缩当前对话记忆 (/compact)' : 'Compact conversation memory', glyph: '⇪', run: () => { closePalette(); window.CcodeLongform?.compactNow(); } },
+    { id: 'export_md', group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', kbd: sc.shift + 'E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
+    { id: 'clear_chat', group: () => t('grp_chat'), label: () => t('cmd_clear'), glyph: '⌫', run: () => clearChatHistory() },
+    { id: 'help', group: () => t('grp_chat'), label: () => t('cmd_help'), glyph: '?', run: () => { closePalette(); showHelp(); } },
+    { id: 'scan', group: () => t('grp_scan'), label: () => t('cmd_scan'), glyph: '▶', run: () => { closePalette(); startFullScan(); } },
+    { id: 'stop_run', group: () => t('grp_scan'), label: () => t('cmd_stop'), glyph: '■', run: () => {
       closePalette();
       const b = $('cancelRunBtn');
       if (b && b.style.display !== 'none') b.click(); else toast(t('no_active_run'), 'inf');
     } },
-    { group: () => t('grp_scan'), label: () => t('cmd_report'), glyph: '▦', run: () => { closePalette(); openReportModal(); } },
-    { group: () => t('grp_scan'), label: () => t('cmd_target'), glyph: '◎', run: () => { closePalette(); toggleTargetPop(true); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_recon'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('fingerprint'); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_baseline'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('headers_analyze'); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_dirmap'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('directory_bruteforce'); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_nuclei'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('run_nuclei'); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_tools'), kbd: '⌘E', glyph: '▣', run: () => { closePalette(); openDrawer(); } },
-    { group: () => t('grp_tools'), label: () => t('cmd_terminal'), kbd: '⌘J', glyph: '>_', run: () => { closePalette(); toggleTerminal(true); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_outputs'), glyph: '☑', run: () => { closePalette(); openRightbar(); activateRightbarTab('runs'); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_plugins'), glyph: '⧉', run: () => { closePalette(); const b = $('navPlugins'); if (b) b.click(); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_skills'), glyph: '✦', run: () => { closePalette(); const b = $('navSkills'); if (b) b.click(); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_settings'), kbd: '⌘,', glyph: '⚙', run: () => { closePalette(); openSettings(); } },
-    { group: () => t('grp_ui'), label: () => lang === 'zh' ? '快捷键指南' : 'Keyboard shortcuts', kbd: '⌘/', glyph: '⌨', run: () => { closePalette(); openShortcutsModal(); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_theme'), glyph: '◐', run: () => { closePalette(); cycleTheme(); } },
-    { group: () => t('grp_ui'), label: () => t('cmd_lang'), glyph: '文', run: () => { closePalette(); toggleLang(); } },
+    { id: 'report', group: () => t('grp_scan'), label: () => t('cmd_report'), glyph: '▦', run: () => { closePalette(); openReportModal(); } },
+    { id: 'target', group: () => t('grp_scan'), label: () => t('cmd_target'), glyph: '◎', run: () => { closePalette(); toggleTargetPop(true); } },
+    { id: 'recon', group: () => t('grp_tools'), label: () => t('cmd_recon'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('fingerprint'); } },
+    { id: 'baseline', group: () => t('grp_tools'), label: () => t('cmd_baseline'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('headers_analyze'); } },
+    { id: 'dirmap', group: () => t('grp_tools'), label: () => t('cmd_dirmap'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('directory_bruteforce'); } },
+    { id: 'nuclei', group: () => t('grp_tools'), label: () => t('cmd_nuclei'), glyph: '⚡', run: () => { closePalette(); confirmToolRun('run_nuclei'); } },
+    { id: 'tools_drawer', group: () => t('grp_tools'), label: () => t('cmd_tools'), kbd: sc.toggleCode || (sc.mod + 'E'), glyph: '▣', run: () => { closePalette(); openDrawer(); } },
+    { id: 'terminal', group: () => t('grp_tools'), label: () => t('cmd_terminal'), kbd: sc.toggleTerminal || (sc.mod + 'J'), glyph: '>_', run: () => { closePalette(); toggleTerminal(true); } },
+    { id: 'outputs', group: () => t('grp_ui'), label: () => t('cmd_outputs'), glyph: '☑', run: () => { closePalette(); openRightbar(); activateRightbarTab('runs'); } },
+    { id: 'plugins', group: () => t('grp_ui'), label: () => t('cmd_plugins'), glyph: '⧉', run: () => { closePalette(); const b = $('navPlugins'); if (b) b.click(); } },
+    { id: 'skills', group: () => t('grp_ui'), label: () => t('cmd_skills'), glyph: '✦', run: () => { closePalette(); const b = $('navSkills'); if (b) b.click(); } },
+    { id: 'settings', group: () => t('grp_ui'), label: () => t('cmd_settings'), kbd: sc.settings || (sc.mod + ','), glyph: '⚙', run: () => { closePalette(); openSettings(); } },
+    { id: 'shortcuts', group: () => t('grp_ui'), label: () => lang === 'zh' ? '快捷键指南' : 'Keyboard shortcuts', kbd: sc.shortcuts || (sc.mod + '/'), glyph: '⌨', run: () => { closePalette(); openShortcutsModal(); } },
+    { id: 'theme', group: () => t('grp_ui'), label: () => t('cmd_theme'), glyph: '◐', run: () => { closePalette(); cycleTheme(); } },
+    { id: 'lang', group: () => t('grp_ui'), label: () => t('cmd_lang'), glyph: '文', run: () => { closePalette(); toggleLang(); } },
   ];
 }
 
@@ -1797,18 +1812,36 @@ function renderPalette(skipRemote = false) {
   const list = $('cmdkList');
   const input = $('cmdkInput');
   if (!list || !input) return;
-  const q = input.value.trim();
+  const rawQ = input.value.trim();
+  // Prefix routing: `@query` jumps directly into Project File Quick-Open; `>query` filters commands only.
+  if (rawQ.startsWith('@')) {
+    const fileQ = rawQ.slice(1).trim();
+    closePalette();
+    window.ccodeOpenFileQuickOpen?.(fileQ);
+    return;
+  }
+  const commandsOnly = rawQ.startsWith('>');
+  const q = commandsOnly ? rawQ.slice(1).trim() : rawQ;
   const scored = [];
   const commands = paletteCommands();
-  if (q) commands.push(...paletteThreads);
-  for (const c of commands) {
-    const score = cmdkMatch(c.label(), q);
-    if (score >= 0) scored.push({ c, score });
-  }
-  scored.sort((a, b) => b.score - a.score);
-  cmdkItems = scored.map(s => s.c);
-  if (q.length >= 2 && paletteRemoteHits.length) {
-    cmdkItems.push(...paletteRemoteHits);
+  if (!q) {
+    const recentIds = readRecentCmdIds();
+    const recentItems = recentIds
+      .map(id => commands.find(c => c.id === id))
+      .filter(Boolean)
+      .map(c => ({ ...c, group: () => (lang === 'zh' ? '最近使用' : 'Recent') }));
+    cmdkItems = [...recentItems, ...commands];
+  } else {
+    if (!commandsOnly) commands.push(...paletteThreads);
+    for (const c of commands) {
+      const score = cmdkMatch(c.label(), q);
+      if (score >= 0) scored.push({ c, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    cmdkItems = scored.map(s => s.c);
+    if (!commandsOnly && q.length >= 2 && paletteRemoteHits.length) {
+      cmdkItems.push(...paletteRemoteHits);
+    }
   }
   cmdkIndex = 0;
   input.removeAttribute('aria-activedescendant');
@@ -1880,6 +1913,7 @@ function moveCmdk(delta) {
 function runCmdk(i) {
   const c = cmdkItems[i];
   if (!c) return;
+  if (c.id) rememberRecentCmd(c.id);
   closePalette();
   c.run();
 }
@@ -4358,7 +4392,9 @@ function openShortcutsModal() {
     {
       title: zh ? '对话与长文本' : 'Chat & Long-Form',
       rows: [
-        [mod + 'K', zh ? '命令面板 & 全局搜索' : 'Command palette & search'],
+        [mod + 'K', zh ? '命令面板 & 全局搜索（> 命令 · @ 文件）' : 'Command palette (> cmds · @ files)'],
+        [mod + 'P', zh ? '快速模糊搜并打开项目文件' : 'Quick open project file'],
+        [mod + 'G', zh ? '代码查看器内跳转指定行号' : 'Jump to line in Code Viewer'],
         [modShift + 'F', zh ? '当前对话内关键词查找' : 'Find inside current chat'],
         [modShift + 'E', zh ? '导出对话 Markdown' : 'Export full chat (.md)'],
         ['/compact', zh ? '立即压缩长对话记忆' : 'Compact memory now'],
@@ -4435,6 +4471,21 @@ function setChatUnread(on) {
   if (btn) {
     btn.classList.toggle('show', on);
     btn.classList.toggle('is-unread', Boolean(on && chatRequestActive));
+  }
+  const pill = $('chatUnreadPill');
+  if (pill) {
+    pill.hidden = !on;
+    pill.classList.toggle('is-live', Boolean(on && chatRequestActive));
+    const lbl = $('chatUnreadLabel');
+    if (lbl) {
+      lbl.textContent = chatRequestActive
+        ? (lang === 'zh' ? '有新回复 · 回到最新' : 'New output · Jump to latest')
+        : (lang === 'zh' ? '回到最新回复' : 'Jump to latest');
+    }
+    if (!pill.dataset.bound) {
+      pill.dataset.bound = '1';
+      pill.addEventListener('click', () => scrollDown(true));
+    }
   }
 }
 function removeMsg(id) {
