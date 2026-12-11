@@ -1694,18 +1694,27 @@ function highlightCodeLine(line, ext) {
       if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
       if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);
       const timingHtml = timingRows.length
-        ? `<div class="ti-sec-title">Request Timing</div><div class="ti-kv">${timingRows.map(([k, v]) => `<div class="ti-kv-row"><span class="ti-k">${escapeStepHtml(k)}</span><span class="ti-v is-mono">${escapeStepHtml(v)}</span></div>`).join('')}</div>`
+        ? `<div class="ti-sec-title">Request Timing</div><div class="ti-kv is-timing">${timingRows.map(([k, v]) => `<div class="ti-kv-row"><span class="ti-k">${escapeStepHtml(k)}</span><span class="ti-v is-mono">${escapeStepHtml(v)}</span></div>`).join('')}</div>`
         : '';
       return kvHtml +
-        `<button type="button" class="ti-sec-link" data-ti-goto="preview">Preview <span>›</span></button>` +
-        thinkBlock + previewSnippet + timingHtml;
+        `<div class="ti-preview-card">` +
+          `<button type="button" class="ti-sec-link" data-ti-goto="preview">Preview <span>›</span></button>` +
+          thinkBlock + previewSnippet +
+        `</div>` +
+        timingHtml;
     };
 
+    try {
+      const savedTiW = localStorage.getItem('ccode.ti.width');
+      if (savedTiW) panel.style.setProperty('--ti-w', savedTiW);
+    } catch {}
+
     panel.innerHTML =
+      `<div class="ti-resizer-x" id="tiResizerX" title="拖动调整检查器宽度" aria-hidden="true"></div>` +
       `<div class="ti-head">` +
         `<span class="tr-badge is-${ev.badgeKind || ev.track}">${escapeStepHtml(ev.badge)}</span>` +
         `<span class="ti-step-meta">${escapeStepHtml(stepMeta)}</span>` +
-        `<button type="button" class="ti-close" id="tiCloseBtn" aria-label="关闭检查器" title="关闭">×</button>` +
+        `<button type="button" class="ti-close" id="tiCloseBtn" aria-label="关闭检查器" title="关闭 (Esc)">×</button>` +
       `</div>` +
       `<div class="ti-tabs" role="tablist">` +
         `<button type="button" class="ti-tab${inspectorTab === 'summary' ? ' is-active' : ''}" data-ti-tab="summary">Summary</button>` +
@@ -1713,6 +1722,31 @@ function highlightCodeLine(line, ext) {
         `<button type="button" class="ti-tab${inspectorTab === 'raw' ? ' is-active' : ''}" data-ti-tab="raw">Raw</button>` +
       `</div>` +
       `<div class="ti-body">${buildBody()}</div>`;
+
+    const tiResizer = panel.querySelector('#tiResizerX');
+    if (tiResizer) {
+      tiResizer.addEventListener('pointerdown', evDown => {
+        evDown.preventDefault();
+        const startX = evDown.clientX;
+        const startW = panel.getBoundingClientRect().width;
+        const wsW = ws.getBoundingClientRect().width || 900;
+        panel.classList.add('is-resizing');
+        document.body.style.cursor = 'col-resize';
+        const onMove = me => {
+          const nextW = Math.max(260, Math.min(Math.round(wsW * 0.58), Math.round(startW + (startX - me.clientX))));
+          panel.style.setProperty('--ti-w', nextW + 'px');
+        };
+        const onUp = () => {
+          panel.classList.remove('is-resizing');
+          document.body.style.cursor = '';
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          try { localStorage.setItem('ccode.ti.width', panel.style.getPropertyValue('--ti-w')); } catch {}
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+    }
 
     panel.querySelector('#tiCloseBtn')?.addEventListener('click', () => {
       selectedTraceId = null;
@@ -1940,6 +1974,29 @@ function highlightCodeLine(line, ext) {
       trace.querySelector('#traceSearch').addEventListener('input', ev => {
         traceQuery = ev.target.value;
         renderTraceView();
+      });
+      document.addEventListener('keydown', ev => {
+        if (activeView !== 'trace' || trace.hidden) return;
+        const tag = ev.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable) return;
+        if (ev.key === 'Escape' && selectedTraceId != null) {
+          ev.preventDefault();
+          selectedTraceId = null;
+          renderTraceView();
+          return;
+        }
+        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+        const rows = [...trace.querySelectorAll('#traceFeed [data-trace-row]')];
+        if (!rows.length) return;
+        ev.preventDefault();
+        const ids = rows.map(r => Number(r.dataset.traceRow));
+        const curIdx = selectedTraceId == null ? -1 : ids.indexOf(selectedTraceId);
+        const nextIdx = ev.key === 'ArrowDown'
+          ? (curIdx < 0 ? 0 : Math.min(ids.length - 1, curIdx + 1))
+          : (curIdx <= 0 ? 0 : curIdx - 1);
+        selectedTraceId = ids[nextIdx];
+        renderTraceView();
+        trace.querySelector(`#traceFeed [data-trace-row="${selectedTraceId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
       chatScroll.after(trace);
       document.body.dataset.chatSubview = activeView;

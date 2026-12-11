@@ -9628,3 +9628,332 @@ body .app .composer-stats-strip svg {
 body .app .input-area {
   padding-bottom: 12px !important;
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Studio-Grade UI Polish Pass: Flat Trajectory Chips, Resizable Inspector Card,
+   Elevated Segmented Rightbar Tabs, Calm Sidebar, Deduplicated Composer Footer
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Calm Neutral Topbar Panel Active State */
+body .app .topbar #tbPanel.on,
+body .app .topbar #tbPanel[aria-pressed="true"] {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+  border: 1px solid var(--h-line) !important;
+  box-shadow: none !important;
+}
+
+/* 2. Sleek Flat Trajectory Toolbar & Refined Row Contrast */
+body .app .trace-bar .tf-btn {
+  background: transparent !important;
+  border: 0 !important;
+  opacity: 0.44 !important;
+  padding: 4px 7px !important;
+  gap: 5px;
+}
+
+body .app .trace-bar .tf-btn.is-active {
+  background: transparent !important;
+  color: var(--h-ink) !important;
+  opacity: 0.96 !important;
+  font-weight: 560 !important;
+}
+
+body .app .trace-bar .tf-btn:hover {
+  background: color-mix(in srgb, var(--h-ink) 5%, transparent) !important;
+  opacity: 1 !important;
+}
+
+body .app .trace-workspace .trace-row {
+  min-height: 31px;
+  padding: 5px 10px !important;
+  border-radius: 5px !important;
+}
+
+body .app .trace-workspace .trace-row .tr-args {
+  opacity: 0.72;
+}
+
+body .app .trace-workspace .trace-row .tr-out {
+  color: color-mix(in srgb, var(--h-ink) 88%, var(--h-muted));
+}
+
+/* Resizable Trajectory Inspector & Elevated Preview Card */
+body .app .trace-inspector {
+  position: relative;
+  flex: 0 0 var(--ti-w, min(355px, 38%)) !important;
+  width: var(--ti-w, min(355px, 38%)) !important;
+}
+
+body .app .trace-inspector.is-resizing {
+  user-select: none;
+}
+
+body .app .ti-resizer-x {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  z-index: 6;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+body .app .ti-resizer-x:hover {
+  background: color-mix(in srgb, var(--win-accent) 45%, transparent);
+}
+
+body .app .ti-preview-card {
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg);
+  padding: 8px 11px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+body .app .ti-preview-card .ti-sec-link {
+  margin-top: 0;
+  padding: 0 0 5px;
+  border-top: 0;
+  border-bottom: 1px solid var(--h-line);
+}
+
+body .app .ti-preview-card .ti-pre {
+  border: 0;
+  padding: 4px 0 0;
+  background: transparent;
+}
+
+body .app .ti-kv.is-timing .ti-kv-row {
+  grid-template-columns: 1fr auto;
+}
+
+body .app .ti-kv.is-timing .ti-v {
+  text-align: right;
+}
+
+/* 3. Elevated Segmented Tabs & Refined Lists Inside Rightbar */
+body .app .rightbar .rb-tabs {
+  background: color-mix(in srgb, var(--h-ink) 4.5%, transparent);
+  padding: 2px;
+  border-radius: 9px;
+  gap: 2px;
+}
+
+body .app .rightbar .rb-tab {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0 !important;
+}
+
+body .app .rightbar .rb-tab.is-active {
+  background: var(--h-bg) !important;
+  color: var(--h-ink) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+body.theme-dark .app .rightbar .rb-tab.is-active {
+  background: var(--h-soft) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+body .app .rightbar .rb-tab-badge {
+  background: color-mix(in srgb, var(--h-ink) 6.5%, transparent);
+  color: var(--h-muted);
+}
+
+body .app .rightbar .rb-tab.is-active .rb-tab-badge {
+  background: color-mix(in srgb, var(--win-accent) 14%, transparent);
+  color: var(--win-accent);
+}
+
+body .app .rightbar .artifact-row {
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+body .app .rightbar .artifact-row:hover {
+  background: color-mix(in srgb, var(--h-ink) 4.5%, transparent);
+}
+
+body .app .rightbar .artifact-row.is-selected {
+  background: var(--h-bg);
+  border-color: var(--h-line);
+}
+
+body.theme-dark .app .rightbar .artifact-row.is-selected {
+  background: var(--h-soft);
+}
+
+body .app .rightbar .run-log-item {
+  padding: 6px 8px;
+  gap: 8px;
+  position: relative;
+}
+
+body .app .rightbar .run-log-item::after {
+  content: "›";
+  font-size: 13px;
+  color: var(--h-muted);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex: none;
+}
+
+body .app .rightbar .run-log-item:hover::after {
+  opacity: 0.7;
+}
+
+body .app .rightbar .rl-tool {
+  font-size: 10.5px;
+  padding: 2px 6px;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .app .rightbar .rb-view-all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  align-self: center;
+  margin: 10px auto 4px;
+  height: 27px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-muted);
+  font: 500 11.5px/1 var(--win-font);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .rightbar .rb-view-all:hover {
+  background: var(--h-soft);
+  color: var(--h-ink);
+  border-color: var(--win-border-strong);
+}
+
+/* 4. Calm Minimalist Left Sidebar & Thread List (Codex × DeepSeek Harness) */
+body .app .sidebar {
+  background: var(--h-sidebar) !important;
+  border-right: 1px solid var(--h-line) !important;
+}
+
+body .app .sidebar .new-chat-btn {
+  height: 35px !important;
+  border-radius: 9px !important;
+  border: 1px solid var(--win-border) !important;
+  background: var(--win-card) !important;
+  color: var(--h-ink) !important;
+  font-weight: 560 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+}
+
+body.theme-dark .app .sidebar .new-chat-btn {
+  background: var(--h-soft) !important;
+  border-color: var(--h-line) !important;
+  box-shadow: none !important;
+}
+
+body .app .sidebar .new-chat-btn:hover {
+  background: color-mix(in srgb, var(--h-ink) 7%, var(--h-sidebar)) !important;
+  border-color: var(--win-border-strong) !important;
+  color: var(--h-ink) !important;
+  transform: none !important;
+}
+
+body .app .sidebar .thread-item {
+  border-radius: 8px !important;
+  padding: 7px 10px !important;
+  color: color-mix(in srgb, var(--h-ink) 86%, var(--h-muted));
+}
+
+body .app .sidebar .thread-item:hover {
+  background: color-mix(in srgb, var(--h-ink) 4.5%, transparent) !important;
+  color: var(--h-ink);
+}
+
+body .app .sidebar .thread-item:is(.active, .on) {
+  background: color-mix(in srgb, var(--h-ink) 8%, transparent) !important;
+  color: var(--h-ink) !important;
+  box-shadow: none !important;
+  font-weight: 560 !important;
+}
+
+body .app .sidebar .thread-item:is(.active, .on)::before {
+  display: none !important;
+}
+
+body .app .sidebar .usage-widget {
+  background: var(--h-bg) !important;
+  border: 1px solid var(--h-line) !important;
+  border-radius: 10px !important;
+}
+
+body.theme-dark .app .sidebar .usage-widget {
+  background: color-mix(in srgb, var(--h-soft) 55%, var(--h-sidebar)) !important;
+}
+
+/* 5. Deduplicate Inline Ring When Bottom Stats Strip Is Active & Refine Composer */
+body .app #inputArea:has(#composerStatsStrip:not([hidden])) #composerInlineRing {
+  display: none !important;
+}
+
+body .app .composer-main {
+  outline: none !important;
+}
+
+body:not(.theme-dark) .app .composer-main {
+  border: 1px solid rgba(24, 24, 27, 0.13) !important;
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.05) !important;
+}
+
+body:not(.theme-dark) .app .composer-main:focus-within {
+  outline: none !important;
+  border-color: rgba(24, 24, 27, 0.25) !important;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08) !important;
+}
+
+body.theme-dark .app .composer-main {
+  background: #18181c !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28) !important;
+}
+
+body.theme-dark .app .composer-main:focus-within {
+  outline: none !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.36) !important;
+}
+
+/* 6. Ultra-Thin Subtle Custom Scrollbars Everywhere */
+body .app *::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+body .app *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body .app *::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--h-ink) 14%, transparent);
+}
+
+body .app *::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--h-ink) 26%, transparent);
+}
