@@ -9008,3 +9008,112 @@ body .app .harness-answer .md-table-wrap table th {
 body .app .harness-answer .md-table-wrap table tbody tr:hover {
   background: color-mix(in srgb, var(--h-ink) 2.5%, transparent);
 }
+
+
+/* 8. Borderless Inline Thinking Disclosure (Unified with Activity Row — Codex × Antigravity) */
+body .app .harness-activity {
+  margin: 0 0 4px !important;
+}
+
+body .app .harness-activity + .harness-thinking {
+  margin-top: 0 !important;
+}
+
+body .app .harness-thinking {
+  margin: 0 0 12px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+body .app .harness-thinking > summary {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: auto !important;
+  max-width: 100% !important;
+  min-height: 26px !important;
+  padding: 3px 8px 3px 2px !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  font: 500 13px/1.35 var(--win-font) !important;
+  color: var(--h-muted) !important;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+body .app .harness-thinking > summary:hover {
+  color: var(--h-ink) !important;
+  background: color-mix(in srgb, var(--h-ink) 4.5%, transparent) !important;
+}
+
+body .app .harness-thinking .ht-dot {
+  width: 6px !important;
+  height: 6px !important;
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--h-muted) 55%, transparent) !important;
+  flex: none !important;
+  box-shadow: none !important;
+}
+
+body .app .harness-thinking.is-thinking .ht-dot {
+  background: var(--win-accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--win-accent) 20%, transparent) !important;
+}
+
+body .app .harness-thinking .ht-title {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  color: var(--h-muted) !important;
+}
+
+body .app .harness-thinking > summary:hover .ht-title {
+  color: var(--h-ink) !important;
+}
+
+body .app .harness-thinking .ht-preview {
+  max-width: min(360px, 44vw);
+  font-size: 12px !important;
+  color: color-mix(in srgb, var(--h-muted) 72%, transparent) !important;
+}
+
+body .app .harness-thinking .ht-preview::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.55;
+}
+
+body .app .harness-thinking .ht-meta {
+  margin-left: 0 !important;
+  font: 500 12px/1 var(--win-font) !important;
+  color: var(--h-muted) !important;
+  opacity: 0.78;
+}
+
+body .app .harness-thinking .ht-meta:not(:empty)::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.55;
+}
+
+body .app .harness-thinking > summary > svg {
+  width: 12px !important;
+  height: 12px !important;
+  opacity: 0.5 !important;
+  margin-left: -1px;
+  flex: none;
+}
+
+body .app .harness-thinking .ht-body {
+  border-top: 0 !important;
+  border-left: 1px solid var(--h-line) !important;
+  margin: 5px 0 6px 5px !important;
+  padding: 2px 6px 4px 14px !important;
+  font: 12.5px/1.68 var(--win-font) !important;
+  color: var(--h-muted) !important;
+  max-height: 300px !important;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}

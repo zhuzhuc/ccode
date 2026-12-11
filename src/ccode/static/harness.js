@@ -256,7 +256,10 @@ class HarnessTurn {
   showReasoning(text, { id = '', replace = false, durationMs = 0 } = {}) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    if (!this._thinkingStartTs && !this.finished) this._thinkingStartTs = Date.now();
+    if (!this.finished) {
+      this._thinkingDone = false;
+      if (!this._thinkingStartTs) this._thinkingStartTs = Date.now();
+    }
     if (durationMs > 0) this._thinkingElapsedMs = Math.max(this._thinkingElapsedMs || 0, durationMs);
     if (!this._reasoningSlots) this._reasoningSlots = new Map();
     const slotKey = id ? String(id) : (replace && this._lastReasoningKey ? this._lastReasoningKey : ('r-' + this._reasoningSlots.size));
@@ -280,7 +283,7 @@ class HarnessTurn {
     if (prevEl) {
       if (isLive) {
         const lines = combined.split('\n').map(l => l.trim()).filter(Boolean);
-        const snippet = (lines[lines.length - 1] || '').replace(/\s+/g, ' ').slice(0, 72);
+        const snippet = (lines[lines.length - 1] || '').replace(/\s+/g, ' ').slice(0, 64);
         prevEl.textContent = snippet;
         prevEl.hidden = !snippet;
       } else {
@@ -295,6 +298,7 @@ class HarnessTurn {
       if (stick) bodyEl.scrollTop = bodyEl.scrollHeight;
     }
     this.pending.hidden = true;
+    this.updateHeading();
     if (!this.finished) scrollDown();
   }
   step(step) {
@@ -633,7 +637,7 @@ class HarnessTurn {
   }
   delta(text) {
     if (!text || this.finished) return;
-    if (this._reasoningEl && !this._thinkingDone) this.settleThinking();
+    if (this._reasoningEl && !this._thinkingDone && String(text).trim()) this.settleThinking();
     this.pending.hidden = true; this.answerEl.hidden = false;
     const wasEmpty = !this.text;
     this.text += text;
@@ -659,7 +663,7 @@ class HarnessTurn {
     }
   }
   updateHeading() {
-    if (!this.steps.size && !this.events.length) return;
+    if ((!this.steps.size && !this.events.length) || !this.activity?.querySelector) return;
     const zh = typeof lang === 'undefined' || lang === 'zh';
     const values = [...this.steps.values()];
     const pending = values.some(s => s.status === 'pending');
@@ -677,28 +681,42 @@ class HarnessTurn {
       else if (tool === 'terminal_run') cmds++;
     }
 
+    let activityShimmer = false;
     if (!this.finished) {
       if (pending) {
         label.textContent = zh ? '等待你的批准' : 'Waiting for approval';
+        activityShimmer = true;
       } else if (runningStep && ['project_file_write', 'project_file_patch'].includes(runningStep.tool) && activeFile) {
         label.textContent = zh ? `正在编辑 ${activeFile}` : `Editing ${activeFile}`;
+        activityShimmer = true;
       } else if (runningStep && runningStep.tool === 'project_file_outline' && activeFile) {
         label.textContent = zh ? `正在提取 ${activeFile} 大纲` : `Outlining ${activeFile}`;
+        activityShimmer = true;
       } else if (runningStep && ['project_file_read', 'host_file_read'].includes(runningStep.tool) && activeFile) {
         label.textContent = zh ? `正在分析 ${activeFile}` : `Analyzing ${activeFile}`;
+        activityShimmer = true;
       } else if (runningStep && ['host_info', 'mac_system_info', 'win_system_info'].includes(runningStep.tool)) {
         label.textContent = zh ? '正在读取本机配置' : 'Reading system info';
+        activityShimmer = true;
       } else if (runningStep && runningStep.tool === 'terminal_run') {
         const shortCmd = String(runningStep.summary || '').trim().slice(0, 34);
         label.textContent = zh ? `正在执行 ${shortCmd || '命令'}` : `Running ${shortCmd || 'command'}`;
+        activityShimmer = true;
       } else if (this.text) {
-        label.textContent = zh ? '正在生成回复' : 'Writing response';
+        label.textContent = zh ? '执行完成' : 'Worked for';
+      } else if (this._reasoningEl) {
+        label.textContent = zh ? '已执行' : 'Activity';
       } else if (this.mode === 'plan') {
         label.textContent = zh ? '正在规划方案' : 'Planning';
+        activityShimmer = true;
+      } else if (values.length) {
+        label.textContent = zh ? '正在整理结果' : 'Working…';
+        activityShimmer = true;
       } else {
         label.textContent = 'Thinking…';
+        activityShimmer = true;
       }
-      label.classList.add('is-shimmer');
+      label.classList.toggle('is-shimmer', activityShimmer);
     } else {
       label.classList.remove('is-shimmer');
       if (values.some(s => ['denied', 'cancelled'].includes(s.status))) {
@@ -723,7 +741,7 @@ class HarnessTurn {
     }
 
     this.activity.querySelector('.ha-duration').textContent = formatTurnDuration(this.elapsed ?? Date.now() - this.started);
-    this.activity.classList.toggle('is-running', !this.finished);
+    this.activity.classList.toggle('is-running', !this.finished && activityShimmer);
     if (this._reasoningEl && !this._thinkingDone && !this.finished) {
       const metaEl = this._reasoningEl.querySelector('.ht-meta');
       if (metaEl) metaEl.textContent = this._formatThinkingMeta(this._reasoningChunks.join('\n\n').length);

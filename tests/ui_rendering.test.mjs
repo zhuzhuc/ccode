@@ -1032,10 +1032,16 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
   turn.showReasoning('正在推理步骤…');
   assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking…');
   assert.equal(turn._reasoningEl.querySelector('.ht-preview').textContent, '正在推理步骤…');
-  // Transitioning into streamed answer settles Thinking immediately without waiting for finish()
+  // Whitespace-only delta must not prematurely settle Thinking
+  turn.delta('   ');
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking…');
+  // Transitioning into real streamed answer settles Thinking immediately
   turn.delta('最终结论');
   assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking');
   assert.equal(turn._reasoningEl.querySelector('.ht-preview').hidden, true);
+  // Second reasoning round before turn finish re-engages Thinking…
+  turn.showReasoning('第二轮校验…', { id: 'r2' });
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking…');
   turn.finish('completed');
   assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking');
 
