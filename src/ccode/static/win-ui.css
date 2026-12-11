@@ -7279,6 +7279,51 @@ body .app .md-svg-preview .md-svg-img {
   object-fit: contain;
 }
 
+body .app .md-code pre,
+body .app .md-code pre code {
+  font-family: var(--win-mono, "Cascadia Code", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace) !important;
+  font-variant-ligatures: none !important;
+}
+
+body .app .model-pop .mp-item-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--h-soft);
+  border: 1px solid var(--h-line);
+  color: var(--h-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+body .app .model-pop .mp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+body .app .model-pop .mp-refresh-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-muted);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .model-pop .mp-refresh-btn:hover {
+  background: var(--h-soft);
+  color: var(--h-ink);
+  border-color: var(--win-border-strong);
+}
+
 body .app .harness-turn .msg-tools {
   opacity: 0.42;
   transition: opacity 0.16s ease;

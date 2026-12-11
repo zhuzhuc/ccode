@@ -533,7 +533,7 @@ def model_context_budget(model: str | None = None, provider: str | None = None) 
         return 48000, 40
     if any(k in m for k in ("claude-3.5", "claude-3.7", "claude-4", "claude-sonnet", "claude-opus",
                             "gemini-1.5", "gemini-2", "gemini-3", "gpt-4.1", "gpt-5", "o3", "o4",
-                            "qwen-long", "kimi")):
+                            "deepseek-flash", "deepseek-v4", "qwen-long", "kimi")):
         return 140000, 80
     if any(k in m for k in ("gpt-4o", "deepseek", "qwen2.5", "qwen3", "glm-4", "llama-3.3", "mistral-large")):
         return 96000, 64

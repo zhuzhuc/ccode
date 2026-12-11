@@ -2971,10 +2971,13 @@ async function loadModels() {
   const version = ++modelLoadVersion;
   const prov = selectedProvider;
   if (prov !== 'ollama') {
-    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4o' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
-    if (!$('modelCustom').value) $('modelCustom').value = (prov === 'openai') ? 'gpt-4o-mini' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-chat' : '';
+    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4.1' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-flash' : 'model-name';
+    if (!$('modelCustom').value) $('modelCustom').value = (prov === 'openai') ? 'gpt-4o-mini' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-flash' : '';
     selectedModel = $('modelCustom').value;
     updateModelBadge();
+    if (typeof window.ccodeRefreshCloudModels === 'function') {
+      window.ccodeRefreshCloudModels(prov, false);
+    }
     return;
   }
 

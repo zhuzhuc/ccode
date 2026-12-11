@@ -1085,11 +1085,19 @@
   const escHtml = globalThis.CCodeUtils?.esc || (typeof escapeStepHtml === 'function' ? escapeStepHtml : (s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))));
   const PRESET_MODELS = {
     ollama: ['qwen2.5:14b', 'qwen2.5-coder:14b', 'deepseek-r1:14b', 'llama3.1:8b', 'gemma3:12b'],
-    openai: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'gpt-4.1', 'gpt-4.1-mini'],
-    deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+    openai: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o3-mini'],
+    deepseek: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
     groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
-    custom: ['Gemini 4 Argon', 'claude-3-7-sonnet', 'gpt-4o', 'deepseek-chat', 'qwen2.5-coder-32b']
+    custom: ['deepseek-flash', 'deepseek-v4-pro', 'claude-3-7-sonnet', 'gpt-4.1', 'qwen2.5-coder-32b']
   };
+  const MODEL_TAGS = {
+    'deepseek-flash': 'V4.1 Flash',
+    'deepseek-v4-pro': 'V4 Pro',
+    'deepseek-reasoner': 'Reasoner',
+    'deepseek-chat': 'Chat',
+  };
+  const liveProviderModels = new Map();
+  const liveFetchInFlight = new Set();
   const PROVIDERS = [
     {id: 'ollama', label: 'Ollama'},
     {id: 'openai', label: 'OpenAI'},
@@ -1098,6 +1106,41 @@
     {id: 'custom', label: 'Custom'}
   ];
   window.ccodeModelTier = localStorage.getItem('ccode.model_tier') || 'Medium';
+
+  function baseUrlForProvider(prov) {
+    if (prov === 'ollama') return document.getElementById('ollamaUrl')?.value || 'http://127.0.0.1:11434';
+    if (prov === 'custom') return document.getElementById('customBaseUrl')?.value || '';
+    return '';
+  }
+
+  async function fetchLiveProviderModels(prov, { force = false } = {}) {
+    if (!prov || prov === 'ollama') return;
+    const apiKey = document.getElementById('apiKey')?.value?.trim() || '';
+    const baseUrl = baseUrlForProvider(prov);
+    const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
+    const cached = liveProviderModels.get(prov);
+    if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) return;
+    if (liveFetchInFlight.has(prov)) return;
+    liveFetchInFlight.add(prov);
+    try {
+      const resp = await fetch('/api/models', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ provider: prov, ollama_url: baseUrl, api_key: apiKey }),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
+      liveProviderModels.set(prov, { key: cacheKey, ts: Date.now(), models: names, live: Boolean(data.live) });
+      const pop = document.getElementById('modelPop');
+      if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
+    } catch {
+      // Fall back quietly to presets when offline or key missing.
+    } finally {
+      liveFetchInFlight.delete(prov);
+    }
+  }
+  window.ccodeRefreshCloudModels = (prov, force = true) => fetchLiveProviderModels(prov || selectedProvider, { force });
 
   function ensureModelPop() {
     let pop = document.getElementById('modelPop');
@@ -1131,6 +1174,9 @@
           add(opt.value, /\(running\)/i.test(opt.textContent || ''));
         }
       }
+    } else {
+      const remote = liveProviderModels.get(prov)?.models || [];
+      for (const name of remote) add(name, true);
     }
     const current = typeof getModel === 'function' ? getModel() : '';
     if (prov === selectedProvider && current) add(current, false);
@@ -1185,9 +1231,11 @@
       '<div class="mp-list" role="listbox">' +
         models.map(m => {
           const on = m.name === currentModel;
+          const hint = MODEL_TAGS[m.name] || '';
           return `<button type="button" class="mp-item${on ? ' is-selected' : ''}" data-mp-model="${escHtml(m.name)}">` +
             `<span class="mp-item-dot${m.running ? ' is-running' : ''}"></span>` +
             `<span class="mp-item-name">${escHtml(m.name)}</span>` +
+            (hint ? `<span class="mp-item-tag">${escHtml(hint)}</span>` : '') +
             `<span class="mp-item-tier">${escHtml(tier)}</span>` +
             (on ? '<span class="mp-item-check">✓</span>' : '') +
           `</button>`;
@@ -1208,12 +1256,14 @@
         '<button type="button" class="mp-settings-link" id="mpOpenSettings">' +
           (lang === 'zh' ? '⚙ 模型接口与 API Key 设置 →' : '⚙ API Key & Provider Settings →') +
         '</button>' +
+        '<button type="button" class="mp-refresh-btn" id="mpRefreshModels" title="' + (lang === 'zh' ? '从当前接口实时拉取可用模型列表' : 'Fetch live models from API') + '">↻</button>' +
       '</div>';
 
     pop.querySelectorAll('[data-mp-prov]').forEach(btn => {
       btn.addEventListener('click', ev => {
         ev.stopPropagation();
         selectProviderAndModel(btn.dataset.mpProv, null);
+        if (btn.dataset.mpProv !== 'ollama') fetchLiveProviderModels(btn.dataset.mpProv);
         setTimeout(renderModelPop, 60);
       });
     });
@@ -1255,6 +1305,21 @@
       pop.hidden = true;
       if (typeof openSettings === 'function') openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
     });
+    pop.querySelector('#mpRefreshModels')?.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        if (selectedProvider === 'ollama') {
+          if (typeof loadModels === 'function') await loadModels();
+          renderModelPop();
+        } else {
+          await fetchLiveProviderModels(selectedProvider, { force: true });
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   window.ccodeToggleModelPop = function(ev) {
@@ -1266,6 +1331,7 @@
     if (typeof hideSlashMenu === 'function') hideSlashMenu();
     renderModelPop();
     pop.hidden = false;
+    if (selectedProvider !== 'ollama') fetchLiveProviderModels(selectedProvider);
   };
 
   function setupFooterLayout() {

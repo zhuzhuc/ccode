@@ -849,3 +849,85 @@ test('history rail shows floating preview card on hover/click and closes cleanly
   assert.equal(pop.hidden, true);
   assert.ok(!pop.classList.contains('is-open'));
 });
+
+test('finished long fenced SVG block without trailing newline exits streaming fast-path and renders preview', () => {
+  const mkEl = (tag = 'div') => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      hidden: false,
+      textContent: '',
+      _html: '',
+      dataset: {},
+      children: [],
+      parentNode: null,
+      get lastChild() { return this.children[this.children.length - 1] || null; },
+      classList: {
+        _s: new Set(),
+        add(...xs) { xs.forEach(x => this._s.add(x)); },
+        remove(...xs) { xs.forEach(x => this._s.delete(x)); },
+        toggle(x, f) { if (f) this._s.add(x); else this._s.delete(x); },
+      },
+      setAttribute() {},
+      addEventListener() {},
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+          this.parentNode = null;
+        }
+      },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentNode = this; this.children.push(n); } } },
+      appendChild(n) { this.append(n); return n; },
+      prepend(n) { if (n && typeof n === 'object') { n.parentNode = this; this.children.unshift(n); } },
+      replaceChildren() { this.children = []; this._html = ''; },
+      insertAdjacentHTML(_, h) { this._html += h; },
+      set innerHTML(v) { this._html = String(v); },
+      get innerHTML() { return this._html; },
+      querySelector(sel) {
+        if (sel === '.harness-pending') return this._pending || (this._pending = mkEl('div'));
+        if (sel === '.harness-activity') return this._activity || (this._activity = mkEl('details'));
+        if (sel === '.harness-live-foot') return this._liveFoot || (this._liveFoot = mkEl('div'));
+        if (sel === '.harness-answer') return this._answer || (this._answer = mkEl('div'));
+        if (sel === '.msg-tools') return this._tools || null;
+        if (sel === 'summary') return this._sum || (this._sum = mkEl('summary'));
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+    return el;
+  };
+  const chatMessages = mkEl('div');
+  const ctx = vm.createContext({
+    Date, Map, Set, Array, Number, String, Boolean, Math,
+    window: {}, lang: 'zh', conversationId: 'c-svg', chatHistory: [],
+    document: { createElement: mkEl },
+    $: (id) => id === 'chatMessages' ? chatMessages : null,
+    fmtMsg: render,
+    addMessageTools: (el) => { const t = mkEl('div'); el._tools = t; el.append(t); },
+    regenIcon: () => '<svg></svg>',
+    regenerateLast: () => {},
+    t: (k) => k,
+    formatTurnDuration: (ms) => Math.round(ms / 1000) + 's',
+    chatNearBottom: () => true,
+    scrollDown: () => {},
+    saveChatHistory: () => {},
+    renderChatRail: () => {},
+    copyText: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const turn = ctx.startHarness({ mode: 'agent' });
+  const paddingLines = Array.from({ length: 40 }, (_, i) => `  <circle cx="${10 + i}" cy="100" r="3" fill="#333"/>`).join('\n');
+  const partialSvg = '```svg\n<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">\n' + paddingLines;
+  turn.delta(partialSvg);
+  // While streaming an unclosed >1200-char code block, fast-path creates live node.
+  assert.ok(turn._liveCodePre && turn._liveCodePre.className.includes('is-streaming-code'));
+
+  // On completion with closing ``` and NO trailing newline, full Markdown + SVG preview renders.
+  const finalSvg = partialSvg + '\n</svg>\n```';
+  turn.answer(finalSvg);
+  assert.equal(turn._liveCodePre, null);
+  assert.ok(turn.answerEl.innerHTML.includes('has-svg-preview'));
+  assert.ok(turn.answerEl.innerHTML.includes('data-copy-code'));
+});

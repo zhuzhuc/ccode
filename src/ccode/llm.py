@@ -136,9 +136,9 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
 
 # Models advertised when a provider does not expose a listing endpoint.
 CLOUD_MODELS: dict[str, list[str]] = {
-    "openai":   ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
+    "openai":   ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini", "gpt-4-turbo"],
     "groq":     ["llama-3.3-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it", "llama-3.1-8b-instant"],
-    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "deepseek": ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
     "custom":   ["default"],
 }
 
@@ -404,7 +404,11 @@ class LLMProvider(ABC):
 
     def _supports_openai_reasoning_effort(self) -> bool:
         low_m = (self.model or "").lower()
-        return self.provider_id == "openai" and any(low_m.startswith(p) for p in ("o1", "o3", "o4", "gpt-5", "codex"))
+        if self.provider_id == "openai" and any(low_m.startswith(p) for p in ("o1", "o3", "o4", "gpt-5", "codex")):
+            return True
+        if self.provider_id == "deepseek" and any(k in low_m for k in ("deepseek-flash", "deepseek-v4")):
+            return True
+        return False
 
     async def list_models(self) -> list[dict[str, Any]]:
         """Best-effort model listing. Falls back to a static catalogue."""
@@ -765,8 +769,8 @@ class OpenAICompatProvider(LLMProvider):
         }
         if self.provider_id == "openai":
             payload["stream_options"] = {"include_usage": True}
-            if self._supports_openai_reasoning_effort():
-                payload["reasoning_effort"] = self.reasoning_effort
+        if self._supports_openai_reasoning_effort():
+            payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
         endpoint = f"{self.base_url}/chat/completions"

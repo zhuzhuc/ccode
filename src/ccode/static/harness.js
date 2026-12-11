@@ -477,6 +477,14 @@ class HarnessTurn {
       start = end + 1;
       if (!fenced && !line.trim()) boundary = start;
     }
+    // Check the trailing line (no final '\n') so a closing ``` at EOF exits fenced state.
+    if (start < tail.length) {
+      const lastLine = tail.slice(start);
+      if (fenced && /^\s*```\s*$/.test(lastLine)) {
+        fenced = false;
+        openFenceStart = -1;
+      }
+    }
     if (boundary) {
       while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
         this.answerEl.lastChild.remove();
@@ -493,8 +501,9 @@ class HarnessTurn {
     }
     // Fast path for a long unclosed fenced code block while streaming: reuse the
     // live <code> node via textContent instead of rebuilding the entire HTML block.
+    // Once the turn finishes, always fall through to full Markdown rendering (highlighting, buttons, SVG preview).
     if (
-      fenced && openFenceStart === 0 && tail.length > 1200 &&
+      !this.finished && fenced && openFenceStart === 0 && tail.length > 1200 &&
       typeof document !== 'undefined' && typeof this.answerEl.appendChild === 'function'
     ) {
       const firstNl = tail.indexOf('\n');

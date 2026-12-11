@@ -214,3 +214,32 @@ def test_ollama_reasoning_effort_sets_think_flag_records_eval_duration_and_falls
     assert requests[-1].get('think') is True
     assert seen_r == ['step 1 ']
     assert client_high.usage['eval_duration_ns'] == 500_000_000
+
+
+def test_post_api_models_discovers_live_deepseek_models_with_api_key(monkeypatch):
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    seen_auth = []
+
+    def handle(request):
+        seen_auth.append((str(request.url), request.headers.get('authorization')))
+        return httpx.Response(200, json={
+            'data': [
+                {'id': 'deepseek-flash'},
+                {'id': 'deepseek-v4-pro'},
+                {'id': 'deepseek-chat'},
+                {'id': 'deepseek-reasoner'},
+            ]
+        })
+
+    monkeypatch.setattr(llm, 'make_client', lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    with TestClient(web.app) as client:
+        r = client.post('/api/models', json={'provider': 'deepseek', 'api_key': 'sk-test-123'})
+        assert r.status_code == 200
+        body_json = r.json()
+        assert body_json['live'] is True
+        names = [m['name'] for m in body_json['models']]
+        assert 'deepseek-flash' in names and 'deepseek-v4-pro' in names
+    assert seen_auth and seen_auth[0][0].endswith('/v1/models')
+    assert seen_auth[0][1] == 'Bearer sk-test-123'

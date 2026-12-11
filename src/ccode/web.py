@@ -924,6 +924,32 @@ async def list_models(
                 "warning": str(error)}
 
 
+@app.post("/api/models")
+async def list_models_post(request: Request) -> dict[str, object]:
+    """List live models for any provider (accepting API key in JSON body, never URL)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    provider = str(body.get("provider") or "ollama").strip().lower()
+    ollama_url = str(body.get("ollama_url") or body.get("base_url") or "http://127.0.0.1:11434").strip()
+    api_key = str(body.get("api_key") or "").strip()
+    base_url = ollama_url.rstrip("/") if provider in {"ollama", "custom"} else ""
+    client = create_llm(provider=provider, base_url=base_url, api_key=api_key)
+    try:
+        models = await client.list_models()
+        return {"models": models, "live": True}
+    except LlmError as error:
+        model_names = CLOUD_MODELS.get(provider, ["default"])
+        return {
+            "models": [{"name": m, "running": False} for m in model_names],
+            "live": False,
+            "warning": str(error),
+        }
+
+
 @app.post("/api/models/test")
 async def test_model_connection(request: ChatRequest) -> dict[str, object]:
     from ccode.llm import make_client
