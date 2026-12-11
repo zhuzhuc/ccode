@@ -370,6 +370,8 @@
       badge.textContent = '';
     }
     badge.title = value || '';
+    const greeting = document.querySelector('.project-start-actions');
+    if (typeof drawGreeting === 'function' && greeting && greeting.dataset.project !== (value || '')) drawGreeting();
     if (contextConversation !== conversation() || contextPath !== value) refreshContext();
   }
   async function restoreProject(cid) {

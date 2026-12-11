@@ -88,7 +88,7 @@ fn default_zoom() -> f64 {
 impl Default for WinPrefs {
     fn default() -> Self {
         Self {
-            theme: "dark".to_string(),
+            theme: "system".to_string(),
             is_dark: true,
             width: default_win_width(),
             height: default_win_height(),
@@ -98,7 +98,7 @@ impl Default for WinPrefs {
             zoom: default_zoom(),
             disable_gpu: false,
             close_to_tray: false,
-            follow_system_theme: false,
+            follow_system_theme: true,
         }
     }
 }
@@ -176,6 +176,7 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
   // Native bridge + webkit.messageHandlers shim for parity with macOS client
   window.ccodeNative = {{
     platform: 'windows',
+    initialTheme: {theme},
     frameless: true,
     maximized: {init_max},
     closeToTray: {close_to_tray},
@@ -258,10 +259,10 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
             window.__ccodeTitleObserver.observe(titleEl, {{ childList: true, characterData: true, subtree: true }});
             syncTitle();
           }}
-          const syncTheme = () => post({{ type: 'themeChanged', dark: document.body.classList.contains('theme-dark') }});
+          const syncTheme = () => post({{ type: 'themeChanged', preference: document.body.dataset.theme, dark: document.body.classList.contains('theme-dark') }});
           window.__ccodeThemeObserver && window.__ccodeThemeObserver.disconnect();
           window.__ccodeThemeObserver = new MutationObserver(syncTheme);
-          window.__ccodeThemeObserver.observe(document.body, {{ attributes: true, attributeFilter: ['class'] }});
+          window.__ccodeThemeObserver.observe(document.body, {{ attributes: true, attributeFilter: ['class', 'data-theme'] }});
           syncTheme();
 
           // Always include a timeout fallback: Chromium pauses rAF when a window is occluded/minimized.
@@ -433,7 +434,7 @@ fn main() {
     let mut prefs = load_prefs(&data_dir);
     if prefs.follow_system_theme {
         prefs.is_dark = read_os_dark_theme();
-        prefs.theme = if prefs.is_dark { "dark" } else { "light" }.to_string();
+        prefs.theme = "system".to_string();
     }
     let disable_gpu = cli_disable_gpu || prefs.disable_gpu;
 
@@ -506,9 +507,9 @@ fn main() {
         .with_html(&boot_html)
         .with_initialization_script(&init_script)
         .with_background_color(if prefs.is_dark {
-            (15, 15, 17, 255)
+            (23, 25, 29, 255)
         } else {
-            (255, 255, 255, 255)
+            (252, 252, 253, 255)
         })
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(AppEvent::IpcMessage(req.body().to_string()));
@@ -759,12 +760,11 @@ fn main() {
                 ShellAction::OsThemeChanged(dark) => {
                     if prefs.follow_system_theme {
                         prefs.is_dark = dark;
-                        prefs.theme = if dark { "dark" } else { "light" }.to_string();
+                        prefs.theme = "system".to_string();
                         set_window_dark_mode(hwnd, dark);
                         save_prefs(server.data_dir(), &prefs);
-                        let theme_arg = if dark { "'dark'" } else { "'light'" };
                         let js = format!(
-                            "window.ccodeApplyTheme && window.ccodeApplyTheme({theme_arg});"
+                            "window.ccodeApplyTheme && window.ccodeApplyTheme('system', {dark});"
                         );
                         let _ = webview.evaluate_script(&js);
                     }
@@ -963,11 +963,15 @@ fn main() {
                     }
                     "themeChanged" => {
                         if let Some(dark) = msg.get("dark").and_then(|v| v.as_bool()) {
-                            if prefs.is_dark != dark {
+                            let preference = msg.get("preference")
+                                .and_then(|v| v.as_str())
+                                .filter(|v| matches!(*v, "light" | "dark" | "system"))
+                                .unwrap_or(&prefs.theme)
+                                .to_owned();
+                            if prefs.is_dark != dark || prefs.theme != preference {
                                 prefs.is_dark = dark;
-                                if prefs.theme != "system" && prefs.theme != "codex" {
-                                    prefs.theme = if dark { "dark" } else { "light" }.to_string();
-                                }
+                                prefs.follow_system_theme = preference == "system";
+                                prefs.theme = preference;
                                 set_window_dark_mode(hwnd, dark);
                                 save_prefs(server.data_dir(), &prefs);
                             }
@@ -1157,14 +1161,17 @@ fn main() {
                         prefs.follow_system_theme = !prefs.follow_system_theme;
                         if prefs.follow_system_theme {
                             prefs.is_dark = read_os_dark_theme();
-                            prefs.theme = if prefs.is_dark { "dark" } else { "light" }.to_string();
-                            set_window_dark_mode(hwnd, prefs.is_dark);
-                            let theme_arg = if prefs.is_dark { "'dark'" } else { "'light'" };
-                            let js = format!(
-                                "window.ccodeApplyTheme && window.ccodeApplyTheme({theme_arg});"
-                            );
-                            let _ = webview.evaluate_script(&js);
                         }
+                        prefs.theme = if prefs.follow_system_theme {
+                            "system"
+                        } else if prefs.is_dark {
+                            "dark"
+                        } else {
+                            "light"
+                        }.to_owned();
+                        set_window_dark_mode(hwnd, prefs.is_dark);
+                        let script = format!("window.ccodeApplyTheme?.({}, {});", js_str(&prefs.theme), prefs.is_dark);
+                        let _ = webview.evaluate_script(&script);
                         save_prefs(server.data_dir(), &prefs);
                         let js = format!(
                             "window.__ccodeWinState && window.__ccodeWinState({{ followSystemTheme: {} }});",

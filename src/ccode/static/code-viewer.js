@@ -185,6 +185,7 @@
           '<div class="cv-subbar">' +
             '<div class="cv-breadcrumbs" id="cvBreadcrumbs"></div>' +
             '<div class="cv-toolbar">' +
+              '<button type="button" class="cv-pill-btn" id="cvMentionBtn" title="引用当前文件或选中行到对话（Shift+点击行号可选多行）" aria-label="引用到对话">@ 引用</button>' +
               '<button type="button" class="cv-pill-btn" id="cvRunBtn" hidden title="在终端运行" aria-label="在终端运行">▶ 运行</button>' +
               '<button type="button" class="cv-pill-btn" id="cvDiffBtn" hidden title="查看变更 Diff" aria-label="查看变更 Diff">Diff</button>' +
               '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
@@ -203,22 +204,89 @@
     pane.classList.toggle('has-tree', fileBrowserOpen);
     host.appendChild(pane);
 
-    // Single delegated click listener for line selection and quote-to-composer.
+    function formatLineCitation(relPath, startLine = 0, endLine = 0) {
+      const clean = String(relPath || '').trim();
+      if (!clean) return '';
+      const a = Number(startLine) || 0;
+      const b = Number(endLine) || 0;
+      if (a > 0 && b > 0 && a !== b) {
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        return `@${clean}#L${lo}-L${hi}`;
+      }
+      if (a > 0) return `@${clean}#L${a}`;
+      return `@${clean}`;
+    }
+
+    let selAnchorLine = 0;
+    let selStartLine = 0;
+    let selEndLine = 0;
+
+    function updateMentionBtnLabel() {
+      const btn = pane.querySelector('#cvMentionBtn');
+      if (!btn) return;
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      if (selStartLine > 0 && selEndLine > 0 && selStartLine !== selEndLine) {
+        btn.textContent = `@ L${selStartLine}-L${selEndLine}`;
+      } else if (selStartLine > 0) {
+        btn.textContent = `@ L${selStartLine}`;
+      } else {
+        btn.textContent = zhLoc ? '@ 引用' : '@ Cite';
+      }
+    }
+
+    function applyLineSelection(start, end) {
+      selStartLine = start > 0 ? Math.min(start, end || start) : 0;
+      selEndLine = start > 0 ? Math.max(start, end || start) : 0;
+      linesHost.querySelectorAll('.cv-line.is-selected').forEach(el => el.classList.remove('is-selected'));
+      if (selStartLine > 0) {
+        linesHost.querySelectorAll('.cv-line[data-line]').forEach(el => {
+          const ln = Number(el.dataset.line || 0);
+          if (ln >= selStartLine && ln <= selEndLine) el.classList.add('is-selected');
+        });
+      }
+      updateMentionBtnLabel();
+    }
+
+    // Single delegated click listener for single/Shift+range line selection and quote-to-composer.
     const linesHost = pane.querySelector('#cvLines');
     linesHost.addEventListener('click', ev => {
       const row = ev.target.closest('.cv-line');
       if (!row || !linesHost.contains(row)) return;
-      const prev = linesHost.querySelector('.cv-line.is-selected');
-      if (prev && prev !== row) prev.classList.remove('is-selected');
-      row.classList.add('is-selected');
+      const ln = Number(row.dataset.line || 0);
+      if (ln > 0) {
+        if (ev.shiftKey && selAnchorLine > 0) {
+          applyLineSelection(selAnchorLine, ln);
+        } else {
+          selAnchorLine = ln;
+          applyLineSelection(ln, ln);
+        }
+      }
       if (ev.target.closest('.cv-ln-add')) {
-        const ln = Number(row.dataset.line || 0);
         const current = openTabs.find(t => t.path === activeTabPath);
         if (current && ln > 0 && typeof quoteToComposer === 'function') {
           const lineText = current._lines ? (current._lines[ln - 1] ?? '') : (row.querySelector('.cv-code')?.textContent || '');
           quoteToComposer(`${current.name}#L${ln}: ${lineText}`);
         }
       }
+    });
+
+    pane.querySelector('#cvMentionBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      const root = window.ccodeFolderPath?.() || '';
+      const rel = normalizeTreeRelPath(current.path, root) || current.name;
+      const cite = formatLineCitation(rel, selStartLine, selEndLine);
+      if (!cite) return;
+      const inp = document.getElementById('userInput');
+      if (!inp) return;
+      const cur = inp.value || '';
+      const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      inp.value = cur + sep + cite + ' ';
+      inp.focus();
+      if (typeof autosizeComposer === 'function') autosizeComposer();
+      if (typeof updateComposerStatus === 'function') updateComposerStatus();
+      if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 ' : 'Cited ') + cite, 'ok');
     });
 
     const CHEV_SVG = '<svg class="cvt-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"/></svg>';
@@ -729,6 +797,7 @@
       if (fileBrowserOpen) pane._loadFileBrowser?.();
     } else {
       if (typeof closeRightbar === 'function') closeRightbar();
+      if (window.innerWidth <= 1100) document.querySelector('.app')?.classList.add('sidebar-hidden');
       pane.hidden = false;
       document.body.classList.add('code-viewer-open');
       renderTerminalOnlyHeader(pane);
@@ -1096,8 +1165,9 @@
     'deepseek-reasoner': 'Reasoner',
     'deepseek-chat': 'Chat',
   };
-  const liveProviderModels = new Map();
+    const liveProviderModels = new Map();
   const liveFetchInFlight = new Set();
+  const ollamaHealth = { checked: false, ok: false, count: 0, installed: new Set(), error: '' };
   const PROVIDERS = [
     {id: 'ollama', label: 'Ollama'},
     {id: 'openai', label: 'OpenAI'},
@@ -1114,7 +1184,50 @@
   }
 
   async function fetchLiveProviderModels(prov, { force = false } = {}) {
-    if (!prov || prov === 'ollama') return;
+    if (!prov) return;
+    if (prov === 'ollama') {
+      const baseUrl = baseUrlForProvider('ollama');
+      if (!force && ollamaHealth.checked && (Date.now() - (ollamaHealth.ts || 0)) < 15000) return;
+      if (liveFetchInFlight.has('ollama')) return;
+      liveFetchInFlight.add('ollama');
+      try {
+        const resp = await fetch('/api/models', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ provider: 'ollama', ollama_url: baseUrl, api_key: '' }),
+        });
+        if (!resp.ok) {
+          ollamaHealth.checked = true;
+          ollamaHealth.ok = false;
+          ollamaHealth.error = `HTTP ${resp.status}`;
+          ollamaHealth.ts = Date.now();
+          return;
+        }
+        const data = await resp.json();
+        const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
+        ollamaHealth.checked = true;
+        ollamaHealth.ok = Boolean(data.live || names.length > 0);
+        ollamaHealth.count = names.length;
+        ollamaHealth.installed = new Set(names);
+        ollamaHealth.error = data.error || '';
+        ollamaHealth.ts = Date.now();
+        if (typeof loadModels === 'function' && force) {
+          try { await loadModels(); } catch {}
+        }
+        const pop = document.getElementById('modelPop');
+        if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
+      } catch (err) {
+        ollamaHealth.checked = true;
+        ollamaHealth.ok = false;
+        ollamaHealth.error = String(err?.message || 'unreachable');
+        ollamaHealth.ts = Date.now();
+        const pop = document.getElementById('modelPop');
+        if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
+      } finally {
+        liveFetchInFlight.delete('ollama');
+      }
+      return;
+    }
     const apiKey = document.getElementById('apiKey')?.value?.trim() || '';
     const baseUrl = baseUrlForProvider(prov);
     const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
@@ -1160,27 +1273,32 @@
   function collectModelsForProvider(prov) {
     const items = [];
     const seen = new Set();
-    const add = (name, running = false) => {
+    const add = (name, running = false, installed = null) => {
       const clean = String(name || '').trim();
       if (!clean || seen.has(clean)) return;
       seen.add(clean);
-      items.push({name: clean, running});
+      items.push({name: clean, running, installed});
     };
     if (prov === 'ollama') {
       const sel = document.getElementById('modelSelect');
       if (sel) {
         for (const opt of sel.options) {
           if (!opt.value) continue;
-          add(opt.value, /\(running\)/i.test(opt.textContent || ''));
+          add(opt.value, /\(running\)/i.test(opt.textContent || ''), true);
         }
       }
+      for (const name of ollamaHealth.installed) add(name, false, true);
     } else {
       const remote = liveProviderModels.get(prov)?.models || [];
-      for (const name of remote) add(name, true);
+      for (const name of remote) add(name, true, true);
     }
     const current = typeof getModel === 'function' ? getModel() : '';
-    if (prov === selectedProvider && current) add(current, false);
-    for (const preset of PRESET_MODELS[prov] || []) add(preset, false);
+    if (prov === selectedProvider && current) {
+      add(current, false, prov === 'ollama' ? (ollamaHealth.checked ? ollamaHealth.installed.has(current) : null) : null);
+    }
+    for (const preset of PRESET_MODELS[prov] || []) {
+      add(preset, false, prov === 'ollama' ? (ollamaHealth.checked ? ollamaHealth.installed.has(preset) : null) : null);
+    }
     return items;
   }
 
@@ -1218,12 +1336,29 @@
     const currentModel = (typeof getModel === 'function' ? getModel() : '') || '';
     const models = collectModelsForProvider(selectedProvider);
     const tier = window.ccodeModelTier || 'Medium';
+    const zhPop = lang === 'zh';
+    let statusHtml = '';
+    if (selectedProvider === 'ollama') {
+      if (!ollamaHealth.checked) {
+        statusHtml = `<div class="mp-status-bar is-checking"><span class="mp-status-dot"></span><span>${zhPop ? '正在检测本地 Ollama 服务…' : 'Checking local Ollama…'}</span></div>`;
+      } else if (ollamaHealth.ok) {
+        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${zhPop ? `Ollama 本地已连接 · ${ollamaHealth.count} 个已安装模型` : `Ollama connected · ${ollamaHealth.count} installed`}</span></div>`;
+      } else {
+        statusHtml = `<div class="mp-status-bar is-warn"><span class="mp-status-dot"></span><span>${zhPop ? 'Ollama 本地未连接（请先启动 ollama serve）' : 'Ollama unreachable (start ollama serve)'}</span></div>`;
+      }
+    } else {
+      const cached = liveProviderModels.get(selectedProvider);
+      if (cached?.live) {
+        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${zhPop ? `已实时同步 · ${cached.models.length} 个可用模型` : `Live synced · ${cached.models.length} models`}</span></div>`;
+      }
+    }
     pop.innerHTML =
       '<div class="mp-head">' +
         '<div class="mp-providers" role="tablist">' +
           PROVIDERS.map(p => `<button type="button" class="mp-prov${p.id === selectedProvider ? ' is-active' : ''}" data-mp-prov="${p.id}">${p.label}</button>`).join('') +
         '</div>' +
       '</div>' +
+      statusHtml +
       '<div class="mp-custom-row">' +
         '<input type="text" class="mp-input" id="mpCustomInput" value="' + escHtml(currentModel) + '" placeholder="' + (lang === 'zh' ? '输入或选择模型名称…' : 'Type or pick a model…') + '" autocomplete="off" spellcheck="false">' +
         '<button type="button" class="mp-apply" id="mpApplyBtn">' + (lang === 'zh' ? '选用' : 'Use') + '</button>' +
@@ -1232,9 +1367,15 @@
         models.map(m => {
           const on = m.name === currentModel;
           const hint = MODEL_TAGS[m.name] || '';
+          const stateBadge = selectedProvider === 'ollama' && m.installed !== null
+            ? (m.installed
+              ? `<span class="mp-item-state is-installed">${zhPop ? '已安装' : 'Installed'}</span>`
+              : `<span class="mp-item-state is-pull">${zhPop ? '需拉取' : 'Pull'}</span>`)
+            : '';
           return `<button type="button" class="mp-item${on ? ' is-selected' : ''}" data-mp-model="${escHtml(m.name)}">` +
             `<span class="mp-item-dot${m.running ? ' is-running' : ''}"></span>` +
             `<span class="mp-item-name">${escHtml(m.name)}</span>` +
+            stateBadge +
             (hint ? `<span class="mp-item-tag">${escHtml(hint)}</span>` : '') +
             `<span class="mp-item-tier">${escHtml(tier)}</span>` +
             (on ? '<span class="mp-item-check">✓</span>' : '') +
@@ -1263,7 +1404,7 @@
       btn.addEventListener('click', ev => {
         ev.stopPropagation();
         selectProviderAndModel(btn.dataset.mpProv, null);
-        if (btn.dataset.mpProv !== 'ollama') fetchLiveProviderModels(btn.dataset.mpProv);
+        fetchLiveProviderModels(btn.dataset.mpProv);
         setTimeout(renderModelPop, 60);
       });
     });
@@ -1310,12 +1451,8 @@
       const btn = ev.currentTarget;
       btn.disabled = true;
       try {
-        if (selectedProvider === 'ollama') {
-          if (typeof loadModels === 'function') await loadModels();
-          renderModelPop();
-        } else {
-          await fetchLiveProviderModels(selectedProvider, { force: true });
-        }
+        await fetchLiveProviderModels(selectedProvider, { force: true });
+        renderModelPop();
       } finally {
         btn.disabled = false;
       }
@@ -1331,7 +1468,7 @@
     if (typeof hideSlashMenu === 'function') hideSlashMenu();
     renderModelPop();
     pop.hidden = false;
-    if (selectedProvider !== 'ollama') fetchLiveProviderModels(selectedProvider);
+    fetchLiveProviderModels(selectedProvider);
   };
 
   function setupFooterLayout() {

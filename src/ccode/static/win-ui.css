@@ -4033,7 +4033,7 @@ body .app .text .md-code {
 
 body.theme-dark .app .msg.a .b .text .md-code,
 body.theme-dark .app .text .md-code {
-  background: #0d1017 !important;
+  background: var(--canvas) !important;
   border-color: rgba(255, 255, 255, 0.085) !important;
 }
 
@@ -6805,43 +6805,70 @@ body .app .code-viewer .cv-empty-editor {
    Neutral charcoal canvas · Quiet chrome · Borderless inline trace · Clean composer
    ═══════════════════════════════════════════════════════════════════════════ */
 
-:root {
-  --h-bg: #ffffff;
-  --h-sidebar: #f7f7f8;
-  --h-soft: #f1f1f4;
-  --h-composer: #ffffff;
-  --h-line: rgba(24, 24, 27, 0.08);
-  --h-ink: #18181b;
-  --h-muted: #71717a;
-  --win-card: #ffffff;
-  --win-card-2: #fafafa;
-  --win-border: rgba(24, 24, 27, 0.09);
-  --win-border-strong: rgba(24, 24, 27, 0.16);
-  --win-accent: #5b7cfa;
-  --win-accent-soft: rgba(91, 124, 250, 0.10);
-  --win-accent-border: rgba(91, 124, 250, 0.30);
+/* Shared appearance roles for the workspace, native web views and tools. */
+body {
+  --canvas: #fcfcfd;
+  --chrome: #f1f3f7;
+  --field: #ffffff;
+  --ink: #18212f;
+  --secondary: #536174;
+  --action: #3655d6;
+  --link: #3655d6;
+  --success: #19713e;
+  --warning: #875500;
+  --danger: #b42332;
 }
-
 body.theme-dark {
-  --h-bg: #0f0f11;
-  --h-sidebar: #141416;
-  --h-soft: #212126;
-  --h-composer: #1a1a1e;
-  --h-line: rgba(255, 255, 255, 0.07);
-  --h-ink: #ececf1;
-  --h-muted: #8b8b96;
-  --bg: #0f0f11;
-  --main-bg: #0f0f11;
-  --sidebar-bg: #141416;
-  --panel: #16161a;
-  --panel-strong: #1e1e23;
-  --border: rgba(255, 255, 255, 0.075);
-  --border2: rgba(255, 255, 255, 0.06);
-  --win-card: #17171b;
-  --win-card-2: #1c1c21;
-  --win-border: rgba(255, 255, 255, 0.08);
-  --win-border-strong: rgba(255, 255, 255, 0.14);
-  --win-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --canvas: #17191d;
+  --chrome: #1d2026;
+  --field: #262a32;
+  --ink: #f1f4fa;
+  --secondary: #b0b8c7;
+  --action: #465fdb;
+  --link: #a4b3ff;
+  --success: #73d99a;
+  --warning: #ffcd66;
+  --danger: #ff8594;
+}
+body, body.theme-dark {
+  --h-bg: var(--canvas);
+  --bg: var(--canvas);
+  --bg2: var(--chrome);
+  --main-bg: var(--canvas);
+  --body-bg: var(--canvas);
+  --sidebar-bg: var(--chrome);
+  --h-sidebar: var(--chrome);
+  --input-bg: var(--field);
+  --h-composer: var(--field);
+  --win-card: var(--field);
+  --card: var(--field);
+  --panel: var(--field);
+  --panel-strong: var(--field);
+  --h-ink: var(--ink);
+  --fg: var(--ink);
+  --h-muted: var(--secondary);
+  --fg2: var(--secondary);
+  --fg3: var(--secondary);
+  --h-soft: color-mix(in srgb, var(--field) 92%, var(--ink));
+  --panel-muted: var(--h-soft);
+  --win-card-2: var(--h-soft);
+  --surface: var(--h-soft);
+  --h-line: color-mix(in srgb, var(--ink) 15%, transparent);
+  --win-border: var(--h-line);
+  --border: var(--h-line);
+  --border2: var(--h-line);
+  --win-border-strong: color-mix(in srgb, var(--ink) 30%, transparent);
+  --win-accent: var(--link);
+  --h-accent: var(--link);
+  --cyan: var(--link);
+  --workspace-action: var(--action);
+  --workspace-focus: var(--link);
+  --workspace-selection: color-mix(in srgb, var(--link) 13%, var(--chrome));
+  --win-accent-soft: color-mix(in srgb, var(--link) 12%, transparent);
+  --win-accent-border: color-mix(in srgb, var(--link) 45%, transparent);
+  --green: var(--success);
+  --amber: var(--warning);
+  --red: var(--danger);
 }
 
 /* 1. Quiet Single-Layer Topbar & Slim Subbar */
@@ -6974,8 +7001,8 @@ body .app .msg.u {
 }
 
 body .app .msg.u .b {
-  background: #f2f2f5 !important;
-  color: #18181b !important;
+  background: var(--h-soft) !important;
+  color: var(--ink) !important;
   border: 0 !important;
   border-radius: 18px !important;
   padding: 9px 16px !important;
@@ -6985,8 +7012,8 @@ body .app .msg.u .b {
 }
 
 body.theme-dark .app .msg.u .b {
-  background: #232328 !important;
-  color: #f0f0f5 !important;
+  background: var(--h-soft) !important;
+  color: var(--ink) !important;
   border: 0 !important;
   box-shadow: none !important;
 }
@@ -8420,7 +8447,7 @@ body .app .harness-thinking.is-thinking .ht-dot {
 
 /* 4. Codex-Aligned Inline Tool Steps, Rightbar Tools, Output Viewer & Tool Confirm */
 body .app .harness-step .hs-output {
-  background: #0d1017 !important;
+  background: var(--canvas) !important;
   border: 1px solid var(--win-border) !important;
   border-radius: 10px !important;
 }
@@ -9928,7 +9955,7 @@ body:not(.theme-dark) .app .composer-main:focus-within {
 }
 
 body.theme-dark .app .composer-main {
-  background: #18181c !important;
+  background: var(--field) !important;
   border: 1px solid rgba(255, 255, 255, 0.09) !important;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28) !important;
 }
@@ -9985,3 +10012,99 @@ html.mac-client body .app .topbar {
 html.mac-client body .app .extension-page {
   padding-top: 20px !important;
 }
+
+/* Keep selection, small-text contrast (>= 4.5:1), and keyboard focus legible across all surfaces. */
+body :is(.app, .settings-panel, .cmdk-overlay, .wcc-modal, .folder-dialog, .terminal-drawer) :is(input, textarea)::placeholder {
+  color: var(--secondary) !important;
+  opacity: 1 !important;
+}
+body .app .project-start-actions .project-start-desc,
+body .app .sidebar .sidebar-kicker,
+body .app .sidebar .sb-sec-label,
+body .app .sidebar .sb-empty,
+body .app .sidebar .thread-time,
+body .app .workspace-subbar .conversation-project,
+body .app .composer-foot #composerInlineRing,
+body .app .composer-foot #composerInlineRing .cir-context,
+body .settings-panel .set-hint,
+body .settings-panel .win-set-info span,
+body .wcc-modal .wcc-row-meta {
+  color: var(--secondary) !important;
+  opacity: 1 !important;
+}
+body .app .project-start-actions .project-start-primary {
+  border-color: var(--win-accent-border) !important;
+  background: var(--workspace-selection) !important;
+}
+body .app .sidebar .thread-item:is(.active, .on) {
+  background: var(--workspace-selection) !important;
+  box-shadow: inset 3px 0 var(--link) !important;
+}
+body .app .composer-foot .cp-send:not(:disabled) {
+  background: var(--action) !important;
+  color: white !important;
+}
+/* Unified semantic surface tokens for Trajectory, Terminal, Code Viewer, Settings & Control Center */
+body .app .terminal-drawer,
+body .app .code-viewer,
+body .app .rightbar,
+body .app .traj-inspector {
+  background: var(--canvas) !important;
+  color: var(--ink) !important;
+  border-color: var(--h-line) !important;
+}
+body .app .terminal-drawer .term-head,
+body .app .code-viewer .cv-head,
+body .app .code-viewer .cv-tree-panel,
+body .app .rightbar .rb-head,
+body .wcc-modal .wcc-dialog {
+  background: var(--chrome) !important;
+  color: var(--ink) !important;
+  border-color: var(--h-line) !important;
+}
+body.theme-dark .term-shell-wrap select option,
+body.theme-dark .terminal-drawer .term-policy select option,
+body.theme-dark .wcc-live-preset option,
+body.theme-dark .wcc-sort-select option {
+  background: var(--field) !important;
+  color: var(--ink) !important;
+}
+body .wcc-bar > i { background: var(--action) !important; }
+body .wcc-bar.is-warn > i { background: var(--warning) !important; }
+body .wcc-bar.is-danger > i { background: var(--danger) !important; }
+body .app :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
+body .settings-panel :focus-visible,
+body .cmdk-overlay :focus-visible,
+body .wcc-modal :focus-visible,
+body .folder-dialog :focus-visible,
+body .shortcuts-modal :focus-visible {
+  outline: 2px solid var(--link) !important;
+  outline-offset: 2px;
+}
+body .app .composer-main:focus-within,
+body.theme-dark .app .composer-main:focus-within,
+body:not(.theme-dark) .app .composer-main:focus-within {
+  border-color: var(--link) !important;
+}
+body .settings-panel .theme-pill {
+  width: auto;
+  min-width: 36px;
+  padding-inline: 8px;
+}
+body .settings-panel .theme-pill[aria-pressed="true"] {
+  color: var(--link);
+  border: 1px solid var(--link);
+  font-weight: 650;
+}
+body.theme-dark .settings-panel, body.theme-dark .settings-hdr {
+  background: var(--chrome) !important;
+  color: var(--ink) !important;
+}
+body.theme-dark .settings-card, body.theme-dark .settings-panel :is(input, select, textarea) {
+  background: var(--field) !important;
+  color: var(--ink) !important;
+}
+body[data-density="compact"] .app .chat { padding-block: 12px !important; }
+body[data-density="compact"] .app .sidebar .thread-item { padding-block: 3px !important; min-height: 28px !important; }
+body[data-density="compact"] .app .composer-main textarea#userInput { padding-block: 7px !important; }
+body[data-density="compact"] .app .project-start-actions button { padding-block: 8px !important; }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,3 +98,52 @@ def test_macos_native_shell_and_css_sync() -> None:
 
     harness_js = (ROOT / "src" / "ccode" / "static" / "harness.js").read_text(encoding="utf-8")
     assert "isMacHost ? 'zsh' : 'pwsh'" in harness_js
+
+
+def test_macos_screenshot_targets_selected_window_or_main_display(tmp_path: Path, monkeypatch) -> None:
+    from ccode import macos_tools
+
+    commands = []
+    monkeypatch.setattr(macos_tools, "IS_MACOS", True)
+    monkeypatch.setattr(macos_tools, "list_windows", lambda: [
+        {"hwnd": 48, "window_id": 48, "legacy_hwnd": 50001},
+        {"hwnd": 50002, "window_id": None},
+    ])
+
+    def fake_capture(args, **kwargs):
+        commands.append(args[:-1])
+        Path(args[-1]).write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + struct.pack(">II", 320, 240))
+        return 0, "", ""
+
+    monkeypatch.setattr(macos_tools, "_run_cmd", fake_capture)
+
+    assert macos_tools.capture_screenshot(tmp_path, 48)["width"] == 320
+    assert macos_tools.capture_screenshot(tmp_path, 50001)["ok"]
+    assert not macos_tools.capture_screenshot(tmp_path, 50002)["ok"]
+    assert not macos_tools.capture_screenshot(tmp_path, 49999)["ok"]
+    assert macos_tools.capture_screenshot(tmp_path)["ok"]
+    assert [command[4:] for command in commands] == [["-l", "48"], ["-l", "48"], ["-m"]]
+
+
+def test_macos_control_routes_window_identity_to_native_action(monkeypatch) -> None:
+    from ccode import macos_tools
+
+    chosen = {"hwnd": 48, "pid": 500, "process": "Editor", "title": 'Second "document"', "x": 240}
+    actions = []
+    monkeypatch.setattr(macos_tools, "IS_MACOS", True)
+    monkeypatch.setattr(macos_tools, "list_windows", lambda: [
+        {"hwnd": 47, "pid": 500, "process": "Editor", "title": "First document"},
+        chosen,
+    ])
+
+    def fake_action(args, **kwargs):
+        actions.append((args[:-1], json.loads(args[-1])))
+        return 0, "", ""
+
+    monkeypatch.setattr(macos_tools, "_run_cmd", fake_action)
+    assert macos_tools.control_window("close", hwnd=48)["ok"]
+    assert not macos_tools.control_window("close", hwnd=50003)["ok"]
+    assert len(actions) == 1
+    script_args, payload = actions[0]
+    assert chosen["title"] not in script_args[-2]
+    assert payload["window"] == chosen

@@ -1058,3 +1058,88 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
   assert.equal(events[3].durationMs, 4200);
   assert.ok(events[3].thinkingText.includes('win_system_info'), 'Assistant event should attach turn Thinking text for right inspector');
 });
+
+test('legacy minimal theme migrates once and density stays independent of brightness', () => {
+  const saved = new Map([['cyberfox_theme', 'codex']]);
+  const classes = new Set();
+  const body = { dataset: {}, classList: { toggle(key, on) { if (on) classes.add(key); else classes.delete(key); } } };
+  const media = { matches: false, addEventListener(_, change) { this.change = change; } };
+  const window = { matchMedia: () => media };
+  const context = vm.createContext({
+    window,
+    document: { body, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  });
+  const script = readFileSync(new URL('../src/ccode/static/appearance.js', import.meta.url), 'utf8');
+  vm.runInContext(script, context);
+  assert.deepEqual(body.dataset, { density: 'compact', theme: 'light' });
+  window.ccodeApplyTheme('system');
+  media.matches = true;
+  media.change();
+  assert.ok(classes.has('theme-dark'));
+  assert.equal(saved.get('cyberfox_theme'), 'system');
+  window.ccodeApplyDensity('standard');
+  window.ccodeApplyTheme('light');
+  media.change();
+  vm.runInContext(script, context);
+  assert.deepEqual(body.dataset, { density: 'standard', theme: 'light' });
+  assert.ok(!classes.has('theme-dark'));
+});
+
+test('CCodeShortcuts provides unified macOS and Windows labels and syncs DOM hints', () => {
+  const script = readFileSync(new URL('../src/ccode/static/appearance.js', import.meta.url), 'utf8');
+  for (const [clientClass, expectedPalette, expectedSteer, expectedQuit] of [
+    ['mac-client', '⌘K', '⌘↩', '⌘Q'],
+    ['win-client', 'Ctrl+K', 'Ctrl+Enter', 'Alt+F4'],
+  ]) {
+    const saved = new Map();
+    const body = { dataset: {}, classList: { toggle() {} } };
+    const steerEl = { textContent: '' };
+    const keyEls = [{ textContent: '' }, { textContent: '' }];
+    const palBtn = { title: '', querySelectorAll: () => keyEls };
+    const steerBtn = { title: '' };
+    const media = { matches: false, addEventListener() {} };
+    const windowObj = { matchMedia: () => media };
+    const doc = {
+      documentElement: { classList: { contains: c => c === clientClass } },
+      body,
+      querySelector: sel => sel === '#composerSteerText' ? steerEl : sel === '#cpPaletteBtn' ? palBtn : sel === '#composerSteerBtn' ? steerBtn : null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    };
+    const ctx = vm.createContext({
+      window: windowObj,
+      document: doc,
+      localStorage: { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) },
+    });
+    vm.runInContext(script, ctx);
+    const sc = windowObj.CCodeShortcuts;
+    assert.equal(sc.palette, expectedPalette);
+    assert.equal(sc.steer, expectedSteer);
+    assert.equal(sc.quit, expectedQuit);
+    sc.syncDom(doc);
+    assert.ok(steerEl.textContent.includes(expectedSteer));
+    assert.ok(palBtn.title.includes(expectedPalette));
+    assert.equal(keyEls[0].textContent, clientClass === 'mac-client' ? '⌘' : 'Ctrl');
+    assert.equal(keyEls[1].textContent, 'K');
+  }
+});
+
+test('Code Viewer formats single-line and multi-line @file#L citations and tokens.css covers responsive + reduced motion', () => {
+  const cvSrc = readFileSync(new URL('../src/ccode/static/code-viewer.js', import.meta.url), 'utf8');
+  const start = cvSrc.indexOf('function formatLineCitation(');
+  const end = cvSrc.indexOf('\n    let selAnchorLine');
+  assert.ok(start > 0 && end > start);
+  const ctx = vm.createContext({});
+  vm.runInContext(cvSrc.slice(start, end), ctx);
+  assert.equal(ctx.formatLineCitation('src/ccode/web.py', 0, 0), '@src/ccode/web.py');
+  assert.equal(ctx.formatLineCitation('src/ccode/web.py', 42, 42), '@src/ccode/web.py#L42');
+  assert.equal(ctx.formatLineCitation('src/ccode/web.py', 10, 25), '@src/ccode/web.py#L10-L25');
+  assert.equal(ctx.formatLineCitation('src/ccode/web.py', 25, 10), '@src/ccode/web.py#L10-L25');
+
+  const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
+  assert.ok(tokensCss.includes('@media (max-width: 1100px)'));
+  assert.ok(tokensCss.includes('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(tokensCss.includes('--canvas: #17191d'));
+  assert.ok(tokensCss.includes('.mp-status-bar'));
+});

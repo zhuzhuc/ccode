@@ -10,13 +10,15 @@
 <link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/styles.css?v=20261210-macsync1">
 <link rel="stylesheet" href="/static/workspace.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/harness.css?v=20261205-ui2">
+<link rel="stylesheet" href="/static/harness.css?v=20261211-ux2">
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/win-ui.css?v=20261210-obsidian1">
+<link rel="stylesheet" href="/static/win-ui.css?v=20261211-ux3">
+<link rel="stylesheet" href="/static/tokens.css?v=20261211-ux3">
 </head>
-<body class="theme-dark">
+<body>
+<script src="/static/appearance.js?v=20261211-ux2"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -50,9 +52,9 @@
           <button class="more-item" type="button" data-more-lang="en">English</button>
           <div class="more-sep"></div>
           <div class="more-label" data-i18n="theme">主题</div>
-          <button class="more-item" type="button" data-more-theme="codex">▣ 简洁</button>
-          <button class="more-item" type="button" data-more-theme="light">☀ Light</button>
-          <button class="more-item" type="button" data-more-theme="dark">☾ Dark</button>
+          <button class="more-item" type="button" data-more-theme="system" data-i18n="theme_system">跟随系统</button>
+          <button class="more-item" type="button" data-more-theme="light" data-i18n="theme_light">浅色</button>
+          <button class="more-item" type="button" data-more-theme="dark" data-i18n="theme_dark">深色</button>
           <div class="more-sep"></div>
           <button class="more-item danger" type="button" id="moreClearChat"><span data-i18n="clear_chat">清除对话</span></button>
         </div>
@@ -447,9 +449,16 @@
         <div class="row">
           <span class="set-label" data-i18n="theme">主题</span>
           <div class="theme-toggle" id="themeToggle" title="切换主题">
-            <button type="button" class="theme-pill" data-theme="codex" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_minimal">简洁</span></button>
+            <button type="button" class="theme-pill" data-theme="system" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_system">跟随系统</span></button>
             <button type="button" class="theme-pill" data-theme="light" aria-pressed="false"><span data-workspace-icon="sun" aria-hidden="true"></span><span data-i18n="theme_light">浅色</span></button>
             <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">深色</span></button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
+          <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
+            <button type="button" class="theme-pill" data-density="standard" aria-pressed="true" data-i18n="density_standard">标准</button>
+            <button type="button" class="theme-pill" data-density="compact" aria-pressed="false" data-i18n="density_compact">紧凑</button>
           </div>
         </div>
       </div>
@@ -594,20 +603,21 @@
   </div>
 </div>
 
-<div class="toasts" id="toastContainer"></div>
+<div class="toasts" id="toastContainer" role="status" aria-live="polite" aria-atomic="false"></div>
+<div class="sr-only-live" id="srLiveStatus" role="status" aria-live="polite" aria-atomic="true"></div>
 <dialog class="workspace-dialog" id="workspaceDialog" aria-labelledby="workspaceDialogTitle"></dialog>
 <input type="file" id="skillImportInput" accept=".json,application/json" hidden>
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261210-obsidian2"></script>
 <script src="/static/harness.js?v=20261210-obsidian2"></script>
-<script src="/static/code-viewer.js?v=20261210-win36"></script>
+<script src="/static/code-viewer.js?v=20261211-ux3"></script>
 <script src="/static/chat.js?v=20261210-win33"></script>
 <script src="/static/vt-screen.js?v=20261209-win32"></script>
 <script src="/static/terminal.js?v=20261210-macsync1"></script>
 <script src="/static/files.js?v=20261209-win32"></script>
 <script src="/static/history-rail.js?v=20261209-win32"></script>
-<script src="/static/app.js?v=20261210-win35"></script>
+<script src="/static/app.js?v=20261211-ux3"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261210-win33"></script>
 <script src="/static/artifacts.js?v=20261208-win2"></script>
@@ -624,6 +634,6 @@
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
 <script src="/static/folders.js?v=20261210-obsidian1"></script>
-<script src="/static/win-control.js?v=20261210-obsidian1"></script>
+<script src="/static/win-control.js?v=20261211-ux3"></script>
 </body>
 </html>

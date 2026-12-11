@@ -426,11 +426,19 @@ def list_windows(query: str = "") -> list[dict[str, Any]]:
     # falling back to visible app list without requiring Accessibility permission.
     jxa = r"""
 ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
 var ws = $.NSWorkspace.sharedWorkspace;
 var apps = ws.runningApplications;
 var frontApp = ws.frontmostApplication;
 var frontPid = frontApp ? frontApp.processIdentifier : -1;
 var out = [];
+var cgWindows = [];
+try {
+  var refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0);
+  cgWindows = (ObjC.deepUnwrap(ObjC.castRefToObject(refs)) || []).filter(function (w) {
+    return w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0 && w.kCGWindowBounds.Width > 0 && w.kCGWindowBounds.Height > 0;
+  });
+} catch (_) {}
 var se = null;
 try { se = Application('System Events'); } catch (e) {}
 for (var i = 0; i < apps.count; i++) {
@@ -440,6 +448,7 @@ for (var i = 0; i < apps.count; i++) {
   var name = ObjC.unwrap(app.localizedName) || ObjC.unwrap(app.bundleIdentifier) || 'App';
   var isActive = (pid === Number(frontPid));
   var isHidden = Boolean(app.hidden);
+  var available = cgWindows.filter(function (w) { return w.kCGWindowOwnerPID === pid; });
   var addedWindows = 0;
   if (se) {
     try {
@@ -454,8 +463,21 @@ for (var i = 0; i < apps.count; i++) {
           try { pos = w.position(); } catch (_) {}
           try { sz = w.size(); } catch (_) {}
           if (sz[0] <= 0 && sz[1] <= 0 && !title) continue;
+          var matches = available.filter(function (candidate) {
+            var box = candidate.kCGWindowBounds;
+            return Math.abs(box.X - pos[0]) <= 1 && Math.abs(box.Y - pos[1]) <= 1 &&
+              Math.abs(box.Width - sz[0]) <= 1 && Math.abs(box.Height - sz[1]) <= 1 &&
+              (!title || !candidate.kCGWindowName || candidate.kCGWindowName === title);
+          });
+          var nativeWindow = matches.length === 1 ? matches[0] : null;
+          if (nativeWindow) available.splice(available.indexOf(nativeWindow), 1);
+          var minimized = isHidden;
+          try { minimized = minimized || Boolean(w.attributes.byName('AXMinimized').value()); } catch (_) {}
           out.push({
-            hwnd: pid * 1000 + j + 1,
+            hwnd: nativeWindow ? nativeWindow.kCGWindowNumber : pid * 1000 + j + 1,
+            window_id: nativeWindow ? nativeWindow.kCGWindowNumber : null,
+            legacy_hwnd: pid * 1000 + j + 1,
+            ax_title: title,
             pid: pid,
             process: name,
             title: title || name,
@@ -464,13 +486,25 @@ for (var i = 0; i < apps.count; i++) {
             width: Number(sz[0] || 0),
             height: Number(sz[1] || 0),
             active: isActive && j === 0,
-            minimized: isHidden,
+            minimized: minimized,
             maximized: false
           });
           addedWindows++;
         }
       }
     } catch (_) {}
+  }
+  if (addedWindows === 0) {
+    available.slice(0, 8).forEach(function (w, index) {
+      var box = w.kCGWindowBounds;
+      out.push({
+        hwnd: w.kCGWindowNumber, window_id: w.kCGWindowNumber,
+        pid: pid, process: name, title: w.kCGWindowName || name,
+        x: box.X, y: box.Y, width: box.Width, height: box.Height,
+        active: isActive && index === 0, minimized: isHidden, maximized: false
+      });
+      addedWindows++;
+    });
   }
   if (addedWindows === 0) {
     out.push({
@@ -510,6 +544,13 @@ JSON.stringify(out);
     return wins[:40]
 
 
+def _find_desktop_window(windows: list[dict[str, Any]], hwnd: int) -> dict[str, Any] | None:
+    selected = next((window for window in windows if window["hwnd"] == hwnd), None)
+    if selected is not None:
+        return selected
+    return next((window for window in windows if window.get("legacy_hwnd") == hwnd), None)
+
+
 def control_window(
     action: str,
     *,
@@ -520,16 +561,13 @@ def control_window(
     width: int | None = None,
     height: int | None = None,
 ) -> dict[str, Any]:
-    """Control a macOS desktop app/window by synthetic hwnd (pid*1000+idx) or query."""
+    """Control a macOS desktop app or window by handle or query."""
     _require_macos()
     act = (action or "focus").strip().lower()
-    wins = list_windows("")
+    wins = list_windows()
     target = None
     if hwnd is not None:
-        target = next((w for w in wins if int(w.get("hwnd", 0)) == int(hwnd)), None)
-        if target is None:
-            pid_guess = int(hwnd) // 1000
-            target = next((w for w in wins if int(w.get("pid", 0)) == pid_guess), None)
+        target = _find_desktop_window(wins, hwnd)
     if target is None and query:
         ql = query.strip().lower()
         target = next(
@@ -539,90 +577,90 @@ def control_window(
     if target is None:
         return {"ok": False, "error": "未找到匹配的 macOS 窗口或应用。"}
 
-    pid = int(target["pid"])
-    proc_name = str(target.get("process") or "")
-    safe_name = proc_name.replace("\\", "\\\\").replace('"', '\\"')
+    if act not in {"focus", "minimize", "maximize", "restore", "close", "move"}:
+        return {"ok": False, "error": f"不支持的窗口操作：{act}"}
+    if act == "close" and (str(target["process"]).lower() in {"finder", "ccode"} or target["pid"] == os.getpid()):
+        return {"ok": False, "error": f"已保护系统/自身应用：{target['process']}"}
 
-    if act == "focus":
-        script = f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", script], timeout=4.0)
-        if rc != 0 and proc_name:
-            rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", f'tell application "{safe_name}" to activate'], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "聚焦应用失败"}
-        return {"ok": True, "action": act, "window": target}
+    payload = json.dumps({"action": act, "window": target, "move": [x, y, width, height]})
+    rc, _, err = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", _WINDOW_ACTION_JXA, "--", payload], timeout=5.0)
+    if rc != 0:
+        return {"ok": False, "error": err.strip() or "窗口操作失败，请检查 macOS 辅助功能权限。"}
+    return {"ok": True, "action": act, "window": target}
 
-    if act == "minimize":
-        script = (
-            f'tell application "System Events"\n'
-            f'  set p to first process whose unix id is {pid}\n'
-            f'  set visible of p to false\n'
-            f'end tell'
-        )
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", script], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "隐藏/最小化窗口失败"}
-        return {"ok": True, "action": act, "window": target}
 
-    if act == "restore":
-        script = (
-            f'tell application "System Events"\n'
-            f'  set p to first process whose unix id is {pid}\n'
-            f'  set visible of p to true\n'
-            f'  set frontmost of p to true\n'
-            f'end tell'
-        )
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", script], timeout=4.0)
-        if rc != 0 and proc_name:
-            rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", f'tell application "{safe_name}" to activate'], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "还原窗口失败"}
-        return {"ok": True, "action": act, "window": target}
+_WINDOW_ACTION_JXA = r"""
+ObjC.import('AppKit');
 
-    if act == "maximize":
-        script = (
-            f'tell application "System Events"\n'
-            f'  set p to first process whose unix id is {pid}\n'
-            f'  set frontmost of p to true\n'
-            f'  if (count of windows of p) > 0 then\n'
-            f'    set position of window 1 of p to {{0, 25}}\n'
-            f'    set size of window 1 of p to {{1440, 875}}\n'
-            f'  end if\n'
-            f'end tell'
-        )
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", script], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "最大化窗口失败（可能需要在系统设置中授权辅助功能）"}
-        return {"ok": True, "action": act, "window": target}
+function visibleScreenFrame(window) {
+  var screens = $.NSScreen.screens;
+  if (screens.count == 0) throw new Error('未找到可用显示器。');
+  var screen = screens.objectAtIndex(0);
+  var primaryTop = screen.frame.origin.y + screen.frame.size.height;
+  var centerX = window.x + window.width / 2;
+  var centerY = primaryTop - (window.y + window.height / 2);
+  for (var i = 0; i < screens.count; i++) {
+    var candidate = screens.objectAtIndex(i);
+    var frame = candidate.frame;
+    if (centerX >= frame.origin.x && centerX < frame.origin.x + frame.size.width &&
+        centerY >= frame.origin.y && centerY < frame.origin.y + frame.size.height) {
+      screen = candidate;
+      break;
+    }
+  }
+  var visible = screen.visibleFrame;
+  return [visible.origin.x, primaryTop - visible.origin.y - visible.size.height,
+          visible.size.width, visible.size.height];
+}
 
-    if act == "move":
-        nx = int(x if x is not None else target.get("x", 80))
-        ny = int(y if y is not None else target.get("y", 80))
-        nw = int(width if width is not None else max(400, int(target.get("width", 1000) or 1000)))
-        nh = int(height if height is not None else max(300, int(target.get("height", 700) or 700)))
-        script = (
-            f'tell application "System Events"\n'
-            f'  set p to first process whose unix id is {pid}\n'
-            f'  if (count of windows of p) > 0 then\n'
-            f'    set position of window 1 of p to {{{nx}, {ny}}}\n'
-            f'    set size of window 1 of p to {{{nw}, {nh}}}\n'
-            f'  end if\n'
-            f'end tell'
-        )
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", script], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "调整窗口位置/大小失败"}
-        return {"ok": True, "action": act, "window": target}
+function run(argv) {
+  var request = JSON.parse(argv[0]);
+  var target = request.window;
+  var action = request.action;
+  var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(target.pid);
+  if (!app || app.isNil()) throw new Error('窗口所属应用已退出。');
+  if (!target.width || !target.height) {
+    if (action !== 'focus' && action !== 'restore') throw new Error('未找到可操作的独立窗口。');
+    app.unhide;
+    if (!app.activateWithOptions(0)) throw new Error('无法聚焦应用。');
+    return;
+  }
 
-    if act == "close":
-        if proc_name.lower() in {"finder", "ccode"} or pid == os.getpid():
-            return {"ok": False, "error": f"已保护系统/自身应用：{proc_name}"}
-        rc, _, err = _run_cmd(["/usr/bin/osascript", "-e", f'tell application "{safe_name}" to quit'], timeout=4.0)
-        if rc != 0:
-            return {"ok": False, "error": err.strip() or "关闭应用失败"}
-        return {"ok": True, "action": act, "window": target}
-
-    return {"ok": False, "error": f"不支持的窗口操作：{act}"}
+  var se = Application('System Events');
+  var process = se.applicationProcesses.whose({ unixId: target.pid })[0];
+  var title = target.ax_title || '';
+  var matches = process.windows().filter(function (item) {
+    try {
+      if (title && item.name() !== title) return false;
+      var p = item.position(), s = item.size();
+      return Math.abs(p[0] - target.x) <= 1 && Math.abs(p[1] - target.y) <= 1 &&
+             Math.abs(s[0] - target.width) <= 1 && Math.abs(s[1] - target.height) <= 1;
+    } catch (_) { return false; }
+  });
+  if (matches.length !== 1) throw new Error('无法唯一定位所选窗口，请刷新列表。');
+  var window = matches[0];
+  var minimized = window.attributes.byName('AXMinimized');
+  if (action === 'minimize') {
+    minimized.value = true;
+  } else if (action === 'close') {
+    se.click(window.buttons.whose({ subrole: 'AXCloseButton' })[0]);
+  } else {
+    if (minimized.exists() && minimized.value()) minimized.value = false;
+    if (action === 'focus' || action === 'restore') {
+      process.frontmost = true;
+      window.actions.byName('AXRaise').perform();
+    } else {
+      var frame = action === 'maximize' ? visibleScreenFrame(target) : request.move;
+      var original = [target.x, target.y, target.width, target.height];
+      frame = frame.map(function (component, index) {
+        return component == null ? original[index] : component;
+      });
+      window.size = [Math.max(frame[2], 160), Math.max(frame[3], 120)];
+      window.position = [frame[0], frame[1]];
+    }
+  }
+}
+"""
 
 
 # ---- Processes (Native Darwin libproc via ctypes, zero-subprocess) ----
@@ -1039,10 +1077,19 @@ def _read_png_dimensions(path: Path) -> tuple[int, int]:
 
 def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any]:
     _require_macos()
+    command = ["/usr/sbin/screencapture", "-x", "-t", "png"]
+    if hwnd is not None:
+        window = _find_desktop_window(list_windows(), hwnd)
+        window_id = window.get("window_id") if window else None
+        if not window_id:
+            return {"ok": False, "error": "所选窗口不可截取，请确认窗口可见后刷新列表。"}
+        command.extend(["-l", str(window_id)])
+    else:
+        command.append("-m")
     dest_dir.mkdir(parents=True, exist_ok=True)
     filename = f"macos_screen_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.png"
     out_path = dest_dir / filename
-    rc, _, err = _run_cmd(["/usr/sbin/screencapture", "-x", "-t", "png", str(out_path)], timeout=10.0)
+    rc, _, err = _run_cmd([*command, str(out_path)], timeout=10.0)
     if rc != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
         try:
             out_path.unlink(missing_ok=True)

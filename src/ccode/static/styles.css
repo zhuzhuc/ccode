@@ -3393,9 +3393,6 @@ body.theme-codex {
   --topbar-bg: #ffffff;
   --accent: #1a1c1f;
 }
-/* Codex is a neutral light chrome — the brand-cyan text selection reads as a
-   bug there. Keep a quiet grey highlight like the reference app. */
-body.theme-codex ::selection { background: rgba(0, 0, 0, .08); }
 /* ── Top bar ───────────────────────────────────────────────────────────
    Codex draws ONE full-width bar across the window. The title sits at the
    LEFT, directly after the nav icons — not centred over the chat column. */
@@ -3410,30 +3407,6 @@ body.theme-codex .topbar {
   row-gap: 0;
   gap: 0;
 }
-body.theme-codex .topbar .tb-left {
-  width: auto;
-  padding-left: 12px;
-  gap: 6px;
-}
-body.theme-codex .app.sidebar-hidden .topbar .tb-left { width: auto; }
-body.theme-codex .topbar .tb-btn { color: #6f6f6f; }
-body.theme-codex .topbar .tb-btn:hover { background: #e8e8e7; color: var(--fg); }
-/* The ⊞ panel toggle shows a pressed state while the panel is open. */
-body.theme-codex .topbar .tb-btn.on,
-body.theme-codex .topbar .tb-btn[aria-pressed="true"] {
-  background: #e6e6e5; color: var(--fg);
-}
-body.theme-codex .topbar .agent-info {
-  flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 9px;
-  padding-left: 13px;
-}
-body.theme-codex .topbar .agent-name { font-size: .92rem; font-weight: 500; white-space: nowrap; }
-body.theme-codex .topbar .agent-status {
-  font-family: var(--font); font-size: .8rem; gap: 6px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-body.theme-codex .topbar .agent-actions { flex-wrap: nowrap; padding-left: 8px; }
 
 /* ── Left icon rail (Codex far-left strip) ────────────────────────────
    A narrow, light rail with soft rounded highlights on the active icon —
@@ -3447,64 +3420,12 @@ body.theme-codex .icon-rail {
   padding: 10px 0 12px;
   gap: 4px;
 }
-body.theme-codex .ir-btn {
-  width: 34px; height: 34px; border-radius: 9px;
-  color: #6b6b6b;
-}
-body.theme-codex .ir-btn:hover { background: #efeeec; color: var(--fg); }
-body.theme-codex .ir-btn.on { background: #e9e8e6; color: var(--fg); }
-body.theme-codex .icon-rail .avatar {
-  width: 28px; height: 28px; font-size: .68rem;
-  background: var(--accent); color: #fff;
-}
-
-/* ── Sidebar ────────────────────────────────────────────────────────── */
-body.theme-codex .sidebar { background: var(--sidebar-bg); border-right: 1px solid var(--sidebar-border); }
-body.theme-codex .ws-hdr { padding: 10px 10px 6px; }
-body.theme-codex .ws-name { font-size: .95rem; font-weight: 500; padding: 5px 7px; border-radius: 8px; }
-body.theme-codex .ws-icon { border-radius: 8px; }
-body.theme-codex .ws-icon:hover { background: #efefee; }
-body.theme-codex .new-chat-btn {
-  margin: 2px 8px 8px; padding: 7px 9px; gap: 9px;
-  border-radius: 8px; font-size: .9rem; font-weight: 450; color: #2f2f2f;
-}
-body.theme-codex .new-chat-btn:hover { background: #f1f1f0; }
-body.theme-codex .side-kicker {
-  padding: 14px 16px 4px;
-  font-size: .84rem; font-weight: 500;
-  letter-spacing: 0; text-transform: none;
-  color: var(--fg3);
-}
-body.theme-codex .side-empty { padding: 2px 16px 6px; font-size: .82rem; color: var(--fg3); }
-body.theme-codex .proj-group, body.theme-codex .thread-list, body.theme-codex .run-history { padding: 0 8px; }
-body.theme-codex .proj-row { padding: 6px 9px; border-radius: 8px; font-size: .88rem; font-weight: 500; }
-body.theme-codex .proj-row:hover { background: #f1f1f0; }
-body.theme-codex .proj-row.active { background: transparent; }
-body.theme-codex .thread-list::before { left: 16px; background: #e6e6e5; }
-body.theme-codex .side-foot { border-top: 0; padding: 8px 10px 10px; gap: 9px; }
-body.theme-codex .side-foot .avatar { width: 28px; height: 28px; font-size: .68rem; }
-body.theme-codex .side-foot-name { font-size: .86rem; color: #2f2f2f; }
-/* Denser list rhythm — Codex packs many rows into the sidebar */
-body.theme-codex .side-sec { margin-top: 0; }
-body.theme-codex .side-kicker { padding: 12px 16px 3px; }
-body.theme-codex .thread-item { min-height: 30px; padding: 5px 9px; }
-body.theme-codex .thread-title { font-size: .88rem; font-weight: 450; }
-body.theme-codex .run-history { gap: 1px; }
-body.theme-codex .run-item { padding: 5px 8px; border-radius: 8px; background: transparent; border-color: transparent; }
-body.theme-codex .run-item:hover { background: #f1f1f0; border-color: transparent; transform: none; }
-body.theme-codex .ri-main { gap: 1px; }
-body.theme-codex .ri-meta { font-size: .68rem; }
 
 /* ── Right panel — docked column, Codex hairline chrome ─────────────── */
 body.theme-codex .rightbar {
   background: #ffffff;
   border-left-color: #ebebea;
 }
-body.theme-codex .rightbar-hdr { padding: 14px 16px 10px; border-bottom: 0; }
-body.theme-codex .rightbar-hdr h3 { font-size: .9rem; font-weight: 500; }
-body.theme-codex .rightbar-sub { font-size: .8rem; color: var(--fg3); }
-body.theme-codex .rb-tab { border-radius: 7px; font-size: .8rem; font-weight: 450; }
-body.theme-codex .rb-tabs { border-bottom: 1px solid #efefef; }
 /* Wide screens: drop the floating-card look for a flush, docked column. */
 @media (min-width: 1101px) {
   body.theme-codex .rightbar {
@@ -3516,92 +3437,10 @@ body.theme-codex .rb-tabs { border-bottom: 1px solid #efefef; }
   }
 }
 
-/* ── Chat column ────────────────────────────────────────────────────── */
-body.theme-codex .chat { padding: 22px 24px 0; }
-body.theme-codex .msgs { max-width: 736px; gap: 0; padding: 0 0 24px; }
-body.theme-codex .msg.a { padding: 18px 0; }
-body.theme-codex .msg.a .b .meta { font-size: .8rem; font-weight: 450; color: #9b9b9b; margin-bottom: 6px; }
-body.theme-codex .msg.a .b .text { font-size: .95rem; line-height: 1.7; }
-body.theme-codex .msg.u .b {
-  background: #f6f6f6;
-  border: 1px solid #efefef;
-  border-radius: 20px;
-  padding: 11px 15px;
-  font-size: .95rem;
-  line-height: 1.6;
-  max-width: min(80%, 640px);
-}
-
-/* ── Composer ───────────────────────────────────────────────────────── */
-body.theme-codex .input-area {
-  /* 736px content + 24px gutters → matches the .msgs column exactly */
-  max-width: 784px;
-  padding: 6px 24px 24px;
-  border-top: 0;
-  background: linear-gradient(180deg, transparent, var(--main-bg) 40%);
-}
-body.theme-codex .input-wrap {
-  border: 1px solid var(--border);
-  border-radius: 28px;
-  padding: 9px 9px 8px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
-}
-body.theme-codex .input-wrap:focus-within {
-  border-color: #c8c8c7;
-  background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(0, 0, 0, .05);
-}
-body.theme-codex .input-wrap textarea { font-size: .95rem; padding: 6px 9px 2px; line-height: 1.55; }
-body.theme-codex .composer-main { gap: 4px; }
-body.theme-codex .composer-foot { min-height: 32px; gap: 8px; padding: 0; }
-body.theme-codex .cp-add {
-  width: 30px; height: 30px;
-  border-radius: 8px;
-  background: #f4f4f3; color: #2f2f2f;
-}
-body.theme-codex .cp-add:hover { background: #ececea; color: var(--fg); }
-body.theme-codex .cp-chip {
-  border: none; background: #f4f4f3;
-  border-radius: 999px;
-  padding: 5px 12px; font-size: .78rem; font-weight: 450;
-  color: #4a4a4a;
-}
-body.theme-codex .cp-chip::before {
-  width: 9px; height: 9px;
-  border: 1.5px solid currentColor;
-  background: transparent;
-  border-radius: 50%;
-}
-body.theme-codex .cp-chip.is-active::before { background: var(--green); border-color: var(--green); }
-body.theme-codex .cp-model { font-size: .8rem; font-weight: 450; color: var(--fg2); padding: 5px 8px; border-radius: 7px; }
-body.theme-codex .cp-model:hover { background: #f0f0ef; color: var(--fg); }
-body.theme-codex .cp-send {
-  width: 34px; height: 34px; border-radius: 50%;
-  background: #0d0d0d; color: #fff;
-}
-body.theme-codex .cp-send:hover { background: #000000; opacity: 1; }
-body.theme-codex .cp-send:disabled { background: #e8e8e8; color: #b4b4b4; opacity: 1; }
-
 /* ── Empty / greeting state ───────────────────────────────────────────
    Codex welcomes with a large, light heading near the top of the column —
    not dead-centre — with the quick actions underneath. */
 body.theme-codex .empty-thread { min-height: 62vh; align-items: flex-start; padding-top: 14vh; }
-body.theme-codex .empty-inner { align-items: center; text-align: center; gap: 14px; width: min(520px, 100%); }
-body.theme-codex .empty-brand { margin-bottom: 4px; }
-body.theme-codex .empty-title {
-  font-size: 1.72rem; font-weight: 560; letter-spacing: -.02em; color: #0d0d0d;
-}
-body.theme-codex .empty-sub { font-size: .92rem; color: var(--fg3); line-height: 1.6; }
-body.theme-codex .empty-hint { margin-top: -10px; font-size: .74rem; }
-body.theme-codex .empty-actions { justify-content: center; gap: 8px; margin-top: 4px; }
-body.theme-codex .cap {
-  height: 34px; border-radius: 999px; padding: 0 14px;
-  border: 1px solid var(--border);
-  background: #ffffff; color: var(--fg2);
-  font: 450 0.84rem var(--font);
-}
-body.theme-codex .cap:hover { background: #f5f5f5; border-color: var(--border3); color: var(--fg); }
 
 /* ── Sidebar active row (white pill, Codex) ─────────────────────────── */
 body.theme-codex .thread-item.active,
@@ -3610,29 +3449,6 @@ body.theme-codex .run-item.is-active {
   box-shadow: inset 0 0 0 1px var(--border);
   color: var(--fg);
 }
-
-/* ── Hairline chrome ───────────────────────────────────────────────── */
-body.theme-codex .btn,
-body.theme-codex .tool-quick,
-body.theme-codex .tool-filter,
-body.theme-codex .att-chip,
-body.theme-codex .file-chip { box-shadow: none; }
-body.theme-codex .msg .b,
-body.theme-codex .v-card,
-body.theme-codex .vc-inline,
-body.theme-codex .run-item { box-shadow: none; }
-body.theme-codex .target-badge,
-body.theme-codex .run-badge,
-body.theme-codex .model-badge,
-body.theme-codex #stepCounter,
-body.theme-codex .agent-status { font-family: var(--font); }
-/* Terminal markers on the run log — monospace stays only for machine output */
-body.theme-codex .log-item { border-left: 2px solid var(--border2); padding-left: 10px; }
-body.theme-codex .log-item .lt::before { content: "▸ "; color: var(--fg3); }
-body.theme-codex .log-item .lt { text-transform: none; letter-spacing: 0; }
-body.theme-codex pre, body.theme-codex code, body.theme-codex kbd,
-body.theme-codex .mono, body.theme-codex .log-item, body.theme-codex .run-log,
-body.theme-codex .ri-id { font-family: var(--mono); }
 /* Section headers: sentence case, quiet grey (Codex style — no ALL CAPS) */
 body.theme-codex .sidebar-kicker,
 body.theme-codex .block-hdr,
@@ -3645,14 +3461,6 @@ body.theme-codex .settings-hdr h3 {
   font-weight: 500;
   color: var(--fg3);
 }
-body.theme-codex .composer-hint,
-body.theme-codex .composer-status,
-body.theme-codex .rightbar-sub,
-body.theme-codex .settings-sub { font-family: var(--font); color: var(--fg3); }
-/* Thin scrollbars */
-body.theme-codex ::-webkit-scrollbar { width: 8px; height: 8px; }
-body.theme-codex ::-webkit-scrollbar-thumb { background: #dcdcdb; border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
-body.theme-codex ::-webkit-scrollbar-track { background: transparent; }
 
 /* ═══ Responsive ═══ */
 @media (max-width: 800px) {
@@ -3783,7 +3591,6 @@ body.theme-codex ::-webkit-scrollbar-track { background: transparent; }
 
 /* ═══ Turn header: "Worked for 3m 14s ›" ═══ */
 .turn-foot { padding: 16px 0 0; }
-body.theme-codex .turn-foot + .msg.a { padding-top: 5px; }
 .turn-foot.is-live .tf-text { opacity: .65; }
 .turn-foot-btn {
   display: inline-flex; align-items: center; gap: 3px;
@@ -3842,77 +3649,12 @@ body.theme-codex .tool-filters {
   padding-bottom: 2px;
   scrollbar-width: none;
 }
-body.theme-codex .tool-filters::-webkit-scrollbar { display: none; }
-body.theme-codex .tool-filter {
-  flex: 0 0 auto;
-  border-radius: 4px;
-  font-family: var(--font);
-  font-weight: 500;
-  letter-spacing: 0;
-}
 
 /* ═══ Outputs / Sources rows — Codex density ═══════════════════════════════
    Codex renders these lists as compact file rows: a type glyph, a name, a
    trailing meta column, and a one-line preview that expands on demand. The
    default log card is far too airy for a 300px column, so flatten it here. */
 body.theme-codex .rb-sec[data-sec="outputs"] .run-log { gap: 0; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 5px 6px;
-  border-left: 0;
-  border-radius: 4px;
-  background: transparent;
-  transform: none;
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item + .log-item { border-top: 1px solid var(--border2); }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item:hover { background: var(--hover); }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item::before { display: none; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-dot {
-  width: 6px; height: 6px;
-  margin: 7px 0 0;
-  border-radius: 999px;
-  background: var(--fg3);
-  box-shadow: none;
-  flex: 0 0 auto;
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-content { flex: 1; min-width: 0; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item .lh { margin-bottom: 0; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item .lt {
-  font-weight: 500; font-size: .78rem; color: var(--fg);
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item .lt::before { content: none; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item .ls {
-  font-family: var(--font); font-weight: 400; font-size: .72rem; color: var(--fg3);
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item .lm {
-  font-size: .72rem; color: var(--fg3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-/* One-line preview; click the row to unfold the full output. */
-body.theme-codex .rb-sec[data-sec="outputs"] .log-item > .log-content > pre {
-  margin: 3px 0 0;
-  padding: 0;
-  border: 0;
-  max-height: 2.6em;
-  overflow: hidden;
-  font-size: .72rem;
-  line-height: 1.3;
-  color: var(--fg3);
-  -webkit-mask-image: linear-gradient(180deg, #000 55%, transparent);
-  mask-image: linear-gradient(180deg, #000 55%, transparent);
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-fold { border: 0; border-radius: 0; margin-top: 3px; }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-fold summary {
-  padding: 0; font-size: .72rem; font-weight: 400; color: var(--fg3);
-}
-body.theme-codex .rb-sec[data-sec="outputs"] .log-fold summary:hover { color: var(--fg); }
-body.theme-codex .rb-sec[data-sec="outputs"] .log-fold pre {
-  margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border2);
-  border-radius: 4px; font-size: .72rem;
-  max-height: 240px; -webkit-mask-image: none; mask-image: none;
-}
 
 /* ═══ Sidebar "Show all" row for the run list ═══ */
 .run-more {
@@ -4885,7 +4627,6 @@ body.theme-dark .empty-brand svg rect:first-child { fill: #232933; }
 /* 1 ─ status chip: dot + text only, appears only when there is state */
 .cp-chip[hidden] { display: none !important; }
 .cp-chip { border: 0; background: transparent; padding: 3px 2px; }
-body.theme-codex .cp-chip { border: 0; background: transparent; }
 
 /* 2 ─ ⌘K hint: 19px → 26px hit target */
 .cp-kbd { padding: 4px 8px; border-radius: 8px; gap: 4px; }
@@ -4982,10 +4723,6 @@ body.theme-dark .tp-save { background: var(--fg); color: var(--bg); }
 }
 body.theme-dark .es-card { background: rgba(255,255,255,.03); }
 body.theme-dark .es-card:hover { background: rgba(255,255,255,.06); }
-
-/* Centered greeting variant (theme-codex) keeps cards under the title */
-body.theme-codex .empty-inner { align-items: center; }
-body.theme-codex .es-kicker { text-align: center; }
 
 /* ═══ Toast placement fix (ui10) ═══════════════════════════════════════════
    The stack was pinned to top:16px, which lands exactly on the top-bar

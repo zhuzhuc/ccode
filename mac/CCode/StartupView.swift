@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 
 func launchBackground(dark: Bool) -> Color {
-    dark ? Color(red: 15.0 / 255, green: 15.0 / 255, blue: 17.0 / 255) : .white
+    dark ? Color(red: 23.0 / 255, green: 25.0 / 255, blue: 29.0 / 255)
+         : Color(red: 252.0 / 255, green: 252.0 / 255, blue: 253.0 / 255)
 }
 
 struct SetupView: View {
@@ -59,8 +60,8 @@ struct StartupScreen: View {
     }
 
     private var surfaceColor: Color {
-        dark ? Color(red: 24.0 / 255, green: 24.0 / 255, blue: 27.0 / 255)
-             : Color(red: 245.0 / 255, green: 245.0 / 255, blue: 247.0 / 255)
+        dark ? Color(red: 38.0 / 255, green: 42.0 / 255, blue: 50.0 / 255)
+             : .white
     }
 
     private var hairlineColor: Color {

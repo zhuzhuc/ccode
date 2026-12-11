@@ -24,12 +24,59 @@ struct NativeShellBridge {
     var openDataDir: () -> Void = {}
     var showServiceStatus: () -> Void = {}
     var restartServer: () -> Void = {}
+    var clearRenderCache: () -> Void = {}
+    var toggleCloseToTray: () -> Void = {}
+    var notifyBackground: (String, String) -> Void = { _, _ in }
     var toggleMenuBar: () -> Void = {}
     var toggleHotKey: () -> Void = {}
     var toggleFollowSystemTheme: () -> Void = {}
     var toggleAutostart: () -> Void = {}
     var openNativeSettings: () -> Void = {}
     var openNativeDesktopControl: () -> Void = {}
+}
+
+/// Hide the main window without destroying its WebView, while forwarding the
+/// other delegate callbacks SwiftUI uses to manage the window.
+@MainActor
+final class BackgroundWindowDelegate: NSObject, NSWindowDelegate {
+    private weak var window: NSWindow?
+    private weak var previousDelegate: (any NSWindowDelegate)?
+    private var onHide: ((NSWindow) -> Void)?
+
+    func attach(to window: NSWindow?, onHide: ((NSWindow) -> Void)?) {
+        if self.window !== window || onHide == nil { detach() }
+        guard let window, let onHide else { return }
+        self.window = window
+        self.onHide = onHide
+        if window.delegate !== self {
+            previousDelegate = window.delegate
+            window.delegate = self
+        }
+    }
+
+    func detach() {
+        if window?.delegate === self { window?.delegate = previousDelegate }
+        window = nil
+        previousDelegate = nil
+        onHide = nil
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard previousDelegate?.windowShouldClose?(sender) ?? true else { return false }
+        guard let onHide else { return true }
+        onHide(sender)
+        sender.orderOut(nil)
+        return false
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || previousDelegate?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        if previousDelegate?.responds(to: selector) == true { return previousDelegate }
+        return super.forwardingTarget(for: selector)
+    }
 }
 
 /// Process-wide handle so menu commands can reach the live web view.
@@ -108,6 +155,15 @@ final class WebViewHub: ObservableObject {
         DispatchQueue.main.async {
             self.webView?.reload()
         }
+    }
+
+    @MainActor
+    static func clearRenderingCache(in dataStore: WKWebsiteDataStore? = nil) async {
+        let store = dataStore ?? .default()
+        await store.removeData(
+            ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+            modifiedSince: .distantPast
+        )
     }
 
     var pageZoom: CGFloat {
@@ -304,6 +360,7 @@ struct WebView: NSViewRepresentable {
             platform: 'macos',
             frameless: true,
             maximized: false,
+            closeToTray: false,
             showMenuBar: true,
             hotKeyEnabled: false,
             autostart: false,
@@ -315,12 +372,14 @@ struct WebView: NSViewRepresentable {
             reload: () => post({ type: 'reloadPage' }),
             serviceStatus: () => post({ type: 'serviceStatus' }),
             restartServer: () => post({ type: 'restartServer' }),
+            clearCacheAndRestart: () => post({ type: 'clearRenderCache' }),
             windowDrag: () => post({ type: 'windowDrag' }),
             windowToggleMaximize: () => post({ type: 'windowToggleMaximize' }),
             windowMinimize: () => post({ type: 'windowMinimize' }),
             windowClose: () => post({ type: 'windowClose' }),
             setTaskbarProgress: (state, value, total) => post({ type: 'setTaskbarProgress', state: String(state || 'none'), value: value ?? 0, total: total ?? 0 }),
             notifyBackground: (title, body) => post({ type: 'notifyBackground', title: String(title || 'ccode'), body: String(body || '') }),
+            toggleCloseToTray: () => post({ type: 'toggleCloseToTray' }),
             toggleMenuBar: () => post({ type: 'toggleMenuBar' }),
             toggleHotKey: () => post({ type: 'toggleHotKey' }),
             toggleFollowSystemTheme: () => post({ type: 'toggleFollowSystemTheme' }),
@@ -361,6 +420,17 @@ struct WebView: NSViewRepresentable {
         }
         let content = webView.configuration.userContentController
         content.addUserScript(WKUserScript(source: Self.nativeBridgeScript,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let savedTheme = UserDefaults.standard.string(forKey: "ccode_theme_v4") ?? "system"
+        let savedDensity = UserDefaults.standard.string(forKey: "ccode_density") ?? "standard"
+        let prefsInitScript = """
+            if (window.ccodeNative) {
+              window.ccodeNative.initialTheme = \(jsStringLiteral(savedTheme));
+              window.ccodeNative.initialDensity = \(jsStringLiteral(savedDensity));
+              window.ccodeNative.followSystemTheme = \(savedTheme == "system" ? "true" : "false");
+            }
+            """
+        content.addUserScript(WKUserScript(source: prefsInitScript,
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         content.add(weakHandler, contentWorld: .defaultClient, name: "terminalDirectory")
         content.addUserScript(WKUserScript(source: Self.terminalDirectoryScript,
@@ -441,10 +511,12 @@ struct WebView: NSViewRepresentable {
             case failed(String)
         }
 
-        static func syncReportedTheme(isDark dark: Bool, defaults: UserDefaults = .standard) {
+        static func syncReportedTheme(isDark dark: Bool, preference: String? = nil, defaults: UserDefaults = .standard) {
             WebViewHub.shared.isDark = dark
             let current = defaults.string(forKey: "ccode_theme_v4")
-            if current != "system" && current != "codex" {
+            if let preference, ["light", "dark", "system"].contains(preference) {
+                defaults.set(preference, forKey: "ccode_theme_v4")
+            } else if current != "system" && current != "codex" {
                 defaults.set(dark ? "dark" : "light", forKey: "ccode_theme_v4")
             }
         }
@@ -487,8 +559,14 @@ struct WebView: NSViewRepresentable {
                 }
                 return
             }
-            if message.name == "themeChanged", let dark = message.body as? Bool {
-                Self.syncReportedTheme(isDark: dark)
+            if message.name == "themeChanged", message.frameInfo.isMainFrame,
+               let serverOrigin, let frameURL = message.frameInfo.request.url,
+               WebViewHub.sameOrigin(serverOrigin, frameURL),
+               let report = message.body as? [String: Any], let dark = report["dark"] as? Bool {
+                if let density = report["density"] as? String, ["compact", "standard"].contains(density) {
+                    UserDefaults.standard.set(density, forKey: "ccode_density")
+                }
+                Self.syncReportedTheme(isDark: dark, preference: report["preference"] as? String)
                 return
             }
             guard message.name == "threadTitle", let title = message.body as? String else { return }
@@ -547,11 +625,20 @@ struct WebView: NSViewRepresentable {
                 bridge.showServiceStatus()
             case "restartServer":
                 bridge.restartServer()
+            case "clearRenderCache":
+                bridge.clearRenderCache()
             case "setTaskbarProgress":
                 let state = body["state"] as? String ?? "none"
                 switch state {
-                case "indeterminate", "normal":
+                case "normal":
+                    let total = (body["total"] as? NSNumber)?.doubleValue ?? 0
+                    let value = (body["value"] as? NSNumber)?.doubleValue ?? 0
+                    NSApp.dockTile.badgeLabel = total.isFinite && total > 0 && value.isFinite
+                        ? "\(Int((min(max(value / total, 0), 1) * 100).rounded()))%" : "●"
+                case "indeterminate":
                     NSApp.dockTile.badgeLabel = "●"
+                case "paused":
+                    NSApp.dockTile.badgeLabel = "Ⅱ"
                 case "error":
                     NSApp.dockTile.badgeLabel = "!"
                 default:
@@ -559,20 +646,12 @@ struct WebView: NSViewRepresentable {
                 }
             case "notifyBackground":
                 let title = (body["title"] as? String ?? "ccode")
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "\"", with: "\\\"")
                 let msg = (body["body"] as? String ?? "后台任务已完成")
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "\"", with: "\\\"")
-                NSApp.requestUserAttention(.informationalRequest)
-                DispatchQueue.global(qos: .utility).async {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                    proc.arguments = ["-e", "display notification \"\(msg)\" with title \"\(title)\""]
-                    try? proc.run()
-                }
+                bridge.notifyBackground(title, msg)
             case "toggleMenuBar":
                 bridge.toggleMenuBar()
+            case "toggleCloseToTray":
+                bridge.toggleCloseToTray()
             case "toggleHotKey":
                 bridge.toggleHotKey()
             case "toggleFollowSystemTheme":
@@ -651,9 +730,9 @@ struct WebView: NSViewRepresentable {
               update();
             }
             window.__ccodeThemeObserver?.disconnect();
-            const syncTheme = () => window.webkit?.messageHandlers?.themeChanged?.postMessage(document.body.classList.contains('theme-dark'));
+            const syncTheme = () => window.webkit?.messageHandlers?.themeChanged?.postMessage({dark: document.body.classList.contains('theme-dark'), preference: document.body.dataset.theme, density: document.body.dataset.density});
             window.__ccodeThemeObserver = new MutationObserver(syncTheme);
-            window.__ccodeThemeObserver.observe(document.body, {attributes:true,attributeFilter:['class']});
+            window.__ccodeThemeObserver.observe(document.body, {attributes:true,attributeFilter:['class','data-theme','data-density']});
             syncTheme();
             await new Promise(resolve => {
               const fallback = setTimeout(resolve, 100);

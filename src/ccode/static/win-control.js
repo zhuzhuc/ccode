@@ -1,22 +1,16 @@
 // ─── Desktop Control Center & Native Desktop UX Enhancements (Windows & macOS) ─
 (function () {
-  const isWinPlatform =
-    document.documentElement.classList.contains('win-client') ||
-    /Win/i.test(navigator.platform || '') ||
-    /Windows/i.test(navigator.userAgent || '');
-  const isMacPlatform =
-    !isWinPlatform &&
-    (document.documentElement.classList.contains('mac-client') ||
-      /Mac/i.test(navigator.platform || '') ||
-      /Macintosh|Mac OS X/i.test(navigator.userAgent || ''));
+  const SC = desktopShortcuts();
+  const { mac: isMacPlatform, mod: MOD_LABEL, shift: MOD_SHIFT_LABEL, alt: MOD_ALT_LABEL } = SC;
+  const isWinPlatform = !isMacPlatform && (document.documentElement.classList.contains('win-client') ||
+    /Win/i.test(navigator.platform || navigator.userAgent || ''));
   const isDesktopPlatform = isWinPlatform || isMacPlatform;
-
   const OS_NAME = isMacPlatform ? 'macOS' : 'Windows';
-  const FILE_MGR = isMacPlatform ? 'Finder' : '资源管理器';
-  const MOD_LABEL = isMacPlatform ? '⌘' : 'Ctrl+';
-  const MOD_SHIFT_LABEL = isMacPlatform ? '⌘⇧' : 'Ctrl+Shift+';
-  const MOD_ALT_LABEL = isMacPlatform ? '⌘⌥' : 'Ctrl+Alt+';
-  const GLOBAL_HOTKEY_LABEL = isMacPlatform ? '⌃⌥C' : 'Ctrl+Alt+C';
+  const FILE_MGR = isMacPlatform ? 'Finder' : 'Explorer';
+  const GLOBAL_HOTKEY_LABEL = SC.globalHotkey || (isMacPlatform ? '⌃⌥C' : 'Ctrl+Alt+C');
+  const isEn = () => (typeof lang !== 'undefined' ? lang === 'en' : localStorage.getItem('cyberfox_lang') === 'en');
+  const tx = (zhStr, enStr) => (isEn() ? enStr : zhStr);
+  const fileMgrLabel = () => (isMacPlatform ? 'Finder' : tx('资源管理器', 'Explorer'));
 
   function h(tag, cls, text) {
     const el = document.createElement(tag);
@@ -104,20 +98,22 @@
       : '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8.2" height="8.2" rx="0.9"/><rect x="12.8" y="3" width="8.2" height="8.2" rx="0.9"/><rect x="3" y="12.8" width="8.2" height="8.2" rx="0.9"/><rect x="12.8" y="12.8" width="8.2" height="8.2" rx="0.9"/></svg>',
   };
 
-  // Inject interactive native quick-starter cards into the empty chat view
+  // Keep the desktop tools together in Control Center.
   function enhanceEmptyThread() {
     if (!isDesktopPlatform) return;
     const inner = document.querySelector('.empty-thread .empty-inner');
     if (!inner || inner.querySelector('.win-starters-wrap')) return;
 
     const wrap = h('div', 'win-starters-wrap');
-    const head = h('div', 'win-starters-head');
-    head.append(h('span', 'win-starters-kicker', `${OS_NAME} 原生能力`));
-    const openLink = h('button', 'win-starters-link', '打开操控中心 →');
+    const openLink = h('button', 'win-starters-link',
+      lang === 'en' ? 'Open Control Center →' : '打开操控中心 →');
     openLink.type = 'button';
     openLink.addEventListener('click', () => openControlCenter());
-    head.append(openLink);
+    wrap.append(openLink);
+    inner.append(wrap);
+  }
 
+  function desktopStarters() {
     const grid = h('div', 'win-starters');
     const starters = [
       {
@@ -157,14 +153,14 @@
       btn.addEventListener('click', () => {
         const input = document.getElementById('userInput');
         if (!input) return;
+        closeControlCenter();
         input.value = item.prompt;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       });
       grid.append(btn);
     });
-    wrap.append(head, grid);
-    inner.append(wrap);
+    return grid;
   }
 
   // ─── Windows Control Center Modal ──────────────────────────────────────────
@@ -609,8 +605,8 @@
     logo.innerHTML = SVG.platformLogo;
     const ttext = h('div');
     ttext.append(
-      h('h2', '', `${OS_NAME} 控制台与操控中心`),
-      h('p', '', '系统监控 · 窗口操控 · 进程管理 · 截屏与剪贴板 · 外部终端')
+      h('h2', '', tx(`${OS_NAME} 控制台与操控中心`, `${OS_NAME} Control Center`)),
+      h('p', '', tx('系统监控 · 窗口操控 · 进程管理 · 截屏与剪贴板 · 外部终端', 'System monitor · Windows · Processes · Screenshot & Clipboard · Terminal'))
     );
     titleGroup.append(logo, ttext);
 
@@ -619,7 +615,7 @@
     liveBtnEl = h('button', 'wcc-btn wcc-live-btn');
     liveBtnEl.type = 'button';
     liveBtnEl.setAttribute('aria-pressed', String(liveEnabled));
-    liveBtnEl.append(h('span', 'wcc-live-dot'), h('span', '', '实时监控'));
+    liveBtnEl.append(h('span', 'wcc-live-dot'), h('span', '', tx('实时监控', 'Live')));
     liveBtnEl.addEventListener('click', () => {
       liveEnabled = !liveEnabled;
       persistLivePrefs();
@@ -675,10 +671,10 @@
 
     liveGroupEl.append(liveBtnEl, msWrap, livePresetEl);
 
-    const refreshBtn = h('button', 'wcc-btn', '刷新状态');
+    const refreshBtn = h('button', 'wcc-btn', tx('刷新状态', 'Refresh'));
     refreshBtn.type = 'button';
     refreshBtn.addEventListener('click', () => refreshData(true));
-    const closeBtn = h('button', 'wcc-btn', '关闭');
+    const closeBtn = h('button', 'wcc-btn', tx('关闭', 'Close'));
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', closeControlCenter);
     hdrActions.append(liveGroupEl, refreshBtn, closeBtn);
@@ -689,9 +685,9 @@
     tabInkEl = h('span', 'wcc-tab-ink');
     tabInkEl.setAttribute('aria-hidden', 'true');
     const tabDefs = [
-      ['overview', '总览与快捷操控'],
-      ['windows', '桌面窗口管理'],
-      ['processes', '进程与端口服务'],
+      ['overview', tx('总览与快捷操控', 'Overview & Actions')],
+      ['windows', tx('桌面窗口管理', 'Windows')],
+      ['processes', tx('进程与端口服务', 'Processes & Ports')],
     ];
     tabDefs.forEach(([id, label]) => {
       const btn = h('button', 'wcc-tab' + (id === activeTab ? ' is-active' : ''), label);
@@ -797,7 +793,7 @@
 
   async function takeScreenshot(hwnd = null) {
     try {
-      showToast(`正在截取 ${OS_NAME} 屏幕…`, 'inf');
+      showToast(hwnd == null ? `正在截取 ${OS_NAME} 屏幕…` : '正在截取所选窗口…', 'inf');
       const res = await api('/api/windows/screenshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1166,7 +1162,7 @@
     actions.append(readBtn, writeBtn, sendToChatBtn, notifyBtn);
     clipBox.append(ta, actions);
     clipSec.append(clipBox);
-    body.append(clipSec);
+    body.append(clipSec, desktopStarters());
   }
 
   function patchWindowsInPlace() {
@@ -1184,7 +1180,9 @@
     const existingRows = Array.from(list.querySelectorAll('.wcc-row[data-hwnd]'));
     if (existingRows.length !== filtered.length) return false;
     for (let i = 0; i < filtered.length; i++) {
-      if (String(filtered[i].hwnd) !== existingRows[i].dataset.hwnd) return false;
+      const w = filtered[i];
+      const row = existingRows[i];
+      if (String(w.hwnd) !== row.dataset.hwnd || windowRowState(w) !== row.dataset.windowState) return false;
     }
     filtered.forEach((w, idx) => {
       const row = existingRows[idx];
@@ -1195,6 +1193,10 @@
       if (dim) dim.textContent = `${w.width}×${w.height}`;
     });
     return true;
+  }
+
+  function windowRowState(w) {
+    return [Boolean(w.active), Boolean(w.minimized), Boolean(w.maximized)].join(',');
   }
 
   function renderWindowsTab(body) {
@@ -1228,6 +1230,7 @@
       filtered.forEach((w) => {
         const row = h('div', 'wcc-row' + (w.active ? ' is-active' : ''));
         row.dataset.hwnd = String(w.hwnd);
+        row.dataset.windowState = windowRowState(w);
         const main = h('div', 'wcc-row-main');
         main.append(h('div', 'wcc-row-title', w.title || '(无标题)'));
         const meta = h('div', 'wcc-row-meta');
@@ -1263,6 +1266,10 @@
 
         const capBtn = h('button', 'wcc-btn', '截屏');
         capBtn.type = 'button';
+        if (cachedOverview.platform === 'macos' && !w.window_id) {
+          capBtn.disabled = true;
+          capBtn.title = '窗口需处于可见状态';
+        }
         capBtn.addEventListener('click', () => takeScreenshot(w.hwnd));
 
         btns.append(
@@ -1693,12 +1700,18 @@
     if (native) {
       if (isMacPlatform) {
         addGroup('桌面与本地服务', [
+          ...(native.toggleCloseToTray ? [
+            ['关闭主窗口时继续在后台运行', '', () => native.toggleCloseToTray(), false, 'closeToTray'],
+          ] : []),
           ['在菜单栏显示 ccode', '', () => native.toggleMenuBar?.(), false, 'showMenuBar'],
           ['全局热键 ⌃⌥C 唤起 ccode', '', () => native.toggleHotKey?.(), false, 'hotKeyEnabled'],
           ['登录时自动启动', '', () => native.toggleAutostart?.(), false, 'autostart'],
           ['主题跟随 macOS 系统', '', () => native.toggleFollowSystemTheme?.(), false, 'followSystemTheme'],
           ['本地服务状态…', '', () => native.serviceStatus?.()],
           ['重启本地服务', '', () => native.restartServer?.()],
+          ...(native.clearCacheAndRestart ? [
+            ['清理页面缓存并重新载入…', '', () => native.clearCacheAndRestart()],
+          ] : []),
           ['打开 macOS 原生设置…', '', () => native.openNativeSettings?.()],
           ['退出 ccode', '⌘Q', () => native.quit?.(), true],
         ]);
@@ -1752,9 +1765,14 @@
       const icoSpan = navBtn.querySelector('.settings-nav-icon');
       if (icoSpan) icoSpan.innerHTML = SVG.platformLogoSm;
       const lblSpan = navBtn.querySelector('span:last-child');
-      if (lblSpan) lblSpan.textContent = 'macOS 桌面';
+      if (lblSpan) lblSpan.textContent = tx('macOS 桌面', 'macOS Desktop');
       const titleEl = body.querySelector('.settings-section-title');
-      if (titleEl) titleEl.textContent = 'macOS 桌面与系统集成';
+      if (titleEl) titleEl.textContent = tx('macOS 桌面与系统集成', 'macOS Desktop & Integration');
+    } else {
+      const lblSpan = navBtn.querySelector('span:last-child');
+      if (lblSpan) lblSpan.textContent = tx('Windows 桌面', 'Windows Desktop');
+      const titleEl = body.querySelector('.settings-section-title');
+      if (titleEl) titleEl.textContent = tx('Windows 桌面与系统集成', 'Windows Desktop & Integration');
     }
 
     const native = window.ccodeNative;
@@ -1777,6 +1795,15 @@
     };
 
     if (isMacPlatform) {
+      if (native?.toggleCloseToTray) {
+        addSwitch(
+          'closeToTray',
+          '关闭主窗口时继续在后台运行',
+          '关闭时隐藏主窗口，点击 Dock 或菜单栏图标即可恢复',
+          () => native.toggleCloseToTray(),
+          true
+        );
+      }
       addSwitch(
         'showMenuBar',
         '在菜单栏显示 ccode',
@@ -1802,13 +1829,6 @@
         true
       );
       addSwitch(
-        'followSystemTheme',
-        '主题自动跟随 macOS 系统',
-        '监听 macOS 外观深色/浅色切换并实时同步窗口与工作区主题',
-        () => native.toggleFollowSystemTheme?.(),
-        true
-      );
-      addSwitch(
         'miniPill',
         '顶栏常驻实时负载胶囊',
         '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
@@ -1825,7 +1845,7 @@
       addSwitch(
         'closeToTray',
         '关闭窗口时最小化到托盘',
-        '点击关闭按钮隐藏到系统托盘，全局热键 Ctrl+Alt+C 随时唤醒',
+        `点击关闭按钮隐藏到系统托盘，全局热键 ${GLOBAL_HOTKEY_LABEL} 随时唤醒`,
         () => native.toggleCloseToTray?.(),
         true
       );
@@ -1850,13 +1870,6 @@
         true
       );
       addSwitch(
-        'followSystemTheme',
-        '主题自动跟随 Windows 系统',
-        '监听 Windows 深色/浅色系统主题变化并实时同步窗口边框与界面',
-        () => native.toggleFollowSystemTheme?.(),
-        true
-      );
-      addSwitch(
         'miniPill',
         '顶栏常驻实时负载胶囊',
         '在顶栏右侧显示轻量 CPU / 内存负载指示，点击直达操控中心',
@@ -1877,6 +1890,20 @@
         true
       );
     }
+    // Unified theme lives in Settings → 外观与语言 (跟随系统 / 浅色 / 深色)
+    const themeRow = h('div', 'win-set-row');
+    const themeInfo = h('div', 'win-set-info');
+    themeInfo.append(
+      h('strong', '', '主题与外观同步'),
+      h('span', '', '原生窗口、启动页与工作区共用「外观与语言」中的「跟随系统 / 浅色 / 深色」设置')
+    );
+    const themeJump = h('button', 'wcc-btn', '前往外观设置 →');
+    themeJump.type = 'button';
+    themeJump.addEventListener('click', () => {
+      document.querySelector('[data-settings-section="appearance"]')?.click();
+    });
+    themeRow.append(themeInfo, themeJump);
+    toggleList.append(themeRow);
     body.append(toggleList);
 
     const acts = h('div', 'win-set-actions');
@@ -1896,6 +1923,9 @@
       addAct('打开本地数据目录', () => native.openDataDir?.());
       if (isMacPlatform) {
         addAct('打开原生系统设置窗口', () => native.openNativeSettings?.());
+        if (native.clearCacheAndRestart) {
+          addAct('清理页面缓存并重新载入…', () => native.clearCacheAndRestart());
+        }
       } else {
         addAct('清理渲染缓存并重启', () => native.clearCacheAndRestart?.());
       }
@@ -1918,13 +1948,13 @@
       const cmdBtn = h('button', 'tb-cmdk-bar');
       cmdBtn.id = 'tbCmdkBar';
       cmdBtn.type = 'button';
-      cmdBtn.title = `打开命令面板 (${MOD_LABEL}K)`;
-      cmdBtn.setAttribute('aria-label', '搜索命令、对话或操作');
+      cmdBtn.title = tx(`打开命令面板 (${MOD_LABEL}K)`, `Open Command Palette (${MOD_LABEL}K)`);
+      cmdBtn.setAttribute('aria-label', tx('搜索命令、对话或操作', 'Search commands, chats, or actions'));
       const ico = h('span', 'tb-cmdk-ico');
       ico.innerHTML = SVG.search;
       cmdBtn.append(
         ico,
-        h('span', 'tb-cmdk-placeholder', '搜索命令、对话或操作…'),
+        h('span', 'tb-cmdk-placeholder', tx('搜索命令、对话或操作…', 'Search commands, chats, or actions…')),
         h('kbd', 'tb-cmdk-kbd', `${MOD_LABEL}K`)
       );
       cmdBtn.addEventListener('click', () => {
@@ -1939,8 +1969,8 @@
       const pill = h('button', 'tb-btn tb-win-pill');
       pill.id = 'openWinControlBtn';
       pill.type = 'button';
-      pill.title = `${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`;
-      pill.setAttribute('aria-label', `${OS_NAME} 操控中心`);
+      pill.title = tx(`${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`, `${OS_NAME} Control Center (${MOD_SHIFT_LABEL}D)`);
+      pill.setAttribute('aria-label', tx(`${OS_NAME} 操控中心`, `${OS_NAME} Control Center`));
       pill.innerHTML = `${SVG.platformLogoSm}`;
       pill.addEventListener('click', () => openControlCenter());
       topActions.prepend(pill);
@@ -1949,7 +1979,7 @@
       miniPillEl = h('button', 'tb-tele-pill');
       miniPillEl.id = 'tbWinTelemetryPill';
       miniPillEl.type = 'button';
-      miniPillEl.title = '本机实时负载（点击打开操控中心）';
+      miniPillEl.title = tx('本机实时负载（点击打开操控中心）', 'Live host telemetry (open Control Center)');
       miniPillEl.hidden = !miniPillEnabled;
       miniPillEl.append(h('span', 'tb-tele-dot'), h('span', 'tb-tele-txt', 'CPU --% · MEM --%'));
       miniPillEl.addEventListener('click', () => openControlCenter('overview'));
@@ -1963,7 +1993,7 @@
       const syncThemeBtn = () => {
         const isDark = document.body.classList.contains('theme-dark');
         tbtn.innerHTML = isDark ? SVG.sun : SVG.moon;
-        tbtn.title = isDark ? '切换到浅色模式' : '切换到深色模式';
+        tbtn.title = isDark ? tx('切换到浅色模式', 'Switch to light theme') : tx('切换到深色模式', 'Switch to dark theme');
         tbtn.setAttribute('aria-label', tbtn.title);
       };
       syncThemeBtn();
@@ -2261,6 +2291,44 @@
       }
     });
   }
+
+  window.ccodeRefreshDesktopI18n = function () {
+    const cmdBtn = document.getElementById('tbCmdkBar');
+    if (cmdBtn) {
+      cmdBtn.title = tx(`打开命令面板 (${MOD_LABEL}K)`, `Open Command Palette (${MOD_LABEL}K)`);
+      cmdBtn.setAttribute('aria-label', tx('搜索命令、对话或操作', 'Search commands, chats, or actions'));
+      const ph = cmdBtn.querySelector('.tb-cmdk-placeholder');
+      if (ph) ph.textContent = tx('搜索命令、对话或操作…', 'Search commands, chats, or actions…');
+    }
+    const ctrlBtn = document.getElementById('openWinControlBtn');
+    if (ctrlBtn) {
+      ctrlBtn.title = tx(`${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`, `${OS_NAME} Control Center (${MOD_SHIFT_LABEL}D)`);
+      ctrlBtn.setAttribute('aria-label', tx(`${OS_NAME} 操控中心`, `${OS_NAME} Control Center`));
+    }
+    if (miniPillEl) {
+      miniPillEl.title = tx('本机实时负载（点击打开操控中心）', 'Live host telemetry (open Control Center)');
+    }
+    const themeBtn = document.getElementById('tbWinThemeBtn');
+    if (themeBtn) {
+      const isDark = document.body.classList.contains('theme-dark');
+      themeBtn.title = isDark ? tx('切换到浅色模式', 'Switch to light theme') : tx('切换到深色模式', 'Switch to dark theme');
+      themeBtn.setAttribute('aria-label', themeBtn.title);
+    }
+    const starterLink = document.querySelector('.win-starters-link');
+    if (starterLink) starterLink.textContent = tx('打开操控中心 →', 'Open Control Center →');
+    const navBtn = document.getElementById('settingsNavWindows');
+    const winBody = document.getElementById('settingsWindowsBody');
+    if (navBtn && winBody) {
+      const lbl = navBtn.querySelector('span:last-child');
+      if (lbl) lbl.textContent = isMacPlatform ? tx('macOS 桌面', 'macOS Desktop') : tx('Windows 桌面', 'Windows Desktop');
+      const hdr = winBody.querySelector('.settings-section-title');
+      if (hdr) hdr.textContent = isMacPlatform ? tx('macOS 桌面与系统集成', 'macOS Desktop & Integration') : tx('Windows 桌面与系统集成', 'Windows Desktop & Integration');
+    }
+    if (modalEl && modalEl.hidden) {
+      modalEl.remove();
+      modalEl = null;
+    }
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });

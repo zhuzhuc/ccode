@@ -4,13 +4,12 @@
 
 // ---- i18n ----
 let lang = localStorage.getItem('cyberfox_lang') || 'zh';
-let theme = localStorage.getItem('cyberfox_theme') || 'codex';
 
 const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
-    language:'语言', theme:'主题', appearance:'外观与语言', theme_minimal:'简洁', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
+    language:'语言', theme:'主题', appearance:'外观与语言', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
     clear_history:'清空', delete:'删除',
     model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
     scope_mode:'目标范围不受主机白名单限制，仅检查 URL 格式。',
@@ -172,7 +171,7 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
-    language:'Language', theme:'Theme', appearance:'Appearance', theme_minimal:'Minimal', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
+    language:'Language', theme:'Theme', appearance:'Appearance', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
     clear_history:'Clear', delete:'Delete',
     model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
     scope_mode:'No host allowlist is enforced; URLs are checked for format only.',
@@ -1188,7 +1187,6 @@ addEventListener('DOMContentLoaded', () => {
   setupTargetPop();
   setupTerminal();
   setupLangSwitch();
-  setupThemeToggle();
   // Restore chat history or show greeting
   var hasHistory = localStorage.getItem('cyberfox_chat');
   if (hasHistory && hasHistory !== '[]') { loadChatHistory(); } else { drawGreeting(); restoreComposerDraft(); }
@@ -1240,44 +1238,10 @@ function setupLangSwitch() {
     s.addEventListener('click', () => {
       localStorage.setItem('cyberfox_lang', s.dataset.lang);
       updateLang();
+      window.CCodeShortcuts?.syncDom?.(document);
+      window.ccodeRefreshDesktopI18n?.();
     });
   });
-}
-
-function setupThemeToggle() {
-  const toggle = document.getElementById('themeToggle');
-  if (!toggle) return;
-  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-
-  function applyTheme(nextTheme) {
-    theme = nextTheme || 'dark';
-    const resolved = theme === 'system' ? (media?.matches ? 'dark' : 'codex') : theme;
-    document.body.classList.toggle('theme-dark', resolved === 'dark');
-    document.body.classList.toggle('theme-codex', resolved === 'codex');
-    localStorage.setItem('cyberfox_theme', theme);
-    toggle.querySelectorAll('.theme-pill').forEach(pill => {
-      const active = pill.dataset.theme === theme;
-      pill.classList.toggle('active', active);
-      pill.setAttribute('aria-pressed', String(active));
-    });
-  }
-
-  window.ccodeApplyTheme = applyTheme;
-  media?.addEventListener?.('change', () => {
-    if (theme === 'system') applyTheme('system');
-  });
-
-  toggle.querySelectorAll('.theme-pill').forEach(pill => {
-    pill.addEventListener('click', () => applyTheme(pill.dataset.theme));
-  });
-
-  let stored = localStorage.getItem('cyberfox_theme');
-  if (!localStorage.getItem('cyberfox_theme_v3_dark')) {
-    localStorage.setItem('cyberfox_theme_v3_dark', '1');
-    localStorage.removeItem('ccode.panel.open');
-    stored = 'dark';
-  }
-  applyTheme(stored || 'dark');
 }
 
 // ---- Toast ----
@@ -1296,6 +1260,8 @@ function toast(msg, type) {
   // Keep the stack shallow: drop the oldest beyond three.
   while (box.children.length >= 3) box.removeChild(box.firstChild);
   box.appendChild(el);
+  const sr = $('srLiveStatus');
+  if (sr) sr.textContent = String(msg || '');
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, 4000);
 }
 
@@ -1423,6 +1389,9 @@ function setupMobileSidebar() {
 function openRightbar() {
   if (document.body.classList.contains('code-viewer-open')) {
     window.ccodeCloseCodeViewer?.();
+  }
+  if (window.innerWidth <= 1100) {
+    document.querySelector('.app')?.classList.add('sidebar-hidden');
   }
   window.CcodeArtifacts?.render();
   const bar = $('rightbar');
@@ -1957,12 +1926,8 @@ function togglePalette() {
 }
 
 function cycleTheme() {
-  const order = ['codex', 'light', 'dark'];
-  const cur = document.body.classList.contains('theme-dark') ? 'dark'
-    : document.body.classList.contains('theme-light') ? 'light' : 'codex';
-  const next = order[(order.indexOf(cur) + 1) % order.length];
-  const pill = document.querySelector('#themeToggle .theme-pill[data-theme="' + next + '"]');
-  if (pill) pill.click();
+  const order = ['system', 'light', 'dark'];
+  window.ccodeApplyTheme(order[(order.indexOf(document.body.dataset.theme) + 1) % order.length]);
 }
 
 function toggleLang() {
@@ -2755,28 +2720,52 @@ function updateComposerStatus(label) {
 }
 
 // ---- Greeting ----
+function desktopShortcuts() {
+  if (typeof window !== 'undefined' && window.CCodeShortcuts) {
+    return window.CCodeShortcuts;
+  }
+  const classes = document.documentElement?.classList;
+  const mac = classes?.contains('mac-client') || (!classes?.contains('win-client') &&
+    typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || ''));
+  const mod = mac ? '⌘' : 'Ctrl+';
+  return {
+    mac,
+    mod,
+    shift: mac ? '⌘⇧' : 'Ctrl+Shift+',
+    alt: mac ? '⌘⌥' : 'Ctrl+Alt+',
+    palette: mod + 'K',
+    steer: mac ? '⌘↩' : 'Ctrl+Enter',
+    globalHotkey: mac ? '⌃⌥C' : 'Ctrl+Alt+C',
+    quit: mac ? '⌘Q' : 'Alt+F4',
+  };
+}
+
 function drawGreeting() {
   const msgs = $('chatMessages');
   if (!msgs) return;
   const zh = lang === 'zh';
+  const project = window.ccodeFolderPath?.() || '';
+  const sc = desktopShortcuts();
   const actions = [
-    ['attachFolderBtn', 'folder', zh ? '打开项目文件夹' : 'Open project folder', zh ? '挂载本地代码仓库' : 'Attach a local repository'],
+    ...(project ? [['userInput', 'plus', zh ? '开始对话' : 'Start a chat', project.split(/[\\/]/).filter(Boolean).pop() || project]] : []),
+    ['attachFolderBtn', 'folder', project ? (zh ? '切换项目文件夹' : 'Switch project folder') : (zh ? '打开项目文件夹' : 'Open project folder'), zh ? '挂载本地代码仓库' : 'Attach a local repository'],
     ['attachBtn', 'file', zh ? '添加文件' : 'Attach files', zh ? '文档、图片或日志分析' : 'Docs, images, or logs'],
-    ['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats', zh ? '全局快捷搜索 Ctrl+K' : 'Quick search Ctrl+K'],
+    ...(!project ? [['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats', (zh ? '全局快捷搜索 ' : 'Quick search ') + sc.palette]] : []),
   ];
   msgs.innerHTML = '<section class="empty-thread project-start">' +
     '<div class="empty-inner">' +
     '<div class="project-start-actions"></div>' +
-    '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"></div>' +
+    '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
     '</div></section>';
   const group = msgs.querySelector('.project-start-actions');
+  group.dataset.project = project;
   for (const [control, icon, label, sub] of actions) {
     const button = document.createElement('button');
     button.type = 'button';
     const glyph = document.createElement('span');
     glyph.className = 'project-start-icon';
     button.dataset.cardKind = icon;
-    if (icon === 'folder') button.classList.add('project-start-primary');
+    if (control === (project ? 'userInput' : 'attachFolderBtn')) button.classList.add('project-start-primary');
     glyph.dataset.workspaceIcon = icon;
     glyph.setAttribute('aria-hidden', 'true');
     const body = document.createElement('span');
@@ -2789,7 +2778,9 @@ function drawGreeting() {
     desc.textContent = sub;
     body.append(title, desc);
     button.append(glyph, body);
-    if (control === 'cpPaletteBtn') {
+    if (control === 'userInput') {
+      button.addEventListener('click', () => $('userInput')?.focus());
+    } else if (control === 'cpPaletteBtn') {
       button.setAttribute('aria-haspopup', 'dialog');
       button.addEventListener('click', openPalette);
     } else {
@@ -4362,10 +4353,7 @@ function openShortcutsModal() {
   let ov = document.getElementById('shortcutsOverlay');
   if (ov && !ov.hidden) { ov.hidden = true; return; }
   const zh = lang === 'zh';
-  const isMac = document.documentElement.classList.contains('mac-client')
-    || (typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || ''));
-  const mod = isMac ? '⌘' : 'Ctrl+';
-  const modShift = isMac ? '⌘⇧' : 'Ctrl+Shift+';
+  const { mac: isMac, mod, shift: modShift } = desktopShortcuts();
   const sections = [
     {
       title: zh ? '对话与长文本' : 'Chat & Long-Form',

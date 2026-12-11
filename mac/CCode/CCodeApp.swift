@@ -6,6 +6,9 @@ import AppKit
 import Carbon
 import QuickLook
 import ServiceManagement
+import UserNotifications
+
+private let closeToTrayPreference = "ccode_close_to_tray"
 
 @main
 struct CCodeApp: App {
@@ -13,8 +16,9 @@ struct CCodeApp: App {
     @StateObject private var server = ServerProcess()
     @State private var previewFile: URL?
     @State private var capturingRegion = false
+    @State private var clearingRenderCache = false
     @AppStorage("ccode_show_menu_bar") private var showMenuBar = true
-    @AppStorage("ccode_theme_v4") private var storedTheme: String = "dark"
+    @AppStorage("ccode_theme_v4") private var storedTheme: String = "system"
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
@@ -22,6 +26,7 @@ struct CCodeApp: App {
             ContentView()
                 .ignoresSafeArea(.container, edges: .top)
                 .environmentObject(server)
+                .environmentObject(desktopServices)
                 .quickLookPreview($previewFile)
                 .frame(minWidth: 960, minHeight: 620)
                 .onAppear {
@@ -67,6 +72,8 @@ struct CCodeApp: App {
             CommandGroup(after: .toolbar) {
                 Button("重新加载页面") { WebViewHub.shared.reload() }
                     .keyboardShortcut("r")
+                Button("清理页面缓存并重新载入…") { clearRenderCache() }
+                    .disabled(clearingRenderCache)
                 Button("切换会话侧栏") { WebViewHub.shared.evaluate(PageJS.toggleSidebar) }
                     .keyboardShortcut("s", modifiers: [.command, .control])
                 Button("切换右侧产物与工具栏") { WebViewHub.shared.evaluate(PageJS.togglePanel) }
@@ -123,6 +130,8 @@ struct CCodeApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
             CommandMenu("项目") {
+                Button("打开项目文件夹…") { chooseProjectFolder() }
+                    .keyboardShortcut("o")
                 Button("在 Finder 中显示当前项目") { WebViewHub.shared.revealProject() }
                 Button("快速预览文件…") { choosePreviewFile() }
                     .keyboardShortcut("o", modifiers: [.command, .option])
@@ -161,13 +170,11 @@ struct CCodeApp: App {
 
         MenuBarExtra("ccode", systemImage: "chevron.left.forwardslash.chevron.right", isInserted: $showMenuBar) {
             Button("显示 ccode") {
-                openWindow(id: "main")
-                NSApp.activate()
+                desktopServices.presentMainWindow()
             }
             Button("隐藏 ccode") { NSApp.hide(nil) }
             Button("macOS 操控中心") {
-                openWindow(id: "main")
-                NSApp.activate()
+                desktopServices.presentMainWindow()
                 WebViewHub.shared.evaluate("window.ccodeWinControl?.open()")
             }
             Button("原生桌面控制窗口…") { openWindow(id: "desktop"); NSApp.activate() }
@@ -187,8 +194,9 @@ struct CCodeApp: App {
                 let status = SMAppService.mainApp.status
                 let autostart = (status == .enabled || status == .requiresApproval)
                 let menuBar = UserDefaults.standard.object(forKey: "ccode_show_menu_bar") as? Bool ?? true
-                let followSys = (UserDefaults.standard.string(forKey: "ccode_theme_v4") == "system")
+                let followSys = ((UserDefaults.standard.string(forKey: "ccode_theme_v4") ?? "system") == "system")
                 return [
+                    "closeToTray": UserDefaults.standard.bool(forKey: closeToTrayPreference),
                     "showMenuBar": menuBar,
                     "hotKeyEnabled": services.hotKeyEnabled,
                     "autostart": autostart,
@@ -226,6 +234,17 @@ struct CCodeApp: App {
             restartServer: {
                 srv.retry()
             },
+            clearRenderCache: {
+                clearRenderCache()
+            },
+            toggleCloseToTray: {
+                let defaults = UserDefaults.standard
+                defaults.set(!defaults.bool(forKey: closeToTrayPreference), forKey: closeToTrayPreference)
+                WebViewHub.shared.pushNativeState()
+            },
+            notifyBackground: { title, body in
+                services.notifyBackground(title: title, body: body)
+            },
             toggleMenuBar: {
                 let current = UserDefaults.standard.object(forKey: "ccode_show_menu_bar") as? Bool ?? true
                 UserDefaults.standard.set(!current, forKey: "ccode_show_menu_bar")
@@ -236,7 +255,7 @@ struct CCodeApp: App {
                 WebViewHub.shared.pushNativeState()
             },
             toggleFollowSystemTheme: {
-                let current = UserDefaults.standard.string(forKey: "ccode_theme_v4")
+                let current = UserDefaults.standard.string(forKey: "ccode_theme_v4") ?? "system"
                 let next = (current == "system") ? (WebViewHub.shared.isDark ? "dark" : "light") : "system"
                 UserDefaults.standard.set(next, forKey: "ccode_theme_v4")
                 WebViewHub.shared.evaluate(PageJS.setTheme(next))
@@ -259,6 +278,42 @@ struct CCodeApp: App {
                 NSApp.activate()
             }
         )
+    }
+
+    @MainActor
+    private func clearRenderCache() {
+        guard !clearingRenderCache else { return }
+        let alert = NSAlert()
+        alert.messageText = "清理页面缓存并重新载入？"
+        alert.informativeText = "工作区会重新载入，未发送的输入可能丢失。"
+        alert.addButton(withTitle: "清理并重新载入")
+        alert.addButton(withTitle: "取消")
+        clearingRenderCache = true
+        let apply: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else {
+                clearingRenderCache = false
+                return
+            }
+            Task { @MainActor in
+                await WebViewHub.clearRenderingCache()
+                if case .running(let url) = server.phase { WebViewHub.shared.load(url) }
+                clearingRenderCache = false
+            }
+        }
+        if let window = NSApp.keyWindow { alert.beginSheetModal(for: window, completionHandler: apply) }
+        else { apply(alert.runModal()) }
+    }
+
+    @MainActor
+    private func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let folder = panel.url {
+            desktopServices.presentMainWindow()
+            WebViewHub.shared.previewProjectFolder(folder)
+        }
     }
 
     @MainActor
@@ -322,8 +377,9 @@ struct CCodeApp: App {
 }
 
 @MainActor
-final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
+final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     var showMainWindow: (() -> Void)?
+    weak var backgroundWindow: NSWindow?
     @Published private(set) var hotKeyEnabled = false
     @Published private(set) var hotKeyError: String?
     private var hotKey: EventHotKeyRef?
@@ -332,6 +388,10 @@ final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
     private static let hotKeyID = EventHotKeyID(signature: 0x43434F44, id: 1)
 
     private var themeObserver: NSObjectProtocol?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -357,8 +417,7 @@ final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
-        showMainWindow?()
-        NSApp.activate()
+        presentMainWindow()
         var uploadBatch: [URL] = []
         for url in urls {
             var isDir: ObjCBool = false
@@ -373,6 +432,48 @@ final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
         if !uploadBatch.isEmpty {
             WebViewHub.shared.queueDroppedOrOpenedFiles(uploadBatch)
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard backgroundWindow != nil else { return true }
+        presentMainWindow()
+        return false
+    }
+
+    func presentMainWindow() {
+        NSApp.activate()
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        if let window = backgroundWindow {
+            backgroundWindow = nil
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            showMainWindow?()
+        }
+    }
+
+    func notifyBackground(title: String, body: String) {
+        NSApp.requestUserAttention(.informationalRequest)
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                           didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await presentMainWindow()
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                           willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 
     func setHotKeyEnabled(_ enabled: Bool) {
@@ -395,8 +496,7 @@ final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
                   pressedID.id == DesktopServices.hotKeyID.id else { return OSStatus(eventNotHandledErr) }
             let services = Unmanaged<DesktopServices>.fromOpaque(context).takeUnretainedValue()
             DispatchQueue.main.async {
-                services.showMainWindow?()
-                NSApp.activate()
+                services.presentMainWindow()
             }
             return noErr
         }, 1, &pressed, context, &hotKeyHandler)
@@ -428,8 +528,7 @@ final class DesktopServices: NSObject, NSApplicationDelegate, ObservableObject {
             error?.pointee = "请选择一个项目文件夹。"
             return
         }
-        showMainWindow?()
-        NSApp.activate()
+        presentMainWindow()
         WebViewHub.shared.previewProjectFolder(folder)
     }
 }
@@ -465,24 +564,36 @@ struct WindowDragArea: NSViewRepresentable {
 /// Synchronizes NSWindow title, dark/light NSAppearance, and frameless titlebar
 /// transparency with the unified web UI topbar (parity with Windows).
 private struct WindowAppearanceSync: NSViewRepresentable {
+    let followsSystem: Bool
     let isDark: Bool
     let threadTitle: String
+    var onHide: ((NSWindow) -> Void)?
+
+    func makeCoordinator() -> BackgroundWindowDelegate { BackgroundWindowDelegate() }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { apply(to: view.window) }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { apply(to: nsView.window) }
+        let coordinator = context.coordinator
+        DispatchQueue.main.async {
+            guard let window = nsView.window else { return }
+            apply(to: window)
+            coordinator.attach(to: window, onHide: onHide)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: BackgroundWindowDelegate) {
+        coordinator.detach()
     }
 
     private func apply(to window: NSWindow?) {
         guard let window else { return }
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
-        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let appearance = followsSystem ? nil : NSAppearance(named: isDark ? .darkAqua : .aqua)
         if window.appearance?.name != appearance?.name {
             window.appearance = appearance
         }
@@ -574,8 +685,10 @@ struct UserMenu: View {
 
 struct ContentView: View {
     @EnvironmentObject var server: ServerProcess
+    @EnvironmentObject private var desktopServices: DesktopServices
     @ObservedObject private var hub = WebViewHub.shared
-    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
+    @AppStorage("ccode_theme_v4") private var theme: String = "system"
+    @AppStorage(closeToTrayPreference) private var closeToTray = false
     @StateObject private var launch = LaunchState()
     @State private var hasAppeared = false
 
@@ -592,7 +705,11 @@ struct ContentView: View {
     }
 
     private var preparation: String {
-        PageJS.setTheme(theme) + ";\n" + PageJS.setUser(
+        let defaults = UserDefaults.standard
+        let savedTheme = defaults.string(forKey: "ccode_theme_v4")
+        let savedDensity = defaults.string(forKey: "ccode_density")
+        return [savedTheme.map(PageJS.setTheme), savedDensity.map(PageJS.setDensity)]
+            .compactMap { $0 }.joined(separator: ";\n") + ";\n" + PageJS.setUser(
             full: HostInfo.fullName, user: HostInfo.username,
             host: HostInfo.hostName, initials: HostInfo.initials)
     }
@@ -600,7 +717,8 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             launchBackground(dark: effectiveDark).ignoresSafeArea()
-            WindowAppearanceSync(isDark: effectiveDark, threadTitle: hub.threadTitle)
+            WindowAppearanceSync(followsSystem: theme == "system", isDark: effectiveDark, threadTitle: hub.threadTitle,
+                                 onHide: closeToTray ? { desktopServices.backgroundWindow = $0 } : nil)
                 .frame(width: 0, height: 0)
             if case .running(let url) = server.phase {
                 WebView(url: url, preparationScript: preparation,
@@ -679,12 +797,15 @@ private struct DesktopServiceStatus: View {
 struct SettingsView: View {
     @EnvironmentObject var server: ServerProcess
     @EnvironmentObject private var desktopServices: DesktopServices
-    @AppStorage("ccode_theme_v4") private var theme: String = "dark"
+    @AppStorage("ccode_density") private var density = "standard"
+    @AppStorage("ccode_theme_v4") private var theme: String = "system"
     @AppStorage("cyberfox_lang") private var lang: String = "zh"
     @AppStorage("ccode_show_menu_bar") private var showMenuBar = true
+    @AppStorage(closeToTrayPreference) private var closeToTray = false
     @AppStorage(NativeSettingsSection.preference) private var section = NativeSettingsSection.appearance
     @State private var loginStatus = SMAppService.Status.notRegistered
     @State private var loginError: String?
+    @State private var notificationFeedback: String?
 
     var body: some View {
         TabView(selection: $section) {
@@ -699,6 +820,8 @@ struct SettingsView: View {
     private var desktopTab: some View {
         Form {
             Section("桌面") {
+                Toggle("关闭主窗口时继续在后台运行", isOn: $closeToTray)
+                    .onChange(of: closeToTray) { _, _ in WebViewHub.shared.pushNativeState() }
                 Toggle("在菜单栏显示 ccode", isOn: $showMenuBar)
                     .onChange(of: showMenuBar) { _, _ in WebViewHub.shared.pushNativeState() }
                 Toggle("用 ⌃⌥C 唤起 ccode", isOn: Binding(
@@ -707,6 +830,19 @@ struct SettingsView: View {
                 ))
                 if let hotKeyError = desktopServices.hotKeyError {
                     Text(hotKeyError).foregroundStyle(.secondary)
+                }
+                Button("允许后台任务通知…") {
+                    Task { @MainActor in
+                        do {
+                            let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+                            notificationFeedback = allowed ? "已允许后台任务通知。" : "可在系统设置的「通知」中允许 ccode 通知。"
+                        } catch {
+                            notificationFeedback = error.localizedDescription
+                        }
+                    }
+                }
+                if let notificationFeedback {
+                    Text(notificationFeedback).foregroundStyle(.secondary)
                 }
             }
             Section("登录项") {
@@ -757,6 +893,16 @@ struct SettingsView: View {
                 .onChange(of: theme) { _, new in
                     WebViewHub.shared.evaluate(PageJS.setTheme(new))
                     WebViewHub.shared.pushNativeState()
+                }
+            }
+            Section("布局") {
+                Picker("界面密度", selection: $density) {
+                    Text("标准").tag("standard")
+                    Text("紧凑").tag("compact")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: density) { _, new in
+                    WebViewHub.shared.evaluate(PageJS.setDensity(new))
                 }
             }
             Section("语言") {
@@ -894,6 +1040,10 @@ private enum PageJS {
 
     static func setLang(_ code: String) -> String {
         "(function(){var s=document.querySelector('#langSwitch [data-lang=\"\(code)\"]');if(s)s.click();})()"
+    }
+
+    static func setDensity(_ name: String) -> String {
+        "window.ccodeApplyDensity?.(\(jsString(name)))"
     }
 
     static func setTheme(_ name: String) -> String {

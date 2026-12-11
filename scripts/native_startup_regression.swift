@@ -12,6 +12,7 @@ struct NativeStartupRegression {
             do {
                 try await stateChecks()
                 try await webChecks()
+                try backgroundWindowChecks()
                 try hygieneChecks()
                 print("PASS native startup regression")
                 exit(0)
@@ -24,6 +25,33 @@ struct NativeStartupRegression {
     }
 
     enum Failure: Error { case check(String) }
+
+    private final class WindowDelegateFixture: NSObject, NSWindowDelegate {
+        var allowClose = false
+        func windowShouldClose(_ sender: NSWindow) -> Bool { allowClose }
+        func windowWillClose(_ notification: Notification) {}
+    }
+
+    @MainActor static func backgroundWindowChecks() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let original = WindowDelegateFixture()
+        window.delegate = original
+        let delegate = BackgroundWindowDelegate()
+        var hiddenWindow: NSWindow?
+        delegate.attach(to: window) { hiddenWindow = $0 }
+        try check(window.delegate === delegate, "Background close delegate was not installed")
+        let forwarded = #selector(NSWindowDelegate.windowWillClose(_:))
+        try check(delegate.responds(to: forwarded) && delegate.forwardingTarget(for: forwarded) as? NSObject === original,
+                  "SwiftUI window delegate callbacks were lost")
+        try check(!delegate.windowShouldClose(window) && hiddenWindow == nil, "Original close veto was ignored")
+        original.allowClose = true
+        window.performClose(nil)
+        try check(hiddenWindow === window && !window.isVisible, "Closing did not retain and hide the window")
+        delegate.attach(to: window, onHide: nil)
+        try check(window.delegate === original, "Original delegate was not restored")
+        print("PASS background window close and delegate forwarding")
+    }
     @MainActor static func check(_ value: Bool, _ message: String) throws {
         if !value { throw Failure.check(message) }
     }
@@ -191,6 +219,11 @@ struct NativeStartupRegression {
         defaults.set("light", forKey: "ccode_theme_v4")
         WebView.Coordinator.syncReportedTheme(isDark: true, defaults: defaults)
         try check(defaults.string(forKey: "ccode_theme_v4") == "dark", "Explicit theme toggle did not persist")
+
+        WebView.Coordinator.syncReportedTheme(isDark: false, preference: "system", defaults: defaults)
+        try check(defaults.string(forKey: "ccode_theme_v4") == "system", "Explicit system preference was lost")
+        WebView.Coordinator.syncReportedTheme(isDark: false, preference: "light", defaults: defaults)
+        try check(defaults.string(forKey: "ccode_theme_v4") == "light", "Same-brightness theme change was lost")
 
         // Same-origin helper must preserve matching origin and reject port mismatches.
         try check(WebViewHub.sameOrigin(URL(string: "http://127.0.0.1:8765/?client=macos")!,

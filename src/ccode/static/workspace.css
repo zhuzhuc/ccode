@@ -286,32 +286,4 @@ html.mac-client .app .ws-hdr { padding-top: 10px; min-height: 50px; }
 html.mac-client .app .rightbar { top: 0; max-height: 100%; }
 html.mac-client .workspace-chat-header { min-height: 52px; }
 
-/* ── Codex empty state: agent icon + "What should we work on in X?" ── */
-body.theme-codex .empty-thread { align-items: center; padding-top: 0; min-height: 58vh; }
-body.theme-codex .empty-inner { gap: 16px; text-align: center; align-items: center; }
-body.theme-codex .empty-brand { margin: 0; opacity: .92; }
-body.theme-codex .empty-brand svg,
-body.theme-codex .empty-brand img { width: 52px; height: 52px; }
-body.theme-codex .empty-title {
-  font-size: 1.55rem; font-weight: 500; color: #3b3b3b;
-  letter-spacing: -.01em; line-height: 1.35;
-}
-body.theme-codex .empty-project {
-  color: #1a1a1a;
-  text-decoration: underline;
-  text-underline-offset: 5px;
-  text-decoration-thickness: 1.5px;
-}
-
-/* ── Codex composer polish ───────────────────────────────────────── */
-body.theme-codex .input-wrap textarea::placeholder { color: #b3b3b3; font-weight: 400; }
-body.theme-codex .cp-target {
-  border: none; background: #f4f4f3; border-radius: 999px;
-  padding: 5px 11px; font-size: .78rem; font-weight: 450; color: #4a4a4a;
-}
-body.theme-codex .cp-target::before {
-  content: ""; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--orange); margin-right: 6px; display: inline-block;
-}
-
 .studio-notice[data-kind="success"]{color:#7dd3a8;background:rgba(52,160,111,.10)}
