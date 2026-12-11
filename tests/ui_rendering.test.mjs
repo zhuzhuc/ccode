@@ -1227,7 +1227,9 @@ test('SVG artifacts with xmlns URL are named *.svg (never www.w3.org) and code b
 
   const artSrc = readFileSync(new URL('../src/ccode/static/artifacts.js', import.meta.url), 'utf8');
   const ctx = vm.createContext({
-    document: { addEventListener() {}, getElementById: () => null },
+    document: { addEventListener() {}, getElementById: () => null, readyState: 'loading' },
+    $: () => null,
+    closeRightbar() {},
     globalThis: {},
   });
   ctx.window = ctx;
