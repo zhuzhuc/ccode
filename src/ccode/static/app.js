@@ -2494,24 +2494,10 @@ function setupEvents() {
       closeOutputViewer();
     }
   });
-  // "Jump to top / latest" floating pills for long conversations.
-  if ($('jumpTop')) $('jumpTop').addEventListener('click', () => {
-    const el = $('chatScroll');
-    if (el) el.scrollTo({ top: 0, behavior: 'smooth' });
-  });
-  if ($('jumpLatest')) $('jumpLatest').addEventListener('click', () => {
-    const el = $('chatScroll');
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    setChatUnread(false);
-  });
   if ($('chatScroll')) $('chatScroll').addEventListener('scroll', () => {
     const el = $('chatScroll');
     const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distBottom < 80) setChatUnread(false);
-    const jTop = $('jumpTop');
-    if (jTop) jTop.classList.toggle('show', el.scrollTop > 480);
-    const jBot = $('jumpLatest');
-    if (jBot) jBot.classList.toggle('show', chatUnread || distBottom > 320);
   });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
