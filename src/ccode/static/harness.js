@@ -1352,9 +1352,13 @@ function highlightCodeLine(line, ext) {
   if (typeof document === 'undefined' || !document.addEventListener) return;
   let activeView = 'chat';
   let traceShowDuration = true;
-  const traceCats = { turns: true, calls: true, subcalls: true };
+  const traceCats = { turns: true, calls: true, subcalls: false };
   let traceQuery = '';
+  let selectedTraceId = null;
+  let inspectorTab = 'summary';
   let telemetryScheduled = false;
+
+  const INTERNAL_NON_TOOLS = new Set(['think', 'reasoning', 'steer', 'note', 'finish']);
 
   const TRACE_ICONS = {
     clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
@@ -1362,6 +1366,10 @@ function highlightCodeLine(line, ext) {
     calls: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><polyline points="9 10 12 12.5 9 15"/><line x1="13.5" y1="15" x2="16.5" y2="15"/></svg>',
     subcalls: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
     search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    toolCompact: '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+    assistantCompact: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.4 6.2L21 12l-6.6 2.8L12 21l-2.4-6.2L3 12l6.6-2.8L12 3Z"/></svg>',
+    inputCompact: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>',
+    thinkCompact: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>',
   };
 
   function fmtTok(n) {
@@ -1375,32 +1383,75 @@ function highlightCodeLine(line, ext) {
     const v = Number(ms || 0);
     if (!Number.isFinite(v) || v <= 0) return '';
     if (v < 1000) return `${Math.round(v)}ms`;
-    if (v < 60000) return `${(v / 1000).toFixed(v < 10000 ? 1 : 0)}s`;
+    if (v < 60000) return `${(v / 1000).toFixed(v < 10000 ? 2 : 1)}s`;
     const m = Math.floor(v / 60000);
     const s = Math.round((v % 60000) / 1000);
     return `${m}m${s ? s + 's' : ''}`;
   }
 
+  function fmtTimestamp(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '—';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   function renderTelemetry(data) {
     const ring = document.getElementById('composerInlineRing');
-    if (!ring) return;
-    const history = typeof chatHistory !== 'undefined' ? chatHistory : [];
+    const history = typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) ? chatHistory : [];
     const metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
-    const speed = metrics?.reported_tok_per_sec;
-    const cache = metrics?.reported_cache_hit_rate;
+    const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
+    const cache = metrics?.reported_cache_hit_rate ?? metrics?.cache_hit_rate;
     const context = metrics?.context_pct;
     const zh = lang === 'zh';
-    const speedText = Number.isFinite(speed) ? speed.toLocaleString(lang) : '—';
-    const cacheText = Number.isFinite(cache) ? `${cache}%` : '—';
-    const contextText = Number.isFinite(context) ? `≈${context}%` : '—';
-    ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
-    ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
-    ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
-    ring.title = zh
-      ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
-      : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
-    ring.setAttribute('aria-label', ring.title);
-    ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
+    const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
+    const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
+    const contextText = Number.isFinite(Number(context)) ? `≈${context}%` : '—';
+    if (ring) {
+      ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
+      ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
+      ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
+      ring.title = zh
+        ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
+        : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
+      ring.setAttribute('aria-label', ring.title);
+      ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
+    }
+    const strip = document.getElementById('composerStatsStrip');
+    if (strip) {
+      let turns = 0, steps = 0, totalTok = 0;
+      for (const m of history) {
+        if (!m) continue;
+        if (m.type === 'agent') {
+          turns++;
+          const st = Array.isArray(m.activity?.steps) ? m.activity.steps : [];
+          steps += st.filter(s => s && s.tool && !INTERNAL_NON_TOOLS.has(s.tool) && !['think', 'reasoning', 'steer'].includes(s.type)).length;
+          const tel = m.activity?.telemetry;
+          if (tel) {
+            totalTok += Number(tel.total_tokens || (Number(tel.input_tokens || 0) + Number(tel.output_tokens || 0)) || 0);
+          }
+        }
+      }
+      if (!turns) {
+        strip.hidden = true;
+      } else {
+        strip.hidden = false;
+        const turnPart = zh ? `${turns} 轮 ${steps} 步` : `${turns} turns ${steps} steps`;
+        const speedPart = speedText !== '—' ? ` · ${speedText} tok/s` : '';
+        const tokPart = totalTok > 0 ? `${fmtTok(totalTok)} tok` : '';
+        const cachePart = cacheText !== '—' ? (zh ? `缓存命中 ${cacheText}` : `Cache hit ${cacheText}`) : '';
+        const mid = [tokPart, cachePart].filter(Boolean).join(' · ');
+        const pct = Number.isFinite(Number(context)) ? Number(context) : 0;
+        const ctxPart = Number.isFinite(Number(context))
+          ? `<span class="cfs-item"><svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".24" stroke-width="1.8"/><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="${(pct / 100 * 31.4).toFixed(1)} 31.4" transform="rotate(-90 7 7)"/></svg><span>${pct}%</span></span>`
+          : '';
+        strip.innerHTML =
+          `<span class="cfs-item">${TRACE_ICONS.clock}<span>${escapeStepHtml(turnPart + speedPart)}</span></span>` +
+          (mid ? `<span class="cfs-item">${TRACE_ICONS.subcalls}<span>${escapeStepHtml(mid)}</span></span>` : '') +
+          ctxPart;
+      }
+    }
   }
 
   function formatToolArgsPreview(step) {
@@ -1421,15 +1472,21 @@ function highlightCodeLine(line, ext) {
     return String(step.reason || '').trim();
   }
 
-  function appendActivitySteps(events, seqRef, steps) {
+  function appendActivitySteps(events, seqRef, steps, turnIndex, thinkingBag) {
+    let stepNum = 0;
     for (const s of steps) {
       if (!s) continue;
-      if (s.type === 'reasoning' || s.type === 'think' || s.type === 'steer') {
+      const isThought = s.type === 'reasoning' || s.type === 'think' || s.type === 'steer' || INTERNAL_NON_TOOLS.has(String(s.tool || ''));
+      if (isThought) {
         const body = String(s.output || s.content || s.summary || s.reason || s.message || '').trim();
         if (!body) continue;
+        if (s.type !== 'steer' && thinkingBag) thinkingBag.push(body);
+        stepNum++;
         const oneLine = body.replace(/\s+/g, ' ');
         events.push({
           id: ++seqRef.n,
+          turnIndex,
+          stepIndex: stepNum,
           track: 'model',
           category: 'subcalls',
           badge: s.type === 'steer' ? 'STEER' : 'THINKING',
@@ -1437,12 +1494,14 @@ function highlightCodeLine(line, ext) {
           title: oneLine.slice(0, 180),
           detail: body,
           durationMs: Number(s.duration_ms || 0) || null,
-          weight: Math.max(1, Math.min(6, Math.ceil(body.length / 400))),
+          weight: Math.max(1, Math.min(5, Math.ceil(body.length / 500))),
           ok: true,
+          raw: s,
         });
         continue;
       }
       if (!s.tool) continue;
+      stepNum++;
       const tool = String(s.tool);
       const displayTool = tool === 'terminal_run' ? 'pwsh' : tool;
       const argsPreview = formatToolArgsPreview(s);
@@ -1454,6 +1513,8 @@ function highlightCodeLine(line, ext) {
       ].filter(Boolean).join('\n\n');
       events.push({
         id: ++seqRef.n,
+        turnIndex,
+        stepIndex: stepNum,
         track: 'tool',
         category: 'calls',
         badge: 'TOOL',
@@ -1463,24 +1524,32 @@ function highlightCodeLine(line, ext) {
         path: String(s.path || ''),
         cmd: argsPreview,
         preview: previewLine,
+        output: out,
         detail: fullDetail,
         durationMs: Number(s.duration_ms || 0) || null,
         weight: Math.max(1, Math.min(8, Number(s.duration_ms || 0) ? Math.ceil(Number(s.duration_ms) / 800) : Math.ceil((out.length + 120) / 600))),
         ok: s.status !== 'failed' && s.status !== 'denied' && s.status !== 'cancelled' && s.ok !== false,
+        status: s.status || (s.ok === false ? 'failed' : 'completed'),
+        raw: s,
       });
     }
+    return stepNum;
   }
 
   function buildTraceEvents() {
     const list = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : [];
     const events = [];
     const seqRef = { n: 0 };
+    let turnNum = 0;
     for (const msg of list) {
       if (!msg) continue;
       if (msg.type === 'user') {
+        turnNum++;
         const txt = String(msg.text || '').trim();
         events.push({
           id: ++seqRef.n,
+          turnIndex: turnNum,
+          stepIndex: 0,
           track: 'input',
           category: 'turns',
           badge: 'INPUT',
@@ -1490,46 +1559,189 @@ function highlightCodeLine(line, ext) {
           durationMs: null,
           weight: Math.max(1, Math.min(4, Math.ceil(txt.length / 180))),
           ok: true,
+          status: 'completed',
+          raw: { role: 'user', text: txt },
         });
       } else if (msg.type === 'agent') {
+        if (!turnNum) turnNum = 1;
         const steps = Array.isArray(msg.activity?.steps) ? msg.activity.steps : [];
-        appendActivitySteps(events, seqRef, steps);
+        const thinkingBag = [];
+        const usedSteps = appendActivitySteps(events, seqRef, steps, turnNum, thinkingBag);
         const reply = String(msg.text || '').trim();
         const dur = Number(msg.activity?.duration_ms || 0) || null;
+        const tel = msg.activity?.telemetry || null;
         events.push({
           id: ++seqRef.n,
+          turnIndex: turnNum,
+          stepIndex: usedSteps + 1,
           track: 'model',
           category: 'turns',
           badge: 'ASSISTANT',
           badgeKind: 'model',
           title: reply ? reply.replace(/\s+/g, ' ').slice(0, 180) : (lang === 'zh' ? '（仅工具调用）' : '(tool calls only)'),
           detail: reply || (lang === 'zh' ? '（无文本输出）' : '(no text output)'),
+          thinkingText: thinkingBag.join('\n\n'),
+          thinkingMs: Number(msg.activity?.thinking_ms || 0) || null,
+          completedAt: msg.activity?.completed_at || null,
+          telemetry: tel,
           durationMs: dur,
           weight: Math.max(1, Math.min(8, dur ? Math.ceil(dur / 2500) : Math.ceil((reply.length + 100) / 500))),
           ok: msg.activity?.status !== 'failed',
+          status: msg.activity?.status || 'completed',
+          raw: { role: 'assistant', text: reply, activity: msg.activity || null },
         });
       }
     }
     if (typeof harnessTurn !== 'undefined' && harnessTurn && !harnessTurn.committed && !harnessTurn.finished) {
+      const liveTurn = Math.max(1, turnNum);
       const snap = harnessTurn.snapshot?.();
-      if (snap?.steps?.length) appendActivitySteps(events, seqRef, snap.steps);
+      const liveThinking = [];
+      const used = snap?.steps?.length ? appendActivitySteps(events, seqRef, snap.steps, liveTurn, liveThinking) : 0;
       if (harnessTurn.text) {
         const live = String(harnessTurn.text).trim();
         events.push({
           id: ++seqRef.n,
+          turnIndex: liveTurn,
+          stepIndex: used + 1,
           track: 'model',
           category: 'turns',
           badge: 'ASSISTANT',
           badgeKind: 'model',
           title: live.replace(/\s+/g, ' ').slice(0, 180),
           detail: live,
+          thinkingText: liveThinking.join('\n\n'),
           durationMs: Date.now() - (harnessTurn.started || Date.now()),
           weight: 2,
           ok: true,
+          status: 'streaming',
+          raw: { role: 'assistant', streaming: true, text: live },
         });
       }
     }
     return events;
+  }
+
+  function compactIconFor(ev) {
+    if (ev.track === 'tool') return `<span class="tr-cico is-tool" aria-hidden="true">${TRACE_ICONS.toolCompact}</span>`;
+    if (ev.track === 'input') return `<span class="tr-cico is-input" aria-hidden="true">${TRACE_ICONS.inputCompact}</span>`;
+    if (ev.badgeKind === 'subcall') return `<span class="tr-cico is-subcall" aria-hidden="true">${TRACE_ICONS.thinkCompact}</span>`;
+    return `<span class="tr-cico is-model" aria-hidden="true">${TRACE_ICONS.assistantCompact}</span>`;
+  }
+
+  function renderTraceInspector(host, ev) {
+    const ws = host.querySelector('#traceWorkspace');
+    const panel = host.querySelector('#traceInspector');
+    if (!panel || !ws) return;
+    if (!ev) {
+      panel.hidden = true;
+      ws.classList.remove('has-inspector');
+      return;
+    }
+    panel.hidden = false;
+    ws.classList.add('has-inspector');
+    const zh = lang === 'zh';
+    const statusLabel = ev.status === 'failed'
+      ? (zh ? 'Failed' : 'Failed')
+      : ev.status === 'streaming'
+        ? (zh ? 'Streaming' : 'Streaming')
+        : ev.status === 'cancelled'
+          ? (zh ? 'Cancelled' : 'Cancelled')
+          : 'Completed';
+    const stepMeta = ev.stepIndex > 0
+      ? `Turn ${ev.turnIndex} · Step ${ev.stepIndex}`
+      : `Turn ${ev.turnIndex}`;
+    const tel = ev.telemetry || {};
+    const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
+    const totalTok = Number(tel.total_tokens || (Number(tel.input_tokens || 0) + outTok) || 0);
+    const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || 0);
+    const sizeBytes = String(ev.detail || '').length;
+    const sizeStr = sizeBytes >= 1024 ? `${(sizeBytes / 1024).toFixed(1)} KB` : `${sizeBytes} B`;
+
+    const buildBody = () => {
+      if (inspectorTab === 'raw') {
+        const rawText = typeof ev.raw === 'object' ? JSON.stringify(ev.raw, null, 2) : String(ev.detail || '');
+        return `<div class="ti-raw-bar"><button type="button" class="ti-copy-btn" data-ti-copy="raw">${zh ? '复制 Raw' : 'Copy raw'}</button></div><pre class="ti-pre">${escapeStepHtml(rawText)}</pre>`;
+      }
+      if (inspectorTab === 'preview') {
+        const thinkHtml = ev.thinkingText
+          ? `<details class="ti-think" open><summary>Thinking</summary><div class="ti-think-body">${escapeStepHtml(ev.thinkingText)}</div></details>`
+          : '';
+        const actions = `<div class="ti-raw-bar"><button type="button" class="ti-copy-btn" data-ti-copy="detail">${zh ? '复制内容' : 'Copy'}</button>${ev.path ? `<button type="button" class="ti-copy-btn" data-ti-open-file="${escapeStepHtml(ev.path)}">${zh ? '打开文件' : 'Open file'}</button>` : ''}</div>`;
+        if (ev.track === 'model' && ev.badgeKind === 'model' && typeof fmtMsg === 'function') {
+          return actions + thinkHtml + `<div class="ti-md">${fmtMsg(ev.detail || '')}</div>`;
+        }
+        return actions + thinkHtml + `<pre class="ti-pre">${escapeStepHtml(ev.detail || '')}</pre>`;
+      }
+      // Default: Summary tab (DeepSeek Harness parity)
+      const rows = [
+        ['Source', ev.track === 'tool' ? (ev.rawTool || ev.tool || 'tool') : `Turn #${ev.turnIndex}`],
+        ['Status', `<span class="ti-status ${ev.ok === false ? 'is-err' : 'is-ok'}">${escapeStepHtml(statusLabel)}</span>`],
+        [totalTok > 0 ? 'Tokens' : 'Size', totalTok > 0 ? `${totalTok.toLocaleString()} tok${outTok ? ` (out ${outTok.toLocaleString()})` : ''}` : sizeStr],
+      ];
+      if (ev.path) {
+        rows.push(['File', `<button type="button" class="ti-link" data-ti-open-file="${escapeStepHtml(ev.path)}">${escapeStepHtml(ev.path)}</button>`]);
+      }
+      const kvHtml = `<div class="ti-kv">${rows.map(([k, v]) => `<div class="ti-kv-row"><span class="ti-k">${escapeStepHtml(k)}</span><span class="ti-v">${k === 'Status' || k === 'File' ? v : escapeStepHtml(v)}</span></div>`).join('')}</div>`;
+      const thinkBlock = ev.thinkingText
+        ? `<details class="ti-think"><summary>Thinking</summary><div class="ti-think-body">${escapeStepHtml(ev.thinkingText.slice(0, 3000))}</div></details>`
+        : '';
+      const previewSnippet = ev.track === 'model' && ev.badgeKind === 'model' && typeof fmtMsg === 'function'
+        ? `<div class="ti-md is-snippet">${fmtMsg(String(ev.detail || '').slice(0, 1200))}</div>`
+        : `<pre class="ti-pre is-snippet">${escapeStepHtml(String(ev.detail || '').slice(0, 1200))}</pre>`;
+      const timingRows = [];
+      if (ev.completedAt) timingRows.push(['Finished', fmtTimestamp(ev.completedAt)]);
+      if (ev.durationMs) timingRows.push(['Total duration', fmtTraceDur(ev.durationMs)]);
+      if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
+      if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);
+      const timingHtml = timingRows.length
+        ? `<div class="ti-sec-title">Request Timing</div><div class="ti-kv">${timingRows.map(([k, v]) => `<div class="ti-kv-row"><span class="ti-k">${escapeStepHtml(k)}</span><span class="ti-v is-mono">${escapeStepHtml(v)}</span></div>`).join('')}</div>`
+        : '';
+      return kvHtml +
+        `<button type="button" class="ti-sec-link" data-ti-goto="preview">Preview <span>›</span></button>` +
+        thinkBlock + previewSnippet + timingHtml;
+    };
+
+    panel.innerHTML =
+      `<div class="ti-head">` +
+        `<span class="tr-badge is-${ev.badgeKind || ev.track}">${escapeStepHtml(ev.badge)}</span>` +
+        `<span class="ti-step-meta">${escapeStepHtml(stepMeta)}</span>` +
+        `<button type="button" class="ti-close" id="tiCloseBtn" aria-label="关闭检查器" title="关闭">×</button>` +
+      `</div>` +
+      `<div class="ti-tabs" role="tablist">` +
+        `<button type="button" class="ti-tab${inspectorTab === 'summary' ? ' is-active' : ''}" data-ti-tab="summary">Summary</button>` +
+        `<button type="button" class="ti-tab${inspectorTab === 'preview' ? ' is-active' : ''}" data-ti-tab="preview">Preview</button>` +
+        `<button type="button" class="ti-tab${inspectorTab === 'raw' ? ' is-active' : ''}" data-ti-tab="raw">Raw</button>` +
+      `</div>` +
+      `<div class="ti-body">${buildBody()}</div>`;
+
+    panel.querySelector('#tiCloseBtn')?.addEventListener('click', () => {
+      selectedTraceId = null;
+      renderTraceView();
+    });
+    panel.querySelectorAll('[data-ti-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        inspectorTab = btn.dataset.tiTab || 'summary';
+        renderTraceInspector(host, ev);
+      });
+    });
+    panel.querySelector('[data-ti-goto="preview"]')?.addEventListener('click', () => {
+      inspectorTab = 'preview';
+      renderTraceInspector(host, ev);
+    });
+    panel.querySelectorAll('[data-ti-copy]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const txt = btn.dataset.tiCopy === 'raw'
+          ? (typeof ev.raw === 'object' ? JSON.stringify(ev.raw, null, 2) : String(ev.detail || ''))
+          : String(ev.detail || '');
+        if (typeof copyText === 'function') copyText(txt);
+        const orig = btn.textContent;
+        btn.textContent = zh ? '已复制' : 'Copied';
+        setTimeout(() => { btn.textContent = orig; }, 1000);
+      });
+    });
+    panel.querySelectorAll('[data-ti-open-file]').forEach(btn => {
+      btn.addEventListener('click', () => window.ccodeOpenFile?.(btn.dataset.tiOpenFile));
+    });
   }
 
   function renderTraceView() {
@@ -1542,25 +1754,34 @@ function highlightCodeLine(line, ext) {
       if (!q) return true;
       return `${ev.badge || ''} ${ev.tool || ''} ${ev.cmd || ''} ${ev.title || ''} ${ev.preview || ''} ${ev.detail || ''}`.toLowerCase().includes(q);
     });
+    const lanePool = all.filter(ev => traceCats[ev.category]);
+    const selectedEv = visible.find(e => e.id === selectedTraceId) || null;
+    if (selectedTraceId && !selectedEv) selectedTraceId = null;
+
     const laneEl = host.querySelector('#traceLanes');
     const feedEl = host.querySelector('#traceFeed');
+    const wsEl = host.querySelector('#traceWorkspace');
+    const hasInspector = Boolean(selectedEv);
+    if (wsEl) wsEl.classList.toggle('has-inspector', hasInspector);
+
     if (laneEl) {
-      const maxSlots = 48;
-      const truncated = all.length > maxSlots;
-      const slots = all.slice(-maxSlots);
+      const maxSlots = 52;
+      const truncated = lanePool.length > maxSlots;
+      const slots = lanePool.slice(-maxSlots);
       const trackHtml = (name, key) =>
         `<div class="tl-row"><span class="tl-lbl">${name}</span><div class="tl-cells">` +
-        (truncated ? `<span class="tl-ellipsis" title="${all.length - maxSlots} earlier events">…</span>` : '') +
-        slots.map(ev => {
+        (truncated ? `<span class="tl-ellipsis" title="${lanePool.length - maxSlots} earlier events">…</span>` : '') +
+        slots.map((ev, idx) => {
           const grow = traceShowDuration ? Math.max(1, ev.weight || 1) : 1;
           const styleAttr = ` style="flex-grow:${grow}"`;
+          const turnBreak = idx > 0 && slots[idx - 1].turnIndex !== ev.turnIndex ? ' is-turn-start' : '';
           if (ev.track === key) {
             const durLabel = traceShowDuration && ev.durationMs ? ` (${fmtTraceDur(ev.durationMs)})` : '';
             const tip = `${ev.badge}${ev.tool ? ' ' + ev.tool : ''}${durLabel}: ${(ev.cmd || ev.title || '').slice(0, 72)}`;
-            const dimCls = traceCats[ev.category] ? '' : ' is-dim';
-            return `<button type="button" class="tl-bar is-${key}${dimCls}" data-trace-id="${ev.id}"${styleAttr} title="${escapeStepHtml(tip)}"></button>`;
+            const selCls = ev.id === selectedTraceId ? ' is-selected' : '';
+            return `<button type="button" class="tl-bar is-${key}${selCls}${turnBreak}" data-trace-id="${ev.id}"${styleAttr} title="${escapeStepHtml(tip)}"></button>`;
           }
-          return `<span class="tl-gap"${styleAttr}></span>`;
+          return `<span class="tl-gap${turnBreak}"${styleAttr}></span>`;
         }).join('') +
         `</div></div>`;
       laneEl.innerHTML =
@@ -1569,13 +1790,11 @@ function highlightCodeLine(line, ext) {
         trackHtml('Tools', 'tool');
       laneEl.querySelectorAll('[data-trace-id]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const row = feedEl?.querySelector(`[data-trace-row="${btn.dataset.traceId}"]`);
-          if (row) {
-            row.open = true;
-            row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            row.classList.add('is-flash');
-            setTimeout(() => row.classList.remove('is-flash'), 900);
-          }
+          const id = Number(btn.dataset.traceId);
+          selectedTraceId = id;
+          renderTraceView();
+          const row = feedEl?.querySelector(`[data-trace-row="${id}"]`);
+          if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
         });
       });
     }
@@ -1585,62 +1804,46 @@ function highlightCodeLine(line, ext) {
           ? (lang === 'zh' ? '当前筛选条件下没有匹配的轨迹事件。' : 'No trace events match the active filters.')
           : (lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.');
         feedEl.innerHTML = `<div class="trace-empty">${emptyText}</div>`;
+        renderTraceInspector(host, null);
         return;
       }
       const frag = document.createDocumentFragment();
       for (const ev of visible) {
-        const det = document.createElement('details');
-        det.className = 'trace-row is-' + ev.track + (ev.badgeKind ? ' is-kind-' + ev.badgeKind : '');
-        det.dataset.traceRow = String(ev.id);
-        const sum = document.createElement('summary');
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'trace-row is-' + ev.track + (ev.badgeKind ? ' is-kind-' + ev.badgeKind : '') + (ev.id === selectedTraceId ? ' is-selected' : '');
+        row.dataset.traceRow = String(ev.id);
         const durText = traceShowDuration && ev.durationMs ? fmtTraceDur(ev.durationMs) : '';
         const durHtml = durText ? `<span class="tr-dur">${escapeStepHtml(durText)}</span>` : '';
+        const lead = hasInspector
+          ? compactIconFor(ev)
+          : `<span class="tr-dot ${ev.ok === false ? 'is-err' : ''}"></span><span class="tr-badge is-${ev.badgeKind || ev.track}">${escapeStepHtml(ev.badge)}</span>`;
         if (ev.track === 'tool') {
-          sum.innerHTML =
-            `<span class="tr-dot ${ev.ok ? '' : 'is-err'}"></span>` +
-            `<span class="tr-badge is-tool">${escapeStepHtml(ev.badge)}</span>` +
+          row.innerHTML =
+            lead +
             `<span class="tr-tool">${escapeStepHtml(ev.tool)}</span>` +
             `<span class="tr-args">${escapeStepHtml(String(ev.cmd || '').slice(0, 110))}</span>` +
             (ev.preview ? `<span class="tr-arrow">→</span><span class="tr-out">${escapeStepHtml(ev.preview.slice(0, 160))}</span>` : '') +
             durHtml;
         } else {
-          sum.innerHTML =
-            `<span class="tr-dot ${ev.ok === false ? 'is-err' : ''}"></span>` +
-            `<span class="tr-badge is-${ev.badgeKind || ev.track}">${escapeStepHtml(ev.badge)}</span>` +
+          row.innerHTML =
+            lead +
             `<span class="tr-text">${escapeStepHtml(ev.title || '')}</span>` +
             durHtml;
         }
-        const detailWrap = document.createElement('div');
-        detailWrap.className = 'trace-detail-wrap';
-        const actions = document.createElement('div');
-        actions.className = 'trace-detail-actions';
-        const copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'td-act';
-        copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy';
-        copyBtn.addEventListener('click', () => {
-          if (typeof copyText === 'function') copyText(ev.detail || '');
-          copyBtn.textContent = lang === 'zh' ? '已复制' : 'Copied';
-          setTimeout(() => { copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy'; }, 1100);
+        row.addEventListener('click', () => {
+          selectedTraceId = selectedTraceId === ev.id ? null : ev.id;
+          // Avoid cramping on medium windows when both rightbar and inspector compete
+          if (selectedTraceId && window.innerWidth < 1480 && document.body.classList.contains('panel-open') && typeof closeRightbar === 'function') {
+            closeRightbar();
+          }
+          renderTraceView();
         });
-        actions.appendChild(copyBtn);
-        if (ev.path && typeof window.ccodeOpenFile === 'function') {
-          const openBtn = document.createElement('button');
-          openBtn.type = 'button';
-          openBtn.className = 'td-act';
-          openBtn.textContent = lang === 'zh' ? '打开文件' : 'Open file';
-          openBtn.addEventListener('click', () => window.ccodeOpenFile(ev.path));
-          actions.appendChild(openBtn);
-        }
-        const pre = document.createElement('pre');
-        pre.className = 'trace-detail';
-        pre.textContent = ev.detail || '';
-        detailWrap.append(actions, pre);
-        det.append(sum, detailWrap);
-        frag.appendChild(det);
+        frag.appendChild(row);
       }
       feedEl.replaceChildren(frag);
     }
+    renderTraceInspector(host, selectedEv);
   }
 
   function setChatSubView(next) {
@@ -1708,12 +1911,15 @@ function highlightCodeLine(line, ext) {
             `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span>Duration</span></button>` +
             `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span>Turns</span></button>` +
             `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span>Calls</span></button>` +
-            `<button type="button" class="tf-btn is-active" data-tf-cat="subcalls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏 Think 思考与子步骤' : 'Toggle Think & subcalls'}">${TRACE_ICONS.subcalls}<span>Subcalls</span></button>` +
+            `<button type="button" class="tf-btn" data-tf-cat="subcalls" aria-pressed="false" title="${lang === 'zh' ? '展开/隐藏独立 Thinking 子步骤（点击任意回复即可在右侧查看 Thinking）' : 'Toggle standalone Thinking subcalls'}">${TRACE_ICONS.subcalls}<span>Subcalls</span></button>` +
           `</div>` +
           `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="Search" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
         `</div>` +
         `<div class="trace-lanes" id="traceLanes"></div>` +
-        `<div class="trace-feed" id="traceFeed"></div>`;
+        `<div class="trace-workspace" id="traceWorkspace">` +
+          `<div class="trace-feed" id="traceFeed"></div>` +
+          `<aside class="trace-inspector" id="traceInspector" aria-label="Step inspector" hidden></aside>` +
+        `</div>`;
       trace.querySelector('[data-tf-opt="duration"]')?.addEventListener('click', ev => {
         traceShowDuration = !traceShowDuration;
         const btn = ev.currentTarget;
@@ -1747,6 +1953,14 @@ function highlightCodeLine(line, ext) {
       ringBtn.setAttribute('aria-label', lang === 'zh' ? '上下文与缓存命中状态' : 'Context & cache hit status');
       ringBtn.innerHTML = '<span class="cir-speed"></span><span class="cir-cache"></span><svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="1.8"/><circle class="cir-arc" cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="0 31.4" transform="rotate(-90 7 7)"/></svg><span class="cir-context"></span>';
       document.getElementById('cpPaletteBtn').before(ringBtn);
+    }
+    const inputWrap = document.querySelector('#inputArea .input-wrap');
+    if (inputWrap && !document.getElementById('composerStatsStrip')) {
+      const strip = document.createElement('div');
+      strip.id = 'composerStatsStrip';
+      strip.className = 'composer-stats-strip';
+      strip.hidden = true;
+      inputWrap.appendChild(strip);
     }
     renderTelemetry();
 

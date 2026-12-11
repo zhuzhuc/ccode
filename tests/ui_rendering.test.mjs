@@ -1008,7 +1008,7 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
       activity: {
         duration_ms: 4200,
         steps: [
-          { type: 'reasoning', output: '需要先调用 win_system_info 读取配置' },
+          { type: 'reasoning', tool: 'reasoning', output: '需要先调用 win_system_info 读取配置' },
           { tool: 'win_system_info', summary: '读取系统配置', output: 'CPU: AMD Ryzen 9 9955HX\nGPU: RTX 5070', status: 'completed', ok: true, duration_ms: 350 },
         ],
       },
@@ -1054,5 +1054,7 @@ test('Think label, Trajectory event classification, and Codex sidebar preview tr
     ['ASSISTANT', 'model', 'turns'],
   ]);
   assert.equal(events[2].tool, 'win_system_info');
+  assert.equal(events[2].turnIndex, 1);
   assert.equal(events[3].durationMs, 4200);
+  assert.ok(events[3].thinkingText.includes('win_system_info'), 'Assistant event should attach turn Thinking text for right inspector');
 });

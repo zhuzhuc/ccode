@@ -460,6 +460,8 @@
     renderOutputs();
   }
 
+  const INTERNAL_STEP_TOOLS = new Set(['think', 'reasoning', 'steer', 'note', 'finish']);
+
   function renderOutputs() {
     const runLog = $('runLog');
     if (!runLog) return;
@@ -468,7 +470,8 @@
     for (const msg of (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) ? chatHistory : [])) {
       if (msg?.type !== 'agent' || !Array.isArray(msg.activity?.steps)) continue;
       for (const s of msg.activity.steps) {
-        if (!s || !s.tool || (!s.output && !s.summary && !s.command)) continue;
+        if (!s || !s.tool || INTERNAL_STEP_TOOLS.has(String(s.tool)) || ['think', 'reasoning', 'steer'].includes(s.type)) continue;
+        if (!s.output && !s.summary && !s.command) continue;
         steps.push(s);
       }
     }
