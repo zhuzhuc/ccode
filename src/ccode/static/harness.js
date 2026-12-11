@@ -179,6 +179,16 @@ function formatStepRichHtml(merged, running, pending) {
         : (curLang === 'zh' ? '执行命令' : 'Ran');
     return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(cmd)}</code>`;
   }
+  if (tool) {
+    const verb = running
+      ? (curLang === 'zh' ? '正在调用' : 'Calling')
+      : pending
+        ? (curLang === 'zh' ? '等待批准' : 'Pending')
+        : (curLang === 'zh' ? '调用' : 'Called');
+    const detail = String(merged?.reason || merged?.summary || '').trim();
+    const extra = detail && detail !== tool ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : '';
+    return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(tool)}</code>${extra}`;
+  }
   return escapeStepHtml(formatStepTitle(merged, running, pending));
 }
 class HarnessTurn {
@@ -197,7 +207,7 @@ class HarnessTurn {
     this.root.setAttribute('aria-label', lang === 'zh' ? '助手回复' : 'Assistant response');
     const pendingText = this.mode === 'plan'
       ? (lang === 'zh' ? '正在分析并规划方案…' : 'Planning…')
-      : (lang === 'zh' ? '正在思考…' : 'Thinking…');
+      : 'Thinking…';
     this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span class="hp-shimmer">' + pendingText + '</span></div>' +
       '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-meta"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
       '<div class="harness-answer text" hidden></div>';
@@ -236,9 +246,7 @@ class HarnessTurn {
     const titleEl = this._reasoningEl.querySelector('.ht-title');
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
     const bodyEl = this._reasoningEl.querySelector('.ht-body');
-    if (titleEl) titleEl.textContent = this.finished
-      ? (lang === 'zh' ? '深度思考过程' : 'Thought process')
-      : (lang === 'zh' ? '正在深度思考…' : 'Thinking…');
+    if (titleEl) titleEl.textContent = this.finished ? 'Think' : 'Thinking…';
     if (metaEl) metaEl.textContent = lang === 'zh' ? `${combined.length.toLocaleString()} 字` : `${combined.length.toLocaleString()} chars`;
     if (bodyEl) bodyEl.textContent = combined;
     this.pending.hidden = true;
@@ -292,7 +300,7 @@ class HarnessTurn {
       if (this.lastPlan) {
         const details=document.createElement('details'), summary=document.createElement('summary');
         const icon=document.createElement('span');icon.className='hp-icon';icon.innerHTML=planBadgesFor(step, this.planCount++);
-        const label=document.createElement('span');label.className='hp-label';label.textContent=lang==='zh'?'思考摘要':'Plan';
+        const label=document.createElement('span');label.className='hp-label';label.textContent='Think';
         const text=document.createElement('span');text.className='hp-text';text.textContent=formatStageLabel(this.lastPlan);
         summary.append(icon,label,text);details.append(summary);
         if (step.output && step.output !== this.lastPlan) {
@@ -327,8 +335,14 @@ class HarnessTurn {
     if (!item) {
       item = document.createElement('li');
       item.className = 'harness-step';
-      item.innerHTML = '<details><summary><span class="hs-icon">' + stepIconFor(merged) + '</span><span class="hs-title"></span><span class="hs-status"></span>' + harnessIcons.chevron + '</summary><div class="hs-approval" hidden></div><div class="hs-detail"><p class="hs-reason"></p><div class="hs-output"><button type="button" class="hs-copy" aria-label="复制输出">' + harnessIcons.copy + '</button><pre></pre></div></div></details>';
-      item.querySelector('.hs-copy').addEventListener('click', () => copyText(this.steps.get(key).output || ''));
+      item.innerHTML = '<details><summary><span class="hs-icon">' + stepIconFor(merged) + '</span><span class="hs-title"></span><span class="hs-status"></span>' + harnessIcons.chevron + '</summary><div class="hs-approval" hidden></div><div class="hs-detail"><p class="hs-reason"></p><div class="hs-output"><div class="hs-out-actions"><button type="button" class="hs-out-btn hs-inspect" title="' + (lang === 'zh' ? '放大查看输出' : 'Expand output') + '" aria-label="放大查看输出"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button><button type="button" class="hs-out-btn hs-copy" title="' + (lang === 'zh' ? '复制输出' : 'Copy output') + '" aria-label="复制输出">' + harnessIcons.copy + '</button></div><pre></pre></div></div></details>';
+      item.querySelector('.hs-copy')?.addEventListener('click', () => copyText(this.steps.get(key)?.output || ''));
+      item.querySelector('.hs-inspect')?.addEventListener('click', () => {
+        const cur = this.steps.get(key);
+        if (cur && typeof openOutputViewer === 'function') {
+          openOutputViewer(cur.summary || cur.tool || 'output', cur.output || cur.command || '');
+        }
+      });
       item.querySelector('summary').addEventListener('click', ev => {
         const pill = ev.target.closest('[data-open-path]');
         if (pill && typeof window.ccodeOpenFile === 'function') {
@@ -410,6 +424,7 @@ class HarnessTurn {
       }
     }
     this.updateHeading();
+    if (typeof window !== 'undefined') window.ccodeRefreshTrace?.();
     if (!this.finished) scrollDown();
   }
   resetStream() {
@@ -623,7 +638,7 @@ class HarnessTurn {
       } else if (this.mode === 'plan') {
         label.textContent = zh ? '正在规划方案' : 'Planning';
       } else {
-        label.textContent = zh ? '正在思考…' : 'Thinking…';
+        label.textContent = 'Thinking…';
       }
       label.classList.add('is-shimmer');
     } else {
@@ -672,7 +687,7 @@ class HarnessTurn {
     if (this._reasoningEl) {
       this._reasoningEl.classList.remove('is-thinking');
       const tEl = this._reasoningEl.querySelector('.ht-title');
-      if (tEl) tEl.textContent = (typeof lang === 'undefined' || lang === 'zh') ? '深度思考过程' : 'Thought process';
+      if (tEl) tEl.textContent = 'Think';
     }
     if (!skipFlush && this.text && !this.answerEl.querySelector('.msg-tools')) {
       this.renderAnswerText();
@@ -880,6 +895,10 @@ class HarnessTurn {
       const user = [...chatHistory].reverse().find(m => m.type === 'user');
       if (user && userSeq && !user.seq) user.seq = userSeq;
       saveChatHistory(); this.committed = true;
+      if (typeof window !== 'undefined' && !window.__ccodeBulkRender) {
+        window.CcodeArtifacts?.onTurnCompleted?.(this.text, finalChanges);
+        window.ccodeRefreshTrace?.();
+      }
     }
     if (typeof window !== 'undefined' && window.__ccodeBulkRender) return;
     if (typeof scheduleUIUpdate === 'function') scheduleUIUpdate({ rail: true });
@@ -1231,15 +1250,34 @@ function highlightCodeLine(line, ext) {
 (function setupHarnessTraceAndTelemetry() {
   if (typeof document === 'undefined' || !document.addEventListener) return;
   let activeView = 'chat';
-  let traceFilter = 'all';
+  let traceShowDuration = true;
+  const traceCats = { turns: true, calls: true, subcalls: true };
   let traceQuery = '';
   let telemetryScheduled = false;
+
+  const TRACE_ICONS = {
+    clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
+    turns: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg>',
+    calls: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><polyline points="9 10 12 12.5 9 15"/><line x1="13.5" y1="15" x2="16.5" y2="15"/></svg>',
+    subcalls: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+    search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+  };
 
   function fmtTok(n) {
     const v = Number(n || 0);
     if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
     if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 0 : 1) + 'K';
     return String(v);
+  }
+
+  function fmtTraceDur(ms) {
+    const v = Number(ms || 0);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    if (v < 1000) return `${Math.round(v)}ms`;
+    if (v < 60000) return `${(v / 1000).toFixed(v < 10000 ? 1 : 0)}s`;
+    const m = Math.floor(v / 60000);
+    const s = Math.round((v % 60000) / 1000);
+    return `${m}m${s ? s + 's' : ''}`;
   }
 
   function renderTelemetry(data) {
@@ -1264,25 +1302,130 @@ function highlightCodeLine(line, ext) {
     ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
   }
 
+  function formatToolArgsPreview(step) {
+    const rawCmd = String(step.command || '').trim();
+    const rawPath = String(step.path || '').trim();
+    const rawSummary = String(step.summary || '').trim();
+    if (step.tool === 'terminal_run' && (rawCmd || rawSummary)) {
+      return `{"command": ${JSON.stringify((rawCmd || rawSummary).slice(0, 120))}}`;
+    }
+    if (rawPath) {
+      const payload = { path: rawPath };
+      if (step.start_line) payload.start_line = step.start_line;
+      if (step.end_line) payload.end_line = step.end_line;
+      return JSON.stringify(payload);
+    }
+    if (rawCmd) return rawCmd;
+    if (rawSummary && rawSummary !== step.tool) return rawSummary;
+    return String(step.reason || '').trim();
+  }
+
+  function appendActivitySteps(events, seqRef, steps) {
+    for (const s of steps) {
+      if (!s) continue;
+      if (s.type === 'reasoning' || s.type === 'think' || s.type === 'steer') {
+        const body = String(s.output || s.content || s.summary || s.reason || s.message || '').trim();
+        if (!body) continue;
+        const oneLine = body.replace(/\s+/g, ' ');
+        events.push({
+          id: ++seqRef.n,
+          track: 'model',
+          category: 'subcalls',
+          badge: s.type === 'steer' ? 'STEER' : 'THINK',
+          badgeKind: 'subcall',
+          title: oneLine.slice(0, 180),
+          detail: body,
+          durationMs: Number(s.duration_ms || 0) || null,
+          weight: Math.max(1, Math.min(6, Math.ceil(body.length / 400))),
+          ok: true,
+        });
+        continue;
+      }
+      if (!s.tool) continue;
+      const tool = String(s.tool);
+      const displayTool = tool === 'terminal_run' ? 'pwsh' : tool;
+      const argsPreview = formatToolArgsPreview(s);
+      const out = String(s.output || '').trim();
+      const previewLine = out.replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 2).join(' ');
+      const fullDetail = [
+        argsPreview ? `$ ${tool} ${argsPreview}` : `$ ${tool}`,
+        out || (s.reason ? `(${s.reason})` : ''),
+      ].filter(Boolean).join('\n\n');
+      events.push({
+        id: ++seqRef.n,
+        track: 'tool',
+        category: 'calls',
+        badge: 'TOOL',
+        badgeKind: 'tool',
+        tool: displayTool,
+        rawTool: tool,
+        path: String(s.path || ''),
+        cmd: argsPreview,
+        preview: previewLine,
+        detail: fullDetail,
+        durationMs: Number(s.duration_ms || 0) || null,
+        weight: Math.max(1, Math.min(8, Number(s.duration_ms || 0) ? Math.ceil(Number(s.duration_ms) / 800) : Math.ceil((out.length + 120) / 600))),
+        ok: s.status !== 'failed' && s.status !== 'denied' && s.status !== 'cancelled' && s.ok !== false,
+      });
+    }
+  }
+
   function buildTraceEvents() {
     const list = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : [];
     const events = [];
-    let seq = 0;
+    const seqRef = { n: 0 };
     for (const msg of list) {
       if (!msg) continue;
       if (msg.type === 'user') {
-        events.push({ id: ++seq, track: 'input', badge: lang === 'zh' ? '输入' : 'Input', title: String(msg.text || '').trim(), detail: String(msg.text || '') });
+        const txt = String(msg.text || '').trim();
+        events.push({
+          id: ++seqRef.n,
+          track: 'input',
+          category: 'turns',
+          badge: 'INPUT',
+          badgeKind: 'input',
+          title: txt.replace(/\s+/g, ' ').slice(0, 180),
+          detail: txt,
+          durationMs: null,
+          weight: Math.max(1, Math.min(4, Math.ceil(txt.length / 180))),
+          ok: true,
+        });
       } else if (msg.type === 'agent') {
         const steps = Array.isArray(msg.activity?.steps) ? msg.activity.steps : [];
-        for (const s of steps) {
-          if (!s) continue;
-          const tool = s.tool || 'tool';
-          const cmd = s.command || s.summary || '';
-          const out = String(s.output || '').trim();
-          events.push({ id: ++seq, track: 'tool', badge: lang === 'zh' ? '工具' : 'Tool', tool, cmd, preview: out.split('\n')[0] || '', detail: out || cmd, ok: s.status !== 'failed' && s.ok !== false });
-        }
+        appendActivitySteps(events, seqRef, steps);
         const reply = String(msg.text || '').trim();
-        events.push({ id: ++seq, track: 'model', badge: lang === 'zh' ? '助手' : 'Assistant', title: reply ? reply.replace(/\s+/g, ' ').slice(0, 160) : (lang === 'zh' ? '（仅工具调用）' : '(tool calls only)'), detail: reply });
+        const dur = Number(msg.activity?.duration_ms || 0) || null;
+        events.push({
+          id: ++seqRef.n,
+          track: 'model',
+          category: 'turns',
+          badge: 'ASSISTANT',
+          badgeKind: 'model',
+          title: reply ? reply.replace(/\s+/g, ' ').slice(0, 180) : (lang === 'zh' ? '（仅工具调用）' : '(tool calls only)'),
+          detail: reply || (lang === 'zh' ? '（无文本输出）' : '(no text output)'),
+          durationMs: dur,
+          weight: Math.max(1, Math.min(8, dur ? Math.ceil(dur / 2500) : Math.ceil((reply.length + 100) / 500))),
+          ok: msg.activity?.status !== 'failed',
+        });
+      }
+    }
+    if (typeof harnessTurn !== 'undefined' && harnessTurn && !harnessTurn.committed && !harnessTurn.finished) {
+      const snap = harnessTurn.snapshot?.();
+      if (snap?.steps?.length) appendActivitySteps(events, seqRef, snap.steps);
+      if (harnessTurn.text) {
+        const live = String(harnessTurn.text).trim();
+        events.push({
+          id: ++seqRef.n,
+          track: 'model',
+          category: 'turns',
+          badge: 'ASSISTANT',
+          badgeKind: 'model',
+          title: live.replace(/\s+/g, ' ').slice(0, 180),
+          detail: live,
+          durationMs: Date.now() - (harnessTurn.started || Date.now()),
+          weight: 2,
+          ok: true,
+        });
       }
     }
     return events;
@@ -1294,29 +1437,40 @@ function highlightCodeLine(line, ext) {
     const all = buildTraceEvents();
     const q = traceQuery.trim().toLowerCase();
     const visible = all.filter(ev => {
-      if (traceFilter === 'tool' && ev.track !== 'tool') return false;
-      if (traceFilter === 'model' && ev.track !== 'model') return false;
+      if (!traceCats[ev.category]) return false;
       if (!q) return true;
-      return `${ev.tool || ''} ${ev.cmd || ''} ${ev.title || ''} ${ev.preview || ''}`.toLowerCase().includes(q);
+      return `${ev.badge || ''} ${ev.tool || ''} ${ev.cmd || ''} ${ev.title || ''} ${ev.preview || ''} ${ev.detail || ''}`.toLowerCase().includes(q);
     });
     const laneEl = host.querySelector('#traceLanes');
     const feedEl = host.querySelector('#traceFeed');
     if (laneEl) {
-      const slots = all.slice(-36);
+      const maxSlots = 48;
+      const truncated = all.length > maxSlots;
+      const slots = all.slice(-maxSlots);
       const trackHtml = (name, key) =>
         `<div class="tl-row"><span class="tl-lbl">${name}</span><div class="tl-cells">` +
-        slots.map(ev => ev.track === key
-          ? `<button type="button" class="tl-bar is-${key}" data-trace-id="${ev.id}" title="${escapeStepHtml((ev.tool || ev.badge) + ': ' + (ev.cmd || ev.title || '').slice(0, 60))}"></button>`
-          : `<span class="tl-gap"></span>`).join('') +
+        (truncated ? `<span class="tl-ellipsis" title="${all.length - maxSlots} earlier events">…</span>` : '') +
+        slots.map(ev => {
+          const grow = traceShowDuration ? Math.max(1, ev.weight || 1) : 1;
+          const styleAttr = ` style="flex-grow:${grow}"`;
+          if (ev.track === key) {
+            const durLabel = traceShowDuration && ev.durationMs ? ` (${fmtTraceDur(ev.durationMs)})` : '';
+            const tip = `${ev.badge}${ev.tool ? ' ' + ev.tool : ''}${durLabel}: ${(ev.cmd || ev.title || '').slice(0, 72)}`;
+            const dimCls = traceCats[ev.category] ? '' : ' is-dim';
+            return `<button type="button" class="tl-bar is-${key}${dimCls}" data-trace-id="${ev.id}"${styleAttr} title="${escapeStepHtml(tip)}"></button>`;
+          }
+          return `<span class="tl-gap"${styleAttr}></span>`;
+        }).join('') +
         `</div></div>`;
       laneEl.innerHTML =
-        trackHtml(lang === 'zh' ? '输入' : 'Input', 'input') +
-        trackHtml(lang === 'zh' ? '模型' : 'Model', 'model') +
-        trackHtml(lang === 'zh' ? '工具' : 'Tools', 'tool');
+        trackHtml('Input', 'input') +
+        trackHtml('Model', 'model') +
+        trackHtml('Tools', 'tool');
       laneEl.querySelectorAll('[data-trace-id]').forEach(btn => {
         btn.addEventListener('click', () => {
           const row = feedEl?.querySelector(`[data-trace-row="${btn.dataset.traceId}"]`);
           if (row) {
+            row.open = true;
             row.scrollIntoView({ block: 'center', behavior: 'smooth' });
             row.classList.add('is-flash');
             setTimeout(() => row.classList.remove('is-flash'), 900);
@@ -1326,32 +1480,62 @@ function highlightCodeLine(line, ext) {
     }
     if (feedEl) {
       if (!visible.length) {
-        feedEl.innerHTML = `<div class="trace-empty">${lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.'}</div>`;
+        const emptyText = all.length
+          ? (lang === 'zh' ? '当前筛选条件下没有匹配的轨迹事件。' : 'No trace events match the active filters.')
+          : (lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.');
+        feedEl.innerHTML = `<div class="trace-empty">${emptyText}</div>`;
         return;
       }
       const frag = document.createDocumentFragment();
       for (const ev of visible) {
         const det = document.createElement('details');
-        det.className = 'trace-row is-' + ev.track;
+        det.className = 'trace-row is-' + ev.track + (ev.badgeKind ? ' is-kind-' + ev.badgeKind : '');
         det.dataset.traceRow = String(ev.id);
         const sum = document.createElement('summary');
+        const durText = traceShowDuration && ev.durationMs ? fmtTraceDur(ev.durationMs) : '';
+        const durHtml = durText ? `<span class="tr-dur">${escapeStepHtml(durText)}</span>` : '';
         if (ev.track === 'tool') {
           sum.innerHTML =
             `<span class="tr-dot ${ev.ok ? '' : 'is-err'}"></span>` +
             `<span class="tr-badge is-tool">${escapeStepHtml(ev.badge)}</span>` +
             `<span class="tr-tool">${escapeStepHtml(ev.tool)}</span>` +
-            `<span class="tr-args">${escapeStepHtml(String(ev.cmd || '').slice(0, 90))}</span>` +
-            (ev.preview ? `<span class="tr-arrow">→</span><span class="tr-out">${escapeStepHtml(ev.preview.slice(0, 120))}</span>` : '');
+            `<span class="tr-args">${escapeStepHtml(String(ev.cmd || '').slice(0, 110))}</span>` +
+            (ev.preview ? `<span class="tr-arrow">→</span><span class="tr-out">${escapeStepHtml(ev.preview.slice(0, 160))}</span>` : '') +
+            durHtml;
         } else {
           sum.innerHTML =
-            `<span class="tr-dot"></span>` +
-            `<span class="tr-badge is-${ev.track}">${escapeStepHtml(ev.badge)}</span>` +
-            `<span class="tr-text">${escapeStepHtml(ev.title || '')}</span>`;
+            `<span class="tr-dot ${ev.ok === false ? 'is-err' : ''}"></span>` +
+            `<span class="tr-badge is-${ev.badgeKind || ev.track}">${escapeStepHtml(ev.badge)}</span>` +
+            `<span class="tr-text">${escapeStepHtml(ev.title || '')}</span>` +
+            durHtml;
+        }
+        const detailWrap = document.createElement('div');
+        detailWrap.className = 'trace-detail-wrap';
+        const actions = document.createElement('div');
+        actions.className = 'trace-detail-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'td-act';
+        copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy';
+        copyBtn.addEventListener('click', () => {
+          if (typeof copyText === 'function') copyText(ev.detail || '');
+          copyBtn.textContent = lang === 'zh' ? '已复制' : 'Copied';
+          setTimeout(() => { copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy'; }, 1100);
+        });
+        actions.appendChild(copyBtn);
+        if (ev.path && typeof window.ccodeOpenFile === 'function') {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'td-act';
+          openBtn.textContent = lang === 'zh' ? '打开文件' : 'Open file';
+          openBtn.addEventListener('click', () => window.ccodeOpenFile(ev.path));
+          actions.appendChild(openBtn);
         }
         const pre = document.createElement('pre');
         pre.className = 'trace-detail';
         pre.textContent = ev.detail || '';
-        det.append(sum, pre);
+        detailWrap.append(actions, pre);
+        det.append(sum, detailWrap);
         frag.appendChild(det);
       }
       feedEl.replaceChildren(frag);
@@ -1360,12 +1544,15 @@ function highlightCodeLine(line, ext) {
 
   function setChatSubView(next) {
     activeView = next === 'trace' ? 'trace' : 'chat';
+    document.body.dataset.chatSubview = activeView;
     const chatScroll = document.getElementById('chatScroll');
     const traceView = document.getElementById('traceView');
     const tabs = document.getElementById('chatViewTabs');
     if (tabs) {
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
-        btn.classList.toggle('is-active', btn.dataset.chatSubview === activeView);
+        const on = btn.dataset.chatSubview === activeView;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-selected', String(on));
       });
     }
     if (document.body.dataset.workspaceView === 'chat' || !document.body.dataset.workspaceView) {
@@ -1388,42 +1575,58 @@ function highlightCodeLine(line, ext) {
 
   function mountHarnessChrome() {
     const main = document.querySelector('.main');
+    const subbar = document.getElementById('workspaceSubbar');
     const chatScroll = document.getElementById('chatScroll');
     if (main && chatScroll && !document.getElementById('chatViewTabs')) {
       const tabs = document.createElement('div');
       tabs.id = 'chatViewTabs';
       tabs.className = 'chat-view-tabs';
+      tabs.setAttribute('role', 'tablist');
+      tabs.setAttribute('aria-label', lang === 'zh' ? '会话视图切换' : 'Conversation view');
       tabs.innerHTML =
-        `<button type="button" class="cvt-tab is-active" data-chat-subview="chat">${lang === 'zh' ? '对话' : 'Chat'}</button>` +
-        `<button type="button" class="cvt-tab" data-chat-subview="trace">${lang === 'zh' ? '轨迹' : 'Trace'}</button>` +
-        `<button type="button" class="cvt-more" id="cvtStudioBtn" title="${lang === 'zh' ? '打开任务工作台' : 'Open Task Studio'}">···</button>`;
+        `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}">Chat</button>` +
+        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}">Trajectory</button>` +
+        `<button type="button" class="cvt-more" id="cvtStudioBtn" title="${lang === 'zh' ? '打开任务工作台' : 'Open Task Studio'}" aria-label="${lang === 'zh' ? '更多视图与任务工作台' : 'More views'}">···</button>`;
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         btn.addEventListener('click', () => setChatSubView(btn.dataset.chatSubview));
       });
       tabs.querySelector('#cvtStudioBtn').addEventListener('click', () => {
         document.getElementById('openTaskStudio')?.click();
       });
-      main.insertBefore(tabs, chatScroll);
+      if (subbar) subbar.prepend(tabs);
+      else main.insertBefore(tabs, chatScroll);
 
       const trace = document.createElement('section');
       trace.id = 'traceView';
       trace.className = 'trace-view';
+      trace.setAttribute('aria-label', 'Trajectory');
       trace.hidden = true;
       trace.innerHTML =
         `<div class="trace-bar">` +
           `<div class="trace-filters">` +
-            `<button type="button" class="tf-btn is-active" data-tf="all">${lang === 'zh' ? '全部' : 'All'}</button>` +
-            `<button type="button" class="tf-btn" data-tf="model">${lang === 'zh' ? '轮次' : 'Turns'}</button>` +
-            `<button type="button" class="tf-btn" data-tf="tool">${lang === 'zh' ? '调用' : 'Calls'}</button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span>Duration</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span>Turns</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span>Calls</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="subcalls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏 Think 思考与子步骤' : 'Toggle Think & subcalls'}">${TRACE_ICONS.subcalls}<span>Subcalls</span></button>` +
           `</div>` +
-          `<input type="search" id="traceSearch" class="trace-search" placeholder="${lang === 'zh' ? '搜索' : 'Search'}" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trace'}" />` +
+          `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="Search" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
         `</div>` +
         `<div class="trace-lanes" id="traceLanes"></div>` +
         `<div class="trace-feed" id="traceFeed"></div>`;
-      trace.querySelectorAll('[data-tf]').forEach(btn => {
+      trace.querySelector('[data-tf-opt="duration"]')?.addEventListener('click', ev => {
+        traceShowDuration = !traceShowDuration;
+        const btn = ev.currentTarget;
+        btn.classList.toggle('is-active', traceShowDuration);
+        btn.setAttribute('aria-pressed', String(traceShowDuration));
+        renderTraceView();
+      });
+      trace.querySelectorAll('[data-tf-cat]').forEach(btn => {
         btn.addEventListener('click', () => {
-          traceFilter = btn.dataset.tf;
-          trace.querySelectorAll('[data-tf]').forEach(b => b.classList.toggle('is-active', b === btn));
+          const key = btn.dataset.tfCat;
+          if (!(key in traceCats)) return;
+          traceCats[key] = !traceCats[key];
+          btn.classList.toggle('is-active', traceCats[key]);
+          btn.setAttribute('aria-pressed', String(traceCats[key]));
           renderTraceView();
         });
       });
@@ -1432,6 +1635,7 @@ function highlightCodeLine(line, ext) {
         renderTraceView();
       });
       chatScroll.after(trace);
+      document.body.dataset.chatSubview = activeView;
     }
 
     const modelBtn = document.getElementById('composerModel');
@@ -1543,6 +1747,11 @@ function highlightCodeLine(line, ext) {
     if (activeView === 'trace') renderTraceView();
   };
   window.ccodeSetChatSubView = setChatSubView;
+  window.ccodeBuildTraceEvents = buildTraceEvents;
+  window.ccodeRenderTraceView = renderTraceView;
+  window.ccodeRefreshTrace = () => {
+    if (activeView === 'trace') scheduleTelemetryRefresh();
+  };
 
   if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', mountHarnessChrome);
   else mountHarnessChrome();

@@ -91,7 +91,9 @@
     $('extensionView').hidden = view === 'chat';
     // The extension page replaces the chat column entirely — hiding only the
     // view itself would stack the page on top of the transcript + composer.
-    $('chatScroll').hidden = view !== 'chat';
+    const wantTrace = view === 'chat' && document.body.dataset.chatSubview === 'trace';
+    $('chatScroll').hidden = view !== 'chat' || wantTrace;
+    if ($('traceView')) $('traceView').hidden = !wantTrace;
     $('inputArea').hidden = view !== 'chat';
     document.querySelectorAll('[data-workspace-view]').forEach(button => {
       const active = view === button.dataset.workspaceView;

@@ -1139,6 +1139,7 @@ function updatePanelSummary() {
   if ($('panelToolCount')) {
     const visible = document.querySelectorAll('#toolListRight .tool-item').length || TOOLS.length;
     $('panelToolCount').textContent = String(visible);
+    if ($('rbTabToolsCount')) $('rbTabToolsCount').textContent = String(visible);
   }
 }
 
@@ -1420,6 +1421,9 @@ function setupMobileSidebar() {
    dead gutters, panels closing on window resize). Open/close is a pure
    toggle from the top bar ⊞ button, the rail icons, or Escape. */
 function openRightbar() {
+  if (document.body.classList.contains('code-viewer-open')) {
+    window.ccodeCloseCodeViewer?.();
+  }
   window.CcodeArtifacts?.render();
   const bar = $('rightbar');
   if (!bar) return;
@@ -1427,13 +1431,14 @@ function openRightbar() {
   bar.classList.add('open');
   document.body.classList.add('panel-open');
   localStorage.setItem('ccode.panel.open', '1');
+  if (!bar.dataset.activeTab) bar.dataset.activeTab = rbActiveSec || 'artifacts';
+  activateRightbarTab(bar.dataset.activeTab);
   syncPanelToggle();
-  // A freshly opened panel always starts at the top (Outputs), matching Codex;
-  // only a panel already on screen keeps the user's scroll position.
   if (!wasOpen) {
     const body = bar.querySelector('.rb-body');
     if (body) body.scrollTop = 0;
   }
+  requestAnimationFrame(() => positionChatRail());
 }
 
 function closeRightbar() {
@@ -1442,6 +1447,7 @@ function closeRightbar() {
   document.body.classList.remove('panel-open');
   localStorage.setItem('ccode.panel.open', '0');
   syncPanelToggle();
+  requestAnimationFrame(() => positionChatRail());
 }
 
 function toggleRightbar() {
@@ -1469,24 +1475,33 @@ function syncPanelToggle() {
   positionChatRail();
 }
 
-// The right panel is stacked sections (Codex: Outputs / Sources), not tabs.
+// The right panel uses Codex segmented tabs (Artifacts / Outputs / Sources / Tools).
 // Legacy call sites still pass 'tools' | 'files' | 'runs' — map them onto sections.
-const RB_TAB_TO_SEC = { tools: 'tools', files: 'sources', runs: 'outputs' };
+const RB_TAB_TO_SEC = { artifacts: 'artifacts', tools: 'tools', files: 'sources', sources: 'sources', runs: 'outputs', outputs: 'outputs' };
 
-// Which section the panel is currently showing — drives the rail highlight.
-let rbActiveSec = 'outputs';
+// Which section the panel is currently showing — drives the rail & tab highlight.
+let rbActiveSec = 'artifacts';
 
 function activateRightbarTab(tab) {
-  const sec = RB_TAB_TO_SEC[tab] || tab;
+  const sec = RB_TAB_TO_SEC[tab] || tab || 'artifacts';
   rbActiveSec = sec;
-  const el = document.querySelector('#rightbar .rb-sec[data-sec="' + sec + '"]');
-  if (el) {
-    el.classList.remove('collapsed');
-    el.querySelector('.rb-sec-toggle').setAttribute('aria-expanded', 'true');
+  const bar = $('rightbar');
+  if (bar) {
+    bar.dataset.activeTab = sec;
+    bar.querySelectorAll('#rightbarTabs [data-rb-tab]').forEach(btn => {
+      const on = btn.dataset.rbTab === sec;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    bar.querySelectorAll('.rb-sec').forEach(el => {
+      const on = el.dataset.sec === sec;
+      el.classList.toggle('is-tab-active', on);
+      if (on) {
+        el.classList.remove('collapsed');
+        el.querySelector('.rb-sec-toggle')?.setAttribute('aria-expanded', 'true');
+      }
+    });
   }
-  // No scrollIntoView here: bringing a section into view scrolls Outputs off the
-  // top, so opening the panel from the rail looked like the sections vanished.
-  // openRightbar() resets the scroll to the top on every fresh open instead.
   syncPanelToggle();
 }
 
@@ -1523,8 +1538,12 @@ function applyViewAll(sec) {
 function updateRightbarCounts() {
   const out = $('runLog');
   const src = $('fileList');
-  if ($('outputsCount')) $('outputsCount').textContent = String(out ? out.children.length : 0);
-  if ($('sourcesCount')) $('sourcesCount').textContent = String(src ? src.children.length : 0);
+  const outN = String(out ? out.children.length : 0);
+  const srcN = String(src ? src.children.length : 0);
+  if ($('outputsCount')) $('outputsCount').textContent = outN;
+  if ($('sourcesCount')) $('sourcesCount').textContent = srcN;
+  if ($('rbTabOutputsCount')) $('rbTabOutputsCount').textContent = outN;
+  if ($('rbTabSourcesCount')) $('rbTabSourcesCount').textContent = srcN;
   if ($('outputsEmpty')) $('outputsEmpty').style.display = (out && out.children.length) ? 'none' : '';
   if ($('sourcesEmpty')) $('sourcesEmpty').style.display = (src && src.children.length) ? 'none' : '';
   applyViewAll('outputs');
@@ -1550,8 +1569,15 @@ function handleRightbarAdd(sec) {
 }
 
 function setupRightbar() {
-  if (!$('rightbar')) return;
-  $('rightbar').addEventListener('click', e => {
+  const bar = $('rightbar');
+  if (!bar) return;
+  try {
+    const savedW = localStorage.getItem('ccode.rb.width');
+    if (savedW) bar.style.setProperty('--rb-w', savedW);
+  } catch (e) {}
+  bar.addEventListener('click', e => {
+    const rbTab = e.target.closest('#rightbarTabs [data-rb-tab]');
+    if (rbTab) { activateRightbarTab(rbTab.dataset.rbTab); return; }
     // `+` sits inside the header row and must not toggle the section.
     const add = e.target.closest('.rb-add');
     if (add) { handleRightbarAdd(add.dataset.secAdd); return; }
@@ -1572,21 +1598,39 @@ function setupRightbar() {
       applyViewAll(sec);
     }
   });
-  document.querySelectorAll('#rightbar .rb-sec').forEach(sec => {
-    let saved = null;
-    try { saved = localStorage.getItem('ccode.rbsec.' + sec.dataset.sec); } catch (err) {}
-    const collapsed = saved === null ? sec.classList.contains('collapsed') : saved === '1';
-    setRightbarSection(sec.dataset.sec, collapsed);
-  });
+  const resizer = $('rbResizerX');
+  if (resizer) {
+    resizer.addEventListener('pointerdown', ev => {
+      if (window.innerWidth <= 1100) return;
+      ev.preventDefault();
+      const startX = ev.clientX;
+      const startW = bar.getBoundingClientRect().width;
+      bar.classList.add('is-resizing');
+      document.body.style.cursor = 'col-resize';
+      const onMove = me => {
+        const maxW = Math.min(780, Math.round(window.innerWidth * 0.62));
+        const nextW = Math.max(300, Math.min(maxW, Math.round(startW + (startX - me.clientX))));
+        bar.style.setProperty('--rb-w', nextW + 'px');
+        positionChatRail();
+      };
+      const onUp = () => {
+        bar.classList.remove('is-resizing');
+        document.body.style.cursor = '';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        try { localStorage.setItem('ccode.rb.width', bar.style.getPropertyValue('--rb-w')); } catch (e) {}
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
+  activateRightbarTab('artifacts');
   updateRightbarCounts();
   if ($('rightbarClose')) $('rightbarClose').addEventListener('click', closeRightbar);
   if ($('clearRunsBtn')) $('clearRunsBtn').addEventListener('click', clearRuns);
-  // Esc only dismisses the panel when it is a narrow-screen overlay; on wide
-  // screens it stays resident.
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && window.innerWidth <= 1100) closeRightbar();
   });
-  // Respect the user's panel preference instead of reopening on every launch.
   if (window.innerWidth > 1100 && localStorage.getItem('ccode.panel.open') === '1') openRightbar();
 }
 
@@ -2270,6 +2314,15 @@ function setupEvents() {
       const on=box.classList.toggle('has-linenos');
       lineNoBtn.classList.toggle('is-on',on);
       lineNoBtn.setAttribute('aria-pressed',String(on));
+      return;
+    }
+    const sidebarBtn=event.target.closest('[data-sidebar-code]');
+    if(sidebarBtn){
+      const box=sidebarBtn.closest('.md-code');
+      const raw=box?.querySelector('code')?.textContent||'';
+      if(!raw.trim())return;
+      const codeLang=sidebarBtn.dataset.lang||box?.dataset?.lang||'text';
+      window.CcodeArtifacts?.openCodeInSidebar?.({lang:codeLang,code:raw});
       return;
     }
     const runBtn=event.target.closest('[data-run-code]');
@@ -3274,6 +3327,7 @@ function mcpServerOf(prefixed) {
 
 // ---- Full-output viewer modal (opened from step cards) ----
 let outViewerEl = null;
+let outViewerEsc = null;
 function openOutputViewer(title, text) {
   closeOutputViewer();
   const ov = document.createElement('div');
@@ -3292,10 +3346,13 @@ function openOutputViewer(title, text) {
       copyText(text || '').then(() => toast(t('copied'), 'ok'));
     }
   });
+  outViewerEsc = e => { if (e.key === 'Escape') closeOutputViewer(); };
+  document.addEventListener('keydown', outViewerEsc);
   document.body.appendChild(ov);
   outViewerEl = ov;
 }
 function closeOutputViewer() {
+  if (outViewerEsc) { document.removeEventListener('keydown', outViewerEsc); outViewerEsc = null; }
   if (outViewerEl) { outViewerEl.remove(); outViewerEl = null; }
 }
 
@@ -4255,7 +4312,7 @@ function fmtMsg(text) {
     const thinking = thMatch[1].trim();
     const respMatch = text.match(/\*\*回复.*?\*\*[:\s]*([\s\S]*)$/i);
     const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
-    return renderThinkingBlock(lang==='zh'?'思考过程':'Thinking', thinking) +
+    return renderThinkingBlock('Think', thinking) +
       (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
   }
   const enMatch = text.match(/\*\*Thinking.*?\*\*[:\s]*([\s\S]*?)(?:\*\*Response.*?\*\*|---|$)/i);
@@ -4263,7 +4320,7 @@ function fmtMsg(text) {
     const thinking = enMatch[1].trim();
     const respMatch = text.match(/\*\*Response.*?\*\*[:\s]*([\s\S]*)$/i);
     const response = (respMatch && respMatch[1]) ? respMatch[1].trim() : '';
-    return renderThinkingBlock(lang==='zh'?'思考过程':'Thinking', thinking) +
+    return renderThinkingBlock('Think', thinking) +
       (response ? '<div style="font-weight:600;font-size:.76rem;color:var(--fg2);margin:8px 0 3px">' + (lang==='zh'?'回复':'Reply') + '</div>' + fmtText(response) : '');
   }
   return fmtText(text);

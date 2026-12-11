@@ -7683,3 +7683,1078 @@ body .app .jump-latest:hover {
   border-color: var(--win-border-strong) !important;
   transform: translateY(-1px) !important;
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Codex Parity System: Chat | Trajectory, Docked Rightbar Artifact Previewer,
+   Think Card Refinement, and Codex-Aligned Tool Opening Surfaces
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Unified Subbar with Chat | Trajectory Tabs */
+body .app .workspace-subbar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  min-height: 36px !important;
+  padding: 0 16px 0 14px !important;
+  background: var(--h-bg) !important;
+  border-bottom: 1px solid var(--h-line) !important;
+}
+
+body .app .workspace-subbar .chat-view-tabs {
+  display: flex !important;
+  align-items: stretch !important;
+  gap: 2px !important;
+  min-height: 36px !important;
+  padding: 0 !important;
+  border-bottom: 0 !important;
+  background: transparent !important;
+  flex: none !important;
+}
+
+body .app .workspace-subbar .cvt-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+  font: 500 12.5px/1 var(--win-font);
+  color: var(--h-muted);
+}
+
+body .app .workspace-subbar .cvt-tab:hover {
+  color: var(--h-ink);
+}
+
+body .app .workspace-subbar .cvt-tab.is-active {
+  color: var(--win-accent);
+  font-weight: 600;
+}
+
+body .app .workspace-subbar .cvt-tab.is-active::after {
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  background: var(--win-accent);
+}
+
+body .app .workspace-subbar .cvt-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  align-self: center;
+  padding: 0 7px;
+  margin-left: 2px;
+  border-radius: 6px;
+  color: var(--h-muted);
+}
+
+body .app .workspace-subbar .cvt-more:hover {
+  color: var(--h-ink);
+  background: var(--h-soft);
+}
+
+body .app .workspace-subbar .conversation-project:not([hidden]) {
+  position: relative;
+  margin-left: 4px;
+  padding-left: 12px !important;
+}
+
+body .app .workspace-subbar .conversation-project:not([hidden])::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--h-line);
+}
+
+body .app .workspace-subbar .ws-session-tools {
+  margin-left: auto;
+}
+
+body[data-chat-subview="trace"] .app .ws-session-tools [data-chat-only],
+body[data-chat-subview="trace"] .app #chatRail,
+body[data-chat-subview="trace"] .app .jump-top,
+body[data-chat-subview="trace"] .app .jump-latest {
+  display: none !important;
+}
+
+body[data-workspace-view="plugins"] .app #workspaceSubbar,
+body[data-workspace-view="skills"] .app #workspaceSubbar {
+  display: none !important;
+}
+
+/* Trajectory View Obsidian Polish */
+body .app .trace-view {
+  background: var(--h-bg);
+}
+
+body .app .trace-bar {
+  background: var(--h-bg);
+  border-bottom: 1px solid var(--h-line);
+  padding: 7px 18px;
+}
+
+body .app .trace-lanes {
+  background: color-mix(in srgb, var(--h-sidebar) 76%, var(--h-bg));
+  border-bottom: 1px solid var(--h-line);
+  padding: 9px 18px 10px;
+}
+
+body .app .trace-search-wrap {
+  background: var(--h-sidebar);
+  border-color: var(--win-border);
+}
+
+body .app .trace-row > summary {
+  font-family: var(--win-font);
+}
+
+body .app .trace-row .tr-tool,
+body .app .trace-row .tr-args,
+body .app .trace-detail {
+  font-family: var(--win-mono);
+}
+
+/* 2. Codex Docked Full-Height Right Sidebar (Generated Files / Outputs / Sources / Tools) */
+body.panel-open[data-workspace-view="chat"] .main,
+html.mac-client body.panel-open[data-workspace-view="chat"] .main {
+  padding-right: 0 !important;
+}
+
+body .app .rightbar:not(.open) {
+  display: none !important;
+}
+
+@media (min-width: 1101px) {
+  body .app .rightbar.open,
+  html.mac-client body .app .rightbar.open {
+    position: relative !important;
+    inset: auto !important;
+    right: auto !important;
+    top: auto !important;
+    bottom: auto !important;
+    flex: 0 0 var(--rb-w, 420px) !important;
+    width: var(--rb-w, 420px) !important;
+    min-width: 300px !important;
+    max-width: 64vw !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border: 0 !important;
+    border-left: 1px solid var(--h-line) !important;
+    border-radius: 0 !important;
+    background: var(--h-sidebar) !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    z-index: 20 !important;
+  }
+}
+
+@media (max-width: 1100px) {
+  body .app .rightbar.open,
+  html.mac-client body .app .rightbar.open {
+    position: absolute !important;
+    right: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: min(420px, calc(100vw - 44px)) !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border: 0 !important;
+    border-left: 1px solid var(--win-border-strong) !important;
+    border-radius: 0 !important;
+    background: var(--h-sidebar) !important;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.42) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    z-index: 42 !important;
+  }
+}
+
+body .app .rightbar.is-resizing {
+  transition: none !important;
+  user-select: none;
+}
+
+body .app .rightbar .rb-resizer-x {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  z-index: 12;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+body .app .rightbar .rb-resizer-x:hover {
+  background: color-mix(in srgb, var(--win-accent) 45%, transparent);
+}
+
+/* Codex Segmented Header inside Rightbar */
+body .app .rightbar .artifact-card-title.rb-tabs-hdr {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px 6px 12px !important;
+  min-height: 36px;
+  border-bottom: 1px solid var(--h-line) !important;
+  background: var(--h-sidebar) !important;
+  flex: 0 0 auto;
+}
+
+body .app .rightbar .rb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+body .app .rightbar .rb-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+body .app .rightbar .rb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--h-muted);
+  font: 500 12px/1 var(--win-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .rightbar .rb-tab:hover {
+  color: var(--h-ink);
+  background: color-mix(in srgb, var(--h-ink) 5%, transparent);
+}
+
+body .app .rightbar .rb-tab.is-active {
+  color: var(--h-ink);
+  background: var(--h-soft);
+  border-color: var(--h-line);
+  font-weight: 600;
+}
+
+body .app .rightbar .rb-tab-badge {
+  font: 550 10px/1 var(--win-mono);
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--h-ink) 7%, transparent);
+  color: var(--h-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+body .app .rightbar .rb-tab.is-active .rb-tab-badge {
+  background: var(--win-accent-soft);
+  color: var(--win-accent);
+}
+
+body .app .rightbar .rb-close-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 7px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--h-muted);
+  flex: none;
+}
+
+body .app .rightbar .rb-close-btn:hover {
+  color: var(--h-ink);
+  background: var(--h-soft);
+}
+
+/* Active Rightbar Body & Full-Height Section Layout */
+body .app .rightbar .rb-body {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+body .app .rightbar .rb-sec:not(.is-tab-active) {
+  display: none !important;
+}
+
+body .app .rightbar .rb-sec.is-tab-active {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 !important;
+  border-bottom: 0 !important;
+  overflow: hidden;
+}
+
+body .app .rightbar .rb-sec.is-tab-active > .rb-sec-hdr {
+  display: none !important;
+}
+
+body .app .rightbar .rb-sec.is-tab-active[data-sec="sources"] > .rb-sec-hdr {
+  display: flex !important;
+  padding: 8px 12px !important;
+  border-bottom: 1px solid var(--h-line);
+}
+
+body .app .rightbar .rb-sec.is-tab-active > .rb-sec-list {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing > .rb-sec-list {
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--h-line);
+  background: color-mix(in srgb, var(--h-bg) 45%, var(--h-sidebar));
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 0 auto;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList::-webkit-scrollbar {
+  display: none;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList .artifact-row {
+  width: auto;
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  gap: 6px;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList .artifact-row.is-selected {
+  background: var(--h-soft);
+  border-color: var(--win-border);
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList .artifact-kind,
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList .artifact-stats {
+  display: none;
+}
+
+body .app .rightbar .rb-sec[data-sec="artifacts"].is-previewing #artifactList .artifact-name {
+  max-width: 140px;
+  font-size: 11.5px;
+}
+
+/* Codex Artifact Previewer Stage */
+body .app .rightbar .artifact-preview {
+  flex: 1 1 0%;
+  min-height: 0;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: var(--h-bg) !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body .app .rightbar .artifact-preview[hidden] {
+  display: none !important;
+}
+
+body .app .ap-codex-head {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px !important;
+  border-bottom: 1px solid var(--h-line) !important;
+  background: var(--h-sidebar);
+  flex: 0 0 auto;
+}
+
+body .app .ap-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+body .app .ap-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+body .app .ap-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+body .app .ap-title {
+  font: 600 12.5px/1.25 var(--win-font);
+  color: var(--h-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .app .ap-meta {
+  font: 500 10.5px/1.2 var(--win-mono);
+  color: var(--h-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+body .app .ap-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+body .app .ap-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg);
+}
+
+body .app .ap-seg-btn {
+  border: 0 !important;
+  border-radius: 5px !important;
+  padding: 3px 8px !important;
+  background: transparent !important;
+  color: var(--h-muted) !important;
+  font: 500 11px/1.2 var(--win-font) !important;
+  cursor: pointer;
+}
+
+body .app .ap-seg-btn.is-on {
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+  font-weight: 600 !important;
+}
+
+body .app .ap-icon-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent !important;
+  border-radius: 6px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  color: var(--h-muted) !important;
+  cursor: pointer;
+}
+
+body .app .ap-icon-btn:hover {
+  color: var(--h-ink) !important;
+  background: var(--h-soft) !important;
+  border-color: var(--h-line) !important;
+}
+
+body .app .ap-icon-btn.is-ok {
+  color: #22c55e !important;
+}
+
+body .app .ap-act-btn {
+  height: 25px;
+  padding: 0 9px !important;
+  border-radius: 6px !important;
+  border: 1px solid var(--win-border) !important;
+  background: var(--h-soft) !important;
+  color: var(--h-ink) !important;
+  font: 550 11px/1 var(--win-font) !important;
+  cursor: pointer;
+}
+
+body .app .ap-act-btn:hover {
+  border-color: var(--win-accent-border) !important;
+  color: var(--win-accent) !important;
+}
+
+body .app .ap-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--h-bg);
+}
+
+/* SVG Stage in Rightbar */
+body .app .ap-svg-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+body .app .ap-svg-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--h-line);
+  background: color-mix(in srgb, var(--h-sidebar) 70%, var(--h-bg));
+  flex: 0 0 auto;
+}
+
+body .app .ap-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--h-line);
+  border-radius: 7px;
+  background: var(--h-bg);
+  padding: 1px 2px;
+}
+
+body .app .ap-zoom button {
+  border: 0;
+  background: transparent;
+  color: var(--h-muted);
+  font: 550 11px/1 var(--win-mono);
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+body .app .ap-zoom button:hover {
+  color: var(--h-ink);
+  background: var(--h-soft);
+}
+
+body .app .ap-svg-canvas {
+  flex: 1 1 0%;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow: auto;
+}
+
+body .app .ap-svg-stage.is-bg-grid .ap-svg-canvas {
+  background:
+    radial-gradient(circle at 1px 1px, rgba(24, 24, 27, 0.14) 1px, transparent 0) 0 0 / 16px 16px,
+    #f8fafc;
+}
+
+body .app .ap-svg-stage.is-bg-light .ap-svg-canvas {
+  background: #ffffff;
+}
+
+body .app .ap-svg-stage.is-bg-dark .ap-svg-canvas {
+  background: #111216;
+}
+
+body .app .ap-svg-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+/* HTML Sandboxed Preview */
+body .app .ap-html-frame {
+  flex: 1 1 0%;
+  width: 100%;
+  min-height: 320px;
+  border: 0;
+  background: #ffffff;
+}
+
+/* Code & Diff inside Rightbar Previewer */
+body .app .ap-code-pre,
+body .app .ap-diff-pre {
+  margin: 0 !important;
+  padding: 12px 14px !important;
+  flex: 1 1 0%;
+  overflow: auto;
+  font: 12px/1.64 var(--win-mono) !important;
+  color: var(--h-ink);
+  background: transparent !important;
+  counter-reset: ap-ln;
+}
+
+body .app .ap-code-pre.has-linenos .md-cl {
+  display: block;
+  padding-left: 34px;
+  position: relative;
+}
+
+body .app .ap-code-pre.has-linenos .md-cl::before {
+  counter-increment: ap-ln;
+  content: counter(ap-ln);
+  position: absolute;
+  left: 0;
+  width: 24px;
+  text-align: right;
+  color: color-mix(in srgb, var(--h-muted) 55%, transparent);
+  user-select: none;
+  font-size: 11px;
+}
+
+body .app .ap-md-body {
+  max-height: none !important;
+  flex: 1 1 0%;
+  padding: 14px 16px !important;
+  font-size: 13px !important;
+  line-height: 1.72 !important;
+}
+
+body .app .ap-empty-note {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--h-muted);
+  font-size: 12.5px;
+}
+
+/* Inline Chat Code Block "右侧查看" Action & Clickable SVG Preview */
+body .app .md-code-head button[data-sidebar-code] {
+  border-color: var(--win-accent-border);
+  background: var(--win-accent-soft);
+  color: var(--win-accent);
+  font-weight: 560;
+}
+
+body .app .md-code-head button[data-sidebar-code]:hover {
+  background: var(--win-accent);
+  color: #fff;
+  border-color: var(--win-accent);
+}
+
+body .app .md-svg-preview {
+  position: relative;
+  cursor: pointer;
+}
+
+body .app .md-svg-preview .md-svg-open-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(15, 15, 17, 0.78);
+  color: #f4f4f6;
+  font: 500 11px/1.2 var(--win-font);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  pointer-events: none;
+}
+
+body .app .md-svg-preview:hover .md-svg-open-hint {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* 3. Refined Minimalist Think Block */
+body .app .harness-thinking {
+  margin: 0 0 10px !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--h-line) !important;
+  background: color-mix(in srgb, var(--h-soft) 45%, transparent) !important;
+}
+
+body .app .harness-thinking > summary {
+  padding: 7px 11px !important;
+  font: 550 12.5px/1.2 var(--win-font) !important;
+  color: var(--h-muted) !important;
+}
+
+body .app .harness-thinking .ht-title {
+  letter-spacing: 0.01em;
+}
+
+body .app .harness-thinking .ht-dot {
+  width: 6px !important;
+  height: 6px !important;
+  background: color-mix(in srgb, var(--h-muted) 75%, #8f7ef6) !important;
+}
+
+body .app .harness-thinking.is-thinking .ht-dot {
+  background: #8f7ef6 !important;
+}
+
+/* 4. Codex-Aligned Inline Tool Steps, Rightbar Tools, Output Viewer & Tool Confirm */
+body .app .harness-step .hs-output {
+  background: #0d1017 !important;
+  border: 1px solid var(--win-border) !important;
+  border-radius: 10px !important;
+}
+
+body:not(.theme-dark) .app .harness-step .hs-output {
+  background: var(--h-sidebar) !important;
+}
+
+body .app .harness-step .hs-command {
+  padding: 7px 70px 7px 12px !important;
+  font: 11.5px/1.5 var(--win-mono) !important;
+  color: var(--h-muted) !important;
+  border-bottom: 1px solid var(--h-line) !important;
+  background: color-mix(in srgb, var(--h-ink) 3%, transparent) !important;
+}
+
+body .app .harness-step .hs-out-actions {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  z-index: 2;
+}
+
+body .app .harness-step .hs-out-btn {
+  position: static !important;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h-muted);
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .harness-step .hs-out-btn:hover {
+  color: var(--h-ink);
+  background: var(--h-soft);
+  border-color: var(--h-line);
+}
+
+body .app .harness-step .hs-out-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Codex Rightbar Tools List & Outputs */
+body .app .rightbar .agent-panel-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+body .app .rightbar .agent-panel-summary > div {
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg);
+}
+
+body .app .rightbar .agent-panel-summary span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--h-muted);
+  margin-bottom: 2px;
+}
+
+body .app .rightbar .agent-panel-summary strong {
+  display: block;
+  font: 550 11.5px/1.3 var(--win-mono);
+  color: var(--h-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .app .rightbar .tool-quick-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+body .app .rightbar .tool-quick {
+  height: 30px;
+  border-radius: 8px !important;
+  border: 1px solid var(--h-line) !important;
+  background: var(--h-bg) !important;
+  color: var(--h-ink) !important;
+  font: 500 11.5px/1 var(--win-font) !important;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .rightbar .tool-quick:hover {
+  background: var(--h-soft) !important;
+  border-color: var(--win-border-strong) !important;
+}
+
+body .app .rightbar .tool-search-wrap input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px !important;
+  border: 1px solid var(--h-line) !important;
+  background: var(--h-bg) !important;
+  color: var(--h-ink) !important;
+  font: 12px var(--win-font);
+  outline: none;
+  box-sizing: border-box;
+}
+
+body .app .rightbar .tool-search-wrap input:focus {
+  border-color: var(--win-accent) !important;
+}
+
+body .app .rightbar .tool-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 10px;
+}
+
+body .app .rightbar .tool-filter {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px !important;
+  border: 1px solid var(--h-line) !important;
+  background: transparent !important;
+  color: var(--h-muted) !important;
+  font: 500 11px/1 var(--win-font) !important;
+  cursor: pointer;
+}
+
+body .app .rightbar .tool-filter:hover {
+  color: var(--h-ink) !important;
+  background: var(--h-soft) !important;
+}
+
+body .app .rightbar .tool-filter.on {
+  background: var(--h-ink) !important;
+  color: var(--h-bg) !important;
+  border-color: var(--h-ink) !important;
+}
+
+body .app .rightbar .tool-group .tgl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 4px 5px;
+  font: 600 11px/1 var(--win-font);
+  color: var(--h-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+body .app .rightbar .tool-item {
+  width: 100%;
+  padding: 8px 9px !important;
+  border: 1px solid transparent !important;
+  border-radius: 9px !important;
+  background: transparent !important;
+  color: var(--h-ink) !important;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .rightbar .tool-item + .tool-item {
+  border-top: 0 !important;
+  margin-top: 2px;
+}
+
+body .app .rightbar .tool-item:hover {
+  background: var(--h-soft) !important;
+  border-color: var(--h-line) !important;
+}
+
+body .app .rightbar .tool-item .tool-ico {
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 7px !important;
+  background: var(--h-bg) !important;
+  border: 1px solid var(--h-line) !important;
+  color: var(--h-muted) !important;
+  font: 600 10.5px/1 var(--win-mono) !important;
+}
+
+body .app .rightbar .tool-item .nm {
+  font: 560 12.5px/1.3 var(--win-font) !important;
+  color: var(--h-ink) !important;
+}
+
+body .app .rightbar .tool-item .td {
+  color: var(--h-muted) !important;
+  font-size: 11.5px !important;
+}
+
+body .app .rightbar .tool-item .ru {
+  border-radius: 6px !important;
+  border: 1px solid var(--h-line) !important;
+  background: var(--h-bg) !important;
+  color: var(--h-muted) !important;
+  font: 550 11px/1 var(--win-font) !important;
+  padding: 4px 9px !important;
+}
+
+body .app .rightbar .tool-item:hover .ru,
+body .app .rightbar .tool-item .ru:hover {
+  background: var(--h-ink) !important;
+  color: var(--h-bg) !important;
+  border-color: var(--h-ink) !important;
+}
+
+body .app .rightbar .run-log-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  color: var(--h-ink);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+body .app .rightbar .run-log-item:hover {
+  background: var(--h-soft);
+  border-color: var(--h-line);
+}
+
+body .app .rightbar .rl-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+body .app .rightbar .rl-dot.ok { background: #22c55e; }
+body .app .rightbar .rl-dot.err { background: #ef4444; }
+
+body .app .rightbar .rl-tool {
+  font: 600 11px/1 var(--win-mono);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--h-bg);
+  border: 1px solid var(--h-line);
+  color: var(--h-muted);
+  flex: none;
+}
+
+body .app .rightbar .rl-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-ink);
+}
+
+/* Codex Full Output Viewer Modal & Tool Confirm Dialog */
+.out-viewer {
+  background: rgba(8, 10, 14, 0.62) !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+.out-viewer .ov-panel {
+  border-radius: 14px !important;
+  border: 1px solid var(--win-border-strong) !important;
+  background: var(--win-card) !important;
+  color: var(--h-ink) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45) !important;
+}
+
+.out-viewer .ov-head {
+  padding: 11px 14px !important;
+  border-bottom: 1px solid var(--h-line) !important;
+  background: var(--h-sidebar) !important;
+}
+
+.out-viewer .ov-title {
+  font: 600 12.5px/1.3 var(--win-mono) !important;
+  color: var(--h-ink) !important;
+}
+
+.out-viewer .ov-copy,
+.out-viewer .ov-close {
+  border-radius: 7px !important;
+  border: 1px solid var(--h-line) !important;
+  background: var(--h-bg) !important;
+  color: var(--h-muted) !important;
+  font: 500 11.5px/1 var(--win-font) !important;
+  padding: 5px 10px !important;
+  cursor: pointer;
+}
+
+.out-viewer .ov-copy:hover,
+.out-viewer .ov-close:hover {
+  color: var(--h-ink) !important;
+  background: var(--h-soft) !important;
+}
+
+.out-viewer .ov-body {
+  padding: 14px 16px !important;
+  font: 12px/1.64 var(--win-mono) !important;
+  color: var(--h-ink) !important;
+  background: var(--h-bg) !important;
+}
+
+.tool-confirm-overlay {
+  backdrop-filter: blur(8px) !important;
+}
+
+.tool-confirm {
+  border-radius: 14px !important;
+  border: 1px solid var(--win-border-strong) !important;
+  background: var(--win-card) !important;
+  color: var(--h-ink) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45) !important;
+}
+
+.tool-confirm-hdr,
+.tool-confirm-actions {
+  border-color: var(--h-line) !important;
+  background: var(--h-sidebar) !important;
+}
+
+.tool-confirm-grid div {
+  border-radius: 9px !important;
+  border: 1px solid var(--h-line) !important;
+  background: var(--h-bg) !important;
+}

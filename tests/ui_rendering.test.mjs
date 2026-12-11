@@ -931,3 +931,114 @@ test('finished long fenced SVG block without trailing newline exits streaming fa
   assert.ok(turn.answerEl.innerHTML.includes('has-svg-preview'));
   assert.ok(turn.answerEl.innerHTML.includes('data-copy-code'));
 });
+
+
+test('Think label, Trajectory event classification, and Codex sidebar preview triggers work end-to-end', () => {
+  // 1. Markdown code blocks emit Codex right-sidebar preview triggers
+  const svgHtml = render('```svg\n<svg width="200" height="120" xmlns="http://www.w3.org/2000/svg"><circle cx="60" cy="60" r="30"/></svg>\n```');
+  assert.ok(svgHtml.includes('data-sidebar-code'), 'SVG code block should have sidebar preview button');
+  assert.ok(svgHtml.includes('右侧查看'), 'Code block header should include 右侧查看');
+  assert.ok(svgHtml.includes('md-svg-open-hint'), 'SVG preview should have clickable sidebar hint');
+
+  // 2. CcodeArtifacts collects fenced SVG, bare SVG without duplication, and respects filename hints
+  const artCtx = vm.createContext({ window: {}, document: { readyState: 'loading', addEventListener() {} } });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/artifacts.js', import.meta.url), 'utf8'), artCtx);
+  const collect = artCtx.window.CcodeArtifacts.collect;
+  const fencedItems = collect([
+    { type: 'agent', text: '```svg\n<svg width="100" height="100"><rect width="100" height="100"/></svg>\n```' },
+    { type: 'agent', text: '直接输出：<svg width="80" height="80"><circle cx="40" cy="40" r="20"/></svg>' },
+    { type: 'agent', text: '```python\n# filename: pelican.py\nprint("ok")\n```' },
+  ]);
+  const svgItems = fencedItems.filter(i => i.kind === 'svg');
+  assert.equal(svgItems.length, 2, 'Should capture both fenced SVG (once) and bare SVG');
+  assert.ok(svgItems[0].name.endsWith('.svg'));
+  assert.ok(svgItems[1].name.endsWith('.svg'));
+  const pyItem = fencedItems.find(i => i.kind === 'python');
+  assert.equal(pyItem?.name, 'pelican.py');
+
+  // 3. HarnessTurn uses "Thinking…" / "Think" labels and Trajectory classifies INPUT / THINK / TOOL / ASSISTANT cleanly
+  const mkEl = (tag = 'div') => {
+    const cls = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      dataset: {},
+      hidden: false,
+      children: [],
+      _html: '',
+      textContent: '',
+      classList: {
+        add(...a) { a.forEach(x => cls.add(x)); el.className = [...cls].join(' '); },
+        remove(...a) { a.forEach(x => cls.delete(x)); el.className = [...cls].join(' '); },
+        toggle(k, force) { const on = force === undefined ? !cls.has(k) : !!force; on ? cls.add(k) : cls.delete(k); el.className = [...cls].join(' '); return on; },
+        contains(k) { return cls.has(k); },
+      },
+      setAttribute() {},
+      addEventListener() {},
+      before() {},
+      remove() {},
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(n) { this.children.push(n); return n; },
+      prepend(n) { this.children.unshift(n); },
+      replaceChildren() { this.children = []; },
+      set innerHTML(v) { this._html = String(v); },
+      get innerHTML() { return this._html; },
+      querySelector(sel) {
+        if (sel === '.ht-title') return this._htTitle || (this._htTitle = mkEl('span'));
+        if (sel === '.ht-meta') return this._htMeta || (this._htMeta = mkEl('span'));
+        if (sel === '.ht-body') return this._htBody || (this._htBody = mkEl('div'));
+        if (sel === '.harness-pending') return this._pending || (this._pending = mkEl('div'));
+        if (sel === '.harness-activity') return this._activity || (this._activity = mkEl('details'));
+        if (sel === '.harness-live-foot') return this._liveFoot || (this._liveFoot = mkEl('div'));
+        if (sel === '.harness-answer') return this._answer || (this._answer = mkEl('div'));
+        if (sel === 'summary') return this._sum || (this._sum = mkEl('summary'));
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+    return el;
+  };
+  const chatHistory = [
+    { type: 'user', text: '查看当前系统配置' },
+    {
+      type: 'agent',
+      text: '你的电脑是 AMD Ryzen 9 9955HX + RTX 5070。',
+      activity: {
+        duration_ms: 4200,
+        steps: [
+          { type: 'reasoning', output: '需要先调用 win_system_info 读取配置' },
+          { tool: 'win_system_info', summary: '读取系统配置', output: 'CPU: AMD Ryzen 9 9955HX\nGPU: RTX 5070', status: 'completed', ok: true, duration_ms: 350 },
+        ],
+      },
+    },
+  ];
+  const chatMessages = mkEl('div');
+  const ctx = vm.createContext({
+    Date, Map, Set, Array, Number, String, Boolean, Math, JSON,
+    window: {}, lang: 'zh', conversationId: 'c-trace', chatHistory,
+    document: { readyState: 'loading', createElement: mkEl, addEventListener() {} },
+    $: (id) => id === 'chatMessages' ? chatMessages : null,
+    fmtMsg: render,
+    formatTurnDuration: (ms) => Math.round(ms / 1000) + 's',
+    scrollDown: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const turn = ctx.startHarness({ mode: 'agent' });
+  turn.showReasoning('正在推理步骤…');
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Thinking…');
+  turn.finish('completed');
+  assert.equal(turn._reasoningEl.querySelector('.ht-title').textContent, 'Think');
+
+  const events = ctx.window.ccodeBuildTraceEvents();
+  assert.equal(events.length, 4);
+  assert.deepEqual(Array.from(events, e => [e.badge, e.track, e.category]), [
+    ['INPUT', 'input', 'turns'],
+    ['THINK', 'model', 'subcalls'],
+    ['TOOL', 'tool', 'calls'],
+    ['ASSISTANT', 'model', 'turns'],
+  ]);
+  assert.equal(events[2].tool, 'win_system_info');
+  assert.equal(events[3].durationMs, 4200);
+});

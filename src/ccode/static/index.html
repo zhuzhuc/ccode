@@ -298,8 +298,17 @@
     </div>
   </main>
 
-  <aside class="rightbar" id="rightbar" aria-label="产物与来源">
-    <div class="artifact-card-title"><span>ccode</span><button id="artifactPanelClose" type="button" aria-label="关闭产物栏" title="关闭产物栏">×</button></div>
+  <aside class="rightbar" id="rightbar" data-active-tab="artifacts" aria-label="产物、输出与工具">
+    <div class="rb-resizer-x" id="rbResizerX" title="拖动调整右侧栏宽度" aria-hidden="true"></div>
+    <div class="artifact-card-title rb-tabs-hdr">
+      <div class="rb-tabs" id="rightbarTabs" role="tablist" aria-label="右侧栏视图">
+        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span>产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+      </div>
+      <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
+    </div>
     <div class="rb-body">
       <section class="rb-sec" data-sec="artifacts">
         <div class="rb-sec-hdr"><button class="rb-sec-toggle" type="button" data-sec-toggle="artifacts" aria-expanded="true"><span class="rb-sec-name">产物</span><span class="rb-count" id="artifactCount">0</span></button></div>

@@ -289,7 +289,11 @@
       ? safeSvgDataUri(body)
       : '';
     const svgPreview = svgUri
-      ? '<div class="md-svg-preview"><img class="md-svg-img" src="' + svgUri + '" alt="SVG 预览" loading="lazy"></div>'
+      ? '<div class="md-svg-preview" data-sidebar-code data-lang="svg" title="点击在右侧栏预览与缩放"><img class="md-svg-img" src="' + svgUri + '" alt="SVG 预览" loading="lazy"><span class="md-svg-open-hint">右侧栏查看</span></div>'
+      : '';
+    const sidebarKinds = new Set(['svg', 'html', 'htm', 'xml', 'markdown', 'md', 'css', 'scss', 'js', 'javascript', 'ts', 'typescript', 'jsx', 'tsx', 'py', 'python', 'json', 'yaml', 'yml', 'toml', 'sql', 'go', 'rs', 'rust', 'c', 'cpp', 'java', 'sh', 'bash', 'ps1', 'powershell']);
+    const sidebarBtn = (svgUri || sidebarKinds.has(langLow) || lineCount >= 3)
+      ? '<button type="button" data-sidebar-code data-lang="' + escape(svgUri ? 'svg' : (langLow || 'text')) + '" title="在右侧栏中预览与下载" aria-label="在右侧栏查看">右侧查看</button>'
       : '';
     const runBtn = SHELL_LANGS.has(langLow)
       ? '<button type="button" data-run-code data-lang="' + escape(langLow) + '" title="填入内嵌终端，按 Enter 执行" aria-label="发送到终端">终端运行</button>'
@@ -310,8 +314,8 @@
       ? '<button type="button" class="md-code-expand-bar" data-fold-code>展开完整代码（共 ' + lineCount + ' 行）</button>'
       : '';
     const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : '', svgUri ? 'has-svg-preview' : ''].filter(Boolean).join(' ');
-    return '<div class="' + cls + '" data-lines="' + lineCount + '"><div class="md-code-head"><span class="md-code-lang">' +
-      escape(langRaw || 'code') + lineBadge + '</span><span class="md-code-actions">' + runBtn + lineNoBtn + wrapBtn + foldBtn +
+    return '<div class="' + cls + '" data-lines="' + lineCount + '" data-lang="' + escape(svgUri ? 'svg' : (langLow || 'text')) + '"><div class="md-code-head"><span class="md-code-lang">' +
+      escape(langRaw || 'code') + lineBadge + '</span><span class="md-code-actions">' + sidebarBtn + runBtn + lineNoBtn + wrapBtn + foldBtn +
       '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div>' + svgPreview + '<pre><code>' +
       renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }
@@ -442,5 +446,5 @@
     return html;
   }
 
-  root.CCodeMarkdown={render,inline,codeBlock};
+  root.CCodeMarkdown={render,inline,codeBlock,safeSvgDataUri};
 })(globalThis);
