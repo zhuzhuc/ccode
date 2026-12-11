@@ -315,7 +315,7 @@
       : '';
     const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : '', svgUri ? 'has-svg-preview' : ''].filter(Boolean).join(' ');
     return '<div class="' + cls + '" data-lines="' + lineCount + '" data-lang="' + escape(svgUri ? 'svg' : (langLow || 'text')) + '"><div class="md-code-head"><span class="md-code-lang">' +
-      escape(langRaw || 'code') + lineBadge + '</span><span class="md-code-actions">' + sidebarBtn + runBtn + lineNoBtn + wrapBtn + foldBtn +
+      escape(svgUri ? 'svg' : (langRaw || 'code')) + lineBadge + '</span><span class="md-code-actions">' + sidebarBtn + runBtn + lineNoBtn + wrapBtn + foldBtn +
       '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div>' + svgPreview + '<pre><code>' +
       renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }

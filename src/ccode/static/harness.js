@@ -1925,13 +1925,9 @@ function highlightCodeLine(line, ext) {
       tabs.setAttribute('aria-label', lang === 'zh' ? '会话视图切换' : 'Conversation view');
       tabs.innerHTML =
         `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}">Chat</button>` +
-        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}">Trajectory</button>` +
-        `<button type="button" class="cvt-more" id="cvtStudioBtn" title="${lang === 'zh' ? '打开任务工作台' : 'Open Task Studio'}" aria-label="${lang === 'zh' ? '更多视图与任务工作台' : 'More views'}">···</button>`;
+        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}">Trajectory</button>`;
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         btn.addEventListener('click', () => setChatSubView(btn.dataset.chatSubview));
-      });
-      tabs.querySelector('#cvtStudioBtn').addEventListener('click', () => {
-        document.getElementById('openTaskStudio')?.click();
       });
       if (subbar) subbar.prepend(tabs);
       else main.insertBefore(tabs, chatScroll);

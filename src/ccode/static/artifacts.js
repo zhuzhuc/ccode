@@ -68,8 +68,11 @@
     const source = String(messageText || '').match(/^`([^`\n]+)` 的内容：/);
     if (source && blockNum === 0) return source[1].split(/[\\/]/).pop();
     const firstLine = String(body || '').split('\n')[0] || '';
-    const commentHint = firstLine.match(/(?:\/\/|#|<!--|\/\*)\s*(?:file(?:name)?\s*[:=]\s*)?([\w./-]+\.[a-z0-9]{1,8})/i);
-    if (commentHint) return commentHint[1].split('/').pop();
+    const commentHint = firstLine.match(/^\s*(?:\/\/|#|<!--|\/\*)\s*(?:file(?:name)?\s*[:=]\s*)?([\w./-]+\.[a-z0-9]{1,8})(?:\s|$|\*\/|-->)/i);
+    if (commentHint) {
+      const candidate = commentHint[1].split('/').pop();
+      if (candidate && !/^www\./i.test(candidate)) return candidate;
+    }
     if (kind === 'svg') return `graphic-${matchIndex + 1}-${blockNum + 1}.svg`;
     if (kind === 'html' || kind === 'htm') return `preview-${matchIndex + 1}-${blockNum + 1}.html`;
     return `代码 ${matchIndex + 1}-${blockNum + 1}.${ext}`;

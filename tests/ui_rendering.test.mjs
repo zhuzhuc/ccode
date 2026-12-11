@@ -1219,3 +1219,23 @@ test('history rail hides automatically (is-crowded) when right gutter is too nar
   assert.equal(cls.has('is-crowded'), false, 'should show rail cleanly when right gutter has room');
   assert.ok(parseInt(rail.style.right, 10) > 40);
 });
+
+test('SVG artifacts with xmlns URL are named *.svg (never www.w3.org) and code block header displays svg', () => {
+  const svgCode = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>';
+  const mdHtml = render('```xml\n' + svgCode + '\n```');
+  assert.ok(mdHtml.includes('<span class="md-code-lang">svg'), 'xml-fenced SVG header should display svg');
+
+  const artSrc = readFileSync(new URL('../src/ccode/static/artifacts.js', import.meta.url), 'utf8');
+  const ctx = vm.createContext({
+    document: { addEventListener() {}, getElementById: () => null },
+    globalThis: {},
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.runInContext(artSrc, ctx);
+  const items = ctx.CcodeArtifacts.collect([{ type: 'agent', text: '```xml\n' + svgCode + '\n```' }]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, 'svg');
+  assert.match(items[0].name, /^graphic-.*\.svg$/);
+  assert.ok(!items[0].name.includes('w3.org'));
+});

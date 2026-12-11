@@ -410,3 +410,33 @@ body .app .code-viewer .cv-line.is-selected {
 body .app .chat-rail.is-crowded {
   display: none !important;
 }
+
+/* Keep composer footer crisp without chopping button labels (e.g. "文…") when rightbar/code viewer is open */
+body .app .composer-foot {
+  flex-wrap: nowrap !important;
+  gap: 5px !important;
+}
+body .app .composer-foot .cp-add,
+body .app .composer-foot #attachFolderBtn,
+body .app .composer-foot .cp-mode,
+body .app .composer-foot .cp-send,
+body .app .composer-foot .composer-stop {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+}
+body .app .composer-foot .cp-model {
+  flex: 0 1 auto !important;
+  min-width: 96px !important;
+  max-width: 230px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+body.panel-open .app .composer-foot .cp-model,
+body.code-viewer-open .app .composer-foot .cp-model {
+  max-width: 158px !important;
+}
+body .app .composer-foot #attachFolderBtn {
+  min-width: max-content !important;
+  overflow: visible !important;
+}

@@ -306,7 +306,7 @@
     if (!pill) return;
     const memLbl = memoryLabel(memoryState);
     const total = Number(memoryState?.total || 0);
-    const label = memLbl || (total >= 12 ? (isZh() ? `长对话 · ${total} 条` : `Long chat · ${total}`) : '');
+    const label = memLbl || (total >= 12 ? (isZh() ? `${total} 条` : `${total} msgs`) : '');
     pill.hidden = !label;
     if (label) {
       pill.innerHTML = ICON_MEMORY + '<span>' + esc(label) + '</span>';
