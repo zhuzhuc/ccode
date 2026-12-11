@@ -907,6 +907,43 @@ async def list_providers() -> dict[str, object]:
     return {"providers": get_available_providers()}
 
 
+@app.get("/api/credentials")
+async def get_credentials() -> dict[str, object]:
+    """Return per-provider saved API key metadata (never raw plaintext keys)."""
+    from ccode.configuration import list_saved_credentials
+    return {"credentials": list_saved_credentials()}
+
+
+@app.post("/api/credentials")
+async def save_credential(request: Request) -> dict[str, object]:
+    """Persist or clear an API key in the DPAPI-encrypted local vault."""
+    from ccode.configuration import set_saved_api_key
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    provider = str(body.get("provider") or "").strip().lower()
+    api_key = str(body.get("api_key") or "").strip()
+    try:
+        creds = set_saved_api_key(provider, api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "credentials": creds}
+
+
+@app.delete("/api/credentials/{provider}")
+async def delete_credential(provider: str) -> dict[str, object]:
+    """Remove a saved provider API key from the local vault."""
+    from ccode.configuration import set_saved_api_key
+    try:
+        creds = set_saved_api_key(provider, "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "credentials": creds}
+
+
 @app.get("/api/models")
 async def list_models(
     ollama_url: str = "http://127.0.0.1:11434",

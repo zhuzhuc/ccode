@@ -1,6 +1,8 @@
 """Small, atomic local configuration helpers, dynamic env resolution, and tuned SQLite."""
 from __future__ import annotations
 
+import base64
+import ctypes
 import json
 import os
 import sqlite3
@@ -96,3 +98,162 @@ def connect_sqlite(path: str | Path, timeout: float = 10.0) -> sqlite3.Connectio
     db.execute("PRAGMA cache_size=-4000")
     db.execute("PRAGMA foreign_keys=ON")
     return db
+
+
+# ─── Encrypted Local Provider API Key Vault ─────────────────────────────────
+
+_CREDENTIAL_PROVIDERS = ("openai", "deepseek", "groq", "custom")
+_PROVIDER_ENV_KEYS = {
+    "openai": "OPENAI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "groq": "GROQ_API_KEY",
+}
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi_protect(plaintext: str) -> str | None:
+    """Encrypt UTF-8 string using Windows DPAPI bound to the current user account."""
+    if os.name != "nt":
+        return None
+    raw = plaintext.encode("utf-8")
+    if not raw:
+        return ""
+    try:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        # CRYPTPROTECT_UI_FORBIDDEN = 0x1
+        ok = crypt32.CryptProtectData(
+            ctypes.byref(in_blob), "ccode-api-key", None, None, None, 0x1, ctypes.byref(out_blob)
+        )
+        if not ok:
+            return None
+        try:
+            encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+            return base64.b64encode(encrypted).decode("ascii")
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _dpapi_unprotect(encoded: str) -> str:
+    """Decrypt a Windows DPAPI base64 payload."""
+    if os.name != "nt" or not encoded:
+        return ""
+    try:
+        raw = base64.b64decode(encoded.encode("ascii"))
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        in_blob = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out_blob = _DATA_BLOB()
+        ok = crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)
+        )
+        if not ok:
+            return ""
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8", errors="ignore")
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return ""
+
+
+def credentials_path() -> Path:
+    """Resolve local credential vault path outside project repositories."""
+    explicit = env("CREDENTIALS_PATH")
+    if explicit:
+        return Path(explicit).expanduser()
+    raw_dir = env("DATA_DIR")
+    if raw_dir:
+        return Path(raw_dir).expanduser() / "provider_keys.json"
+    return Path.home() / ".ccode" / "provider_keys.json"
+
+
+def mask_api_key(key: str) -> str:
+    clean = (key or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "••••" + clean[-2:] if len(clean) >= 4 else "••••"
+    prefix = clean[:3] if clean.startswith("sk-") else clean[:2]
+    return f"{prefix}••••{clean[-4:]}"
+
+
+def _read_credential_store() -> dict[str, Any]:
+    path = credentials_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def get_saved_api_key(provider: str) -> str:
+    prov = (provider or "").strip().lower()
+    if prov not in _CREDENTIAL_PROVIDERS:
+        return ""
+    store = _read_credential_store()
+    entry = store.get(prov)
+    if isinstance(entry, str):
+        return entry.strip()
+    if not isinstance(entry, dict):
+        return ""
+    enc = str(entry.get("enc") or "")
+    val = str(entry.get("v") or "")
+    if not val:
+        return ""
+    if enc == "dpapi":
+        return _dpapi_unprotect(val).strip()
+    return val.strip()
+
+
+def set_saved_api_key(provider: str, api_key: str) -> dict[str, dict[str, Any]]:
+    prov = (provider or "").strip().lower()
+    if prov not in _CREDENTIAL_PROVIDERS:
+        raise ValueError(f"Unsupported provider: {provider}")
+    store = _read_credential_store()
+    clean = (api_key or "").strip()
+    if not clean:
+        store.pop(prov, None)
+    else:
+        protected = _dpapi_protect(clean)
+        if protected:
+            store[prov] = {"enc": "dpapi", "v": protected, "updated_at": int(time.time())}
+        else:
+            store[prov] = {"enc": "plain", "v": clean, "updated_at": int(time.time())}
+    path = credentials_path()
+    write_json_atomic(path, store)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return list_saved_credentials()
+
+
+def list_saved_credentials() -> dict[str, dict[str, Any]]:
+    store = _read_credential_store()
+    result: dict[str, dict[str, Any]] = {}
+    for prov in _CREDENTIAL_PROVIDERS:
+        saved_val = get_saved_api_key(prov)
+        env_name = _PROVIDER_ENV_KEYS.get(prov, "")
+        env_val = os.environ.get(env_name, "").strip() if env_name else ""
+        entry = store.get(prov)
+        encrypted = isinstance(entry, dict) and entry.get("enc") == "dpapi"
+        result[prov] = {
+            "saved": bool(saved_val),
+            "masked": mask_api_key(saved_val) if saved_val else (mask_api_key(env_val) if env_val else ""),
+            "encrypted": bool(saved_val and encrypted),
+            "env_configured": bool(env_val),
+        }
+    return result

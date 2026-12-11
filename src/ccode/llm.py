@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from ccode.configuration import env as _cfg_env
+from ccode.configuration import env as _cfg_env, get_saved_api_key as _get_saved_api_key
 
 
 # ─── Proxy handling for local endpoints ────────────────────────────────────
@@ -186,14 +186,15 @@ class LlmTruncatedError(LlmError):
     """Incomplete generations must never become executable tool arguments."""
 
 
-def check_generation(data: dict[str, Any], kind: str | None = None) -> None:
+def check_generation(data: dict[str, Any], kind: str | None = None, *, budget: int | None = None) -> None:
     kind = kind or _GENERATION_MODE.get()
     reasons = [data.get('done_reason')]
     reasons.extend(choice.get('finish_reason') for choice in data.get('choices', []))
     if 'length' in reasons:
         setting = 'CCODE_' + kind.upper() + '_MAX_TOKENS'
+        limit = budget if budget is not None else output_budget(kind)
         raise LlmTruncatedError(
-            f'模型输出被长度限制截断（预算 {output_budget(kind)} tokens），本次生成未完成。'
+            f'模型输出被长度限制截断（预算 {limit} tokens），本次生成未完成。'
             f'未采用不完整的工具参数。请缩小单次任务，或调整 {setting}；'
             '如果仍然截断，请缩短上下文或检查模型自身上限。')
 
@@ -310,9 +311,34 @@ class LLMProvider(ABC):
         if data.get("prompt_eval_duration"):
             self.usage["prompt_eval_duration_ns"] = int(self.usage.get("prompt_eval_duration_ns") or 0) + int(data.get("prompt_eval_duration") or 0)
 
+    def _is_reasoning_model(self) -> bool:
+        low_m = (self.model or "").lower()
+        return any(k in low_m for k in (
+            "deepseek-v4", "deepseek-flash", "deepseek-reasoner", "deepseek-r1",
+            "qwen3", "qwq", "o1", "o3", "o4", "gpt-5", "codex",
+            "claude-3.7", "claude-4", "gemini-2.5", "gemini-3",
+        ))
+
+    def _effective_output_budget(self, kind: str | None = None) -> int:
+        eff_kind = kind or _GENERATION_MODE.get()
+        suffix = eff_kind.upper() + '_MAX_TOKENS'
+        if _cfg_env(suffix) is not None:
+            return output_budget(eff_kind)
+        base = output_budget(eff_kind)
+        if eff_kind not in {'text', 'tool'}:
+            return base
+        if self._is_reasoning_model():
+            # Reasoning models count thinking tokens inside max_tokens; 4096 truncates answers.
+            if self.provider_id != "ollama":
+                return 32768 if self.reasoning_effort == "high" else 16384
+            return 16384 if self.reasoning_effort == "high" else 8192
+        if self.reasoning_effort == "high":
+            return max(base, 16384 if self.provider_id != "ollama" else 8192)
+        return base
+
     def _completion_limit(self, kind: str | None = None) -> dict[str, int]:
         key = 'max_completion_tokens' if self.provider_id == 'openai' else 'max_tokens'
-        return {key: output_budget(kind)}
+        return {key: self._effective_output_budget(kind)}
 
     @abstractmethod
     async def complete_json(self, prompt: str) -> dict[str, Any]:
@@ -326,10 +352,11 @@ class LLMProvider(ABC):
 
     async def stream_text(self, prompt: str):
         """Stream public answer text; forward optional thinking tokens to reasoning sink if set."""
+        budget = self._effective_output_budget()
         if self.provider_id == "ollama":
             endpoint = self.base_url + "/api/generate"
             payload: dict[str, Any] = {"model": self.model, "prompt": prompt, "stream": True,
-                       "options": {"temperature": 0.7, "num_predict": output_budget()}}
+                       "options": {"temperature": 0.7, "num_predict": budget}}
             think_flag = self._ollama_think_param()
             if think_flag is not None:
                 payload["think"] = think_flag
@@ -340,8 +367,8 @@ class LLMProvider(ABC):
                        "messages": [{"role": "user", "content": prompt}]}
             if self.provider_id == "openai":
                 payload["stream_options"] = {"include_usage": True}
-                if self._supports_openai_reasoning_effort():
-                    payload["reasoning_effort"] = self.reasoning_effort
+            if self._supports_openai_reasoning_effort():
+                payload["reasoning_effort"] = self.reasoning_effort
             headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
             for retry_plain in (False, True):
@@ -361,7 +388,7 @@ class LLMProvider(ABC):
                     # Some compatibility servers ignore stream=true and return JSON.
                     if "application/json" in response.headers.get("content-type", ""):
                         data = json.loads(await response.aread())
-                        check_generation(data)
+                        check_generation(data, budget=budget)
                         self._record_usage(data)
                         if self.provider_id == "ollama" and data.get("thinking") and callable(self._reasoning_sink):
                             self._reasoning_sink(str(data["thinking"]))
@@ -373,7 +400,7 @@ class LLMProvider(ABC):
                         if self.provider_id == "ollama":
                             if line.strip():
                                 data = json.loads(line)
-                                check_generation(data)
+                                check_generation(data, budget=budget)
                                 if data.get("done"):
                                     self._record_usage(data)
                                 finished = finished or bool(data.get('done'))
@@ -387,7 +414,7 @@ class LLMProvider(ABC):
                                 break
                             if raw:
                                 data = json.loads(raw)
-                                check_generation(data)
+                                check_generation(data, budget=budget)
                                 if data.get("usage"):
                                     self._record_usage(data)
                                 choices = data.get("choices") or []
@@ -503,11 +530,12 @@ class OllamaProvider(LLMProvider):
             raise LlmError(f"Ollama returned invalid JSON: {raw[:400]}")
 
     async def complete_text(self, prompt: str) -> str:
+        budget = self._effective_output_budget()
         payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.7, "num_predict": output_budget()},
+            "options": {"temperature": 0.7, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()
         if think_flag is not None:
@@ -525,19 +553,21 @@ class OllamaProvider(LLMProvider):
             else:
                 raise
         data = response.json()
-        check_generation(data)
+        check_generation(data, budget=budget)
         self._record_usage(data)
         return data.get("response", "").strip()
 
     async def chat_tools(self, messages: list[dict[str, Any]],
                          tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Native tool calling through /api/chat."""
+        mode = "tool" if tools else "text"
+        budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "tools": tools,
             "stream": False,
-            "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
+            "options": {"temperature": 0.1, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()
         if think_flag is not None:
@@ -555,7 +585,7 @@ class OllamaProvider(LLMProvider):
             else:
                 raise
         data = response.json()
-        check_generation(data, "tool" if tools else "text")
+        check_generation(data, mode, budget=budget)
         self._record_usage(data)
         message = data.get("message") or {}
         out: dict[str, Any] = {
@@ -569,12 +599,14 @@ class OllamaProvider(LLMProvider):
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
         """Stream native tool-calling turns through /api/chat."""
+        mode = "tool" if tools else "text"
+        budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "tools": tools,
             "stream": True,
-            "options": {"temperature": 0.1, "num_predict": output_budget("tool" if tools else "text")},
+            "options": {"temperature": 0.1, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()
         if think_flag is not None:
@@ -745,7 +777,7 @@ class OpenAICompatProvider(LLMProvider):
             f"{self.base_url}/chat/completions", payload, headers=self._headers(),
             timeout=TEXT_TIMEOUT)
         data = response.json()
-        check_generation(data, mode)
+        check_generation(data, mode, budget=self._effective_output_budget(mode))
         self._record_usage(data)
         message = (data.get("choices") or [{}])[0].get("message") or {}
         out: dict[str, Any] = {
@@ -760,6 +792,7 @@ class OpenAICompatProvider(LLMProvider):
                                 tools: list[dict[str, Any]]):
         """Stream native tool-calling turns through OpenAI-compatible /chat/completions."""
         mode = "tool" if tools else "text"
+        budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -788,7 +821,7 @@ class OpenAICompatProvider(LLMProvider):
                             raise format_provider_error(error, self.provider_id) from error
                     if "application/json" in response.headers.get("content-type", ""):
                         data = json.loads(await response.aread())
-                        check_generation(data, mode)
+                        check_generation(data, mode, budget=budget)
                         self._record_usage(data)
                         message = (data.get("choices") or [{}])[0].get("message") or {}
                         chunk: dict[str, Any] = {
@@ -813,7 +846,7 @@ class OpenAICompatProvider(LLMProvider):
                         if not raw:
                             continue
                         data = json.loads(raw)
-                        check_generation(data, mode)
+                        check_generation(data, mode, budget=budget)
                         if data.get("usage"):
                             self._record_usage(data)
                         choices = data.get("choices") or []
@@ -896,6 +929,8 @@ def create_llm(
         model = cfg["default_model"]
     if not base_url:
         base_url = cfg["base_url"]
+    if not api_key and provider != "ollama":
+        api_key = _get_saved_api_key(provider)
     if not api_key and cfg.get("needs_key"):
         api_key = os.environ.get(cfg.get("env_key", ""), "")
 
@@ -911,7 +946,7 @@ def get_available_providers() -> list[dict[str, Any]]:
         has_key = True
         if cfg.get("needs_key"):
             env_key = cfg.get("env_key", "")
-            has_key = bool(os.environ.get(env_key, "") if env_key else False)
+            has_key = bool(_get_saved_api_key(pid) or (os.environ.get(env_key, "") if env_key else False))
         result.append({
             "id": pid,
             "label": cfg["label"],

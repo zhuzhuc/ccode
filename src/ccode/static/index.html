@@ -481,7 +481,8 @@
         </div>
         <div class="field" id="apiKeyGroup">
           <label class="field-label" for="apiKey">API Key</label>
-          <input type="password" id="apiKey" placeholder="仅本次会话有效" autocomplete="off">
+          <input type="password" id="apiKey" placeholder="输入 API Key（自动加密保存至本机，重启不丢失）" autocomplete="off">
+          <div class="api-key-status" id="apiKeyStatus" hidden></div>
         </div>
         <div class="field" id="ollamaUrlGroup">
           <label class="field-label" for="ollamaUrl" data-i18n="ollama_url">Ollama 地址</label>

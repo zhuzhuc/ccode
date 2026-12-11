@@ -243,3 +243,49 @@ def test_post_api_models_discovers_live_deepseek_models_with_api_key(monkeypatch
         assert 'deepseek-flash' in names and 'deepseek-v4-pro' in names
     assert seen_auth and seen_auth[0][0].endswith('/v1/models')
     assert seen_auth[0][1] == 'Bearer sk-test-123'
+
+
+def test_encrypted_credential_vault_persists_per_provider_and_never_leaks_plaintext(tmp_path, monkeypatch):
+    import os
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    vault_file = tmp_path / 'provider_keys.json'
+    monkeypatch.setenv('CCODE_CREDENTIALS_PATH', str(vault_file))
+    secret = 'sk-deepseek-supersecret-9876'
+
+    with TestClient(web.app) as client:
+        r_save = client.post('/api/credentials', json={'provider': 'deepseek', 'api_key': secret})
+        assert r_save.status_code == 200
+        info = r_save.json()['credentials']['deepseek']
+        assert info['saved'] is True
+        assert secret not in json.dumps(r_save.json())
+        assert info['masked'].endswith('9876')
+
+        r_get = client.get('/api/credentials')
+        assert r_get.status_code == 200
+        assert r_get.json()['credentials']['deepseek']['saved'] is True
+        assert secret not in r_get.text
+
+        raw_disk = vault_file.read_text(encoding='utf-8')
+        if os.name == 'nt':
+            assert secret not in raw_disk
+            assert '"dpapi"' in raw_disk
+
+        # create_llm resolves the saved key automatically when api_key is omitted.
+        resolved = llm.create_llm(provider='deepseek', model='deepseek-v4-pro', api_key='')
+        assert resolved.api_key == secret
+
+        r_del = client.delete('/api/credentials/deepseek')
+        assert r_del.status_code == 200
+        assert r_del.json()['credentials']['deepseek']['saved'] is False
+        assert llm.create_llm(provider='deepseek', model='deepseek-v4-pro', api_key='').api_key == ''
+
+
+def test_reasoning_models_automatically_raise_output_token_budget():
+    pro_high = llm.OpenAICompatProvider('deepseek-v4-pro', 'https://api.deepseek.com/v1', provider_id='deepseek', reasoning_effort='high')
+    assert pro_high._completion_limit('text')['max_tokens'] == 32768
+    flash_med = llm.OpenAICompatProvider('deepseek-flash', 'https://api.deepseek.com/v1', provider_id='deepseek', reasoning_effort='medium')
+    assert flash_med._completion_limit('text')['max_tokens'] == 16384
+    plain = llm.OpenAICompatProvider('gpt-4o-mini', 'https://api.openai.com/v1', provider_id='openai', reasoning_effort='medium')
+    assert plain._completion_limit('text')['max_completion_tokens'] == 4096

@@ -389,6 +389,101 @@ let currentTab = 'chat', vulnCache = [], activeReportRunId = null;
 let selectedProvider = 'ollama';
 let providerModels = {};
 const providerKeys = {};
+let savedCredentials = {};
+let apiKeySaveTimer = 0;
+
+function hasProviderKey(prov = selectedProvider) {
+  if (!prov || prov === 'ollama') return true;
+  if (prov === selectedProvider && $('apiKey')?.value?.trim()) return true;
+  if ((providerKeys[prov] || '').trim()) return true;
+  const cred = savedCredentials[prov];
+  return Boolean(cred && (cred.saved || cred.env_configured));
+}
+
+function renderApiKeyStatus() {
+  const input = $('apiKey');
+  const box = $('apiKeyStatus');
+  const prov = selectedProvider;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const cred = savedCredentials[prov] || null;
+  if (input) {
+    if (cred?.saved) {
+      input.placeholder = zh
+        ? `已加密保存 (${cred.masked}) · 留空保持不变，输入新 Key 覆盖`
+        : `Saved securely (${cred.masked}) · Leave blank to keep`;
+    } else if (cred?.env_configured) {
+      input.placeholder = zh
+        ? `已检测到环境变量 (${cred.masked}) · 输入可覆盖保存`
+        : `Using env var (${cred.masked}) · Enter key to override`;
+    } else {
+      input.placeholder = zh
+        ? '输入 API Key（自动加密保存至本机，重启不丢失）'
+        : 'Enter API Key (saved encrypted locally across restarts)';
+    }
+  }
+  if (!box) return;
+  if (!prov || prov === 'ollama' || (!cred?.saved && !cred?.env_configured)) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  const label = cred.saved
+    ? (zh ? `✓ 已${cred.encrypted ? '加密' : ''}保存在本机 · ${cred.masked}` : `✓ Saved locally · ${cred.masked}`)
+    : (zh ? `✓ 已使用系统环境变量 · ${cred.masked}` : `✓ Using env var · ${cred.masked}`);
+  box.innerHTML = `<span class="aks-text">${esc(label)}</span>` +
+    (cred.saved ? `<button type="button" class="aks-clear" id="clearApiKeyBtn">${zh ? '清除' : 'Clear'}</button>` : '');
+  box.querySelector('#clearApiKeyBtn')?.addEventListener('click', async () => {
+    await deleteSavedApiKey(prov);
+  });
+}
+
+async function loadSavedCredentials() {
+  try {
+    const d = await apiJson('/api/credentials');
+    savedCredentials = d.credentials || {};
+    renderApiKeyStatus();
+    updateConnectionStatus();
+    if (selectedProvider !== 'ollama' && hasProviderKey(selectedProvider) && typeof window.ccodeRefreshCloudModels === 'function') {
+      window.ccodeRefreshCloudModels(selectedProvider, true);
+    }
+  } catch {}
+}
+
+async function persistApiKey(prov, rawKey) {
+  const targetProv = prov || selectedProvider;
+  const clean = String(rawKey || '').trim();
+  if (!targetProv || targetProv === 'ollama' || !clean) return;
+  try {
+    const d = await apiJson('/api/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: targetProv, api_key: clean }),
+    });
+    savedCredentials = d.credentials || savedCredentials;
+    renderApiKeyStatus();
+    updateConnectionStatus();
+    if (typeof window.ccodeRefreshCloudModels === 'function') {
+      window.ccodeRefreshCloudModels(targetProv, true);
+    }
+  } catch {}
+}
+
+async function deleteSavedApiKey(prov) {
+  const targetProv = prov || selectedProvider;
+  if (!targetProv || targetProv === 'ollama') return;
+  try {
+    const d = await apiJson('/api/credentials/' + encodeURIComponent(targetProv), { method: 'DELETE' });
+    savedCredentials = d.credentials || {};
+    delete providerKeys[targetProv];
+    if (targetProv === selectedProvider && $('apiKey')) $('apiKey').value = '';
+    renderApiKeyStatus();
+    updateConnectionStatus();
+    toast((typeof lang === 'undefined' || lang === 'zh') ? '已清除本机保存的 API Key' : 'Cleared saved API Key', 'inf');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
 let chatHistory = [];  // persisted message log
 let currentThreadKey = localStorage.getItem('cyberfox_current_thread') || null;
 let savingThreadSnapshot = false;
@@ -1072,6 +1167,7 @@ addEventListener('DOMContentLoaded', () => {
   updateLang();
   loadSettings();
   updateProviderUI();
+  loadSavedCredentials();
   loadModels();
   loadPlaybooks();
   buildToolList('toolListRight');
@@ -2347,12 +2443,17 @@ function setupEvents() {
 
   $('providerSelect').addEventListener('change', e => {
     providerModels[selectedProvider] = getModel();
-    providerKeys[selectedProvider] = $('apiKey').value;
+    const prevKey = $('apiKey').value.trim();
+    if (prevKey && selectedProvider !== 'ollama') {
+      providerKeys[selectedProvider] = prevKey;
+      persistApiKey(selectedProvider, prevKey);
+    }
     selectedProvider = e.target.value;
     $('apiKey').value = providerKeys[selectedProvider] || '';
     $('modelCustom').value = providerModels[selectedProvider] || '';
     selectedModel = providerModels[selectedProvider] || '';
     updateProviderUI();
+    renderApiKeyStatus();
     loadModels();
     saveSettings();
     updateModelBadge();
@@ -2360,8 +2461,22 @@ function setupEvents() {
 
   $('modelSelect').addEventListener('change', e => { selectedModel = e.target.value; saveSettings(); updateModelBadge(); });
 
-  // Auto-save all settings
-  $('apiKey').addEventListener('input', saveSettings);
+  // Auto-save all settings + persist API key securely to local DPAPI vault
+  $('apiKey').addEventListener('input', () => {
+    const val = $('apiKey').value.trim();
+    providerKeys[selectedProvider] = val;
+    saveSettings();
+    updateConnectionStatus();
+    clearTimeout(apiKeySaveTimer);
+    if (val && selectedProvider !== 'ollama') {
+      apiKeySaveTimer = setTimeout(() => persistApiKey(selectedProvider, val), 550);
+    }
+  });
+  $('apiKey').addEventListener('blur', () => {
+    clearTimeout(apiKeySaveTimer);
+    const val = $('apiKey').value.trim();
+    if (val && selectedProvider !== 'ollama') persistApiKey(selectedProvider, val);
+  });
   $('ollamaUrl').addEventListener('input', saveSettings);
   let modelReloadTimer;
   $('ollamaUrl').addEventListener('input', () => {
@@ -2937,7 +3052,7 @@ function updateConnectionStatus(state, message) {
   if (!model) {
     nextState = 'warn';
     nextMessage = t('model_missing');
-  } else if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !$('apiKey').value.trim()) {
+  } else if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
   }
@@ -2959,7 +3074,11 @@ async function testConnection() {
       body: JSON.stringify({message: 'connection test', provider, model: getModel() || '',
         ollama_url: base, api_key: $('apiKey').value})
     });
-    if (provider === selectedProvider && base === getBaseUrl()) updateConnectionStatus('ok', lang === 'zh' ? '接口连接成功' : 'API connected');
+    if (provider === selectedProvider && base === getBaseUrl()) {
+      const typedKey = $('apiKey').value.trim();
+      if (typedKey && provider !== 'ollama') await persistApiKey(provider, typedKey);
+      updateConnectionStatus('ok', lang === 'zh' ? '接口连接成功' : 'API connected');
+    }
   } catch (e) {
     if (provider === selectedProvider && base === getBaseUrl()) updateConnectionStatus('err', e.message);
   } finally { button.disabled = false; }
@@ -3311,7 +3430,7 @@ async function startFullScan() {
   const normalizedTarget = normalizeTargetField();
   if (!normalizedTarget) { addChat('agent', t('enter_target')); return; }
   rememberRecentTarget(normalizedTarget);
-  if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !$('apiKey').value.trim()) {
+  if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
     const name = selectedProvider === 'deepseek' ? 'DeepSeek' : selectedProvider === 'groq' ? 'Groq' : 'OpenAI';
     addChat('system', name + (lang === 'zh' ? ' API Key 未填写，请先在模型配置中填写 API Key' : ' API Key is required. Enter it in Model Config.'));
     toast(lang === 'zh' ? '请先填写 API Key' : 'Enter the API Key first', 'err');
