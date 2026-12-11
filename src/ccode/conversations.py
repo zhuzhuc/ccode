@@ -511,8 +511,23 @@ class StoredConversation(HistorySlice):
             self.pending.clear()
 
 
-def model_context_budget(model: str | None = None) -> tuple[int, int]:
+def model_context_budget(model: str | None = None, provider: str | None = None) -> tuple[int, int]:
     """Return adaptive (char_budget, max_messages) matched to the active model's context size."""
+    import os
+    prov = (provider or "").strip().lower()
+    if prov == "ollama":
+        raw_ctx = os.environ.get("CCODE_OLLAMA_NUM_CTX") or os.environ.get("OLLAMA_CONTEXT_LENGTH") or ""
+        try:
+            ctx_tokens = int(raw_ctx) if raw_ctx.strip() else 4096
+        except ValueError:
+            ctx_tokens = 4096
+        if ctx_tokens <= 0:
+            ctx_tokens = 4096
+        # Reserve headroom for system prompt, tool schemas, and output tokens so local Ollama
+        # never triggers destructive slot context shift (n_discard).
+        char_budget = max(5500, min(48000, int(ctx_tokens * 1.8)))
+        max_msgs = max(10, min(40, ctx_tokens // 340))
+        return char_budget, max_msgs
     m = (model or "").strip().lower()
     if not m:
         return 48000, 40
@@ -537,9 +552,10 @@ def _compact_old_tool_output(content: str, limit: int = 1800) -> str:
 
 
 def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
-                   model: str | None = None, max_messages: int | None = None) -> list[dict[str, str]]:
+                   model: str | None = None, provider: str | None = None,
+                   max_messages: int | None = None) -> list[dict[str, str]]:
     """Bound both native and text prompts with model-aware budgets and tool-noise trimming."""
-    default_budget, default_max = model_context_budget(model)
+    default_budget, default_max = model_context_budget(model, provider=provider)
     eff_budget = default_budget if budget is None else int(budget)
     eff_max = default_max if max_messages is None else int(max_messages)
     tail_slice = messages[-eff_max:] if eff_max > 0 else []
@@ -560,9 +576,10 @@ def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
     return list(reversed(result))
 
 
-def overflow_count(messages: list[dict[str, str]], *, model: str | None = None) -> int:
+def overflow_count(messages: list[dict[str, str]], *, model: str | None = None,
+                   provider: str | None = None) -> int:
     """How many leading messages are no longer sent verbatim to the model."""
-    return max(0, len(messages) - len(context_window(messages, model=model)))
+    return max(0, len(messages) - len(context_window(messages, model=model, provider=provider)))
 
 
 def fork_cut(messages: list[dict[str, str]], user_text: str, same_after: int = 0,

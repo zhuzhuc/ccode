@@ -252,9 +252,29 @@
     return lines.map(ln => '<span class="md-cl">' + renderLine(ln) + '</span>').join('\n');
   }
 
+  function safeSvgDataUri(rawSvg) {
+    const trimmed = String(rawSvg || '').trim();
+    if (!/^<svg\b[\s\S]*<\/svg>\s*$/i.test(trimmed) || trimmed.length > 60000) return '';
+    // Defense-in-depth: strip scripts, event handlers, foreignObject, and javascript: URIs
+    // even though <img>-embedded SVGs are already sandboxed by the browser.
+    let clean = trimmed
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript\s*:/gi, '');
+    if (!/\bxmlns\s*=/i.test(clean)) {
+      clean = clean.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    try {
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(clean);
+    } catch {
+      return '';
+    }
+  }
+
   // Single code-block renderer: shared markup guarantees one dedicated copy control,
   // syntax highlighting, pure-CSS line numbers, run-in-terminal for shell blocks,
-  // and fold/word-wrap controls for long blocks.
+  // safe sandboxed SVG preview, and fold/word-wrap controls for long blocks.
   function codeBlock(language, code) {
     const langRaw = String(language || '').trim();
     const langLow = langRaw.toLowerCase();
@@ -265,6 +285,12 @@
     const hasWideLine = lines.some(l => l.length >= 100);
     const isDiff = langLow === 'diff' || langLow === 'patch';
     const defaultLinenos = !isDiff && lineCount >= 6;
+    const svgUri = (langLow === 'svg' || ((langLow === 'xml' || langLow === 'html') && /^\s*<svg\b/i.test(body)))
+      ? safeSvgDataUri(body)
+      : '';
+    const svgPreview = svgUri
+      ? '<div class="md-svg-preview"><img class="md-svg-img" src="' + svgUri + '" alt="SVG 预览" loading="lazy"></div>'
+      : '';
     const runBtn = SHELL_LANGS.has(langLow)
       ? '<button type="button" data-run-code data-lang="' + escape(langLow) + '" title="填入内嵌终端，按 Enter 执行" aria-label="发送到终端">终端运行</button>'
       : '';
@@ -283,10 +309,10 @@
     const foldBar = isLong
       ? '<button type="button" class="md-code-expand-bar" data-fold-code>展开完整代码（共 ' + lineCount + ' 行）</button>'
       : '';
-    const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : ''].filter(Boolean).join(' ');
+    const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : '', svgUri ? 'has-svg-preview' : ''].filter(Boolean).join(' ');
     return '<div class="' + cls + '" data-lines="' + lineCount + '"><div class="md-code-head"><span class="md-code-lang">' +
       escape(langRaw || 'code') + lineBadge + '</span><span class="md-code-actions">' + runBtn + lineNoBtn + wrapBtn + foldBtn +
-      '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div><pre><code>' +
+      '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div>' + svgPreview + '<pre><code>' +
       renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }
 
@@ -294,7 +320,7 @@
     const math=protectMath(normalized);
     const lines=math.text.split('\n');
     let i=0,html='';
-    const starts=n=>/^(\s*```|#{1,6}\s|\s*[-+*]\s|\s*\d+\.\s|>\s?|\s*(?:---+|\*\*\*+)\s*$)/.test(lines[n]||'')||divider(lines[n+1]);
+    const starts=n=>/^(\s*```|\s*<svg\b|#{1,6}\s|\s*[-+*]\s|\s*\d+\.\s|>\s?|\s*(?:---+|\*\*\*+)\s*$)/i.test(lines[n]||'')||divider(lines[n+1]);
     while(i<lines.length){
       const line=lines[i];
       if(!line.trim()){i++;continue;}
@@ -302,6 +328,22 @@
       if(fence){
         const code=[];i++;while(i<lines.length&&!/^\s*```\s*$/.test(lines[i]))code.push(lines[i++]);if(i<lines.length)i++;
         html+=codeBlock(fence[1], code.join('\n'));continue;
+      }
+      if(/^\s*<svg\b/i.test(line)){
+        let endIdx=-1;
+        for(let j=i;j<lines.length;j++){
+          if(/<\/svg>/i.test(lines[j])){endIdx=j;break;}
+        }
+        if(endIdx>=i){
+          const svgBlock=lines.slice(i,endIdx+1).join('\n');
+          const closeMatch=svgBlock.match(/^([\s\S]*?<\/svg>)([\s\S]*)$/i);
+          if(closeMatch){
+            html+=codeBlock('svg', closeMatch[1].trim());
+            const trailing=closeMatch[2].trim();
+            if(trailing)html+='<p>'+inline(trailing)+'</p>';
+            i=endIdx+1;continue;
+          }
+        }
       }
       const heading=line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
       if(heading){const level=heading[1].length;html+='<h'+level+'>'+inline(heading[2])+'</h'+level+'>';i++;continue;}

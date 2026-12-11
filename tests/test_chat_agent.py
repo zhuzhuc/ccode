@@ -563,3 +563,53 @@ def test_advice_deflection_guard_forces_tool_execution_instead_of_diy_commands()
     assert llm.calls == 3
     assert result['tool_calls'] == 1
     assert 'executed-ok' in result['response']
+
+
+def test_stream_chat_does_not_leak_previous_turn_progress_and_bounds_ollama_budget(monkeypatch):
+    import httpx
+    from ccode.chat_support import may_need_tools, _chat_progress
+    from ccode.conversations import model_context_budget
+
+    assert not may_need_tools('请生成一个 SVG：一只鹈鹕正在骑自行车。直接输出完整可运行的 SVG 代码。')
+    assert may_need_tools('帮我运行测试')
+    ollama_chars, ollama_msgs = model_context_budget('huihui_ai/qwen3-abliterated:30b', provider='ollama')
+    assert 5000 <= ollama_chars <= 10000 and ollama_msgs <= 16
+
+    cid = 'sse-no-leak-' + __import__('uuid').uuid4().hex[:8]
+    # Simulate stale progress left behind by a previous turn on the same conversation.
+    _chat_progress[cid] = {
+        'steps': [
+            {'type': 'think', 'tool': 'think', 'summary': '读取本机系统与硬件配置信息', 'ok': True},
+            {'tool': 'win_system_info', 'call_id': 'stale-1', 'summary': '读取本机系统与硬件配置信息', 'ok': True},
+            {'type': 'reasoning', 'tool': 'reasoning', 'summary': '旧回合思考', 'output': '旧回合思考内容', 'ok': True},
+        ],
+        'deltas': ['旧回合残留'],
+        'done': True,
+        'ts': 1e12,
+    }
+
+    class CleanSvgLlm:
+        async def stream_text(self, prompt):
+            yield '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40"/></svg>'
+
+    monkeypatch.setattr(webmod, 'create_llm', lambda **kw: CleanSvgLlm())
+
+    async def run_stream():
+        transport = httpx.ASGITransport(app=webmod.app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+            resp = await client.post('/api/chat/stream', json={
+                'conversation_id': cid,
+                'message': '请生成一个 SVG：一只鹈鹕正在骑自行车。直接输出完整可运行的 SVG 代码。',
+                'model': 'huihui_ai/qwen3-abliterated:30b',
+                'provider': 'ollama',
+                'use_tools': True,
+            })
+            assert resp.status_code == 200
+            return resp.text
+
+    sse_text = asyncio.run(run_stream())
+    assert 'stale-1' not in sse_text
+    assert '旧回合思考' not in sse_text
+    assert '旧回合残留' not in sse_text
+    assert 'win_system_info' not in sse_text
+    assert '<svg' in sse_text

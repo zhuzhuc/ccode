@@ -7114,6 +7114,25 @@ body .app .harness-answer p:last-child {
   margin-bottom: 0;
 }
 
+body .app .md-svg-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 16px;
+  border-bottom: 1px solid var(--h-line);
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--h-ink) 8%, transparent) 1px, transparent 0) 0 0 / 16px 16px,
+    color-mix(in srgb, #ffffff 94%, var(--h-bg));
+}
+
+body .app .md-svg-preview .md-svg-img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  height: auto;
+  object-fit: contain;
+}
+
 body .app .harness-turn .msg-tools {
   opacity: 0.42;
   transition: opacity 0.16s ease;

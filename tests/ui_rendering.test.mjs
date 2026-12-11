@@ -741,3 +741,17 @@ test('harness deduplicates matching think/tool rows, hides redundant live footer
   assert.ok(ctx.formatStepRichHtml({ tool: 'win_network_services' }, false, false).includes('监听端口与网络服务'));
   assert.ok(ctx.formatStepRichHtml({ tool: 'project_file_search', summary: 'run_chat_turn' }, false, false).includes('Searched'));
 });
+
+test('Markdown auto-wraps bare SVG blocks and renders sanitized data-URI preview', () => {
+  const raw = '绘制结果：\n\n<svg width="200" height="150" onload="alert(1)"><script>alert(1)</script><circle cx="50" cy="100" r="15" fill="gray" /></svg>';
+  const html = render(raw);
+  assert.ok(html.includes('has-svg-preview'));
+  assert.ok(html.includes('class="md-svg-img"'));
+  assert.ok(html.includes('data:image/svg+xml;charset=utf-8,'));
+  assert.ok(!html.includes('alert(1)"'), 'event handler must be stripped from preview data URI');
+  const uriMatch = html.match(/src="(data:image\/svg\+xml;charset=utf-8,[^"]+)"/);
+  assert.ok(uriMatch);
+  const decoded = decodeURIComponent(uriMatch[1].slice('data:image/svg+xml;charset=utf-8,'.length));
+  assert.ok(!/<script/i.test(decoded) && !/onload=/i.test(decoded));
+  assert.ok(decoded.includes('xmlns="http://www.w3.org/2000/svg"'));
+});

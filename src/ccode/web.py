@@ -991,6 +991,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         root = _select_project(cid, folder)['root']
         request = request.model_copy(update={'folder_path': root})
     project_token = project_root.set(request.folder_path)
+    _chat_progress.pop(cid, None)
     _chat_tasks[cid] = asyncio.current_task()
     token = terminal_context.set(cid)
     try:
@@ -1045,7 +1046,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         else:
             total_chars = sum(len(str(m.get("content", ""))) for m in all_msgs)
             rounds = sum(1 for m in all_msgs if m.get("role") == "user")
-        win_msgs = context_window(all_msgs)
+        win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
         win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
         step_count = len(result.get("steps") or []) or int(result.get("tool_calls") or 0)
         raw_usage = result.get("usage") or {}
@@ -1076,7 +1077,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             "reported_tok_per_sec": reported_tps,
             "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
             if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
-            "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model)[0])) * 100))),
+            "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
             "duration_ms": int(elapsed_s * 1000),
             "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
         }
@@ -1146,6 +1147,10 @@ async def stream_chat(request: ChatRequest, http_request: Request) -> StreamingR
     if cid in _chat_tasks:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     request = request.model_copy(update={"conversation_id": cid, "stream": True})
+    # Reset previous turn's progress synchronously before spawning chat() so
+    # the SSE reader can never replay stale steps/reasoning from an earlier turn.
+    _chat_progress.pop(cid, None)
+    _progress_waiter(cid).clear()
 
     async def events():
         task = asyncio.create_task(chat(request))

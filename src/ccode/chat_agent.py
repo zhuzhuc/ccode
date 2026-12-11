@@ -550,7 +550,7 @@ with legal, authorized security research and CTFs!
 
         def _history_text() -> str:
             parts = []
-            for msg in context_window(conversation, model=request.model):
+            for msg in context_window(conversation, model=request.model, provider=request.provider):
                 role, content = msg.get("role"), msg.get("content", "")
                 if role == "user":
                     parts.append(f"User: {content}")
@@ -746,7 +746,7 @@ with legal, authorized security research and CTFs!
         if native:
             native_msgs = [{"role": "system", "content": native_system_prompt +
                             ("\n\n【重要】你必须用简体中文回答，包括列表项。" if cjk else "")}]
-            for past in context_window(conversation[:-1], model=request.model):
+            for past in context_window(conversation[:-1], model=request.model, provider=request.provider):
                 role = past.get("role")
                 if role == "user":
                     native_msgs.append({"role": "user", "content": past.get("content", "")})
