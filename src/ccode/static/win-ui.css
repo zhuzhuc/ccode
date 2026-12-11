@@ -3256,27 +3256,9 @@ body .app .file-chip {
   color: var(--h-ink) !important;
 }
 
-/* 6. Floating Conversation Navigation Rail */
-.rail-mark {
-  transition: width 0.18s var(--ease-spring), opacity 0.16s ease, transform 0.18s var(--ease-spring) !important;
-}
-
+/* 6. Floating Conversation Navigation Rail (base transitions) */
 .rail-mark::before {
-  transition: background-color 0.16s ease;
-}
-
-.rail-mark.active::before,
-.rail-mark.card-open::before,
-.rail-mark:hover::before {
-  background: var(--win-accent) !important;
-}
-
-.rail-pop {
-  border-radius: 14px !important;
-  border: 1px solid var(--win-border-strong) !important;
-  background: var(--win-card) !important;
-  box-shadow: var(--win-popover-shadow) !important;
-  transition: opacity 0.18s var(--ease-spring), transform 0.22s var(--ease-spring), visibility 0.18s !important;
+  transition: width 0.16s var(--ease-spring), background-color 0.16s ease, opacity 0.16s ease, height 0.16s ease;
 }
 
 /* 7. Settings Panel Inputs & Action Buttons Polish */
@@ -6303,19 +6285,183 @@ body .app .model-pop .mp-tier-btn.is-active {
   font-weight: 600 !important;
 }
 
-/* 5. History Rail Preview Popover Fluent Polish */
-body .app .rail-pop {
-  border: 1px solid var(--win-border-strong) !important;
-  border-radius: 14px !important;
-  background: color-mix(in srgb, var(--win-card) 94%, transparent) !important;
-  backdrop-filter: blur(14px) !important;
-  box-shadow: var(--win-popover-shadow) !important;
-  padding: 14px 16px !important;
+/* 5. History Rail Preview Popover — Unified Obsidian Minimalist Theme */
+body .app .chat-rail {
+  position: fixed !important;
+  width: 30px !important;
+  padding: 6px 2px !important;
+  margin-right: 0 !important;
+  gap: 0 !important;
+  z-index: 60 !important;
+  overflow: visible !important;
 }
 
-body .app .rail-mark.active::before,
-body .app .rail-mark.card-open::before {
-  background: var(--win-accent) !important;
+body .app .chat-rail .rail-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  gap: 0;
+}
+
+body .app .chat-rail .rail-mark {
+  position: relative;
+  width: 28px !important;
+  height: 13px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  opacity: 1 !important;
+  transform: none !important;
+  background: transparent !important;
+  border: 0 !important;
+  cursor: pointer;
+}
+
+body .app .chat-rail .rail-mark::after {
+  display: none !important;
+}
+
+body .app .chat-rail .rail-mark::before {
+  content: "";
+  position: absolute;
+  right: 2px;
+  left: auto !important;
+  top: 50%;
+  bottom: auto !important;
+  transform: translateY(-50%);
+  width: calc(10px + var(--rail-grow, 0px));
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--h-ink) 24%, transparent) !important;
+}
+
+body .app .chat-rail .rail-mark.active::before {
+  width: calc(15px + var(--rail-grow, 0px) * 0.65);
+  background: color-mix(in srgb, var(--h-ink) 64%, transparent) !important;
+}
+
+body .app .chat-rail .rail-mark:hover::before,
+body .app .chat-rail .rail-mark.is-hovered::before,
+body .app .chat-rail .rail-mark.card-open::before,
+body .app .chat-rail .rail-mark:focus-visible::before {
+  width: 22px !important;
+  height: 2.5px !important;
+  background: var(--h-ink) !important;
+}
+
+body .app .chat-rail .rail-pop {
+  position: absolute !important;
+  left: auto !important;
+  right: 36px !important;
+  top: 50%;
+  transform: translateY(-50%) translateX(6px) scale(0.985) !important;
+  width: min(312px, calc(100vw - 120px)) !important;
+  max-width: calc(100vw - 88px) !important;
+  padding: 12px 14px !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--win-border-strong) !important;
+  background: color-mix(in srgb, var(--h-composer) 96%, var(--h-sidebar)) !important;
+  color: var(--h-ink) !important;
+  backdrop-filter: blur(18px) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  cursor: pointer;
+  z-index: 64 !important;
+  text-align: left;
+  transition: opacity 0.15s ease, transform 0.18s var(--ease-spring), visibility 0.15s ease !important;
+}
+
+body.theme-dark .app .chat-rail .rail-pop {
+  background: color-mix(in srgb, var(--h-composer) 96%, #000) !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.04) !important;
+}
+
+body .app .chat-rail .rail-pop[hidden] {
+  display: none !important;
+}
+
+body .app .chat-rail .rail-pop.is-open {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transform: translateY(-50%) translateX(0) scale(1) !important;
+}
+
+body .app .chat-rail .rail-pop:hover {
+  border-color: color-mix(in srgb, var(--h-ink) 22%, var(--h-line)) !important;
+}
+
+body .app .chat-rail .rail-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+body .app .chat-rail .rail-pop-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--h-muted) !important;
+  font-size: 11.5px !important;
+  line-height: 1.3;
+}
+
+body .app .chat-rail .rail-pop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--h-soft) !important;
+  border: 1px solid var(--h-line) !important;
+  color: var(--h-ink) !important;
+  font: 600 11px/1 var(--win-mono, ui-monospace, monospace) !important;
+  flex: none;
+}
+
+body .app .chat-rail .rail-pop-hint {
+  font-size: 11px;
+  color: var(--h-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+  flex: none;
+}
+
+body .app .chat-rail .rail-pop-title {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+  font-weight: 600 !important;
+  color: var(--h-ink) !important;
+  margin: 0 0 5px !important;
+}
+
+body .app .chat-rail .rail-pop-summary {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px !important;
+  line-height: 1.55 !important;
+  color: var(--h-muted) !important;
+  margin: 0 !important;
+}
+
+@keyframes navFlash {
+  0% { background: color-mix(in srgb, var(--h-ink) 9%, transparent); border-radius: 14px; }
+  100% { background: transparent; border-radius: 14px; }
 }
 
 /* Split-screen Code Viewer responsive fit: keep composer & subbar 100% unclipped */

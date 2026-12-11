@@ -755,3 +755,97 @@ test('Markdown auto-wraps bare SVG blocks and renders sanitized data-URI preview
   assert.ok(!/<script/i.test(decoded) && !/onload=/i.test(decoded));
   assert.ok(decoded.includes('xmlns="http://www.w3.org/2000/svg"'));
 });
+
+test('history rail shows floating preview card on hover/click and closes cleanly on Escape', () => {
+  const listeners = new Map();
+  const makeNode = (attrs = {}) => {
+    const cls = new Set();
+    const ev = new Map();
+    return {
+      ...attrs,
+      hidden: Boolean(attrs.hidden),
+      textContent: '',
+      innerText: attrs.innerText || '',
+      dataset: {},
+      style: {
+        _p: {},
+        setProperty(k, v) { this._p[k] = v; },
+        removeProperty(k) { delete this._p[k]; },
+      },
+      classList: {
+        add(...xs) { xs.forEach(x => cls.add(x)); },
+        remove(...xs) { xs.forEach(x => cls.delete(x)); },
+        toggle(x, f) { if (f === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); } else if (f) cls.add(x); else cls.delete(x); },
+        contains(x) { return cls.has(x); },
+      },
+      setAttribute() {},
+      getBoundingClientRect() { return { top: 200, left: 800, right: 830, bottom: 320, width: 30, height: 120 }; },
+      addEventListener(type, fn) { ev.set(type, fn); },
+      fire(type, arg = { stopPropagation() {} }) { ev.get(type)?.(arg); },
+      scrollTo() {},
+    };
+  };
+  const msg1 = makeNode({ innerText: '读取本机的电脑配置' });
+  const msg2 = makeNode({ innerText: '请生成一个 SVG 骑车鹈鹕' });
+  const pop = makeNode({ hidden: true });
+  const popIcon = makeNode();
+  const popMeta = makeNode();
+  const popHint = makeNode();
+  const popTitle = makeNode();
+  const popSum = makeNode();
+  pop.querySelector = (s) => ({ '.rail-pop-icon': popIcon, '.rail-pop-meta-text': popMeta, '.rail-pop-hint': popHint, '.rail-pop-title': popTitle, '.rail-pop-summary': popSum }[s] || null);
+  const marks = [makeNode(), makeNode()];
+  const rail = makeNode();
+  let scrolledTo = null;
+  const chat = makeNode();
+  chat.scrollTop = 0;
+  chat.scrollTo = (opts) => { scrolledTo = opts; };
+  rail.querySelector = (s) => {
+    if (s === '.rail-pop') return pop;
+    const m = s.match(/data-rail-index="(\d+)"/);
+    return m ? marks[Number(m[1])] : null;
+  };
+  rail.querySelectorAll = (s) => {
+    if (s.includes('card-open')) return marks.filter(m => m.classList.contains('card-open') || m.classList.contains('is-hovered'));
+    return marks;
+  };
+  const messages = { querySelectorAll: () => [msg1, msg2] };
+  const doc = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    createElement: () => makeNode(),
+  };
+  const win = { innerWidth: 1280, innerHeight: 900, addEventListener() {} };
+  const ctx = vm.createContext({
+    window: win, document: doc, lang: 'zh',
+    chatHistory: [
+      { type: 'user', text: '读取本机的电脑配置' },
+      { type: 'agent', text: 'AMD Ryzen 9 9955HX + RTX 5070' },
+      { type: 'user', text: '请生成一个 SVG 骑车鹈鹕' },
+      { type: 'agent', text: '<svg width="200"></svg>' },
+    ],
+    esc: (s) => String(s ?? ''),
+    $: (id) => ({ chatRail: rail, chatMessages: messages, chatScroll: chat, rightbar: null }[id] || null),
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/history-rail.js', import.meta.url), 'utf8'), ctx);
+  win.CcodeHistoryRail.render();
+
+  // Hover opens floating preview card immediately with turn metadata and summary.
+  marks[1].fire('mouseenter');
+  assert.equal(pop.hidden, false);
+  assert.ok(pop.classList.contains('is-open'));
+  assert.equal(popIcon.textContent, '#2');
+  assert.ok(popTitle.textContent.includes('SVG'));
+  assert.ok(popMeta.textContent.includes('含代码'));
+
+  // Clicking pins card-open and scrolls smoothly to target message.
+  marks[0].fire('click');
+  assert.ok(marks[0].classList.contains('card-open'));
+  assert.equal(popIcon.textContent, '#1');
+  assert.ok(scrolledTo && typeof scrolledTo.top === 'number');
+
+  // Escape closes floating preview cleanly.
+  listeners.get('keydown')?.({ key: 'Escape' });
+  assert.equal(pop.hidden, true);
+  assert.ok(!pop.classList.contains('is-open'));
+});

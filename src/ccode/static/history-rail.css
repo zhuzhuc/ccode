@@ -91,9 +91,11 @@
   backdrop-filter: none;
   pointer-events: none;
 }
-.rail-mark.card-open .rail-pop {
+.rail-mark.card-open .rail-pop,
+.rail-pop.is-open {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
   transform: translateY(-50%) translateX(0) scale(1);
 }
 .rail-pop-title {
