@@ -440,3 +440,17 @@ body .app .composer-foot #attachFolderBtn {
   min-width: max-content !important;
   overflow: visible !important;
 }
+
+/* Guarantee collapsed sidebar occupies zero layout width on both macOS and Windows */
+html.mac-client body .app.sidebar-hidden .sidebar,
+html.win-client body .app.sidebar-hidden .sidebar,
+body .app.sidebar-hidden .sidebar {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  flex: 0 0 0px !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  border-right-width: 0 !important;
+  overflow: hidden !important;
+}

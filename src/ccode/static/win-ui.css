@@ -3874,7 +3874,7 @@ body .app .usage-widget:hover {
 }
 
 @media (max-width: 860px) {
-  body .app .sidebar {
+  body .app:not(.sidebar-hidden) .sidebar {
     width: 200px !important;
     min-width: 200px !important;
   }
@@ -9994,7 +9994,7 @@ html.mac-client body .app .icon-rail {
   padding-top: 10px !important;
 }
 
-html.mac-client body .app .sidebar {
+html.mac-client body .app:not(.sidebar-hidden) .sidebar {
   width: 240px !important;
   min-width: 240px !important;
 }

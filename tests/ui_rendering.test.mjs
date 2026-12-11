@@ -1240,4 +1240,11 @@ test('SVG artifacts with xmlns URL are named *.svg (never www.w3.org) and code b
   assert.equal(items[0].kind, 'svg');
   assert.match(items[0].name, /^graphic-.*\.svg$/);
   assert.ok(!items[0].name.includes('w3.org'));
+
+  // Regression guard: collapsed sidebar must never keep 240px ghost width on macOS or narrow Windows.
+  const winUiCss = readFileSync(new URL('../src/ccode/static/win-ui.css', import.meta.url), 'utf8');
+  assert.ok(!/html\.mac-client body \.app \.sidebar\s*\{/.test(winUiCss), 'macOS sidebar width rule must exclude .sidebar-hidden');
+  assert.ok(winUiCss.includes('html.mac-client body .app:not(.sidebar-hidden) .sidebar'));
+  const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
+  assert.ok(tokensCss.includes('html.mac-client body .app.sidebar-hidden .sidebar'));
 });
