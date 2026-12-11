@@ -368,3 +368,40 @@ body .app .code-viewer .cv-line.is-selected {
   color: var(--ink);
   font-size: 10.5px;
 }
+.fqo-recent {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--link);
+  background: var(--workspace-selection);
+}
+
+/* Code Viewer bottom IDE status strip */
+.cv-statusbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 26px;
+  padding: 0 12px;
+  border-top: 1px solid var(--h-line);
+  background: var(--chrome);
+  color: var(--secondary);
+  font-size: 11.5px;
+  flex: none;
+}
+.cv-sb-lang { font-weight: 600; color: var(--ink); }
+.cv-sb-lines { font-variant-numeric: tabular-nums; }
+.cv-sb-pos {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cv-sb-pos:hover { background: var(--h-soft); color: var(--ink); }

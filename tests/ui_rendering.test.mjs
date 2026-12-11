@@ -1168,4 +1168,18 @@ test('Code Viewer formats single-line and multi-line @file#L citations and token
   rCtx.rememberRecentCmd('d');
   rCtx.rememberRecentCmd('b');
   assert.deepEqual(Array.from(rCtx.readRecentCmdIds()), ['b', 'd', 'c']);
+
+  // Verify formatUserMessageHtml turns @path#L10-L25 into clickable chip carrying start/end line attributes.
+  const fStart = appSrc.indexOf('function formatUserMessageHtml(');
+  const fEnd = appSrc.indexOf('\nfunction addChatDOM(');
+  assert.ok(fStart > 0 && fEnd > fStart);
+  const fCtx = vm.createContext({
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+  });
+  vm.runInContext(appSrc.slice(fStart, fEnd), fCtx);
+  const chipHtml = fCtx.formatUserMessageHtml('请检查 @src/ccode/web.py#L10-L25 这里的逻辑');
+  assert.ok(chipHtml.includes('data-open-path="src/ccode/web.py"'));
+  assert.ok(chipHtml.includes('data-start-line="10"'));
+  assert.ok(chipHtml.includes('data-end-line="25"'));
+  assert.ok(chipHtml.includes('web.py#L10-L25'));
 });

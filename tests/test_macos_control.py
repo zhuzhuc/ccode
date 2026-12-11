@@ -305,4 +305,22 @@ def test_conversation_flow_ungrounded_host_query_and_stream_reset(tmp_path, monk
     assert deltas[-1] == "你的本机配置如下：macOS arm64 (Darwin)，处理器 Apple Silicon，已完成本机信息采集。"
 
 
+def test_mentioned_project_file_line_range_extracts_exact_slice(tmp_path):
+    from ccode.chat_agent import _load_mentioned_project_files
+
+    target = tmp_path / "src" / "demo.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 51)) + "\n", encoding="utf-8")
+
+    loaded = _load_mentioned_project_files(str(tmp_path), "请帮我优化 @src/demo.py#L12-L15 这几行")
+    assert len(loaded) == 1
+    tag, body = loaded[0]
+    assert tag == "src/demo.py#L12-L15"
+    assert ">12: line_12 = 12" in body
+    assert ">15: line_15 = 15" in body
+    assert "line_1 = 1" not in body
+    assert "line_40 = 40" not in body
+
+
+
 

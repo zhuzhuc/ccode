@@ -199,6 +199,11 @@
             '</div>' +
           '</div>' +
           '<div class="cv-code-scroll" id="cvCodeScroll"><div class="cv-lines" id="cvLines"></div><textarea class="cv-editor" id="cvEditor" spellcheck="false" hidden></textarea></div>' +
+          '<div class="cv-statusbar" id="cvStatusBar">' +
+            '<span class="cv-sb-lang" id="cvSbLang">—</span>' +
+            '<span class="cv-sb-lines" id="cvSbLines">0</span>' +
+            '<button type="button" class="cv-sb-pos" id="cvSbPos" title="跳转到指定行">' + (lang === 'zh' ? '行 1' : 'Ln 1') + '</button>' +
+          '</div>' +
         '</div>' +
       '</div>';
     pane.classList.toggle('has-tree', fileBrowserOpen);
@@ -233,7 +238,29 @@
       } else {
         btn.textContent = zhLoc ? '@ 引用' : '@ Cite';
       }
+      const posEl = pane.querySelector('#cvSbPos');
+      if (posEl) {
+        if (selStartLine > 0 && selEndLine > 0 && selStartLine !== selEndLine) {
+          const cnt = selEndLine - selStartLine + 1;
+          posEl.textContent = zhLoc ? `L${selStartLine}–L${selEndLine}（已选 ${cnt} 行）` : `Ln ${selStartLine}-${selEndLine} (${cnt} selected)`;
+        } else if (selStartLine > 0) {
+          posEl.textContent = zhLoc ? `行 ${selStartLine}` : `Ln ${selStartLine}`;
+        } else {
+          posEl.textContent = zhLoc ? '跳转行…' : 'Go to line…';
+        }
+      }
     }
+
+    pane.querySelector('#cvSbPos')?.addEventListener('click', () => {
+      const bar = pane.querySelector('#cvSearchBar');
+      const inp = pane.querySelector('#cvSearchInput');
+      if (bar && inp) {
+        bar.hidden = false;
+        inp.value = ':';
+        inp.focus();
+        inp.setSelectionRange(1, 1);
+      }
+    });
 
     function applyLineSelection(start, end) {
       selStartLine = start > 0 ? Math.min(start, end || start) : 0;
@@ -992,6 +1019,17 @@
     }).join('');
 
     const ext = String(current.name || '').split('.').pop().toLowerCase();
+    const LANG_NAMES = {
+      py: 'Python', js: 'JavaScript', mjs: 'JavaScript', ts: 'TypeScript', tsx: 'TSX', jsx: 'JSX',
+      rs: 'Rust', swift: 'Swift', css: 'CSS', html: 'HTML', json: 'JSON', md: 'Markdown',
+      sh: 'Shell', zsh: 'Zsh', ps1: 'PowerShell', yml: 'YAML', yaml: 'YAML', toml: 'TOML',
+      sql: 'SQL', go: 'Go', java: 'Java', c: 'C', cpp: 'C++', h: 'Header', txt: 'Plain Text',
+    };
+    const totalLines = String(current.content || '').split('\n').length;
+    const sbLang = pane.querySelector('#cvSbLang');
+    const sbLines = pane.querySelector('#cvSbLines');
+    if (sbLang) sbLang.textContent = LANG_NAMES[ext] || (ext ? ext.toUpperCase() : 'Text');
+    if (sbLines) sbLines.textContent = lang === 'zh' ? `${totalLines} 行` : `${totalLines} lines`;
     const diffText = current.diff || findSavedDiff(current.path);
     const diffBtn = pane.querySelector('#cvDiffBtn');
     const splitBtn = pane.querySelector('#cvSplitDiffBtn');
@@ -1086,12 +1124,31 @@
     }
   }
 
+  const RECENT_FILES_KEY = 'ccode.recent_files';
+  function readRecentFiles() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(RECENT_FILES_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x).slice(0, 8) : [];
+    } catch { return []; }
+  }
+  function rememberRecentFile(path) {
+    const root = window.ccodeFolderPath?.() || '';
+    const rel = normalizeTreeRelPath(path, root) || String(path || '').trim();
+    if (!rel) return;
+    const next = [rel, ...readRecentFiles().filter(x => x !== rel)].slice(0, 8);
+    try { localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(next)); } catch {}
+  }
+
   async function openFile(rawPath, options = {}) {
     if (!rawPath) return;
+    if (window.innerWidth <= 1100 && !options.silent) {
+      document.querySelector('.app')?.classList.add('sidebar-hidden');
+    }
     if (options.diff !== undefined) diffMode = false;
     const existing = openTabs.find(t => t.path === rawPath || t.name === rawPath);
     if (existing && !options.forceReload) {
       activeTabPath = existing.path;
+      rememberRecentFile(existing.path);
       if (options.diff) existing.diff = options.diff;
       if (options.startLine) { existing.startLine = options.startLine; existing.endLine = options.endLine; }
       if (!options.silent || !document.getElementById('codeViewerPane')?.hidden) renderActiveTab(options);
@@ -1108,6 +1165,7 @@
       if (idx >= 0) openTabs[idx] = entry;
       else openTabs.push(entry);
       activeTabPath = data.path;
+      rememberRecentFile(data.path);
       renderActiveTab(options);
     } catch {}
   }
@@ -1556,12 +1614,15 @@
       }
       list.innerHTML = fqoItems.map((item, i) => {
         const p = typeof item === 'string' ? item : String(item.path || '');
+        const isRecent = typeof item === 'object' && item?.recent;
         const parts = p.split('/');
         const base = parts.pop() || p;
         const dir = parts.join('/');
+        const recentPill = isRecent ? `<span class="fqo-recent">${zhNow ? '最近' : 'Recent'}</span>` : '';
         return `<button type="button" class="fqo-item${i === fqoIndex ? ' on' : ''}" role="option" aria-selected="${i === fqoIndex}" data-fqo-idx="${i}">` +
           `<span class="fqo-name">${escHtml(base)}</span>` +
           `<span class="fqo-dir">${escHtml(dir)}</span>` +
+          recentPill +
         `</button>`;
       }).join('');
       list.querySelectorAll('.fqo-item').forEach(btn => {
@@ -1578,7 +1639,21 @@
           if (!r.ok || seq !== fqoSeq) return;
           const data = await r.json();
           if (seq !== fqoSeq) return;
-          fqoItems = Array.isArray(data.files) ? data.files : [];
+          const remote = Array.isArray(data.files) ? data.files : [];
+          if (!q) {
+            const seen = new Set();
+            const merged = [];
+            for (const rp of readRecentFiles()) {
+              if (!seen.has(rp)) { seen.add(rp); merged.push({ path: rp, recent: true }); }
+            }
+            for (const f of remote) {
+              const fp = typeof f === 'string' ? f : String(f.path || '');
+              if (fp && !seen.has(fp)) { seen.add(fp); merged.push(f); }
+            }
+            fqoItems = merged;
+          } else {
+            fqoItems = remote;
+          }
           fqoIndex = 0;
           renderList();
         } catch {

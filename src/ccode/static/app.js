@@ -1218,7 +1218,11 @@ addEventListener('DOMContentLoaded', () => {
     if (mentionChip) {
       e.preventDefault();
       e.stopPropagation();
-      if (typeof window.ccodeOpenFile === 'function') window.ccodeOpenFile(mentionChip.dataset.openPath);
+      if (typeof window.ccodeOpenFile === 'function') {
+        const sLn = Number(mentionChip.dataset.startLine || 0) || undefined;
+        const eLn = Number(mentionChip.dataset.endLine || 0) || undefined;
+        window.ccodeOpenFile(mentionChip.dataset.openPath, sLn ? { startLine: sLn, endLine: eLn || sLn } : {});
+      }
       return;
     }
     var cap = e.target.closest('.cap');
@@ -4120,18 +4124,22 @@ function addChat(type, text, id) {
 
 function formatUserMessageHtml(text) {
   const s = String(text || '');
-  const re = /(^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})/g;
+  const re = /(^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})(?:#L(\d{1,6})(?:-L?(\d{1,6}))?)?/g;
   let out = '';
   let last = 0;
   let m;
   while ((m = re.exec(s)) !== null) {
     const prefix = m[1];
     const rawPath = m[2].replace(/[.,;:!?)\]}\"']+$/, '');
-    const trailing = m[2].slice(rawPath.length);
+    const trailing = m[3] ? '' : m[2].slice(rawPath.length);
     if (!rawPath || (!rawPath.includes('.') && !rawPath.includes('/'))) continue;
+    const startLn = m[3] ? Number(m[3]) : 0;
+    const endLn = m[4] ? Number(m[4]) : startLn;
+    const rangeTag = startLn ? (endLn && endLn !== startLn ? `#L${startLn}-L${endLn}` : `#L${startLn}`) : '';
+    const lineAttrs = startLn ? ' data-start-line="' + startLn + '" data-end-line="' + (endLn || startLn) + '"' : '';
     out += esc(s.slice(last, m.index)) + esc(prefix);
-    const shortName = rawPath.split(/[\\/]/).pop() || rawPath;
-    out += '<button type="button" class="user-mention-chip" data-open-path="' + esc(rawPath) + '" title="' + esc(rawPath) + '"><span class="umc-at">@</span><span>' + esc(shortName) + '</span></button>' + esc(trailing);
+    const shortName = (rawPath.split(/[\\/]/).pop() || rawPath) + rangeTag;
+    out += '<button type="button" class="user-mention-chip" data-open-path="' + esc(rawPath) + '"' + lineAttrs + ' title="' + esc(rawPath + rangeTag) + '"><span class="umc-at">@</span><span>' + esc(shortName) + '</span></button>' + esc(trailing);
     last = m.index + m[0].length;
   }
   out += esc(s.slice(last));

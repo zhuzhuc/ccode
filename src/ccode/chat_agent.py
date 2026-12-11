@@ -100,13 +100,15 @@ _HOST_CORE_TOOLS = {
 }
 
 
-_MENTION_FILE_RE = re.compile(r"(?:^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})")
+_MENTION_FILE_RE = re.compile(
+    r"(?:^|[\s(\[{\"'，。！？、])@([A-Za-z0-9_.\-/\\]{1,180})(?:#L(\d{1,6})(?:-L?(\d{1,6}))?)?"
+)
 
 
 def _load_mentioned_project_files(folder_path: str, message: str, *,
                                   max_files: int = 4, per_file_chars: int = 4000,
                                   total_chars: int = 12000) -> list[tuple[str, str]]:
-    """Safely resolve @mentioned project files: small files inline, large files as lightweight outline index cards."""
+    """Safely resolve @mentioned project files (and optional #Lstart-Lend slices)."""
     if not folder_path or "@" not in (message or ""):
         return []
     try:
@@ -117,19 +119,24 @@ def _load_mentioned_project_files(folder_path: str, message: str, *,
         return []
     from ccode.project_files import STREAM_READ_MAX_BYTES, _is_binary_file, extract_outline_from_path
     loaded: list[tuple[str, str]] = []
-    seen: set[Path] = set()
+    seen: set[tuple[Path, int | None, int | None]] = set()
     budget = total_chars
     for match in _MENTION_FILE_RE.finditer(message):
         if len(loaded) >= max_files or budget <= 200:
             break
         raw = match.group(1).strip().rstrip(".,;:!?)]}\"'")
+        start_ln = int(match.group(2)) if match.group(2) else None
+        end_ln = int(match.group(3)) if match.group(3) else start_ln
+        if start_ln is not None and end_ln is not None and end_ln < start_ln:
+            start_ln, end_ln = end_ln, start_ln
         if not raw or raw.startswith(("/", "\\")):
             continue
         try:
             candidate = (root / raw).resolve()
         except OSError:
             continue
-        if candidate in seen or not candidate.is_relative_to(root) or not candidate.is_file():
+        key = (candidate, start_ln, end_ln)
+        if key in seen or not candidate.is_relative_to(root) or not candidate.is_file():
             continue
         try:
             size = candidate.stat().st_size
@@ -137,9 +144,31 @@ def _load_mentioned_project_files(folder_path: str, message: str, *,
                 continue
         except OSError:
             continue
-        seen.add(candidate)
+        seen.add(key)
         rel = candidate.relative_to(root).as_posix()
         cap = min(per_file_chars, budget)
+        if start_ln is not None:
+            # Exact line-range citation (#L10 or #L10-L25): stream only the cited window + small context.
+            lo = max(1, start_ln - 3)
+            hi = max(start_ln, end_ln or start_ln) + 3
+            hi = min(hi, lo + 200)
+            slice_lines: list[str] = []
+            try:
+                with candidate.open("r", encoding="utf-8", errors="replace") as stream:
+                    for idx, line in enumerate(stream, 1):
+                        if idx > hi:
+                            break
+                        if idx >= lo:
+                            marker = ">" if start_ln <= idx <= (end_ln or start_ln) else " "
+                            slice_lines.append(f"{marker}{idx}: {line.rstrip()}")
+            except OSError:
+                continue
+            if slice_lines:
+                tag = f"{rel}#L{start_ln}-L{end_ln}" if (end_ln and end_ln != start_ln) else f"{rel}#L{start_ln}"
+                body = "\n".join(slice_lines)[:cap]
+                loaded.append((tag, body))
+                budget -= len(body)
+                continue
         if size <= 64 * 1024:
             try:
                 text = candidate.read_bytes().decode("utf-8", errors="replace")
