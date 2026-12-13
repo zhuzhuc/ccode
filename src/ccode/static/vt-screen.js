@@ -537,7 +537,7 @@
 
     renderTo(el) {
       if (!el || typeof document === 'undefined') return;
-      const frag = document.createDocumentFragment();
+      const batch = document.createDocumentFragment();
       const lines = this.inAltScreen ? this.grid : this.scrollback.concat(this.grid);
       const cursorAbsRow = this.inAltScreen ? this.row : this.scrollback.length + this.row;
       let visibleCount = lines.length;
@@ -581,7 +581,25 @@
         parent.appendChild(span);
       };
 
-      for (let r = 0; r < visibleCount; r++) {
+      // Scrollback rows are immutable once shifted out of the grid. Retain
+      // their DOM while rebuilding the mutable grid (including the cursor).
+      const historySize = this.inAltScreen ? 0 : this.scrollback.length;
+      const previous = this._paintedHistory;
+      let retained = 0;
+      if (historySize && previous?.element === el && !el.querySelector('mark.vt-match')) {
+        const offset = previous.rows.indexOf(lines[0]);
+        if (offset >= 0) {
+          const count = Math.min(historySize, previous.rows.length - offset);
+          while (retained < count && previous.rows[offset + retained] === lines[retained]) retained++;
+          for (let i = 0; i < offset && el.firstChild; i++) el.firstChild.remove();
+          if (el.childNodes.length < retained) retained = 0;
+        }
+      }
+      if (!retained) el.textContent = '';
+      else while (el.childNodes.length > retained) el.lastChild.remove();
+      const grid = document.createElement('span');
+      for (let r = retained; r < visibleCount; r++) {
+        const frag = r < historySize ? document.createElement('span') : grid;
         const line = lines[r];
         const isCursorRow = r === cursorAbsRow;
         let end = line.length - 1;
@@ -643,9 +661,11 @@
         }
         if (runText) appendRun(frag, runText, runStyle);
         if (r < visibleCount - 1) frag.appendChild(document.createTextNode('\n'));
+        if (r < historySize) batch.appendChild(frag);
       }
-      el.textContent = '';
-      el.appendChild(frag);
+      batch.appendChild(grid);
+      el.appendChild(batch);
+      this._paintedHistory = historySize ? {element: el, rows: this.scrollback.slice()} : null;
     }
   }
 

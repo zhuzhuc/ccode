@@ -34,6 +34,9 @@ def test_patch_is_atomic_ambiguous_and_stale_safe(tmp_path):
 def test_revision_reuses_bytes_but_full_check_and_changes_invalidate(tmp_path, monkeypatch):
     source = tmp_path / 'main.txt'
     source.write_text('before')
+    # Exercise cache reuse outside the 250 ms rapid-edit guard.
+    old = source.stat().st_mtime_ns - 2_000_000_000
+    os.utime(source, ns=(old, old))
     cache = {}
     revision = project_revision(tmp_path, cache=cache)
     assert revision

@@ -314,8 +314,9 @@ body .app .sidebar {
 }
 
 /* Hide redundant second pencil icon right above the full-width "新建对话" button */
-body .app .sidebar #newThreadIconBtn {
-  display: none !important;
+body .app .sidebar #newThreadBtn {
+  display: inline-flex !important;
+  align-items:center; justify-content:center;
 }
 
 body .app .sidebar .new-chat-btn {
@@ -5128,16 +5129,16 @@ body .app .composer-foot .cp-mode[data-mode="ask"] .cp-mode-dot {
 }
 
 body .app .composer-steer-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 14px 5px;
-  margin: -4px -2px 4px;
-  border-bottom: 1px solid var(--h-line);
-  font: 520 11.5px/1.2 var(--win-font);
-  color: var(--win-accent);
-  background: color-mix(in srgb, var(--win-accent) 7%, transparent);
-  border-radius: 14px 14px 0 0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  padding:0 8px 6px;
+  color:var(--secondary);
+  font:400 11.5px/1.4 var(--win-font);
+  text-align:center;
+  background:transparent;
+  border:0;
 }
 
 body .app .composer-steer-bar[hidden] {
@@ -6819,13 +6820,13 @@ body {
   --danger: #b42332;
 }
 body.theme-dark {
-  --canvas: #17191d;
-  --chrome: #1d2026;
-  --field: #262a32;
-  --ink: #f1f4fa;
-  --secondary: #b0b8c7;
-  --action: #465fdb;
-  --link: #a4b3ff;
+  --canvas: #181818;
+  --chrome: #202020;
+  --field: #353434;
+  --ink: #ffffff;
+  --secondary: #9a9a9a;
+  --action: #3c66bf;
+  --link: #489cff;
   --success: #73d99a;
   --warning: #ffcd66;
   --danger: #ff8594;
@@ -7553,17 +7554,6 @@ body .app .composer-main:focus-within {
 }
 
 /* Quiet minimal steer hint (no loud dark-blue rectangular strip) */
-body .app .composer-steer-bar {
-  padding: 7px 16px 6px !important;
-  margin: 0 !important;
-  border-radius: 0 !important;
-  border-bottom: 1px solid var(--h-line) !important;
-  background: color-mix(in srgb, var(--h-ink) 2.5%, transparent) !important;
-  color: var(--h-muted) !important;
-  font-size: 11.5px !important;
-  font-weight: 450 !important;
-}
-
 body .app .composer-steer-bar .csb-dot {
   width: 6px;
   height: 6px;
@@ -9935,7 +9925,7 @@ body.theme-dark .app .sidebar .usage-widget {
 }
 
 /* 5. Deduplicate Inline Ring When Bottom Stats Strip Is Active & Refine Composer */
-body .app #inputArea:has(#composerStatsStrip:not([hidden])) #composerInlineRing {
+body:not(.account-provider) .app #inputArea:has(#composerStatsStrip:not([hidden])) #composerInlineRing {
   display: none !important;
 }
 
@@ -10036,10 +10026,6 @@ body .app .project-start-actions .project-start-primary {
   border-color: var(--win-accent-border) !important;
   background: var(--workspace-selection) !important;
 }
-body .app .sidebar .thread-item:is(.active, .on) {
-  background: var(--workspace-selection) !important;
-  box-shadow: inset 3px 0 var(--link) !important;
-}
 body .app .composer-foot .cp-send:not(:disabled) {
   background: var(--action) !important;
   color: white !important;
@@ -10108,3 +10094,102 @@ body[data-density="compact"] .app .chat { padding-block: 12px !important; }
 body[data-density="compact"] .app .sidebar .thread-item { padding-block: 3px !important; min-height: 28px !important; }
 body[data-density="compact"] .app .composer-main textarea#userInput { padding-block: 7px !important; }
 body[data-density="compact"] .app .project-start-actions button { padding-block: 8px !important; }
+
+/* The model provider supplies real account windows, independent of local usage. */
+.cx-limits { display:grid; gap:5px; color:var(--ink); font-size:12px; line-height:1.4; font-variant-numeric:tabular-nums; }
+.cx-limits > div { display:flex; justify-content:space-between; align-items:baseline; gap:6px; }
+.cx-limits > div:first-child { font-weight:600; margin-bottom:2px; }
+.cx-limits > div:first-child strong { color:var(--secondary); font-size:10px; letter-spacing:.05em; }
+.cx-limits > small { font-size:11px; color:var(--secondary); overflow-wrap:anywhere; }
+.cx-limits > small + div { margin-top:6px; }
+.cx-limits progress { width:100%; height:5px; border:none; appearance:none; border-radius:6px; overflow:hidden; background:var(--h-line); }
+.cx-limits progress::-webkit-progress-bar { background:var(--h-line); }
+.cx-limits progress::-webkit-progress-value { background:var(--link); border-radius:6px; }
+.cx-limits progress::-moz-progress-bar { background:var(--link); border-radius:6px; }
+.usage-widget .cx-limits { padding:10px 12px 6px; }
+.cx-account-link { background:none; border:none; color:var(--link); font-size:11px; padding:4px 12px 9px; cursor:pointer; }
+#codexAccount[hidden], #codexAccount button[hidden] { display:none!important; }
+#codexAccount { gap:10px; }
+#codexQuota:empty { display:none; }
+#codexHint { line-height:1.5; color:var(--secondary); }
+#codexLimitNotice:not([hidden]) { font-size:12px; color:var(--warning); padding:8px 12px; border-bottom:1px solid var(--h-line); }
+.model-pop .mp-tiers.cx-efforts { flex-wrap:wrap; justify-content:flex-end; }
+
+body.theme-dark .app :is(#sidebar, #rightbar, #rightbar .rb-tabs-hdr, #sidebar .workspace-footer) {
+  background:var(--chrome)!important;
+  color:var(--ink)!important;
+  border-color:var(--h-line)!important;
+}
+body.theme-dark .app :is(#chat, #inputArea, #codeViewerPane, .cv-tabs) { background:var(--canvas)!important; }
+body.theme-dark .app :is(#composerMain, .composer-main, .msg.u .b) {
+  background:var(--field)!important;
+  color:var(--ink)!important;
+}
+#agyAccount[hidden], #agyAccount button[hidden], #accountQuota[hidden], #usageWidget[hidden],
+body.account-provider .app #inputArea #composerStatsStrip { display:none!important; }
+#agyAccount { gap:10px; }
+#agyHint { color:var(--secondary); line-height:1.5; }
+#accountQuota:not([hidden]) {
+  display:flex; align-items:center; justify-content:flex-end; gap:6px;
+  flex:0 1 auto; min-width:0; max-width:42%; margin:0 4px 0 auto; padding:3px 4px; overflow:hidden; border:0; border-radius:8px;
+  background:transparent; color:var(--secondary); font:inherit; font-size:12px;
+  line-height:18px; font-variant-numeric:tabular-nums; white-space:nowrap; cursor:pointer;
+}
+#accountQuota:hover { background:var(--h-line); color:var(--ink); }
+#accountQuota > span { display:flex; gap:4px; min-width:0; }
+#accountQuota span span { overflow:hidden; text-overflow:ellipsis; }
+#accountQuota b { flex:none; }
+#accountQuota b { color:var(--ink); font-weight:550; }
+#accountQuota .quota-low { color:var(--warning); }
+
+/* Neutral navigation and composer surfaces for the dark workspace. */
+body.theme-dark .app #sidebar :is(.thread-title, .new-chat-btn, .thread-item, .project-name),
+body.theme-dark .app #iconRail button,
+body.theme-dark .app #rightbar .rb-tabs-hdr button {
+  color:var(--nav-ink)!important;
+}
+body.theme-dark .app #sidebar #newThreadBtn:not(:hover) {
+  background:transparent!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+}
+body.theme-dark .app #sidebar .thread-item:is(.active, .on) {
+  background:var(--workspace-selection)!important;
+  box-shadow:none!important;
+}
+body.theme-dark .app #sidebar .thread-item:is(.active, .on) .thread-title {
+  color:var(--ink)!important;
+}
+body.theme-dark .app #inputArea #composerMain {
+  border-color:var(--h-line)!important;
+  box-shadow:none!important;
+}
+body.theme-dark .app #inputArea #composerMain:focus-within {
+  border-color:color-mix(in srgb, var(--ink) 20%, transparent)!important;
+}
+body.theme-dark .app #composerMain #userInput::placeholder {
+  color:color-mix(in srgb, var(--secondary) 85%, var(--field))!important;
+  opacity:1;
+}
+
+body.account-provider .app #inputArea .composer-foot #composerInlineRing {
+  display:inline-flex!important; flex:0 0 auto; order:0; width:auto; height:24px;
+  opacity:1; white-space:nowrap; color:var(--secondary);
+}
+body.account-provider .app #inputArea #composerInlineRing .cir-context {display:inline!important}
+body.account-provider .app #inputArea #accountQuota { margin-left:0; }
+body.account-provider .app #composerMain { container-type:inline-size; }
+@container (max-width:640px) {
+  body.account-provider .app #inputArea .composer-foot #composerInlineRing .cir-context { display:none!important; }
+  body.account-provider .app #inputArea .composer-foot #composerInlineRing::after { content:attr(data-usage); font-size:11px; }
+  body.account-provider .app #inputArea .composer-foot #composerModeLabel {display:none!important}
+}
+@container (max-width:490px) {
+  body.account-provider .app #inputArea .composer-foot {flex-wrap:wrap!important}
+  body.account-provider .app #inputArea .composer-foot .cp-spacer {flex-basis:100%}
+  body.account-provider .app #inputArea #composerInlineRing {margin-left:auto}
+}
+body .app .harness-step .local-command { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--secondary); }
+body .app .harness-activity .hs-title {min-width:0}
+body .app .harness-activity .harness-steps {gap:4px;border-color:var(--h-line)!important}
+body .app .harness-activity .hs-icon {color:var(--secondary)}

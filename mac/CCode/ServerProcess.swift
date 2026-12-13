@@ -196,7 +196,7 @@ final class ServerProcess: ObservableObject {
         return out
     }
 
-    private static let requiredModules = ["fastapi", "uvicorn", "httpx", "pydantic", "multipart"]
+    private static let requiredModules = ["fastapi", "uvicorn", "httpx", "pydantic", "multipart", "pymupdf", "openpyxl", "docx", "pptx", "xlrd"]
 
     private func dependencyStamp(for python: URL) -> String? {
         guard FileManager.default.isExecutableFile(atPath: python.path),

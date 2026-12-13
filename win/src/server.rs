@@ -29,7 +29,10 @@ use sha2::{Digest, Sha256};
 use crate::win32::{local_hms, pid_is_alive, process_image_name, ChildJobObject, CREATE_NO_WINDOW};
 
 pub const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
-const REQUIRED_MODULES: &[&str] = &["fastapi", "uvicorn", "httpx", "pydantic", "multipart"];
+const REQUIRED_MODULES: &[&str] = &[
+    "fastapi", "uvicorn", "httpx", "pydantic", "multipart", "pymupdf", "openpyxl", "docx", "pptx",
+    "xlrd",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerPhase {
@@ -666,7 +669,9 @@ impl BootContext {
 
     fn has_dependencies(&self, python: &Path) -> bool {
         if let Some(dir) = python.parent() {
-            if dir.join(".ccode-bundled").is_file() {
+            if fs::read_to_string(dir.join(".ccode-bundled"))
+                .is_ok_and(|stamp| stamp.trim() == "office-v1")
+            {
                 return true;
             }
         }
@@ -752,7 +757,9 @@ impl BootContext {
             return Err(format!("依赖安装失败：\n{}", tail_chars(&pip_detail, 400)));
         }
 
-        self.write_venv_stamp();
+        if !self.has_dependencies(&self.venv_python()) {
+            return Err("安装后无法加载运行组件，请检查 Python 环境及办公文档依赖。".into());
+        }
         self.log("依赖安装完成");
         Ok(self.venv_python())
     }

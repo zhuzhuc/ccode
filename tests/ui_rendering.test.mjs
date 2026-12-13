@@ -93,7 +93,7 @@ test('workflow steps use language file icons for file read/edit steps and monoch
  const editHtml=c.formatStepRichHtml({tool:'project_file_write',path:'/repo/src/harness.js',added:113,removed:5},false,false);
  assert.ok(editHtml.includes('Edited') && editHtml.includes('harness.js') && editHtml.includes('+113') && editHtml.includes('-5'));
  const analyzeHtml=c.formatStepRichHtml({tool:'project_file_read',path:'/repo/src/harness.css',start_line:255,end_line:287},false,false);
- assert.ok(analyzeHtml.includes('Analyzed') && analyzeHtml.includes('harness.css') && analyzeHtml.includes('#L255-287'));
+ assert.ok(analyzeHtml.includes('已读取') && analyzeHtml.includes('harness.css') && analyzeHtml.includes('#L255-287'));
  const chipHtml=render('Updated `ui_rendering.test.mjs` and `chat_agent.py`');
  assert.ok(chipHtml.includes('ext-js') && chipHtml.includes('ext-py'));
  const cppLine=c.highlightCodeLine('    std::cout << "Factorial of " << n << " is " << factorial(n) << std::endl;', 'cpp');
@@ -739,7 +739,7 @@ test('harness deduplicates matching think/tool rows, hides redundant live footer
 
   assert.ok(ctx.formatStepRichHtml({ tool: 'win_process_list' }, false, false).includes('本机运行进程'));
   assert.ok(ctx.formatStepRichHtml({ tool: 'win_network_services' }, false, false).includes('监听端口与网络服务'));
-  assert.ok(ctx.formatStepRichHtml({ tool: 'project_file_search', summary: 'run_chat_turn' }, false, false).includes('Searched'));
+  assert.ok(ctx.formatStepRichHtml({ tool: 'project_file_search', summary: 'run_chat_turn' }, false, false).includes('已搜索'));
 });
 
 test('Markdown auto-wraps bare SVG blocks and renders sanitized data-URI preview', () => {
@@ -924,6 +924,14 @@ test('finished long fenced SVG block without trailing newline exits streaming fa
   // While streaming an unclosed >1200-char code block, fast-path creates live node.
   assert.ok(turn._liveCodePre && turn._liveCodePre.className.includes('is-streaming-code'));
 
+  const live = turn._liveCodeNode;
+  const appended = [];
+  live.firstChild = {appendData(value) { appended.push(value); live.textContent += value; }};
+  turn.delta('\n</svg>\n``');
+  assert.equal(turn._liveCodeNode, live);
+  assert.deepEqual(appended, ['\n</svg>\n``']);
+  turn.delta('`');
+  assert.equal(turn._liveCodeNode, null);
   // On completion with closing ``` and NO trailing newline, full Markdown + SVG preview renders.
   const finalSvg = partialSvg + '\n</svg>\n```';
   turn.answer(finalSvg);
@@ -1140,7 +1148,7 @@ test('Code Viewer formats single-line and multi-line @file#L citations and token
   const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
   assert.ok(tokensCss.includes('@media (max-width: 1100px)'));
   assert.ok(tokensCss.includes('@media (prefers-reduced-motion: reduce)'));
-  assert.ok(tokensCss.includes('--canvas: #17191d'));
+  for (const token of ['--canvas: #181818', '--chrome: #202020', '--field: #353434']) assert.ok(tokensCss.includes(token));
   assert.ok(tokensCss.includes('.mp-status-bar'));
   assert.ok(tokensCss.includes('.chat-unread-pill'));
   assert.ok(tokensCss.includes('.file-chip-thumb'));
@@ -1247,4 +1255,61 @@ test('SVG artifacts with xmlns URL are named *.svg (never www.w3.org) and code b
   assert.ok(winUiCss.includes('html.mac-client body .app:not(.sidebar-hidden) .sidebar'));
   const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
   assert.ok(tokensCss.includes('html.mac-client body .app.sidebar-hidden .sidebar'));
+});
+
+test('terminal parses every packet but paints once per frame and preserves scrollback', () => {
+  const source = readFileSync(new URL('../src/ccode/static/terminal.js', import.meta.url), 'utf8');
+  const frames = [];
+  const screen = {scrollTop: 50, scrollHeight: 800, clientHeight: 200};
+  const stats = {writes: 0, paints: 0, searches: 0};
+  const ctx = vm.createContext({
+    $: () => screen,
+    requestAnimationFrame: cb => frames.push(cb),
+    window: {CcodeVtScreen: class {
+      write() { stats.writes++; }
+      renderTo() { stats.paints++; screen.scrollHeight += 100; }
+    }},
+    stats,
+  });
+  vm.runInContext(source.slice(source.indexOf('let termPtyVt ='), source.indexOf('function measurePtyGrid')), ctx);
+  vm.runInContext('termPtyRefreshSearch = () => stats.searches++', ctx);
+  for (let n = 0; n < 100; n++) ctx.appendPtyOutput(String(n));
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(stats, {writes: 100, paints: 1, searches: 1});
+  assert.equal(screen.scrollTop, 50);
+  screen.scrollTop = 700;
+  ctx.appendPtyOutput('end');
+  frames.shift()();
+  assert.equal(screen.scrollTop, screen.scrollHeight);
+});
+
+test('automatic follow-up leaves the next unsent draft intact', async()=>{
+ const c=chatContext();
+ vm.runInContext("dispatchMessage=async()=>{};enqueueFollowup('first');$('userInput').value='next draft'",c);
+ await vm.runInContext('drainFollowups()',c);
+ assert.equal(vm.runInContext("$('userInput').value",c),'next draft');
+});
+
+test('failed preflight keeps the queued item editable', async()=>{
+ const c=chatContext();
+ vm.runInContext("enqueueFollowup('first');var selectedProvider='codex',codexAccountData={blocked:true,limits:[]},codexCheckedAt=Date.now(),codexLimitNotice=()=>''",c);
+ await vm.runInContext('drainFollowups()',c);
+ assert.equal(vm.runInContext('pendingMessages[0].text',c),'first');
+ assert.equal(vm.runInContext('pendingMessages[0].sending',c),false);
+});
+
+test('queued follow-up cannot silently move to a different attachment', async()=>{
+ const c=chatContext();
+ vm.runInContext("var seen=[];dispatchMessage=async msg=>seen.push(msg);enqueueFollowup('check');selectedFileId='another';uploadedFiles={another:{}};fileKind=()=> 'doc'",c);
+ await vm.runInContext('drainFollowups()',c);
+ assert.equal(vm.runInContext('seen.length',c),0);
+ assert.equal(vm.runInContext('pendingMessages.length',c),1);
+});
+
+test('retry preserves a new unsent composer draft',async()=>{
+ const c=chatContext();
+ vm.runInContext("dispatchMessage=async()=>{}; $('userInput').value='unsent'",c);
+ await vm.runInContext("submitMessage('retry',{preserveDraft:true})",c);
+ assert.equal(vm.runInContext("$('userInput').value",c),'unsent');
 });

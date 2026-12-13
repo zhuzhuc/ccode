@@ -267,7 +267,12 @@ struct CCodeApp: App {
                 do {
                     if enabled { try SMAppService.mainApp.unregister() }
                     else { try SMAppService.mainApp.register() }
-                } catch {}
+                    if SMAppService.mainApp.status == .requiresApproval {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                } catch {
+                    NSAlert(error: error).runModal()
+                }
                 WebViewHub.shared.pushNativeState()
             },
             openNativeSettings: {

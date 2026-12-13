@@ -18,13 +18,13 @@ body {
 }
 
 body.theme-dark {
-  --canvas: #17191d;
-  --chrome: #1d2026;
-  --field: #262a32;
-  --ink: #f1f4fa;
-  --secondary: #b0b8c7;
-  --action: #465fdb;
-  --link: #a4b3ff;
+  --canvas: #181818;
+  --chrome: #202020;
+  --field: #353434;
+  --ink: #ffffff;
+  --secondary: #9a9a9a;
+  --action: #3c66bf;
+  --link: #489cff;
   --success: #73d99a;
   --warning: #ffcd66;
   --danger: #ff8594;
@@ -70,6 +70,13 @@ body.theme-dark {
   --green: var(--success);
   --amber: var(--warning);
   --red: var(--danger);
+}
+
+body.theme-dark {
+  --h-line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --workspace-selection: color-mix(in srgb, var(--ink) 8%, var(--chrome));
+  --nav-ink: color-mix(in srgb, var(--ink) 80%, var(--chrome));
+  --h-soft: color-mix(in srgb, var(--ink) 5%, var(--chrome));
 }
 
 /* Visually hidden live region for screen-reader status announcements */

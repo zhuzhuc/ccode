@@ -168,3 +168,13 @@ def test_legacy_anchor_uses_json_for_long_unicode_prompts():
         response = client.post('/api/chat/' + cid + '/history/anchor', json={'type': 'user', 'text': text})
         assert response.status_code == 200
         assert response.json()['anchor_seq'] == 1
+
+
+def test_earlier_match_is_nearest_even_after_many_hits(tmp_path):
+    store = ConversationStore(tmp_path / "history.sqlite3")
+    store.save("thread", [{"role": "user", "content": f"文档查询 {i}"} for i in range(105)])
+    for query in ("文档", "文档查询"):
+        result = store.search("thread", query, before=90, limit=1)
+        assert result["matches"][0]["seq"] == 89
+        assert result["total_matches"] == 89
+        assert store.search("thread", query, limit=1)["matches"][0]["seq"] == 1

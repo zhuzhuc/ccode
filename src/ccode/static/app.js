@@ -485,6 +485,7 @@ async function deleteSavedApiKey(prov) {
 }
 let chatHistory = [];  // persisted message log
 let currentThreadKey = localStorage.getItem('cyberfox_current_thread') || null;
+let threadNavigation = 0;
 let savingThreadSnapshot = false;
 let snapshotSaveWarned = false;
 let renderedRunEvents = new Set();
@@ -496,7 +497,8 @@ let reportFilter = 'all';
 function saveSettings() {
   const s = {
     provider: selectedProvider,
-    provider_models: { ...providerModels, [selectedProvider]: getModel() },
+    provider_models: { ...providerModels, [selectedProvider]: getModel() ||
+      (typeof bootstraps !== 'undefined' && bootstraps.has(selectedProvider) ? providerModels[selectedProvider] : '') },
     ollama_url: $('ollamaUrl').value,
     custom_url: $('customBaseUrl').value,
     model_custom: $('modelCustom').value,
@@ -535,7 +537,9 @@ window.addEventListener('storage', event => {
 
 function writeThreads(list) {
   const KEY = 'cyberfox_threads';
-  let next = list.slice(0, 40);
+  const protectedThread = th => th.pinned || th.id === currentThreadKey;
+  let slots = 40 - list.filter(protectedThread).length;
+  let next = list.filter(th => protectedThread(th) || slots-- > 0);
   const attempt = items => {
     try {
       localStorage.setItem(KEY, JSON.stringify(items));
@@ -568,7 +572,6 @@ function writeThreads(list) {
   while (next.length > 1) {
     let idx = -1;
     for (let i = next.length - 1; i >= 0; i--) if (!isActive(next[i]) && !next[i].pinned) { idx = i; break; }
-    if (idx < 0) for (let i = next.length - 1; i >= 0; i--) if (!isActive(next[i])) { idx = i; break; }
     if (idx < 0) break;
     next.splice(idx, 1);
     if (attempt(next)) { warnThreadQuota(); return next; }
@@ -650,9 +653,11 @@ function persistThreadSnapshot() {
   if (savingThreadSnapshot) return;
   savingThreadSnapshot = true;
   try {
-    const key = currentThreadKey || ('thread_' + Date.now());
-    currentThreadKey = key;
     const threads = readThreads();
+    const active = threads.find(th => th.id === currentThreadKey);
+    const mismatch = active?.conv_id && active.conv_id !== conversationId;
+    const key = (mismatch ? null : currentThreadKey) || 'thread_' + crypto.randomUUID();
+    currentThreadKey = key;
     const list = threads.filter(th => th.id !== key);
     const prev = threads.find(th => th.id === key);
     list.unshift({
@@ -664,6 +669,7 @@ function persistThreadSnapshot() {
       updated_at: Date.now(),
       conv_id: conversationId || '',
       file_id: selectedFileId,
+      office_scope: selectedFileId ? window.ccodeOffice?.scope(selectedFileId) : undefined,
       pinned: prev && prev.pinned ? true : false,
       branch: prev && prev.branch ? prev.branch : undefined,
       project_root: prev && prev.project_root ? prev.project_root : undefined,
@@ -736,7 +742,14 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
     }
     let collapsed = {};
     try { collapsed = JSON.parse(localStorage.getItem('ccode.collapsed_projects') || '{}') || {}; } catch {}
-    for (const [proj, items] of groups) {
+    let order = [];
+    try {
+      const saved = JSON.parse(localStorage.getItem('ccode.projectOrder'));
+      if (Array.isArray(saved)) order = saved;
+    } catch {}
+    const rank = new Map(order.map((path,i) => [path,i]));
+    const sorted = [...groups].sort(([a],[b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
+    for (const [proj, items] of sorted) {
       const label = proj.split(/[\\/]/).filter(Boolean).pop() || proj;
       const isCollapsed = !!collapsed[proj];
       html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
@@ -748,6 +761,38 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
   el.innerHTML = html;
   if (grouped) {
     el.querySelectorAll('.thread-proj-hdr').forEach(hdr => {
+      hdr.draggable = true;
+      hdr.title += lang === 'zh' ? ' · 拖动排序，或按 Alt + ↑ / ↓' : ' · Drag to reorder or use Alt + ↑ / ↓';
+      const group = hdr.closest('.thread-proj-group');
+      const move = (from,to) => {
+        const paths = [...el.querySelectorAll('.thread-proj-group')].map(g => g.dataset.proj);
+        const origin = paths.indexOf(from);
+        if (origin < 0 || to < 0 || to >= paths.length || to === origin) return;
+        paths.splice(origin,1);
+        paths.splice(to,0,from);
+        localStorage.setItem('ccode.projectOrder', JSON.stringify(paths));
+        renderThreadList();
+        [...el.querySelectorAll('.thread-proj-group')].find(g => g.dataset.proj === from)?.querySelector('button')?.focus();
+      };
+      hdr.addEventListener('keydown', e => {
+        if (!e.altKey || !['ArrowUp','ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        move(group.dataset.proj, [...el.children].indexOf(group) + (e.key === 'ArrowUp' ? -1 : 1));
+      });
+      hdr.addEventListener('dragstart', e => {
+        e.dataTransfer.setData('application/x-ccode-project', group.dataset.proj);
+        e.dataTransfer.effectAllowed = 'move';
+      });
+      hdr.addEventListener('dragover', e => {
+        if (e.dataTransfer.types.includes('application/x-ccode-project')) e.preventDefault();
+      });
+      hdr.addEventListener('drop', e => {
+        const from = e.dataTransfer.getData('application/x-ccode-project');
+        if (!from) return;
+        e.preventDefault();
+        e.stopPropagation();
+        move(from,[...el.children].indexOf(group));
+      });
       hdr.addEventListener('click', () => {
         const grp = hdr.closest('.thread-proj-group');
         const proj = grp?.dataset.proj;
@@ -852,9 +897,10 @@ async function deleteThread(id) {
     catch (e) { toast(e.message, 'err'); return; }
   }
   const list = readThreads().filter(th => th.id !== id);
+  if (deleted?.conv_id) discardComposerDraft(deleted.conv_id);
   writeThreads(list);
   if (currentThreadKey === id) {
-    chatHistory = []; conversationId = null; currentThreadKey = null;
+    resetThreadState();
     try {
       localStorage.removeItem('cyberfox_chat');
       localStorage.removeItem('cyberfox_conv_id');
@@ -929,6 +975,7 @@ function updateChatRailViewport() { window.CcodeHistoryRail.updateViewport(); }
 
 function loadThread(id) {
   if (blockThreadChange()) return;
+  threadNavigation++;
   persistThreadSnapshot();
   window.CCodeWorkspace?.show("chat");
   const found = readThreads().find(th => th.id === id);
@@ -936,10 +983,14 @@ function loadThread(id) {
   currentThreadKey = found.id;
   localStorage.setItem('cyberfox_current_thread', currentThreadKey);
   conversationId = found.conv_id || null;
+  window.CcodeLongform?.resetSearch?.();
+  window.CcodeLongform?.setMemory(null);
   restoreComposerDraft();
   resetTerminalView();
   clearSelectedFile();
-  if (found.file_id && uploadedFiles[found.file_id]) selectFile(found.file_id);
+  selectedFileId = found.file_id || null;
+  window.ccodeOffice?.restore(selectedFileId, found.office_scope);
+  if (selectedFileId && uploadedFiles[selectedFileId]) selectFile(selectedFileId);
   lastUserMsg = "";
   chatHistory = (found.messages || []).map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
   renderHistoryList(chatHistory);
@@ -962,30 +1013,45 @@ function saveChatHistory() {
 }
 
 function loadChatHistory() {
+  // A saved thread owns both its conversation id and its messages. Never
+  // combine a resume pointer with a different window's last chat cache.
+  const thread = readThreads().find(th => th.id === currentThreadKey);
   try {
-    const raw = localStorage.getItem('cyberfox_chat');
-    if (raw) {
-      chatHistory = JSON.parse(raw);
-      chatHistory = chatHistory.map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
-      const cidEarly = localStorage.getItem('cyberfox_conv_id');
-      if (cidEarly) conversationId = cidEarly;
-      if (chatHistory.length) renderHistoryList(chatHistory);
-    }
-    const cid = localStorage.getItem('cyberfox_conv_id');
-    if (cid) conversationId = cid;
-    restoreComposerDraft();
-    selectedFileId = readThreads().find(th => th.id === currentThreadKey)?.file_id || null;
-    persistThreadSnapshot();
-  } catch(e) { chatHistory = []; }
+    if (currentThreadKey && !thread) throw Error('Missing thread');
+    const messages = thread ? thread.messages : JSON.parse(localStorage.getItem('cyberfox_chat') || '[]');
+    if (!Array.isArray(messages) || !messages.length) throw Error('Empty history');
+    conversationId = (thread ? thread.conv_id : localStorage.getItem('cyberfox_conv_id')) || null;
+    chatHistory = messages.map(m => ({type:m.type || m.t, text:m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+    selectedFileId = thread?.file_id || null;
+    window.ccodeOffice?.restore(selectedFileId, thread?.office_scope);
+    renderHistoryList(chatHistory);
+    if (!thread) persistThreadSnapshot();
+  } catch {
+    chatHistory = []; currentThreadKey = null; conversationId = null; selectedFileId = null;
+    drawGreeting();
+  }
+  restoreComposerDraft();
+}
+
+function resetThreadState() {
+  threadNavigation++;
+  chatHistory = []; conversationId = null; currentThreadKey = null;
+  lastUserMsg = '';
+  clearSelectedFile();
+  window.CcodeLongform?.resetSearch?.();
+  window.CcodeLongform?.setMemory(null);
+  window.CcodeHistoryPages?.refresh();
+  flushComposerDraft();
+  $("userInput").value = "";
+  autosizeComposer();
+  updateComposerStatus();
 }
 
 function clearChatHistory() {
   if (blockThreadChange()) return;
   window.CCodeWorkspace?.show("chat");
   persistThreadSnapshot();
-  chatHistory = []; conversationId = null; currentThreadKey = null;
-  restoreComposerDraft();
-  clearSelectedFile();
+  resetThreadState();
   localStorage.removeItem('cyberfox_chat');
   localStorage.removeItem('cyberfox_conv_id');
   localStorage.removeItem('cyberfox_current_thread');
@@ -1188,8 +1254,7 @@ addEventListener('DOMContentLoaded', () => {
   setupTerminal();
   setupLangSwitch();
   // Restore chat history or show greeting
-  var hasHistory = localStorage.getItem('cyberfox_chat');
-  if (hasHistory && hasHistory !== '[]') { loadChatHistory(); } else { drawGreeting(); restoreComposerDraft(); }
+  loadChatHistory();
   renderThreadList();
   renderChatRail();
   $('userInput').focus();
@@ -1244,6 +1309,14 @@ function setupLangSwitch() {
       updateLang();
       window.CCodeShortcuts?.syncDom?.(document);
       window.ccodeRefreshDesktopI18n?.();
+      window.ccodeRefreshAppearance?.();
+      refreshModelFavorites(getModel());
+      $('settingsClose').setAttribute('aria-label', lang === 'zh' ? '关闭设置' : 'Close settings');
+      $('providerSelect').options[0].text = lang === 'zh' ? 'Ollama (本地)' : 'Ollama (Local)';
+      window.ccodeClearSettingsSearch?.();
+      if (selectedProvider === 'antigravity') { refreshAgyLabels(); renderAgyLimits(); }
+      if (selectedProvider === 'codex') refreshCodexLabels();
+      updateConnectionStatus();
     });
   });
 }
@@ -1289,11 +1362,18 @@ function setupSettingsNavigation() {
 // ---- Provider UI ----
 function updateProviderUI() {
   const p = selectedProvider;
-  $('apiKeyGroup').style.display = (p === 'ollama') ? 'none' : '';
+  window.ccodeSetChatMode?.(getChatMode(), true);
+  const listed = ['ollama','codex','antigravity'].includes(p);
+  $('agyAccount').hidden = p !== 'antigravity';
+  updateCodexNotice();
+  window.ccodeRenderUsage?.();
+  $('codexAccount').hidden = p !== 'codex';
+  $('codexAccount').style.display = p === 'codex' ? '' : 'none';
+  $('apiKeyGroup').style.display = listed ? 'none' : '';
   $('ollamaUrlGroup').style.display = (p === 'ollama') ? '' : 'none';
   $('customUrlGroup').style.display = (p === 'custom') ? '' : 'none';
-  $('modelSelect').style.display = (p === 'ollama') ? '' : 'none';
-  $('modelCustom').style.display = (p === 'ollama') ? 'none' : '';
+  $('modelSelect').style.display = listed ? '' : 'none';
+  $('modelCustom').style.display = listed ? 'none' : '';
   if (p !== 'ollama') {
     $('modelCustom').placeholder = (p === 'openai') ? 'gpt-4o' : (p === 'groq') ? 'llama-3.3-70b-versatile' : (p === 'deepseek') ? 'deepseek-chat' : 'model-name';
   }
@@ -1328,19 +1408,19 @@ function toggleSidebar() {
 let settingsReturnFocus = null;
 function openSettings(focusId) {
   if (!$('settingsPanel')?.classList.contains('open')) settingsReturnFocus = document.activeElement;
+  window.ccodeClearSettingsSearch?.();
   const section = focusId && $(focusId)?.closest('.settings-card');
   selectSettingsSection(section?.id.replace('settings-', '') || 'model');
   if ($('settingsPanel')) { $('settingsPanel').inert = false; $('settingsPanel').setAttribute('aria-hidden', 'false'); }
   closeSidebar();
-  closeRightbar();
   if ($('settingsPanel')) $('settingsPanel').classList.add('open');
   if ($('settingsOverlay')) $('settingsOverlay').classList.add('open');
-  {
-    setTimeout(() => {
-      const el = $(focusId || 'settingsClose');
-      if ($('settingsPanel')?.classList.contains('open')) el?.focus();
-    }, 120);
-  }
+  requestAnimationFrame(() => {
+    const panel = $('settingsPanel');
+    if (!panel?.classList.contains('open') || panel.contains(document.activeElement)) return;
+    const el = (focusId === 'modelSelect' && $('modelPicker')) || $(focusId || 'settingsClose');
+    (el?.getClientRects().length && !el.disabled ? el : $('settingsClose')).focus();
+  });
 }
 
 function closeSettings() {
@@ -1364,7 +1444,7 @@ function setupMobileSidebar() {
   const overlay = $('sidebarOverlay');
 
   if (btn) btn.addEventListener('click', () => openSettings());
-  if ($('modelBadge')) $('modelBadge').addEventListener('click', () => openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom'));
+  if ($('modelBadge')) $('modelBadge').addEventListener('click', () => openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom'));
   if ($('targetBadge')) $('targetBadge').addEventListener('click', () => openSettings('targetUrl'));
   if ($('composerTarget')) $('composerTarget').addEventListener('click', () => toggleTargetPop());
   if ($('threadSidebarBtn')) $('threadSidebarBtn').addEventListener('click', toggleSidebar);
@@ -1735,6 +1815,7 @@ function paletteCommands() {
   const sc = desktopShortcuts();
   return [
     { id: 'quick_open', group: () => t('grp_tools'), label: () => lang === 'zh' ? '快速打开项目文件' : 'Quick open project file', kbd: sc.quickOpen || (sc.mod + 'P'), glyph: '⌕', run: () => { closePalette(); window.ccodeOpenFileQuickOpen?.(''); } },
+    { id: 'new_project_task', group: () => t('grp_chat'), label: () => lang === 'zh' ? '新建项目任务（选择目录或隔离工作区）' : 'New project task or isolated workspace', glyph: '▣', run: () => window.ccodeOpenNewTask() },
     { id: 'new_chat', group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: sc.newChat || (sc.mod + 'N'), glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
     { id: 'find_chat', group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: sc.shift + 'F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
     { id: 'mode_plan', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：规划模式 (Plan)' : 'Switch to Plan mode', glyph: '❖', run: () => { closePalette(); window.ccodeSetChatMode?.('plan'); } },
@@ -1786,22 +1867,38 @@ function cmdkMatch(label, q) {
 }
 
 async function openGlobalSearchHit(cid, query) {
+  if (blockThreadChange()) return;
   const threads = readThreads();
   const existing = threads.find(th => th.conv_id === cid);
   if (existing) {
     loadThread(existing.id);
   } else {
+    const navigation = ++threadNavigation;
+    const original = conversationId;
     try {
       const page = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/history?limit=100');
+      if (navigation !== threadNavigation || original !== conversationId || blockThreadChange()) return;
+      if (!Array.isArray(page.messages) || !page.messages.length) return;
+      persistThreadSnapshot();
+      window.CCodeWorkspace?.show("chat");
+      currentThreadKey = null;
       conversationId = cid;
-      chatHistory = Array.isArray(page.messages) ? page.messages : [];
+      lastUserMsg = '';
+      clearSelectedFile();
+      restoreComposerDraft();
+      resetTerminalView();
+      window.CcodeLongform?.resetSearch?.();
+      window.CcodeLongform?.setMemory(null);
+      chatHistory = page.messages;
       renderHistoryList(chatHistory);
+      saveChatHistory();
     } catch (err) {
       toast(err?.message || (lang === 'zh' ? '加载历史会话失败' : 'Failed to load conversation'), 'err');
       return;
     }
   }
   setTimeout(() => {
+    if (conversationId !== cid) return;
     window.CcodeLongform?.toggleSearch(true);
     const inp = document.getElementById('chatSearchInput');
     if (inp && query) {
@@ -2275,7 +2372,7 @@ function regenerateLast() {
   window.CcodeHistoryPages?.returnLatest();
   if (!lastUserMsg) { toast(t('nothing_to_regen'), 'inf'); return; }
   if (turnStartTs || activeRunId) return;
-  submitMessage(lastUserMsg);
+  submitMessage(lastUserMsg, {preserveDraft:true});
 }
 
 function regenIcon() {
@@ -2431,7 +2528,7 @@ function setupEvents() {
       return;
     }
     // Codex parity: Ctrl+Enter while a turn is running steers the active turn immediately
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && chatRequestActive && $('userInput').value.trim()) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && chatRequestActive && !activeAccountTurn && $('userInput').value.trim()) {
       e.preventDefault();
       window.ccodeSteerActiveNow?.();
       return;
@@ -2498,10 +2595,11 @@ function setupEvents() {
     }
   });
   if ($('chatScroll')) $('chatScroll').addEventListener('scroll', () => {
+    if (!chatUnread) return;
     const el = $('chatScroll');
     const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distBottom < 80) setChatUnread(false);
-  });
+  }, {passive: true});
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
       e.preventDefault();
@@ -2510,7 +2608,7 @@ function setupEvents() {
   });
 
   $('providerSelect').addEventListener('change', e => {
-    providerModels[selectedProvider] = getModel();
+    if (getModel() || !bootstraps.has(selectedProvider)) providerModels[selectedProvider] = getModel();
     const prevKey = $('apiKey').value.trim();
     if (prevKey && selectedProvider !== 'ollama') {
       providerKeys[selectedProvider] = prevKey;
@@ -2537,7 +2635,8 @@ function setupEvents() {
     updateConnectionStatus();
     clearTimeout(apiKeySaveTimer);
     if (val && selectedProvider !== 'ollama') {
-      apiKeySaveTimer = setTimeout(() => persistApiKey(selectedProvider, val), 550);
+      const provider = selectedProvider;
+      apiKeySaveTimer = setTimeout(() => persistApiKey(provider, val), 550);
     }
   });
   $('apiKey').addEventListener('blur', () => {
@@ -2550,10 +2649,16 @@ function setupEvents() {
   $('ollamaUrl').addEventListener('input', () => {
     if (selectedProvider !== 'ollama') return;
     clearTimeout(modelReloadTimer);
-    modelReloadTimer = setTimeout(loadModels, 450);
+    // A response from the previous URL can arrive during the debounce interval.
+    ++modelLoadVersion;
+    ollamaCatalogRequest?.abort();
+    $('modelSelect').disabled = true;
+    const url = $('ollamaUrl').value;
+    modelReloadTimer = setTimeout(() => {
+      if (selectedProvider === 'ollama' && $('ollamaUrl').value === url) loadModels();
+    }, 450);
   });
-  $('ollamaUrl').addEventListener('change', loadModels);
-  $('ollamaUrl').addEventListener('blur', loadModels);
+
   $('customBaseUrl').addEventListener('input', saveSettings);
   $('targetUrl').addEventListener('input', saveSettings);
   $('targetUrl').addEventListener('input', () => { updateTargetBadge(); updatePanelSummary(); });
@@ -2571,16 +2676,23 @@ function setupEvents() {
 
   // Clear chat
   if ($('clearChatBtn')) $('clearChatBtn').addEventListener('click', clearChatHistory);
-  if ($('newThreadBtn')) $('newThreadBtn').addEventListener('click', () => window.ccodeOpenNewTask());
+  if ($('newThreadBtn')) $('newThreadBtn').addEventListener('click', () => {
+    if (blockThreadChange()) return;
+    clearChatHistory();
+    window.ccodeRememberProject?.(null, null);
+    drawGreeting();
+    closeSidebar();
+    $('userInput')?.focus();
+  });
 
   // Codex chrome: composer model chip + workspace header
   if ($('composerModel')) $('composerModel').addEventListener('click', e => {
     if (typeof window.ccodeToggleModelPop === 'function') window.ccodeToggleModelPop(e);
-    else openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
+    else openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
   });
   if ($('wsName')) $('wsName').addEventListener('click', () => openSettings());
   if ($('wsSearch')) $('wsSearch').addEventListener('click', () => window.CCodeWorkspace?.searchThreads());
-  if ($('newThreadIconBtn')) $('newThreadIconBtn').addEventListener('click', () => window.ccodeOpenNewTask());
+
 
   // Attach button triggers file input (multi-select)
   $('attachBtn').addEventListener('click', function() { $('fileInput').click(); });
@@ -2653,31 +2765,55 @@ let pendingDraft = null;
 let draftTimer = 0;
 let composerFrame = 0;
 
+const temporaryDrafts = new Map();
+
+function discardComposerDraft(id) {
+  const key = 'cyberfox_draft_' + id;
+  if (pendingDraft?.key === key) {
+    clearTimeout(draftTimer);
+    pendingDraft = null;
+  }
+  temporaryDrafts.delete(key);
+  try { localStorage.removeItem(key); } catch {}
+}
+
 function flushComposerDraft() {
   clearTimeout(draftTimer);
   if (!pendingDraft) return;
+  const {key, value} = pendingDraft;
+  pendingDraft = null;
   try {
-    // Avoid blocking localStorage or hitting quota on massive pastes (>96 KB)
-    if (pendingDraft.value.length <= 98304) {
-      localStorage.setItem(pendingDraft.key, pendingDraft.value);
+    if (!value || value.length <= 98304) {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+      temporaryDrafts.delete(key);
+      return;
     }
   } catch {}
-  pendingDraft = null;
+  const firstFailure = !temporaryDrafts.has(key);
+  temporaryDrafts.set(key, value);
+  try { localStorage.removeItem(key); } catch {}
+  if (firstFailure && value) toast(lang === 'zh' ? '草稿仅保存在当前窗口，刷新或退出前请复制。' : 'Draft kept in this window only. Copy before reloading or quitting.', 'inf');
 }
 function restoreComposerDraft() {
   flushComposerDraft();
-  try { $("userInput").value = localStorage.getItem("cyberfox_draft_" + (conversationId || "new")) || ""; } catch {}
-  autosizeComposer();
+  const key = 'cyberfox_draft_' + (conversationId || 'new');
+  const input = $("userInput");
+  input.value = '';
+  try { input.value = temporaryDrafts.get(key) ?? localStorage.getItem(key) ?? ''; } catch {}
+  autosizeComposer(false);
   updateComposerStatus();
 }
-function autosizeComposer() {
+function autosizeComposer(saveDraft = true) {
   const input = $('userInput');
   if (!input) return;
-  const key = 'cyberfox_draft_' + (conversationId || 'new');
-  if (pendingDraft && pendingDraft.key !== key) flushComposerDraft();
-  pendingDraft = {key, value: input.value};
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(flushComposerDraft, input.value.length > 8000 ? 600 : 180);
+  if (saveDraft) {
+    const key = 'cyberfox_draft_' + (conversationId || 'new');
+    if (pendingDraft && pendingDraft.key !== key) flushComposerDraft();
+    pendingDraft = {key, value: input.value};
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(flushComposerDraft, input.value.length > 8000 ? 600 : 180);
+  }
   if (composerFrame) return;
   composerFrame = requestAnimationFrame(() => {
     composerFrame = 0;
@@ -2709,8 +2845,16 @@ function updateComposerStatus(label) {
     if (modeChanged || !send.firstElementChild) send.innerHTML=mode==='stop'?'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>':'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
   }
   if ($('composerStopBtn')) $('composerStopBtn').hidden=!(stoppable && hasText);
-  if ($('composerSteerBtn')) $('composerSteerBtn').hidden=!(chatRequestActive && hasText);
-  if ($('composerSteerBar')) $('composerSteerBar').hidden=!chatRequestActive;
+  const showHint = chatRequestActive && hasText;
+  const queueOnly = typeof activeAccountTurn !== 'undefined' && activeAccountTurn;
+  if ($('composerSteerBtn')) $('composerSteerBtn').hidden = !showHint || queueOnly;
+  if ($('composerSteerBar')) $('composerSteerBar').hidden = !showHint;
+  if (showHint && $('composerSteerText')) {
+    const zh = lang === 'zh';
+    const queue = zh ? '回车排队发送' : 'Enter to queue';
+    const steer = desktopShortcuts().steer;
+    $('composerSteerText').textContent = queueOnly ? queue : queue + ' · ' + steer + (zh ? ' 立即引导' : ' to steer');
+  }
   const status = $('composerStatus');
   const input = $('userInput');
   if (!status || !input) return;
@@ -2827,6 +2971,28 @@ function drawGreeting() {
     group.appendChild(button);
   }
   window.CCodeWorkspace?.fillIcons(group);
+  const recent = readThreads().filter(th => th.id !== currentThreadKey && th.messages?.length);
+  if (recent.length) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:12px';
+    const seen = new Set();
+    for (const th of recent) {
+      const path = threadProjectPath(th);
+      if (seen.has(path) || (seen.size && !path)) continue;
+      const resume = document.createElement('button');
+      resume.type = 'button';
+      resume.className = 'btn btn-s';
+      resume.style.cssText = 'max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      resume.textContent = seen.size ? path.split(/[\\/]/).filter(Boolean).pop() :
+        (zh ? '继续上次任务 · ' : 'Resume · ') + th.title;
+      resume.title = [path, th.title].filter(Boolean).join(' · ');
+      resume.onclick = () => loadThread(th.id);
+      row.append(resume);
+      seen.add(path);
+      if (seen.size === 3) break;
+    }
+    group.parentNode.append(row);
+  }
   const quickRow = msgs.querySelector('.home-quick-modes');
   if (quickRow) {
     const quickItems = [
@@ -2836,7 +3002,8 @@ function drawGreeting() {
         label: zh ? '规划方案（只读调研）' : 'Plan mode (read-only)',
         run: () => {
           window.ccodeSetChatMode?.('plan', true);
-          setComposerValue(zh ? '先只读分析项目结构，再制定分步改造计划：' : 'Explore the codebase read-only and draft a step-by-step plan for: ');
+          const draft = $('userInput').value;
+          setComposerValue((draft ? draft + '\n\n' : '') + (zh ? '先只读分析项目结构，再制定分步改造计划：' : 'Explore the codebase read-only and draft a step-by-step plan for: '));
           $('userInput')?.focus();
         },
       },
@@ -2846,7 +3013,10 @@ function drawGreeting() {
         label: zh ? '审查工作区变更' : 'Review workspace diff',
         run: () => {
           window.ccodeSetChatMode?.('agent', true);
-          submitMessage(zh ? '检查当前项目 git status 与最近改动，指出潜在风险与优化建议。' : 'Inspect git status and recent changes in this workspace and highlight risks.');
+          const review = zh ? '检查当前项目 git status 与最近改动，指出潜在风险与优化建议。' : 'Inspect git status and recent changes in this workspace and highlight risks.';
+          const draft = $('userInput').value;
+          if (draft) setComposerValue(draft + '\n\n' + review);
+          else submitMessage(review);
         },
       },
       {
@@ -2917,6 +3087,8 @@ function setStatus(s, step) {
 // The full name stays in the title attribute.
 function shortModelName(model) {
   if (!model) return '--';
+  if (selectedProvider === 'codex') return codexModelLabel(model);
+  if (selectedProvider === 'antigravity') return agyLabel(model);
   var s = String(model);
   var slash = s.lastIndexOf('/');
   if (slash >= 0 && slash < s.length - 1) s = s.substring(slash + 1);
@@ -2925,18 +3097,66 @@ function shortModelName(model) {
   return s;
 }
 
+function refreshModelFavorites(model) {
+  const star = $('favoriteModel');
+  const menu = $('favoriteModels');
+  if (!star || !menu) return;
+  const key = 'ccode.favoriteModels.' + selectedProvider;
+  let names = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(saved)) names = saved.filter(v => typeof v === 'string' && v);
+  } catch {}
+  const active = names.includes(model);
+  star.textContent = active ? '★' : '☆';
+  star.disabled = !model;
+  star.title = active ? (lang === 'zh' ? '取消收藏' : 'Remove favorite') : (lang === 'zh' ? '收藏模型' : 'Favorite model');
+  star.setAttribute('aria-label',star.title);
+  star.setAttribute('aria-pressed',String(active));
+  star.onclick = () => {
+    const next = active ? names.filter(v => v !== model) : [model,...names];
+    localStorage.setItem(key,JSON.stringify(next));
+    refreshModelFavorites(model);
+  };
+  menu.hidden = !names.length;
+  menu.replaceChildren(new Option(lang === 'zh' ? '常用模型' : 'Favorites',''));
+  menu.setAttribute('aria-label',menu.options[0].text);
+  for (const name of names) {
+    if (selectedProvider === 'codex' && !codexAccountData?.models?.some(m => m.name === name)) continue;
+    if (selectedProvider === 'antigravity' && !agyData?.models?.some(m => m.name === name)) continue;
+    const option = new Option(selectedProvider === 'codex' ? codexModelLabel(name) : selectedProvider === 'antigravity' ? agyLabel(name) : name,name);
+    option.disabled = ['ollama','codex','antigravity'].includes(selectedProvider) && !Array.from($('modelSelect').options).some(o => o.value === name);
+    menu.add(option);
+  }
+  menu.hidden = menu.options.length < 2;
+  menu.onchange = () => {
+    if (!menu.value) return;
+    const local = ['ollama','codex','antigravity'].includes(selectedProvider);
+    const input = $(local ? 'modelSelect' : 'modelCustom');
+    input.value = menu.value;
+    input.dispatchEvent(new Event(local ? 'change' : 'input',{bubbles:true}));
+  };
+}
+
 function updateModelBadge() {
+  window.ccodeSyncSettingsModel?.();
+  refreshModelFavorites(getModel());
   var model = getModel();
   var badge = $('modelBadge');
   if (badge) { badge.textContent = model ? shortModelName(model) : '--'; badge.title = model || ''; }
   var chip = $('composerModel');
   if (chip) {
-    var label = model ? shortModelName(model) : (lang === 'zh' ? '选择模型' : 'Select model');
-    var tier = window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
+    var label = model ? shortModelName(model) : selectedProvider === 'codex'
+      ? (codexAccountData?.loggedIn === false ? codexText('登录 ChatGPT','Sign in to ChatGPT') : 'Codex')
+      : (lang === 'zh' ? '选择模型' : 'Select model');
+    if (!model && typeof bootstraps !== 'undefined' && bootstraps.has(selectedProvider)) {
+      label = (selectedProvider === 'codex' ? 'Codex' : 'Antigravity') + ' …';
+    }
+    var tier = selectedProvider === 'antigravity' ? '' : selectedProvider === 'codex' ? codexEffortLabel(codexEffort(model)) : window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
     chip.innerHTML = '<span class="cm-name">' + esc(label) + '</span>' +
-      (model ? ' <span class="cm-tier">' + esc(tier) + '</span>' : '') +
+      (model && tier ? ' <span class="cm-tier">' + esc(tier) + '</span>' : '') +
       ' <span class="cm-caret">⌄</span>';
-    chip.title = model ? (selectedProvider + ' · ' + model + ' (' + tier + ')') : '';
+    chip.title = model ? (selectedProvider + ' · ' + model + (tier ? ' (' + tier + ')' : '')) : '';
   }
   updateComposerStatus();
   updateConnectionStatus();
@@ -3143,9 +3363,12 @@ function updateConnectionStatus(state, message) {
   const model = getModel();
   let nextState = state || 'ok';
   let nextMessage = message || t('model_ready');
-  if (!model) {
+  if (selectedProvider === 'codex' && codexAccountData?.blocked) {
     nextState = 'warn';
-    nextMessage = t('model_missing');
+    nextMessage = codexLimitNotice();
+  } else if (!model) {
+    nextState = 'warn';
+    nextMessage = selectedProvider === 'codex' ? $('codexStatus').textContent : selectedProvider === 'antigravity' ? $('agyStatus').textContent : t('model_missing');
   } else if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
@@ -3156,36 +3379,52 @@ function updateConnectionStatus(state, message) {
 }
 
 async function testConnection() {
+  if (['codex','antigravity'].includes(selectedProvider)) return loadModels();
   const button = $('testConnectionBtn');
   if (button.disabled) return;
   button.disabled = true;
   updateConnectionStatus('warn', lang === 'zh' ? '正在测试连接...' : 'Testing connection...');
   const provider = selectedProvider;
   const base = getBaseUrl();
+  const started = performance.now();
+  const model = getModel();
+  const key = $('apiKey').value;
+  const unchanged = () => provider === selectedProvider && base === getBaseUrl() &&
+    model === getModel() && key === $('apiKey').value;
   try {
     await apiJson('/api/models/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({message: 'connection test', provider, model: getModel() || '',
         ollama_url: base, api_key: $('apiKey').value})
     });
-    if (provider === selectedProvider && base === getBaseUrl()) {
+    if (unchanged()) {
+      const elapsed = Math.round(performance.now() - started);
       const typedKey = $('apiKey').value.trim();
       if (typedKey && provider !== 'ollama') await persistApiKey(provider, typedKey);
-      updateConnectionStatus('ok', lang === 'zh' ? '接口连接成功' : 'API connected');
+      if (unchanged()) updateConnectionStatus('ok', (lang === 'zh' ? '接口连接成功' : 'API connected') + ' · ' + elapsed + ' ms');
     }
   } catch (e) {
-    if (provider === selectedProvider && base === getBaseUrl()) updateConnectionStatus('err', e.message);
+    if (unchanged()) updateConnectionStatus('err', e.message);
   } finally { button.disabled = false; }
 }
 
 // ---- Models ----
+let ollamaCatalogRequest;
 let modelLoadVersion = 0;
 async function loadModels() {
   const version = ++modelLoadVersion;
+  ollamaCatalogRequest?.abort();
+  ollamaCatalogRequest = null;
   const prov = selectedProvider;
+  $('modelSelect').disabled = false;
+  if (['antigravity','codex'].includes(prov)) {
+    const loader = prov === 'codex' ? loadCodexAccount : loadAgyAccount;
+    const pending = loader(() => version === modelLoadVersion && selectedProvider === prov);
+    updateModelBadge();
+    return pending;
+  }
   if (prov !== 'ollama') {
     $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4.1' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-flash' : 'model-name';
-    if (!$('modelCustom').value) $('modelCustom').value = (prov === 'openai') ? 'gpt-4o-mini' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-flash' : '';
     selectedModel = $('modelCustom').value;
     updateModelBadge();
     if (typeof window.ccodeRefreshCloudModels === 'function') {
@@ -3194,14 +3433,20 @@ async function loadModels() {
     return;
   }
 
-  const preferred = selectedModel || $('modelSelect').value;
-  $('modelSelect').innerHTML = '<option value="">Loading...</option>';
+  const preferred = selectedModel || providerModels.ollama || '';
+  selectedModel = '';
+  $('modelSelect').disabled = true;
+  $('modelSelect').innerHTML = '<option value="">…</option>';
+  window.ccodeOllamaStatus?.('loading');
+  updateModelBadge();
   try {
     const url = '/api/models?provider=ollama&ollama_url=' + encodeURIComponent($('ollamaUrl').value || 'http://127.0.0.1:11434');
-    const r = await fetch(url);
+    ollamaCatalogRequest = new AbortController();
+    const r = await fetch(url, {signal:ollamaCatalogRequest.signal});
     if (!r.ok) throw new Error();
     const d = await r.json();
     if (version !== modelLoadVersion || prov !== selectedProvider) return;
+    if (d.live === false) throw Error('offline');
     $('modelSelect').innerHTML = '';
     (d.models || []).forEach(m => {
       const o = document.createElement('option');
@@ -3211,6 +3456,7 @@ async function loadModels() {
     if (d.models && d.models.length > 0) {
       selectedModel = d.models.some(m => m.name === preferred) ? preferred : d.models[0].name;
       $('modelSelect').value = selectedModel;
+      $('modelSelect').disabled = false;
     } else {
       const empty = document.createElement('option');
       empty.value = '';
@@ -3223,12 +3469,16 @@ async function loadModels() {
       $('modelSelect').value = pendingSuggestedModel;
       pendingSuggestedModel = null;
     }
+    window.ccodeOllamaStatus?.('ready', d.models?.length || 0);
     updateModelBadge();
   } catch {
     if (version !== modelLoadVersion || prov !== selectedProvider) return;
     $('modelSelect').innerHTML = '<option value="">' + (lang === 'zh' ? '无法连接本地模型服务' : 'Local model service unavailable') + '</option>';
     selectedModel = '';
+    window.ccodeOllamaStatus?.('failed');
     updateModelBadge();
+  } finally {
+    if (version === modelLoadVersion) ollamaCatalogRequest = null;
   }
 }
 
@@ -4280,9 +4530,16 @@ function showInvalidActionCard(message, suggestedModel) {
 }
 
 function switchToSuggestedModel() {
-  openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
+  openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
   const sug = suggestedModelForSwitch;
-  if (!sug) return;
+  if (!sug || selectedProvider === 'antigravity') return;
+  if (selectedProvider === 'codex') {
+    if (codexAccountData?.models?.some(m => m.name === sug)) {
+      $('modelSelect').value = sug;
+      $('modelSelect').dispatchEvent(new Event('change'));
+    }
+    return;
+  }
   if (selectedProvider === 'ollama') {
     const sel = $('modelSelect');
     if (sel && Array.from(sel.options).some(o => o.value === sug)) {
@@ -4473,7 +4730,11 @@ function openShortcutsModal() {
   ov.hidden = false;
 }
 
+let unreadPresentation;
 function setChatUnread(on) {
+  const state = on ? lang + ':' + chatRequestActive : 'off';
+  if (unreadPresentation === state) return;
+  unreadPresentation = state;
   chatUnread = on;
   const btn = $('jumpLatest');
   if (btn) {

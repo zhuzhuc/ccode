@@ -2,6 +2,7 @@
 const pendingMessages = [];
 let queueDraining = false;
 let dispatchBusy = false, chatRequestActive = false, scanStarting = false, quickToolBusy = false;
+let activeAccountTurn = false;
 let chatMode = 'agent';
 try {
   const savedMode = typeof localStorage !== 'undefined' ? localStorage.getItem('ccode.chat_mode') : null;
@@ -28,7 +29,16 @@ function setChatMode(next, silent = false) {
     plan: zh ? '规划模式：描述需求，ccode 先只读调研并输出方案，批准后再执行…' : 'Plan mode: describe your task for a read-only plan before editing…',
     ask: zh ? '快速问答：直接交流与解释，不调用本地工具…' : 'Ask mode: fast direct chat without tool calls…',
   };
-  if (btn) btn.dataset.mode = chatMode;
+  const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+  if (account) {
+    labels.agent = zh ? '自动 · 需确认' : 'Agent · Ask first';
+    placeholders.agent = zh ? '发送消息，向模型分享本机信息前会询问…' : 'Chat or check device specs. App launches require approval…';
+    placeholders.plan = zh ? '仅规划，不操作电脑…' : 'Plan without device access…';
+  }
+  if (btn) {
+    btn.dataset.mode = chatMode;
+    btn.title = account ? (zh ? '自动可列出桌面、下载和文档目录，查看配置、PCI、已保存的 Wi-Fi 名称和所选项目文件，打开应用需确认。规划和问答不操作电脑。Shift+Tab 切换' : 'Agent can list Desktop, Downloads and Documents and check device specs. Confirm each app launch. Plan and Ask have no device access. Shift+Tab switches modes.') : (zh ? '切换模式 (Shift+Tab)' : 'Switch mode (Shift+Tab)');
+  }
   if (mainBox && mainBox.dataset) mainBox.dataset.mode = chatMode;
   if (lbl) lbl.textContent = labels[chatMode];
   if (inp && !inp.value) inp.placeholder = placeholders[chatMode];
@@ -119,10 +129,13 @@ function renderFollowups() {
     menu.append(edit,first);more.append(toggle,menu);row.append(label,text,steer,remove,more);host.append(row);
   }
 }
+function queuedAttachment() {
+  return JSON.stringify([selectedFileId, globalThis.ccodeOffice?.scope(selectedFileId) || {}]);
+}
 function enqueueFollowup(text) {
   const cid=ensureConversationId();
   if (pendingMessages.some(item=>item.cid===cid && item.text===text)) return;
-  pendingMessages.push({cid,text});
+  pendingMessages.push({cid,text,attachment:queuedAttachment()});
   $('userInput').value=''; autosizeComposer(); hideSlashMenu();
   renderFollowups();updateComposerStatus();
 }
@@ -134,8 +147,16 @@ async function drainFollowups() {
       const item=pendingMessages[0];
       if (item.sending) break;
       if (item.cid!==conversationId || !getModel()) break;
-      pendingMessages.shift();renderFollowups();
-      await submitMessage(item.text);
+      item.sending = true;
+      renderFollowups();
+      try {
+        await submitMessage(item.text, {queued:item});
+      } finally {
+        item.sending = false;
+        renderFollowups();
+      }
+      // Failed preflight: leave the item available for retry or editing.
+      if (pendingMessages.includes(item)) break;
     }
   } finally {queueDraining=false;updateComposerStatus();}
 }
@@ -143,6 +164,8 @@ function scheduleFollowups() { queueMicrotask(drainFollowups); }
 
 function ensureConversationId() {
   if (!conversationId) {
+    if (typeof flushComposerDraft === 'function') flushComposerDraft();
+    discardComposerDraft('new');
     conversationId = 'c' + crypto.randomUUID().replaceAll('-', '');
     saveChatHistory();
   }
@@ -171,7 +194,7 @@ function getBaseUrl() {
 }
 
 function getModel() {
-  if (selectedProvider === 'ollama') return selectedModel;
+  if (selectedProvider === 'ollama' || ['codex','antigravity'].includes(selectedProvider)) return selectedModel;
   return $('modelCustom').value || selectedModel;
 }
 
@@ -185,20 +208,65 @@ async function sendMessage() {
 async function submitMessage(msg, options = {}) {
   if (options.resumeTaskId && isChatBusy()) throw Error(busyMessage());
   if (!options.resumeTaskId && msg.trim() === '/stop') { await stopActiveTask(); return; }
+  const boot = typeof bootstraps !== 'undefined' && bootstraps.get(selectedProvider);
+  if (boot && !getModel() && !msg.startsWith('/') && !isChatBusy()) {
+    if (boot.waitingForSend) return;
+    const draft = $('userInput').value, cid = conversationId, version = modelLoadVersion;
+    boot.waitingForSend = true;
+    toast(codexText('正在连接账号，模型就绪后发送','Connecting. Sending when ready.'), 'inf');
+    try { await Promise.race([boot.ready, boot.promise.catch(() => {})]); }
+    finally { boot.waitingForSend = false; }
+    if (version !== modelLoadVersion || cid !== conversationId || draft !== $('userInput').value) return;
+  }
+  if (typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' && codexAccountData?.blocked) {
+    const resetDue = codexAccountData.limits?.some(w => w.resetsAt && w.resetsAt * 1000 <= Date.now());
+    if (resetDue || Date.now() - codexCheckedAt > 30000) {
+      const cid = conversationId;
+      const draft = $('userInput').value;
+      await refreshCodexLimits();
+      if (selectedProvider !== 'codex' || cid !== conversationId || $('userInput').value !== draft) return;
+    }
+    if (codexAccountData?.blocked) {
+      toast(codexLimitNotice(), 'inf');
+      return;
+    }
+  }
   if (isChatBusy()) {
     if ((chatRequestActive || activeRunId || dispatchBusy) && !msg.startsWith('/')) enqueueFollowup(msg);
     else toast(busyMessage(),'inf');
     return;
   }
-  if (!options.resumeTaskId && msg.startsWith('/') && runSlashText(msg)) return;
+  if (!options.queued && !options.resumeTaskId && msg.startsWith('/') && runSlashText(msg)) return;
+  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider)) {
+    if (!getModel()) {
+      openSettings('providerSelect');
+      toast($(selectedProvider === 'codex' ? 'codexStatus' : 'agyStatus').textContent || codexText('请先登录 ChatGPT','Sign in first'), 'inf');
+      return;
+    }
+    if ((selectedFileId && !window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) || options.resumeTaskId) {
+      toast(lang === 'zh' ? '请使用 Word (.docx)、Excel、PDF、PPTX、CSV 或 TSV。' : 'Use DOCX, XLSX, XLS, PDF, PPTX, CSV or TSV.', 'inf');
+      return;
+    }
+  }
   const intent = CCodeIntent.classifyMessage(msg, selectedFileId ? fileKind(uploadedFiles[selectedFileId]) : null);
   if ((options.resumeTaskId || (msg.toLowerCase() !== 'help' && intent.action === 'chat')) && !getModel()) { openSettings(); toast(t('select_model'), 'err'); return; }
+  if (options.queued) {
+    if (options.queued.cid !== conversationId || pendingMessages[0] !== options.queued) return;
+    if (options.queued.attachment !== queuedAttachment()) {
+      toast(lang === 'zh' ? '附件或问答范围已变化，请将排队消息移回输入框确认。' : 'Attachment changed. Review the queued message before sending.', 'inf');
+      return;
+    }
+    pendingMessages.shift();
+    renderFollowups();
+  }
   ensureConversationId();
   dispatchBusy = true;
   lastUserMsg = msg;
-  $('userInput').value = '';
-  hideSlashMenu();
-  autosizeComposer();
+  if (!options.queued && !options.preserveDraft) {
+    $('userInput').value = '';
+    hideSlashMenu();
+    autosizeComposer();
+  }
   updateComposerStatus();
   $('sendBtn').disabled = true;
   globalThis.CcodeHistoryPages?.returnLatest();
@@ -217,7 +285,55 @@ async function submitMessage(msg, options = {}) {
   }
 }
 
+function confirmLocalApp(name, read, signal) {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'folder-dialog';
+    const title = document.createElement('h3');
+    title.textContent = lang === 'zh' ? '允许 ccode 打开「' + name + '」？' : 'Allow ccode to open ' + name + '?';
+    const details = document.createElement('p');
+    details.textContent = lang === 'zh' ? '仅允许本次启动，不授予后续操作权限。' : 'Only this launch will be allowed.';
+    if (read) {
+      title.textContent = lang === 'zh' ? '允许读取并发送「' + read.label + '」？' : 'Read and send ' + read.label + '?';
+      const target = read.provider + ' · ' + read.model;
+      details.textContent = lang === 'zh' ? '仅本次发送给 ' + target + ' 继续分析。目录只发送名称，不含文件内容。90 秒后自动取消。' :
+        'Share once with ' + target + ' for analysis. Directory names only, no file contents. Expires in 90 seconds.';
+      signal.addEventListener('abort', () => dialog.close('cancel'), {once:true});
+    }
+    const actions = document.createElement('div');
+    actions.className = 'folder-actions';
+    for (const [value, label] of [['cancel', lang === 'zh' ? '取消' : 'Cancel'], ['allow', lang === 'zh' ? '仅允许一次' : 'Allow once']]) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.onclick = () => dialog.close(value);
+      actions.append(button);
+    }
+    dialog.append(title, details, actions);
+    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === 'allow'); };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 async function dispatchMessage(msg) {
+  if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) {
+    return sendToLLM(msg, getModel(), false, {mode:'ask'});
+  }
+  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider)) {
+    const local = chatMode === 'agent';
+    const app = local && msg.trim().match(/^(?:请)?(?:帮我)?(?:打开|启动)(计算器|系统设置|活动监视器|任务管理器|访达|Finder|资源管理器|文本编辑|记事本)[。！!]?$/i);
+    let approvedApp = null;
+    if (app) {
+      const approved = await confirmLocalApp(app[1]);
+      if (!approved) {
+        addChat('agent', lang === 'zh' ? '已取消，未打开应用。' : 'Cancelled. No app was opened.');
+        saveChatHistory();
+        return;
+      }
+      approvedApp = app[1];
+    }
+    return sendToLLM(msg, getModel(), local, {mode: chatMode, approvedApp});
+  }
   if (msg.toLowerCase() === 'help') { showHelp(); return; }
   const intent = CCodeIntent.classifyMessage(msg, selectedFileId ? fileKind(uploadedFiles[selectedFileId]) : null);
   switch (intent.action) {
@@ -239,22 +355,60 @@ globalThis.ccodeResumeTask = info => {
 async function sendToLLM(msg, model, useTools = true, options = {}) {
   globalThis.CcodeHistoryPages?.returnLatest();
   if (!model) { toast(t('select_model'), 'err'); return; }
+  activeAccountTurn = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
   chatRequestActive = true;
   renderFollowups();
   setRunControls(false);
   globalThis.CcodeHistoryPages?.returnLatest();
   const effectiveMode = options.mode || chatMode || 'agent';
   const view = startHarness({ mode: effectiveMode });
+  const pendingLabel = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex'
+    ? view.pending?.querySelector?.('.hp-shimmer') : null;
+  const turnAccount = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' ? codexAccountData : null;
+  let waitTimer, updatePhase;
+  if (pendingLabel) {
+    let phase = 'starting';
+    const labels = lang === 'zh'
+      ? {starting:'启动 Codex', connecting:'连接模型', waiting:'等待首字', retrying:'连接中断，正在重试'}
+      : {starting:'Starting Codex', connecting:'Connecting to model', waiting:'Waiting for first token', retrying:'Reconnecting'};
+    const started = Date.now();
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      pendingLabel.textContent = labels[phase] + ' · ' + seconds + 's';
+    };
+    updatePhase = next => {
+      if (Object.hasOwn(labels, next)) {
+        phase = next;
+        tick();
+      }
+    };
+    tick();
+    waitTimer = setInterval(tick, 1000);
+  }
   const cid = ensureConversationId();
   saveChatHistory();
   let completed = false;
+  const approvals = new AbortController();
+  async function decideRead(event) {
+    const allow = conversationId === cid && await confirmLocalApp(null, event, approvals.signal);
+    if (approvals.signal.aborted) return;
+    try {
+      const response = await fetch('/api/chat/read-decision', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({token:event.readApproval, allow:allow && conversationId === cid})
+      });
+      if (!response.ok) throw Error();
+    } catch {
+      toast(lang === 'zh' ? '授权未送达或已过期' : 'Approval failed or expired', 'err');
+    }
+  }
   try {
     const response = await fetch('/api/chat/stream', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
-        ollama_url:getBaseUrl(), api_key:$('apiKey').value, conversation_id:cid,
-        mode: effectiveMode,
-        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId,
+        ollama_url:getBaseUrl(), api_key:['codex','antigravity'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
+        mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : undefined,
+        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     });
@@ -268,16 +422,39 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       if (!data) return;
       const event = JSON.parse(data);
       if (kind === 'step') view.step(event);
-      else if (kind === 'delta') { if (event.reset) view.resetStream(); else view.delta(event.text || ''); }
-      else if (kind === 'error') throw Error(event.detail || t('connection_failed'));
+      else if (kind === 'delta') {
+        if (event.readApproval) { void decideRead(event); return; }
+        if (event.codexPhase) {
+          if (view.pending?.hidden && event.codexPhase === 'retrying') toast(codexText('连接中断，正在重试','Reconnecting'), 'inf');
+          else updatePhase?.(event.codexPhase);
+          return;
+        }
+        if (waitTimer) clearInterval(waitTimer);
+        if (event.reset) view.resetStream();
+        else view.delta(event.text || '');
+      }
+      else if (kind === 'error') {
+        if (['codex','antigravity'].includes(selectedProvider)) {
+          if (event.status === 401 || event.status === 400) loadModels();
+          if (event.status === 429) window.ccodeRefreshUsage?.();
+          if (!$('userInput').value && conversationId === cid) setComposerValue(msg);
+        }
+        throw Error(event.detail || t('connection_failed'));
+      }
       else if (kind === 'done') {
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
-        window.ccodeRefreshUsage?.();
-        if (!view.steps.size && event.steps?.length) for (const step of event.steps) view.step(step);
+
+        if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
         view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
         completed = true;
+        // Display the final answer before updating optional usage widgets.
+        if (event.local_only) return;
+        if (turnAccount) {
+          if (selectedProvider === 'codex' && turnAccount === codexAccountData &&
+              !mergeCodexLimits(turnAccount, event.codexLimits)) refreshCodexLimits();
+        } else window.ccodeRefreshUsage?.();
       }
     };
     try {
@@ -297,7 +474,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     view.error(t('chat_error') + (error.message || t('connection_failed')));
     if (options.resumeTaskId) throw error;
   } finally {
+    if (waitTimer) clearInterval(waitTimer);
+    approvals.abort();
     chatRequestActive = false;
+    activeAccountTurn = false;
     globalThis.CcodeHistoryPages?.refresh();
     setRunControls(!!activeRunId);
     updateComposerStatus();

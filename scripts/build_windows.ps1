@@ -139,6 +139,20 @@ Get-ChildItem -Path $SrcCode -Recurse -File | Where-Object {
 }
 
 Copy-Item $ReqSrc (Join-Path $ServerDir "requirements.txt")
+if ($env:CCODE_AGY_BINARY) {
+    $AgyDir = Join-Path $ServerDir "bin"
+    New-Item -ItemType Directory -Force -Path $AgyDir | Out-Null
+    Copy-Item -LiteralPath $env:CCODE_AGY_BINARY -Destination (Join-Path $AgyDir "agy.exe")
+    & (Join-Path $AgyDir "agy.exe") --version
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Agy CLI cannot start" }
+}
+if ($env:CCODE_CODEX_BINARY) {
+    $CodexDir = Join-Path $ServerDir "bin"
+    New-Item -ItemType Directory -Force -Path $CodexDir | Out-Null
+    Copy-Item -LiteralPath $env:CCODE_CODEX_BINARY -Destination (Join-Path $CodexDir "codex.exe")
+    & (Join-Path $CodexDir "codex.exe") --version
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI cannot start" }
+}
 
 # Slim staged static CSS (comments & redundant whitespace) for faster WebView2 cold parse
 $cssSlimmer = Join-Path $WinDir "scripts\slim_static_css.py"
@@ -226,7 +240,10 @@ if ($BundlePython) {
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem -Path $PyOutDir -Recurse -File -Include "*.pyc", "*.pyo", "*.pdb" -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
-    [System.IO.File]::WriteAllText((Join-Path $PyOutDir ".ccode-bundled"), "bundled`n", [System.Text.UTF8Encoding]::new($false))
+    # Verify the shipped interpreter in isolation before enabling the startup shortcut.
+    & (Join-Path $PyOutDir "python.exe") -I -B -c "import fastapi, uvicorn, httpx, pydantic, multipart, pymupdf, openpyxl, docx, pptx, xlrd"
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Python failed the runtime and Office import check." }
+    [System.IO.File]::WriteAllText((Join-Path $PyOutDir ".ccode-bundled"), "office-v1`n", [System.Text.UTF8Encoding]::new($false))
     $pySizeMB = [math]::Round(((Get-ChildItem -Path $PyOutDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum) / 1MB, 1)
     Write-Host "      Bundled standalone Python into $PyOutDir (${pySizeMB} MB after slimming)"
 }

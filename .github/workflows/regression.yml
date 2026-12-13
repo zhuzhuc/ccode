@@ -51,3 +51,10 @@ jobs:
           name: browser-regression
           path: build/ui-regression/
           if-no-files-found: ignore
+
+  windows-check:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo +stable check --locked --manifest-path win/Cargo.toml

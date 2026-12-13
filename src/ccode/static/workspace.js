@@ -72,8 +72,6 @@
     $('composerPluginLabel').textContent = text('插件', 'Plugins') + (state.selected.length ? ` · ${state.selected.length}` : '');
     $('composerPlugins').classList.toggle('has-selection', state.selected.length > 0);
     $('composerPlugins').title = state.selected.join(', ') || text('未选择外部插件', 'No external plugins selected');
-    $('navPluginCount').textContent = String(state.plugins.length);
-    $('navSkillCount').textContent = String(state.skills.length);
     if (state.view === 'skills') renderResults();
   }
 
@@ -417,7 +415,15 @@
     $('threadSearchInput').focus();
   }
 
+  let threadSearchTimer;
+  function flushThreadSearch() {
+    clearTimeout(threadSearchTimer);
+    threadSearchTimer = null;
+    renderThreadList();
+  }
   function closeThreadSearch() {
+    clearTimeout(threadSearchTimer);
+    threadSearchTimer = null;
     const box = $('threadSearchBox');
     if (box.hidden) return false;
     box.hidden = true;
@@ -434,7 +440,15 @@
     $('composerSkill').onclick = openSkillPicker;
     $('composerPlugins').onclick = openPluginPicker;
     $('workspaceSettings').onclick = () => openSettings();
-    $('threadSearchInput').oninput = renderThreadList;
+    const scheduleSearch = event => {
+      clearTimeout(threadSearchTimer);
+      threadSearchTimer = null;
+      if (event.isComposing) return;
+      if (!event.target.value.trim()) return flushThreadSearch();
+      threadSearchTimer = setTimeout(flushThreadSearch, 100);
+    };
+    $('threadSearchInput').oninput = scheduleSearch;
+    $('threadSearchInput').addEventListener('compositionend', scheduleSearch);
     $('threadSearchClose').onclick = () => {
       if (!closeThreadSearch()) return;
       renderThreadList();
@@ -455,6 +469,7 @@
       const fromInput = event.target === input;
       if (fromInput && event.key === 'Enter' && !input.value.trim()) return;
       if (!['ArrowDown', 'ArrowUp'].includes(event.key) && !(fromInput && event.key === 'Enter')) return;
+      if (fromInput && threadSearchTimer) flushThreadSearch();
       const rows = [...$('sidebar').querySelectorAll('.thread-item')].filter(row => row.getClientRects().length);
       const index = rows.indexOf(event.target);
       if (!fromInput && index < 0) return;

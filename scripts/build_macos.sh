@@ -18,6 +18,19 @@ if [[ ! -f "$APP/Contents/MacOS/$executable" || ! -x "$APP/Contents/MacOS/$execu
   echo "Missing executable in $APP: $executable" >&2
   exit 1
 fi
+# Supply the target architecture's official executable for a standalone build.
+if [[ -n "${CCODE_AGY_BINARY:-}" ]]; then
+  tools="$APP/Contents/Resources/server/bin"
+  mkdir -p "$tools"
+  install -m 755 "$CCODE_AGY_BINARY" "$tools/agy"
+  "$tools/agy" --version
+fi
+if [[ -n "${CCODE_CODEX_BINARY:-}" ]]; then
+  tools="$APP/Contents/Resources/server/bin"
+  mkdir -p "$tools"
+  install -m 755 "$CCODE_CODEX_BINARY" "$tools/codex"
+  "$tools/codex" --version
+fi
 # Xcode can skip signing when only the bundled web resources changed.
 codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$APP"
 codesign --verify --deep --strict "$APP"

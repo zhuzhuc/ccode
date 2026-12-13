@@ -519,20 +519,25 @@ function ensurePtyVt(cols = 100, rows = 24) {
   return termPtyVt;
 }
 
+let ptyPaintPending = false;
 function appendPtyOutput(raw) {
   const screen = $('termPtyScreen');
   if (!screen || !raw) return;
   const vt = ensurePtyVt();
-  if (vt) {
-    vt.write(String(raw));
-    vt.renderTo(screen);
-  } else {
-    screen.textContent += String(raw);
-  }
-  if (typeof termPtyRefreshSearch === 'function') {
-    termPtyRefreshSearch(true);
-  }
-  screen.scrollTop = screen.scrollHeight;
+  // Parse every packet immediately so cursor state and copy stay up to date.
+  if (vt) vt.write(String(raw));
+  else screen.textContent += String(raw);
+  if (ptyPaintPending) return;
+  ptyPaintPending = true;
+  const paint = () => {
+    ptyPaintPending = false;
+    const follow = screen.scrollHeight - screen.clientHeight - screen.scrollTop < 48;
+    termPtyVt?.renderTo(screen);
+    termPtyRefreshSearch?.(true);
+    if (follow) screen.scrollTop = screen.scrollHeight;
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(paint);
+  else paint();
 }
 
 function measurePtyGrid() {
@@ -717,10 +722,10 @@ function setTermPtyMode(enabled) {
       root.normalize();
     }
 
-    function applyPtyHighlight(q) {
+    function applyPtyHighlight(q, fresh = false) {
       if (!screen) return [];
       if (termPtyVt) {
-        termPtyVt.renderTo(screen);
+        if (!fresh) termPtyVt.renderTo(screen);
       } else {
         unwrapPtyMarks(screen);
       }
@@ -780,7 +785,7 @@ function setTermPtyMode(enabled) {
         if (!fromOutput) applyPtyHighlight('');
         return;
       }
-      const marks = applyPtyHighlight(q);
+      const marks = applyPtyHighlight(q, fromOutput);
       ptyMatchTotal = marks.length;
       if (ptyMatchTotal === 0) {
         ptyMatchIdx = -1;

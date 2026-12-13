@@ -224,7 +224,7 @@
       if (!response.ok) throw Error(data.detail || '读取失败');
       current = {...data, cid};
       path.value = data.path;
-      tree.textContent = data.entries.map(entry => (entry.kind === 'directory' ? '▸ ' : '  ') + entry.path).join('\n');
+      tree.textContent = data.entries.map(entry => (entry.kind === 'directory' ? '▸ ' : '  ') + entry.path + (entry.kind === 'file' && entry.size ? '  ≈' + Math.ceil(entry.size / 3).toLocaleString() + ' tokens' : '')).join('\n');
       preview.textContent = data.output;
       status.textContent = `${data.file_count} 个文本文件 · ${data.skipped.length} 项跳过${data.limited ? ' · 达到扫描上限，请选择更小的子目录' : ''}`;
       next.hidden = data.next_offset === null;
@@ -412,7 +412,7 @@
   // Legacy conversation switching has no stable event; sync only when visible and id changes.
   setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return;
-    refresh();
+    if (conversation() !== observedConversation) refresh();
   }, 1200);
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {

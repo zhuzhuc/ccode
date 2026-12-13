@@ -15,10 +15,10 @@ pub struct StartupPayload {
 /// Returns the initial HTML document for the boot screen, matching the saved
 /// theme background immediately with zero white flash.
 pub fn render_html(dark: bool) -> String {
-    let bg = if dark { "#17191d" } else { "#fcfcfd" };
-    let fg = if dark { "#f1f4fa" } else { "#18212f" };
-    let muted = if dark { "#b0b8c7" } else { "#536174" };
-    let surface = if dark { "#262a32" } else { "#ffffff" };
+    let bg = if dark { "#181818" } else { "#fcfcfd" };
+    let fg = if dark { "#f3f3f3" } else { "#18212f" };
+    let muted = if dark { "#b7b7b7" } else { "#536174" };
+    let surface = if dark { "#272727" } else { "#ffffff" };
     let border = if dark {
         "rgba(241, 244, 250, 0.15)"
     } else {
@@ -385,10 +385,10 @@ pub fn render_html(dark: bool) -> String {
       latestState = state || latestState;
       if (typeof state.dark === 'boolean') {{
         const root = document.documentElement.style;
-        root.setProperty('--bg', state.dark ? '#17191d' : '#fcfcfd');
-        root.setProperty('--fg', state.dark ? '#f1f4fa' : '#18212f');
-        root.setProperty('--muted', state.dark ? '#b0b8c7' : '#536174');
-        root.setProperty('--surface', state.dark ? '#262a32' : '#ffffff');
+        root.setProperty('--bg', state.dark ? '#181818' : '#fcfcfd');
+        root.setProperty('--fg', state.dark ? '#f3f3f3' : '#18212f');
+        root.setProperty('--muted', state.dark ? '#b7b7b7' : '#536174');
+        root.setProperty('--surface', state.dark ? '#272727' : '#ffffff');
         root.setProperty('--border', state.dark ? 'rgba(241, 244, 250, 0.15)' : 'rgba(24, 33, 47, 0.15)');
         root.setProperty('--soft', state.dark ? 'rgba(241, 244, 250, 0.08)' : 'rgba(24, 33, 47, 0.06)');
         root.setProperty('--halo', state.dark ? 'rgba(70, 95, 219, 0.12)' : 'rgba(54, 85, 214, 0.07)');

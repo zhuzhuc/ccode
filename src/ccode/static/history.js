@@ -92,12 +92,15 @@
       draw();
     }
   }
-  async function loadEarlier() {
+  async function loadEarlier(targetSeq, stillCurrent) {
     if (state.busy || busy() || !state.before) return;
     const id = cid(), generation = ++state.generation, original = chatHistory, tail = original.at(-1);
     state.busy = true; notice.textContent = ''; draw();
     try {
-      const page = await request(new URLSearchParams({before:String(state.before), limit:'40'}), id);
+      const jump = Number.isInteger(targetSeq) && targetSeq > 0 && targetSeq < state.before;
+      const before = jump ? targetSeq + 1 : state.before;
+      const page = await request(new URLSearchParams({before:String(before), limit:'40'}), id);
+      if (jump && (!stillCurrent() || !page.messages.some(m => m.seq === targetSeq))) return;
       if (!sameThread(id, generation) || busy() || original !== chatHistory || tail !== chatHistory.at(-1)) return;
       const scroll = document.getElementById('chatScroll');
       const box = document.getElementById('chatMessages');
@@ -108,12 +111,14 @@
       state.browsing = true;
       state.before = page.before;
       state.remaining = Number(page.remaining || 0);
-      render(prependPage(page.messages, original), original);
-      if (scroll && oldTop !== undefined) {
+      if (jump) render(page.messages);
+      else render(prependPage(page.messages, original), original);
+      if (!jump && scroll && oldTop !== undefined) {
         const node = oldNode.isConnected ? oldNode : box.querySelector('[data-history-seq="' + anchor.seq + '"]');
         if (node) scroll.scrollTop += node.getBoundingClientRect().top - oldTop;
       }
       notice.textContent = zh() ? '正在浏览历史，发送消息时会返回最新位置' : 'Browsing history; sending returns to the latest messages';
+      return true;
     } catch (error) {
       if (sameThread(id, generation)) notice.textContent = error.message;
     } finally {
@@ -138,7 +143,8 @@
       if (sameThread(id, generation)) { state.busy = false; draw(); }
     }
   });
-  g.CcodeHistoryPages = {refresh, returnLatest,
+  g.CcodeHistoryPages = {refresh, returnLatest, loadEarlier,
+    before: () => state.cid === cid() ? state.before : null,
     isBrowsing: () => state.browsing && state.cid === cid(),
     latestFor: id => state.cid === id && state.browsing ? state.latest : null};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);

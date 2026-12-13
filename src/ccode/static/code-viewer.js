@@ -557,7 +557,8 @@
     async function saveActiveEditor() {
       const current = openTabs.find(t => t.path === activeTabPath);
       const editor = pane.querySelector('#cvEditor');
-      if (!current || !editor) return;
+      if (!current || !editor || current.saving) return;
+      current.saving = true;
       const nextContent = editor.value;
       try {
         const r = await fetch('/api/file-save', {
@@ -567,14 +568,16 @@
         if (!r.ok) throw new Error(await r.text());
         current.content = nextContent;
         current._lines = null;
-        current.dirty = false;
-        delete current.draftContent;
-        editMode = false;
-        renderActiveTab();
+        current.dirty = current.draftContent != null && current.draftContent !== nextContent;
+        if (!current.dirty) delete current.draftContent;
+        if (current.path === activeTabPath && !current.dirty && !pane.hidden) {
+          editMode = false;
+          renderActiveTab();
+        }
         if (typeof toast === 'function') toast(lang === 'zh' ? '已保存 ' + current.name : 'Saved ' + current.name, 'ok');
       } catch (err) {
         if (typeof toast === 'function') toast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err?.message || ''), 'err');
-      }
+      } finally { current.saving = false; }
     }
 
     function applySearch(query) {
@@ -779,9 +782,6 @@
       }
     });
     pane.querySelector('#cvReloadBtn').addEventListener('click', () => {
-      const current = openTabs.find(t => t.path === activeTabPath);
-      if (!confirmDiscard(current)) return;
-      if (current) { current.dirty = false; delete current.draftContent; }
       if (activeTabPath) openFile(activeTabPath, {forceReload: true});
     });
     pane.querySelector('#cvWrapBtn').addEventListener('click', ev => {
@@ -977,11 +977,26 @@
 
     const tabsEl = pane.querySelector('#cvTabs');
     const tabFrag = document.createDocumentFragment();
-    for (const tab of openTabs) {
+    const ordered = [...openTabs].sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
+    for (const tab of ordered) {
       const btn = document.createElement('div');
       btn.className = 'cv-tab' + (tab.path === activeTabPath ? ' is-active' : '');
       btn.setAttribute('role', 'tab');
       btn.innerHTML = changeFileIcon(tab.name) + '<span class="cv-tab-name">' + escHtml(tab.name) + '</span><span class="cv-tab-dirty"' + (tab.dirty ? '' : ' hidden') + '>•</span>';
+      const pin = document.createElement('button');
+      pin.type = 'button';
+      pin.className = 'cv-tab-close';
+      pin.textContent = tab.pinned ? '★' : '☆';
+      pin.title = lang === 'zh' ? '固定标签页' : 'Pin tab';
+      pin.setAttribute('aria-label',pin.title);
+      pin.setAttribute('aria-pressed',String(!!tab.pinned));
+      pin.onclick = ev => {
+        ev.stopPropagation();
+        tab.pinned = !tab.pinned;
+        renderActiveTab();
+      };
+      btn.appendChild(pin);
+      btn.setAttribute('aria-selected',String(tab === current));
       const close = document.createElement('button');
       close.type = 'button';
       close.className = 'cv-tab-close';
@@ -994,13 +1009,12 @@
         if (activeTabPath === tab.path) activeTabPath = openTabs.at(-1)?.path || null;
         renderActiveTab();
       });
+      close.hidden = !!tab.pinned;
+      close.setAttribute('aria-label',lang === 'zh' ? '关闭标签页' : 'Close tab');
       btn.appendChild(close);
       btn.addEventListener('click', () => {
         if (tab.path === activeTabPath) return;
-        const cur = openTabs.find(t => t.path === activeTabPath);
-        if (editMode && cur?.dirty && !confirmDiscard(cur)) return;
-        if (cur?.dirty) { cur.dirty = false; delete cur.draftContent; }
-        editMode = false;
+        editMode = !!tab.dirty;
         activeTabPath = tab.path;
         renderActiveTab();
       });
@@ -1162,7 +1176,8 @@
       const data = await r.json();
       const idx = openTabs.findIndex(t => t.path === data.path);
       const entry = {...data, _lines: null, diff: options.diff || '', startLine: options.startLine || null, endLine: options.endLine || null};
-      if (idx >= 0) openTabs[idx] = entry;
+      if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;
+      if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned};
       else openTabs.push(entry);
       activeTabPath = data.path;
       rememberRecentFile(data.path);
@@ -1210,24 +1225,19 @@
 (function setupComposerModelAndModeUI() {
   if (typeof document === 'undefined' || !document.addEventListener) return;
   const escHtml = globalThis.CCodeUtils?.esc || (typeof escapeStepHtml === 'function' ? escapeStepHtml : (s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))));
-  const PRESET_MODELS = {
-    ollama: ['qwen2.5:14b', 'qwen2.5-coder:14b', 'deepseek-r1:14b', 'llama3.1:8b', 'gemma3:12b'],
-    openai: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'o3-mini'],
-    deepseek: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
-    groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
-    custom: ['deepseek-flash', 'deepseek-v4-pro', 'claude-3-7-sonnet', 'gpt-4.1', 'qwen2.5-coder-32b']
+  const liveProviderModels = new Map();
+  const liveFetchInFlight = new Map();
+  const ollamaHealth = {checked:false, loading:false, ok:false, count:0, ts:0};
+  window.ccodeOllamaStatus = (state, count=0) => {
+    Object.assign(ollamaHealth, {checked:state!=='loading', loading:state==='loading',
+      ok:state==='ready', count, ts:Date.now()});
+    const pop = document.getElementById('modelPop');
+    if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
   };
-  const MODEL_TAGS = {
-    'deepseek-flash': 'V4.1 Flash',
-    'deepseek-v4-pro': 'V4 Pro',
-    'deepseek-reasoner': 'Reasoner',
-    'deepseek-chat': 'Chat',
-  };
-    const liveProviderModels = new Map();
-  const liveFetchInFlight = new Set();
-  const ollamaHealth = { checked: false, ok: false, count: 0, installed: new Set(), error: '' };
   const PROVIDERS = [
     {id: 'ollama', label: 'Ollama'},
+    {id: 'antigravity', label: 'Antigravity'},
+    {id: 'codex', label: 'Codex'},
     {id: 'openai', label: 'OpenAI'},
     {id: 'deepseek', label: 'DeepSeek'},
     {id: 'groq', label: 'Groq'},
@@ -1243,72 +1253,47 @@
 
   async function fetchLiveProviderModels(prov, { force = false } = {}) {
     if (!prov) return;
-    if (prov === 'ollama') {
-      const baseUrl = baseUrlForProvider('ollama');
-      if (!force && ollamaHealth.checked && (Date.now() - (ollamaHealth.ts || 0)) < 15000) return;
-      if (liveFetchInFlight.has('ollama')) return;
-      liveFetchInFlight.add('ollama');
-      try {
-        const resp = await fetch('/api/models', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ provider: 'ollama', ollama_url: baseUrl, api_key: '' }),
-        });
-        if (!resp.ok) {
-          ollamaHealth.checked = true;
-          ollamaHealth.ok = false;
-          ollamaHealth.error = `HTTP ${resp.status}`;
-          ollamaHealth.ts = Date.now();
-          return;
-        }
-        const data = await resp.json();
-        const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
-        ollamaHealth.checked = true;
-        ollamaHealth.ok = Boolean(data.live || names.length > 0);
-        ollamaHealth.count = names.length;
-        ollamaHealth.installed = new Set(names);
-        ollamaHealth.error = data.error || '';
-        ollamaHealth.ts = Date.now();
-        if (typeof loadModels === 'function' && force) {
-          try { await loadModels(); } catch {}
-        }
-        const pop = document.getElementById('modelPop');
-        if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
-      } catch (err) {
-        ollamaHealth.checked = true;
-        ollamaHealth.ok = false;
-        ollamaHealth.error = String(err?.message || 'unreachable');
-        ollamaHealth.ts = Date.now();
-        const pop = document.getElementById('modelPop');
-        if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
-      } finally {
-        liveFetchInFlight.delete('ollama');
-      }
+    if (['codex','antigravity'].includes(prov)) {
+      if (force && selectedProvider === prov) await loadModels();
       return;
     }
+    if (prov === 'ollama') {
+      if (prov === selectedProvider && (force || (!ollamaHealth.loading && Date.now()-ollamaHealth.ts >= 15000))) await loadModels();
+      return;
+    }
+    if (prov !== selectedProvider) return;
     const apiKey = document.getElementById('apiKey')?.value?.trim() || '';
     const baseUrl = baseUrlForProvider(prov);
     const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
     const cached = liveProviderModels.get(prov);
     if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) return;
-    if (liveFetchInFlight.has(prov)) return;
-    liveFetchInFlight.add(prov);
+    if (liveFetchInFlight.get(prov)?.key === cacheKey && !force) return;
+    const job = {key:cacheKey};
+    liveFetchInFlight.set(prov, job);
+    liveProviderModels.delete(prov);
+    const current = () => liveFetchInFlight.get(prov) === job && selectedProvider === prov &&
+      baseUrlForProvider(prov) === baseUrl && (document.getElementById('apiKey')?.value?.trim() || '') === apiKey;
     try {
       const resp = await fetch('/api/models', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ provider: prov, ollama_url: baseUrl, api_key: apiKey }),
       });
-      if (!resp.ok) return;
+      if (!resp.ok) throw Error('offline');
       const data = await resp.json();
+      if (!current()) return;
+      if (!data.live) throw Error('offline');
       const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
       liveProviderModels.set(prov, { key: cacheKey, ts: Date.now(), models: names, live: Boolean(data.live) });
       const pop = document.getElementById('modelPop');
       if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
     } catch {
-      // Fall back quietly to presets when offline or key missing.
+      if (!current()) return;
+      liveProviderModels.set(prov, {key:cacheKey,ts:Date.now(),models:[],live:false});
+      const pop = document.getElementById('modelPop');
+      if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
     } finally {
-      liveFetchInFlight.delete(prov);
+      if (liveFetchInFlight.get(prov) === job) liveFetchInFlight.delete(prov);
     }
   }
   window.ccodeRefreshCloudModels = (prov, force = true) => fetchLiveProviderModels(prov || selectedProvider, { force });
@@ -1337,6 +1322,10 @@
       seen.add(clean);
       items.push({name: clean, running, installed});
     };
+    if (['codex','antigravity'].includes(prov)) {
+      for (const opt of document.getElementById('modelSelect').options) if (opt.value) add(opt.value);
+      return items;
+    }
     if (prov === 'ollama') {
       const sel = document.getElementById('modelSelect');
       if (sel) {
@@ -1345,17 +1334,9 @@
           add(opt.value, /\(running\)/i.test(opt.textContent || ''), true);
         }
       }
-      for (const name of ollamaHealth.installed) add(name, false, true);
     } else {
       const remote = liveProviderModels.get(prov)?.models || [];
       for (const name of remote) add(name, true, true);
-    }
-    const current = typeof getModel === 'function' ? getModel() : '';
-    if (prov === selectedProvider && current) {
-      add(current, false, prov === 'ollama' ? (ollamaHealth.checked ? ollamaHealth.installed.has(current) : null) : null);
-    }
-    for (const preset of PRESET_MODELS[prov] || []) {
-      add(preset, false, prov === 'ollama' ? (ollamaHealth.checked ? ollamaHealth.installed.has(preset) : null) : null);
     }
     return items;
   }
@@ -1368,7 +1349,7 @@
     }
     if (modelName) {
       selectedModel = modelName;
-      if (selectedProvider === 'ollama') {
+      if (['ollama','codex','antigravity'].includes(selectedProvider)) {
         const sel = document.getElementById('modelSelect');
         if (sel) {
           if (![...sel.options].some(o => o.value === modelName)) {
@@ -1393,7 +1374,7 @@
     if (!pop) return;
     const currentModel = (typeof getModel === 'function' ? getModel() : '') || '';
     const models = collectModelsForProvider(selectedProvider);
-    const tier = window.ccodeModelTier || 'Medium';
+    const tier = selectedProvider === 'codex' ? codexEffort(currentModel) : window.ccodeModelTier || 'Medium';
     const zhPop = lang === 'zh';
     let statusHtml = '';
     if (selectedProvider === 'ollama') {
@@ -1406,7 +1387,9 @@
       }
     } else {
       const cached = liveProviderModels.get(selectedProvider);
-      if (cached?.live) {
+      if (cached && !cached.live) {
+        statusHtml = '<div class="mp-status-bar is-warn">' + (zhPop ? '模型同步失败，请刷新或手动输入模型 ID' : 'Sync failed. Refresh or enter a model ID.') + '</div>';
+      } else if (cached?.live) {
         statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${zhPop ? `已实时同步 · ${cached.models.length} 个可用模型` : `Live synced · ${cached.models.length} models`}</span></div>`;
       }
     }
@@ -1417,14 +1400,13 @@
         '</div>' +
       '</div>' +
       statusHtml +
-      '<div class="mp-custom-row">' +
+      (['codex','antigravity','ollama'].includes(selectedProvider) ? '' : '<div class="mp-custom-row">' +
         '<input type="text" class="mp-input" id="mpCustomInput" value="' + escHtml(currentModel) + '" placeholder="' + (lang === 'zh' ? '输入或选择模型名称…' : 'Type or pick a model…') + '" autocomplete="off" spellcheck="false">' +
         '<button type="button" class="mp-apply" id="mpApplyBtn">' + (lang === 'zh' ? '选用' : 'Use') + '</button>' +
-      '</div>' +
+      '</div>') +
       '<div class="mp-list" role="listbox">' +
         models.map(m => {
           const on = m.name === currentModel;
-          const hint = MODEL_TAGS[m.name] || '';
           const stateBadge = selectedProvider === 'ollama' && m.installed !== null
             ? (m.installed
               ? `<span class="mp-item-state is-installed">${zhPop ? '已安装' : 'Installed'}</span>`
@@ -1432,10 +1414,9 @@
             : '';
           return `<button type="button" class="mp-item${on ? ' is-selected' : ''}" data-mp-model="${escHtml(m.name)}">` +
             `<span class="mp-item-dot${m.running ? ' is-running' : ''}"></span>` +
-            `<span class="mp-item-name">${escHtml(m.name)}</span>` +
+            `<span class="mp-item-name">${escHtml(selectedProvider === 'codex' ? codexModelLabel(m.name) : selectedProvider === 'antigravity' ? agyLabel(m.name) : m.name)}</span>` +
             stateBadge +
-            (hint ? `<span class="mp-item-tag">${escHtml(hint)}</span>` : '') +
-            `<span class="mp-item-tier">${escHtml(tier)}</span>` +
+            `<span class="mp-item-tier">${escHtml(selectedProvider === 'codex' ? codexEffortLabel(codexEffort(m.name)) : tier)}</span>` +
             (on ? '<span class="mp-item-check">✓</span>' : '') +
           `</button>`;
         }).join('') +
@@ -1443,11 +1424,11 @@
       '<div class="mp-tier-bar">' +
         '<span class="mp-tier-label">' + (lang === 'zh' ? '推理强度' : 'Effort') + '</span>' +
         '<div class="mp-tiers">' +
-          ['Low', 'Medium', 'High'].map(tName => {
+          (selectedProvider === 'codex' ? codexEfforts(currentModel) : ['Low', 'Medium', 'High']).map(tName => {
             const tips = lang === 'zh'
               ? { Low: '极速直出（关闭长思考链，响应最快）', Medium: '均衡推理（使用模型默认思考链）', High: '深度思考（开启完整思考与依据摘要）' }
               : { Low: 'Fast direct reply (disables long thinking)', Medium: 'Balanced reasoning (model default)', High: 'Deep reasoning with evidence summary' };
-            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${tName}</button>`;
+            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${selectedProvider === 'codex' ? codexEffortLabel(tName) : tName}</button>`;
           }).join('') +
         '</div>' +
       '</div>' +
@@ -1458,6 +1439,20 @@
         '<button type="button" class="mp-refresh-btn" id="mpRefreshModels" title="' + (lang === 'zh' ? '从当前接口实时拉取可用模型列表' : 'Fetch live models from API') + '">↻</button>' +
       '</div>';
 
+    if (selectedProvider === 'antigravity') {
+      pop.querySelectorAll('.mp-custom-row,.mp-tier-bar,.mp-item-tier').forEach(el => el.remove());
+      if (!models.length) pop.querySelector('.mp-list').textContent = $('agyStatus').textContent;
+    }
+    if (selectedProvider === 'codex') {
+      pop.querySelector('.mp-custom-row')?.remove();
+      pop.querySelector('.mp-tiers')?.classList.add('cx-efforts');
+      if (!codexEfforts(currentModel).length) pop.querySelector('.mp-tier-bar')?.remove();
+      if (!models.length) {
+        pop.querySelector('.mp-tier-bar')?.remove();
+        pop.querySelector('.mp-list').textContent = $('codexStatus').textContent;
+      }
+      pop.querySelector('#mpOpenSettings').textContent = zhPop ? 'Codex 账号与额度 →' : 'Codex account & limits →';
+    }
     pop.querySelectorAll('[data-mp-prov]').forEach(btn => {
       btn.addEventListener('click', ev => {
         ev.stopPropagation();
@@ -1477,6 +1472,12 @@
       btn.addEventListener('click', ev => {
         ev.stopPropagation();
         const nextTier = btn.dataset.mpTier;
+        if (selectedProvider === 'codex') {
+          localStorage.setItem('ccode.codex.effort', nextTier);
+          updateModelBadge();
+          renderModelPop();
+          return;
+        }
         window.ccodeModelTier = nextTier;
         try { localStorage.setItem('ccode.model_tier', nextTier); } catch {}
         if (typeof deepThink !== 'undefined') {
@@ -1502,7 +1503,7 @@
     });
     pop.querySelector('#mpOpenSettings')?.addEventListener('click', () => {
       pop.hidden = true;
-      if (typeof openSettings === 'function') openSettings(selectedProvider === 'ollama' ? 'modelSelect' : 'modelCustom');
+      if (typeof openSettings === 'function') openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
     });
     pop.querySelector('#mpRefreshModels')?.addEventListener('click', async ev => {
       ev.stopPropagation();
@@ -1517,6 +1518,10 @@
     });
   }
 
+  window.ccodeSyncCodexPicker = () => {
+    const pop = document.getElementById('modelPop');
+    if (pop && !pop.hidden && ['codex','antigravity'].includes(selectedProvider)) renderModelPop();
+  };
   window.ccodeToggleModelPop = function(ev) {
     ev?.stopPropagation();
     const pop = ensureModelPop();

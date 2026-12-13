@@ -2,7 +2,13 @@ import SwiftUI
 import AppKit
 
 func launchBackground(dark: Bool) -> Color {
-    dark ? Color(red: 23.0 / 255, green: 25.0 / 255, blue: 29.0 / 255)
+    let key = dark ? "ccode_canvas_dark" : "ccode_canvas_light"
+    if let hex = UserDefaults.standard.string(forKey: key), hex.count == 7,
+       hex.first == "#", let rgb = UInt32(hex.dropFirst(), radix: 16) {
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
+    return dark ? Color(white: 24.0 / 255)
          : Color(red: 252.0 / 255, green: 252.0 / 255, blue: 253.0 / 255)
 }
 
@@ -60,7 +66,7 @@ struct StartupScreen: View {
     }
 
     private var surfaceColor: Color {
-        dark ? Color(red: 38.0 / 255, green: 42.0 / 255, blue: 50.0 / 255)
+        dark ? Color(red: 53.0 / 255, green: 52.0 / 255, blue: 52.0 / 255)
              : .white
     }
 

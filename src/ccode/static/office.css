@@ -1,0 +1,28 @@
+#officeReader {width:min(1050px,94vw); height:88dvh; padding:0; background:var(--canvas); color:var(--ink); border:1px solid var(--h-line); border-radius:16px; box-shadow:0 20px 80px #0004}
+#officeReader[open] {display:flex; flex-direction:column}
+#officeReader::backdrop {background:#0007}
+#officeReader :is(header,nav,footer,[data-edit]) {display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 16px}
+#officeReader header {background:var(--chrome)}
+#officeReader strong {flex:1; overflow-wrap:anywhere}
+#officeReader a,#officeOpen {color:var(--link); cursor:pointer}
+#officeReader :is(button,input,select),#officeOpen {font:inherit; padding:6px 10px; background:var(--field); border:1px solid var(--h-line); border-radius:8px; max-width:100%}
+#officeReader :is(button,input,select) {color:var(--ink)}
+#officeReader button:disabled {opacity:.45}
+#officeReader input {flex:1; min-width:100px}
+#officeReader section {flex:1; overflow:auto; background:var(--chrome); padding:14px; min-height:0}
+#officeReader img {display:block; width:min(100%,900px); margin:auto}
+#officeReader table {border-spacing:0; width:100%; background:var(--canvas); font-size:14px; line-height:1.7}
+#officeReader td {padding:8px 12px; border:1px solid var(--h-line); white-space:pre-wrap; overflow-wrap:anywhere}
+#officeReader .sheet td {min-width:100px; max-width:360px}
+#officeReader .sheet td:first-child {position:sticky; left:0; min-width:36px; background:var(--field)}
+#officeReader .sheet tr:first-child td {position:sticky; top:0; background:var(--field); z-index:1}
+#officeReader footer {font-size:12px; color:var(--secondary)}
+#officeReader [hidden],#officeOpen[hidden] {display:none!important}
+#fileChip {max-width:100%; min-width:0}
+#fileChipName {min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+#officeOpen {flex:none; padding:2px 7px}
+#officeReader [data-jump] {flex:none; min-width:0; width:72px}
+#officeReader footer span {flex:1; min-width:145px}
+#officeReader [data-use] {background:var(--action); color:white}
+#officeReader section p {white-space:pre-wrap; overflow-wrap:anywhere; background:var(--canvas); padding:12px; border-radius:8px}
+#officeOpen {max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}

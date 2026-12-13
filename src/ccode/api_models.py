@@ -21,6 +21,10 @@ class StartRunRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    office_page: int | None = Field(default=None, ge=0, le=20000)
+    office_sheet: str | None = Field(default=None, max_length=255)
+    _office_text: str = PrivateAttr(default="")
+    approved_app: str | None = Field(default=None, max_length=24)
     resume_task_id: str | None = Field(default=None, max_length=128)
     resume_digest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     _resume_context: str = PrivateAttr(default='')
@@ -35,6 +39,7 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=128)
     deep_think: bool = False
     reasoning_effort: Literal["low", "medium", "high"] = "medium"
+    codex_effort: str | None = Field(default=None, max_length=24)
     use_tools: bool = True
     mode: Literal["agent", "plan", "ask"] = "agent"
     target: str | None = None

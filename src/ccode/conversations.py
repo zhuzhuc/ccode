@@ -260,7 +260,7 @@ class ConversationStore:
     def _fts_phrase(needle: str) -> str:
         return '"' + needle.replace('"', '""') + '"'
 
-    def search(self, cid: str, query: str, *, limit: int = 30) -> dict[str, object]:
+    def search(self, cid: str, query: str, *, limit: int = 30, before: int | None = None) -> dict[str, object]:
         """Search all visible messages in a conversation using FTS5 trigram index when possible."""
         needle = str(query or '').strip()
         limit = max(1, min(int(limit), 100))
@@ -268,22 +268,24 @@ class ConversationStore:
             return {'query': '', 'matches': [], 'total_matches': 0, 'total_visible': 0}
         low_needle = needle.lower()
         with self._connect() as db:
-            _, _, total_visible = self._head(db, cid)
+            size, _, total_visible = self._head(db, cid)
+            boundary = size + 1 if before is None else min(size + 1, before)
+            order = 'ASC' if before is None else 'DESC'
             rows = None
             if self._fts_ready and len(needle) >= 3:
                 try:
                     rows = db.execute(
                         'SELECT m.seq, m.role, m.body, m.ui FROM conversation_fts f '
                         'JOIN conversation_messages m ON m.cid = f.cid AND m.seq = f.seq '
-                        'WHERE f.cid=? AND m.visible=1 AND f.body MATCH ? ORDER BY m.seq ASC',
-                        (cid, self._fts_phrase(needle)),
+                        'WHERE f.cid=? AND m.visible=1 AND m.seq<? AND f.body MATCH ? ORDER BY m.seq ' + order,
+                        (cid, boundary, self._fts_phrase(needle)),
                     ).fetchall()
                 except Exception:
                     rows = None
             if rows is None:
                 rows = db.execute(
-                    'SELECT seq, role, body, ui FROM conversation_messages WHERE cid=? AND visible=1 ORDER BY seq ASC',
-                    (cid,),
+                    'SELECT seq, role, body, ui FROM conversation_messages WHERE cid=? AND visible=1 AND seq<? ORDER BY seq ' + order,
+                    (cid, boundary),
                 ).fetchall()
         matches = []
         total_matches = 0
@@ -561,6 +563,8 @@ def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
     tail_slice = messages[-eff_max:] if eff_max > 0 else []
     result = []
     for rev_idx, message in enumerate(reversed(tail_slice)):
+        if message.get("local_only"):
+            continue
         role = message.get("role", "")
         content = message.get("content", "")
         # Trim verbose older tool outputs before letting them evict real user/assistant turns.
@@ -665,6 +669,8 @@ def extractive_summary(previous: str, messages: list[dict[str, str]]) -> str:
 def _summary_prompt(previous: str, messages: list[dict[str, str]]) -> str:
     transcript = []
     for message in messages:
+        if message.get("local_only"):
+            continue
         text = str(message.get("content", ""))
         if len(text) > 1500:
             text = text[:750] + " … " + text[-750:]

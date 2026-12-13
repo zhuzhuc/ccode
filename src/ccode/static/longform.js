@@ -344,7 +344,9 @@
       btn.disabled = true;
       btn.textContent = isZh() ? '正在压缩…' : 'Compacting…';
       try {
-        const updated = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/memory/compact', { method: 'POST' });
+        const cid = conversationId;
+        const updated = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory/compact', { method: 'POST' });
+        if (cid !== conversationId) return;
         setMemory(updated);
         renderMemoryPop(pop, updated);
         if (typeof toast === 'function') toast(isZh() ? `已压缩前 ${updated.covers} 条对话记忆` : `Compacted ${updated.covers} messages`, 'ok');
@@ -370,7 +372,9 @@
     pop.hidden = false;
     pop.innerHTML = '<div class="mem-loading">' + (isZh() ? '正在读取记忆…' : 'Loading memory…') + '</div>';
     try {
-      const data = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/memory');
+      const cid = conversationId;
+      const data = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory');
+      if (cid !== conversationId || pop.hidden) return;
       setMemory(data);
       renderMemoryPop(pop, data);
     } catch (err) {
@@ -387,13 +391,15 @@
     try {
       const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/memory');
       if (!r.ok || seq !== refreshSeq || cid !== conversationId) return;
-      setMemory(await r.json());
+      const status = await r.json();
+      if (seq === refreshSeq && cid === conversationId) setMemory(status);
     } catch (e) {}
   }
 
   // ---- In-conversation search (⌘⇧F) & Full Markdown export (⌘⇧E) -----------------
   let chatSearchMatches = [];
   let chatSearchIdx = -1;
+  let localSearchTimer = 0;
   let chatRemoteSearchTimer = 0;
   let chatRemoteSearchSeq = 0;
 
@@ -416,27 +422,42 @@
       '<button type="button" class="cs-btn" id="chatSearchClose" title="关闭 (Esc)">×</button>';
     main.prepend(bar);
     const inp = bar.querySelector('#chatSearchInput');
-    inp.addEventListener('input', () => runChatSearch(inp.value));
+    function scheduleSearch() {
+      if (!inp.value.trim()) return runChatSearch('');
+      ++chatRemoteSearchSeq;
+      clearTimeout(chatRemoteSearchTimer);
+      clearTimeout(localSearchTimer);
+      bar.querySelector('#chatSearchDeep').hidden = true;
+      localSearchTimer = setTimeout(() => runChatSearch(inp.value), 90);
+    }
+    inp.addEventListener('input', ev => { if (!ev.isComposing) scheduleSearch(); });
+    inp.addEventListener('compositionend', scheduleSearch);
     inp.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') { ev.preventDefault(); stepChatSearch(ev.shiftKey ? -1 : 1); }
       else if (ev.key === 'Escape') { ev.preventDefault(); toggleSearch(false); }
     });
     bar.querySelector('#chatSearchPrev').addEventListener('click', () => stepChatSearch(-1));
     bar.querySelector('#chatSearchNext').addEventListener('click', () => stepChatSearch(1));
     bar.querySelector('#chatSearchClose').addEventListener('click', () => toggleSearch(false));
-    bar.querySelector('#chatSearchDeep').addEventListener('click', () => {
-      document.getElementById('loadEarlierHistory')?.click();
+    bar.querySelector('#chatSearchDeep').addEventListener('click', async ev => {
+      const seq = chatRemoteSearchSeq;
+      const current = () => seq === chatRemoteSearchSeq && !bar.hidden;
+      const target = Number(ev.currentTarget.dataset.target);
+      if (await g.CcodeHistoryPages?.loadEarlier(target, current) && current()) runChatSearch(inp.value, target);
     });
     return bar;
   }
 
   function clearChatSearchMarks(box) {
     if (!box) return;
+    const parents = new Set();
     box.querySelectorAll('mark.chat-find-hit').forEach(mark => {
       const parent = mark.parentNode;
       mark.replaceWith(document.createTextNode(mark.textContent || ''));
-      parent?.normalize();
+      if (parent) parents.add(parent);
     });
+    parents.forEach(parent => parent.normalize());
     box.querySelectorAll('.is-chat-match, .is-chat-match-current').forEach(el => {
       el.classList.remove('is-chat-match', 'is-chat-match-current');
     });
@@ -498,7 +519,9 @@
     return marks;
   }
 
-  function runChatSearch(query) {
+  function runChatSearch(query, targetSeq) {
+    clearTimeout(localSearchTimer);
+    localSearchTimer = 0;
     const box = document.getElementById('chatMessages');
     const count = document.getElementById('chatSearchCount');
     const deepBtn = document.getElementById('chatSearchDeep');
@@ -506,22 +529,25 @@
     clearChatSearchMarks(box);
     chatSearchMatches = [];
     chatSearchIdx = -1;
+    const seq = ++chatRemoteSearchSeq;
     clearTimeout(chatRemoteSearchTimer);
     if (deepBtn) { deepBtn.hidden = true; deepBtn.textContent = ''; }
     const q = String(query || '').trim();
     if (!q) { if (count) count.textContent = '0/0'; return; }
-    let matchedMsgCount = 0;
+
     box.querySelectorAll('.msg, .harness-turn').forEach(el => {
+      if (el.parentElement?.closest('.msg, .harness-turn')) return;
       const hits = highlightMatchesInNode(el, q);
       if (hits.length) {
-        matchedMsgCount++;
+
         el.classList.add('is-chat-match');
         chatSearchMatches.push(...hits);
       }
     });
     if (chatSearchMatches.length) {
-      chatSearchIdx = 0;
-      const first = chatSearchMatches[0];
+      chatSearchIdx = targetSeq ? Math.max(0, chatSearchMatches.findIndex(mark =>
+        Number(mark.closest('[data-history-seq]')?.dataset.historySeq) === targetSeq)) : 0;
+      const first = chatSearchMatches[chatSearchIdx];
       revealMatchContainer(first);
       first.classList.add('is-current');
       first.closest('.msg, .harness-turn')?.classList.add('is-chat-match-current');
@@ -530,16 +556,19 @@
     if (count) count.textContent = chatSearchMatches.length ? `${chatSearchIdx + 1}/${chatSearchMatches.length}` : '0/0';
     // Also check SQLite full history for older unloaded turns
     const cid = typeof conversationId === 'string' ? conversationId : '';
-    if (cid && q.length >= 2) {
-      const seq = ++chatRemoteSearchSeq;
+    const boundary = g.CcodeHistoryPages?.before();
+    if (cid && q.length >= 2 && boundary) {
       chatRemoteSearchTimer = setTimeout(async () => {
         try {
-          const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/search?q=' + encodeURIComponent(q) + '&limit=50');
+          const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/search?q=' + encodeURIComponent(q) + '&limit=1&before=' + boundary);
           if (!r.ok || seq !== chatRemoteSearchSeq) return;
           const data = await r.json();
-          const earlierExtra = Math.max(0, Number(data.total_matches || 0) - matchedMsgCount);
-          if (deepBtn && earlierExtra > 0 && !document.getElementById('loadEarlierHistory')?.hidden) {
-            deepBtn.textContent = isZh() ? `更早历史 +${earlierExtra} 条` : `+${earlierExtra} earlier`;
+          if (seq !== chatRemoteSearchSeq || cid !== conversationId) return;
+          const before = g.CcodeHistoryPages.before();
+          const earlier = data.matches.filter(m => m.seq < before);
+          if (deepBtn && earlier.length) {
+            deepBtn.dataset.target = earlier.at(-1).seq;
+            deepBtn.textContent = isZh() ? '跳到更早匹配' : 'Earlier match';
             deepBtn.hidden = false;
           }
         } catch (_) {}
@@ -548,6 +577,10 @@
   }
 
   function stepChatSearch(delta) {
+    if (localSearchTimer) {
+      runChatSearch(document.getElementById('chatSearchInput').value);
+      if (delta > 0) return;
+    }
     const count = document.getElementById('chatSearchCount');
     if (!chatSearchMatches.length) return;
     const prev = chatSearchMatches[chatSearchIdx];
@@ -560,6 +593,14 @@
     target.closest('.msg, .harness-turn')?.classList.add('is-chat-match-current');
     target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (count) count.textContent = `${chatSearchIdx + 1}/${chatSearchMatches.length}`;
+  }
+
+  function resetSearch() {
+    const bar = document.getElementById('chatSearchBar');
+    if (!bar) return;
+    bar.hidden = true;
+    bar.querySelector('#chatSearchInput').value = '';
+    runChatSearch('');
   }
 
   function toggleSearch(force) {
@@ -635,6 +676,7 @@
     }
     try {
       const updated = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory/compact', { method: 'POST' });
+      if (cid !== conversationId) return null;
       setMemory(updated);
       const pop = document.getElementById('memoryPop');
       if (pop && !pop.hidden) renderMemoryPop(pop, updated);
@@ -652,7 +694,7 @@
     }
   }
 
-  g.CcodeLongform = { decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, compactNow, get memory() { return memoryState; } };
+  g.CcodeLongform = { resetSearch, decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, compactNow, get memory() { return memoryState; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

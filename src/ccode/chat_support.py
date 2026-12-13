@@ -84,7 +84,7 @@ def clean_reply(text: str) -> str:
     return text
 
 
-def _progress_delta(cid: str, text: str) -> None:
+def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
     entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
     entry.setdefault("deltas", []).append(text)
     _notify_progress(cid)

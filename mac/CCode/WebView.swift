@@ -423,9 +423,11 @@ struct WebView: NSViewRepresentable {
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let savedTheme = UserDefaults.standard.string(forKey: "ccode_theme_v4") ?? "system"
         let savedDensity = UserDefaults.standard.string(forKey: "ccode_density") ?? "standard"
+        let savedStyle = UserDefaults.standard.string(forKey: "ccode_custom_style") ?? "{}"
         let prefsInitScript = """
             if (window.ccodeNative) {
               window.ccodeNative.initialTheme = \(jsStringLiteral(savedTheme));
+              window.ccodeNative.initialStyle = \(jsStringLiteral(savedStyle));
               window.ccodeNative.initialDensity = \(jsStringLiteral(savedDensity));
               window.ccodeNative.followSystemTheme = \(savedTheme == "system" ? "true" : "false");
             }
@@ -565,6 +567,12 @@ struct WebView: NSViewRepresentable {
                let report = message.body as? [String: Any], let dark = report["dark"] as? Bool {
                 if let density = report["density"] as? String, ["compact", "standard"].contains(density) {
                     UserDefaults.standard.set(density, forKey: "ccode_density")
+                }
+                if let style = report["customStyle"] as? String, style.utf8.count <= 2048 {
+                    UserDefaults.standard.set(style, forKey: "ccode_custom_style")
+                }
+                if let canvas = report["canvas"] as? String, canvas.utf8.count <= 7 {
+                    UserDefaults.standard.set(canvas, forKey: dark ? "ccode_canvas_dark" : "ccode_canvas_light")
                 }
                 Self.syncReportedTheme(isDark: dark, preference: report["preference"] as? String)
                 return
@@ -730,9 +738,9 @@ struct WebView: NSViewRepresentable {
               update();
             }
             window.__ccodeThemeObserver?.disconnect();
-            const syncTheme = () => window.webkit?.messageHandlers?.themeChanged?.postMessage({dark: document.body.classList.contains('theme-dark'), preference: document.body.dataset.theme, density: document.body.dataset.density});
+            const syncTheme = () => window.webkit?.messageHandlers?.themeChanged?.postMessage({dark: document.body.classList.contains('theme-dark'), preference: document.body.dataset.theme, density: document.body.dataset.density, customStyle: document.body.dataset.customStyle, canvas: document.body.dataset.customCanvas});
             window.__ccodeThemeObserver = new MutationObserver(syncTheme);
-            window.__ccodeThemeObserver.observe(document.body, {attributes:true,attributeFilter:['class','data-theme','data-density']});
+            window.__ccodeThemeObserver.observe(document.body, {attributes:true,attributeFilter:['class','data-theme','data-density','data-custom-style','data-custom-canvas']});
             syncTheme();
             await new Promise(resolve => {
               const fallback = setTimeout(resolve, 100);

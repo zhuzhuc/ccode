@@ -438,8 +438,7 @@ class LLMProvider(ABC):
         return False
 
     async def list_models(self) -> list[dict[str, Any]]:
-        """Best-effort model listing. Falls back to a static catalogue."""
-        return [{"name": name, "running": False} for name in CLOUD_MODELS.get(self.provider_id, ["default"])]
+        raise LlmError("Provider does not support listing models")
 
     async def _post_with_retry(self, url: str, payload: dict[str, Any],
                                headers: dict[str, str] | None = None,
@@ -894,12 +893,10 @@ class OpenAICompatProvider(LLMProvider):
             items = response.json().get("data", [])
             models = [{"name": item.get("id"), "running": False}
                       for item in items if item.get("id")]
-            if models:
-                models.sort(key=lambda item: item["name"])
-                return models
-        except Exception:
-            pass
-        return await super().list_models()
+            models.sort(key=lambda item: item["name"])
+            return models
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            raise LlmError("Could not load provider models") from exc
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

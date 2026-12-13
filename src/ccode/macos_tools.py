@@ -150,12 +150,20 @@ def _sample_cpu_percent(interval: float = 0.06) -> float:
 
 
 def _read_memory_info() -> dict[str, float]:
-    total_bytes = 0
-    rc, out, _ = _run_cmd(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3.0)
-    if rc == 0 and out.strip().isdigit():
-        total_bytes = int(out.strip())
+    # Query physical pages in-process, including when sysctl cannot run.
+    total_bytes, page_size = 0, 4096
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        pages = os.sysconf("SC_PHYS_PAGES")
+        if pages > 0 and page_size > 0:
+            total_bytes = pages * page_size
+    except (AttributeError, ValueError, OSError):
+        pass
+    if not total_bytes:
+        rc, out, _ = _run_cmd(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3.0)
+        if rc == 0 and out.strip().isdigit():
+            total_bytes = int(out.strip())
 
-    page_size = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
     used_bytes = 0
     rc_vm, vm_out, _ = _run_cmd(["/usr/bin/vm_stat"], timeout=3.0)
     if rc_vm == 0 and vm_out:

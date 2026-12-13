@@ -27,6 +27,7 @@ function stepIconFor(step) {
   if (['host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.folder;
   if (['project_file_search', 'search_string', 'list_strings'].includes(tool)) return harnessIcons.search;
   if (step?.verification) return harnessIcons.check;
+  if (tool === 'local_read') return step.command === 'get_system_overview' ? harnessIcons.system : harnessIcons.tool;
   if (tool === 'terminal_run' || tool.startsWith('terminal_')) return harnessIcons.tool;
   if (['host_info', 'mac_system_info', 'win_system_info'].includes(tool) || tool.startsWith('win_') || tool.startsWith('mac_')) return harnessIcons.system;
   if (['http_request', 'fingerprint', 'waf_detect', 'discover_params', 'crawl_js', 'subdomain_guess', 'port_scan', 'headers_analyze', 'cookie_analyze', 'cors_test', 'csrf_check', 'secrets_scan'].includes(tool)) return harnessIcons.globe;
@@ -69,6 +70,9 @@ function formatStepTitle(merged, running, pending) {
   }
   if (['host_folder_read', 'host_file_list'].includes(tool)) {
     const folder = target || reason;
+    if (merged.command === 'list_user_folder') {
+      return curLang === 'zh' ? (running ? '正在列出 ' : '已列出 ') + folder : (running ? 'Listing ' : 'Listed ') + folder;
+    }
     return running ? `Reading ${folder}` : `Read files, ran commands · ${folder}`;
   }
   if (tool === 'project_file_write') {
@@ -120,6 +124,11 @@ function formatStepRichHtml(merged, running, pending) {
   const tool = String(merged?.tool || '');
   const meta = extractStepMeta(merged);
   const file = shortTargetName(meta.path || merged?.summary || '');
+  if (tool === 'local_read') {
+    const cmd = merged.command && !['get_system_overview','open_target'].includes(merged.command) ? merged.command : '';
+    return '<span class="hs-verb">' + escapeStepHtml(merged.summary) + '</span>' +
+      (cmd ? '<span class="local-command">' + escapeStepHtml(cmd) + '</span>' : '');
+  }
   if (['project_file_write', 'project_file_patch'].includes(tool) && file) {
     const verb = running ? 'Editing' : 'Edited';
     const stats = (!running && (meta.added != null || meta.removed != null))
@@ -134,7 +143,7 @@ function formatStepRichHtml(merged, running, pending) {
     return `<span class="hs-verb">${verb}</span> <button type="button" class="hs-file-pill" data-open-path="${escapeStepHtml(meta.path || file)}"><span class="hs-file-name">${escapeStepHtml(file)}</span>${symBadge}</button>`;
   }
   if (['host_file_read', 'project_file_read'].includes(tool) && file) {
-    const verb = running ? 'Analyzing' : 'Analyzed';
+    const verb = curLang === 'zh' ? (running ? '正在读取' : '已读取') : running ? 'Reading' : 'Read';
     const range = (!running && meta.startLine && meta.endLine)
       ? ` <span class="hs-line-range">#L${meta.startLine}-${meta.endLine}</span>`
       : '';
@@ -162,12 +171,12 @@ function formatStepRichHtml(merged, running, pending) {
     return `<span class="hs-verb">${verb}</span> <span class="hs-file-name">${curLang === 'zh' ? '当前桌面画面' : 'Desktop screen'}</span>`;
   }
   if (['project_file_search', 'search_string'].includes(tool)) {
-    const verb = running ? 'Searching' : 'Searched';
+    const verb = curLang === 'zh' ? (running ? '正在搜索' : '已搜索') : running ? 'Searching' : 'Searched';
     const q = String(merged?.summary || merged?.reason || '').trim();
     return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(q)}</code>`;
   }
   if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
-    const verb = running ? 'Reading' : 'Read';
+    const verb = merged.command === 'list_user_folder' ? (curLang === 'zh' ? (running ? '正在列出' : '已列出') : (running ? 'Listing' : 'Listed')) : running ? 'Reading' : 'Read';
     return `<span class="hs-verb">${verb}</span> <span class="hs-folder-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="hs-file-name">${escapeStepHtml(file)}</span></span>`;
   }
   if (tool === 'terminal_run') {
@@ -223,7 +232,9 @@ class HarnessTurn {
     if (welcome) welcome.remove();
     $('chatMessages').appendChild(this.root);
     if (restored) this.pending.hidden = true;
-    else this.timer = setInterval(() => this.updateHeading(), 1000);
+    else this.timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) this.updateHeading();
+    }, 1000);
     this.updateHeading();
   }
   _formatThinkingMeta(charCount) {
@@ -233,7 +244,7 @@ class HarnessTurn {
       : (this._thinkingStartTs ? Date.now() - this._thinkingStartTs : 0);
     const bits = [];
     if (ms >= 1000) bits.push(formatTurnDuration(ms));
-    if (charCount > 0) bits.push(zh ? `${charCount.toLocaleString()} 字` : `${charCount.toLocaleString()} chars`);
+    if (!this._activityLabel && charCount > 0) bits.push(zh ? `${charCount.toLocaleString()} 字` : `${charCount.toLocaleString()} chars`);
     return bits.join(' · ');
   }
   settleThinking() {
@@ -244,7 +255,7 @@ class HarnessTurn {
     }
     this._reasoningEl.classList.remove('is-thinking');
     const titleEl = this._reasoningEl.querySelector('.ht-title');
-    if (titleEl) titleEl.textContent = 'Thinking';
+    if (titleEl) titleEl.textContent = this._activityLabel || 'Thinking';
     const prevEl = this._reasoningEl.querySelector('.ht-preview');
     if (prevEl) { prevEl.textContent = ''; prevEl.hidden = true; }
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
@@ -279,12 +290,12 @@ class HarnessTurn {
     const prevEl = this._reasoningEl.querySelector('.ht-preview');
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
     const bodyEl = this._reasoningEl.querySelector('.ht-body');
-    if (titleEl) titleEl.textContent = isLive ? 'Thinking…' : 'Thinking';
+    if (titleEl) titleEl.textContent = (this._activityLabel || 'Thinking') + (isLive ? '…' : '');
     if (prevEl) {
       if (isLive) {
-        const lines = combined.split('\n').map(l => l.trim()).filter(Boolean);
-        const snippet = (lines[lines.length - 1] || '').replace(/\s+/g, ' ').slice(0, 64);
-        prevEl.textContent = snippet;
+        const lastLine = combined.slice(combined.lastIndexOf('\n') + 1);
+        const snippet = lastLine.trim().replace(/\s+/g, ' ').slice(0, 64);
+        if (prevEl.textContent !== snippet) prevEl.textContent = snippet;
         prevEl.hidden = !snippet;
       } else {
         prevEl.textContent = '';
@@ -294,7 +305,12 @@ class HarnessTurn {
     if (metaEl) metaEl.textContent = this._formatThinkingMeta(combined.length);
     if (bodyEl) {
       const stick = this._reasoningEl.open && (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 48);
-      bodyEl.textContent = combined;
+      const currentText = bodyEl.firstChild;
+      if (currentText?.appendData && combined.startsWith(currentText.data)) {
+        if (combined.length > currentText.length) currentText.appendData(combined.slice(currentText.length));
+      } else {
+        bodyEl.textContent = combined;
+      }
       if (stick) bodyEl.scrollTop = bodyEl.scrollHeight;
     }
     this.pending.hidden = true;
@@ -312,6 +328,10 @@ class HarnessTurn {
       return;
     }
     if (step.type === 'reasoning') {
+      if (step.id === 'activity' || String(step.id).startsWith('summary-')) {
+        const zh = typeof lang === 'undefined' || lang === 'zh';
+        this._activityLabel = step.id === 'activity' ? (zh ? '执行过程' : 'Activity') : (zh ? '思考摘要' : 'Thinking summary');
+      }
       this.showReasoning(step.output || step.content || step.summary || '', { id: step.id || '', replace: Boolean(step.replace), durationMs: Number(step.duration_ms || 0) || 0 });
       if (step.id) {
         const idx = this.events.findIndex(e => e.type === 'reasoning' && e.id === step.id);
@@ -416,7 +436,7 @@ class HarnessTurn {
     item.querySelector('.hs-title').title = merged.summary || merged.tool;
     let command=item.querySelector('.hs-command');
     if(!command){command=document.createElement('div');command.className='hs-command';item.querySelector('.hs-output').prepend(command);}
-    command.textContent='$ ' + (merged.summary || merged.tool);
+    command.textContent='$ ' + (merged.command || merged.summary || merged.tool);
     item.querySelector('.hs-status').textContent = running ? (lang === 'zh' ? '运行中' : 'Running') : pending ? (lang === 'zh' ? '等待批准' : 'Needs approval') : merged.status === 'cancelled' ? (lang === 'zh' ? '已停止' : 'Stopped') : merged.status === 'denied' ? (lang === 'zh' ? '已拒绝' : 'Denied') : merged.ok ? (lang === 'zh' ? '完成' : 'Done') : (lang === 'zh' ? '失败' : 'Failed');
     const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
     if(!running && !pending && exit!=null && Number(exit)!==0) item.querySelector('.hs-status').textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
@@ -426,6 +446,11 @@ class HarnessTurn {
     reasonEl.hidden = !showReason;
     const outBox = item.querySelector('.hs-output');
     outBox.hidden = pending;
+    if (merged.tool === 'local_read') {
+      outBox.hidden = true;
+      reasonEl.hidden = false;
+      reasonEl.textContent = [merged.command, merged.duration_ms != null ? merged.duration_ms + ' ms' : ''].filter(Boolean).join(' · ');
+    }
     const rawOut = String(merged.output || '');
     const truncated = rawOut.length > HS_OUTPUT_MAX_CHARS;
     const shownOut = truncated
@@ -489,6 +514,7 @@ class HarnessTurn {
     this.lastRenderAt = 0;
     this.stableText = '';
     this.stableNode = null;
+    this._liveTail = null;
     this._liveCodePre = null;
     this._liveCodeNode = null;
     this.answerEl.textContent = '';
@@ -511,13 +537,32 @@ class HarnessTurn {
       this.answerEl.innerHTML = fmtMsg(text);
       return;
     }
-    if (!this.stableText || !text.startsWith(this.stableText)) {
+    if (this.stableText == null || !text.startsWith(this.stableText)) {
       this.stableText = '';
       this.stableNode = null;
       this._liveCodePre = null;
       this._liveCodeNode = null;
     }
     const tail = text.slice(this.stableText.length);
+    // A live fence grows only through delta(). Recheck the unfinished line
+    // for a closing fence split between chunks before appending plain text.
+    if (!this.finished && this._liveCodeNode && this._liveCodePre?.parentNode === this.answerEl &&
+        tail.startsWith(this._liveTail) && this._liveCodeNode.firstChild?.appendData) {
+      const previous = this._liveTail.length;
+      const changed = tail.slice(this._liveTail.lastIndexOf('\n') + 1);
+      if (!changed.includes('```')) {
+        const added = tail.slice(previous);
+        this._liveCodeNode.firstChild.appendData(added);
+        this._liveTail = tail;
+        const extra = added.split('\n').length - 1;
+        if (extra) {
+          this._liveLines += extra;
+          this._liveCodeStatus.textContent = typeof lang === 'undefined' || lang === 'zh'
+            ? `正在生成 · ${this._liveLines} 行` : `Generating · ${this._liveLines} lines`;
+        }
+        return;
+      }
+    }
     let boundary = 0;
     let fenced = false;
     let openFenceStart = -1;
@@ -572,7 +617,8 @@ class HarnessTurn {
     ) {
       const firstNl = tail.indexOf('\n');
       const codeBody = firstNl >= 0 ? tail.slice(firstNl + 1) : '';
-      const liveLines = codeBody ? codeBody.split('\n').length : 0;
+      this._liveTail = tail;
+      const liveLines = this._liveLines = codeBody ? codeBody.split('\n').length : 0;
       const zh = typeof lang === 'undefined' || lang === 'zh';
       if (this._liveCodeNode && this._liveCodePre && this._liveCodePre.parentNode === this.answerEl) {
         this._liveCodeNode.textContent = codeBody;
@@ -612,6 +658,7 @@ class HarnessTurn {
     while (this.answerEl.lastChild && this.answerEl.lastChild !== this.stableNode) {
       this.answerEl.lastChild.remove();
     }
+    this._liveTail = null;
     this._liveCodePre = null;
     this._liveCodeNode = null;
     if (tail) this.answerEl.insertAdjacentHTML('beforeend', fmtMsg(tail));
@@ -638,11 +685,14 @@ class HarnessTurn {
   delta(text) {
     if (!text || this.finished) return;
     if (this._reasoningEl && !this._thinkingDone && String(text).trim()) this.settleThinking();
-    this.pending.hidden = true; this.answerEl.hidden = false;
     const wasEmpty = !this.text;
     this.text += text;
-    this.answerEl.classList.add('is-streaming');
-    this.root.classList.add('is-streaming');
+    if (wasEmpty) {
+      this.pending.hidden = true;
+      this.answerEl.hidden = false;
+      this.answerEl.classList.add('is-streaming');
+      this.root.classList.add('is-streaming');
+    }
     if (wasEmpty && this.steps.size) {
       const vals = [...this.steps.values()];
       const stillActive = vals.some(s => s.status === 'running' || s.status === 'pending' || s.status === 'failed');
@@ -730,6 +780,19 @@ class HarnessTurn {
       }
     }
 
+    if (this.finished && this.mode !== 'plan' && !failed && values.length && values.every(s => s.status === 'completed')) {
+      const categories = new Set();
+      for (const s of values) {
+        if (s.tool === 'local_read') categories.add(s.command === 'open_target' ? (zh ? '已打开应用' : 'Opened app') : (zh ? '已查询本机信息' : 'Read device info'));
+        else if (/web_search|search_web/.test(s.tool)) categories.add(zh ? '已搜索网页' : 'Searched the web');
+        else if (/search/.test(s.tool)) categories.add(zh ? '已搜索文件' : 'Searched files');
+        else if (s.command === 'list_user_folder') categories.add(zh ? '已查看文件夹' : 'Listed folder');
+        else if (/file_read|file_outline|folder_read|file_list/.test(s.tool)) categories.add(zh ? '已读取文件' : 'Read files');
+        else if (/file_write|file_patch/.test(s.tool)) categories.add(zh ? '已编辑文件' : 'Edited files');
+        else if (s.tool === 'terminal_run') categories.add(zh ? '已运行命令' : 'Ran commands');
+      }
+      if (categories.size) label.textContent = [...categories].join(zh ? '、' : ', ');
+    }
     if (metaEl) {
       const bits = [];
       if (reads) bits.push(zh ? `读取 ${reads}` : `${reads} read`);
@@ -1403,18 +1466,20 @@ function highlightCodeLine(line, ext) {
     const metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
     const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
     const cache = metrics?.reported_cache_hit_rate ?? metrics?.cache_hit_rate;
-    const context = metrics?.context_pct;
+    const context = metrics?.context_pct ?? (history.length ? undefined : 0);
     const zh = lang === 'zh';
     const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
     const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
     const contextText = Number.isFinite(Number(context)) ? `≈${context}%` : '—';
     if (ring) {
+      ring.setAttribute('data-usage',contextText);
       ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
       ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
       ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
       ring.title = zh
         ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
         : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
+      if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
       ring.setAttribute('aria-label', ring.title);
       ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
     }
@@ -2037,6 +2102,9 @@ function highlightCodeLine(line, ext) {
       wsFooter.before(widget);
 
       const renderWidget = () => {
+        widget.hidden = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+        window.renderAccountQuota?.();
+        if (widget.hidden) return;
         const d = usageData || {
           today: { turns: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cache_hit_rate: 0 },
           month: { turns: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, cache_hit_rate: 0 },
@@ -2088,6 +2156,56 @@ function highlightCodeLine(line, ext) {
             `</div>` +
             `<div class="uw-provs">${provHtml}</div>` +
           `</div>`;
+        if (expanded && d.models?.length) {
+          const zh = lang === 'zh';
+          const panel = widget.querySelector('.uw-panel');
+          const model = document.createElement('select');
+          model.style.width = '100%';
+          model.setAttribute('aria-label', zh ? '本月模型' : 'Model this month');
+          d.models.forEach((m,i) => model.add(new Option(m.provider + ' · ' + m.model, i)));
+          const hint = document.createElement('div');
+          hint.textContent = zh ? '每百万 token 单价（输入 / 缓存 / 输出）' : 'Rate per million (input / cache / output)';
+          const result = document.createElement('output');
+          result.style.display = 'block';
+          const fields = document.createElement('div');
+          fields.style.cssText = 'display:flex;gap:3px';
+          panel.append(model, hint, fields);
+          const prices = (zh ? ['输入','缓存','输出'] : ['Input','Cache','Output']).map(label => {
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.step = 'any';
+            input.min = '0';
+            input.style.cssText = 'width:32%;box-sizing:border-box';
+            input.placeholder = label;
+            input.setAttribute('aria-label', label);
+            fields.append(input);
+            return input;
+          });
+          panel.append(result);
+          model.onchange = () => {
+            const m = d.models[model.selectedIndex];
+            const key = 'ccode.prices.' + JSON.stringify([m.provider,m.model]);
+            const stored = (localStorage.getItem(key) || '').split('|');
+            const cached = Math.min(m.cached_tokens,m.input_tokens);
+            const tokens = [m.input_tokens - cached,cached,m.output_tokens];
+            const calculate = () => {
+              const rates = prices.map(input => input.valueAsNumber);
+              const valid = rates.every((rate,i) => !tokens[i] || (Number.isFinite(rate) && rate >= 0));
+              const cost = tokens.reduce((sum,n,i) => sum + (n ? n * rates[i] : 0),0) / 1e6;
+              result.textContent = (zh ? '本月估算 ' : 'Month est. ') + (valid ? cost.toFixed(4) : '—') +
+                (m.avg_duration_ms ? (zh ? ' · 平均耗时 ' : ' · Avg ') + (m.avg_duration_ms/1000).toFixed(1) + 's' : '');
+            };
+            prices.forEach((input,i) => {
+              input.value = stored[i] || '';
+              input.oninput = () => {
+                localStorage.setItem(key,prices.map(p => p.value).join('|'));
+                calculate();
+              };
+            });
+            calculate();
+          };
+          model.onchange();
+        }
         widget.querySelector('#uwToggleBtn')?.addEventListener('click', () => {
           expanded = !expanded;
           renderWidget();
@@ -2106,7 +2224,8 @@ function highlightCodeLine(line, ext) {
           renderWidget();
         } catch {}
       };
-      window.ccodeRefreshUsage = refreshUsage;
+      window.ccodeRenderUsage = renderWidget;
+      window.ccodeRefreshUsage = () => selectedProvider === 'codex' ? refreshCodexLimits() : selectedProvider === 'antigravity' ? refreshAgyUsage() : refreshUsage();
       renderWidget();
       refreshUsage();
     }

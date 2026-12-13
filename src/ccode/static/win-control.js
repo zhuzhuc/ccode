@@ -154,7 +154,8 @@
         const input = document.getElementById('userInput');
         if (!input) return;
         closeControlCenter();
-        input.value = item.prompt;
+        const separator = input.value && !input.value.endsWith('\n') ? '\n\n' : '';
+        input.setRangeText(separator + item.prompt, input.value.length, input.value.length, 'end');
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
       });
@@ -190,6 +191,7 @@
   };
   let winMaxBtnEl = null;
   const menuCheckEls = {};
+  let refreshDesktopLabels;
   const settingsSwitchEls = {};
 
   function syncNativeStateUI() {
@@ -331,16 +333,19 @@
     }
   }
 
+  let miniRequestPending = false;
   async function pollMiniTelemetry() {
+    if (miniRequestPending) return;
     if (!miniPillEnabled || !miniPillEl || document.hidden) return;
     if (backdrop && !backdrop.hidden) return;
+    miniRequestPending = true;
     try {
       const ov = await api('/api/windows/overview');
       if (ov && ov.supported !== false) {
         cachedOverview = ov;
         updateMiniTelemetryPill(ov);
       }
-    } catch (_) {}
+    } catch (_) {} finally { miniRequestPending = false; }
   }
 
   function startMiniTelemetryLoop() {
@@ -1776,6 +1781,20 @@
     }
 
     const native = window.ccodeNative;
+    const desktopLabels = {
+      closeToTray: isMacPlatform ? ['Keep running after closing the window','Reopen from the Dock or menu bar.'] : ['Minimize to tray on close',`Press ${GLOBAL_HOTKEY_LABEL} to restore the window.`],
+      showMenuBar: ['Show ccode in the menu bar','Toggle the window or open Control Center from the menu bar.'],
+      hotKeyEnabled: ['Global shortcut ⌃⌥C','Press Control+Option+C in any app to focus ccode.'],
+      autostart: isMacPlatform ? ['Open at login','Add ccode to your login items.'] : ['Start minimized at login','Run in the background for this user.'],
+      contextMenu: ['Show Open with ccode in Explorer','Right-click a folder to open it in ccode.'],
+      miniPill: ['Show system load','Display CPU and memory usage in the toolbar. Click to open Control Center.'],
+      safeRender: ['Disable GPU acceleration','Restart in software rendering mode to resolve display issues.']
+    };
+    const localized = [];
+    function localize(el, english) {
+      const original = el.textContent;
+      localized.push(() => { el.textContent = tx(original, english); });
+    }
     const toggleList = h('div', 'win-set-list');
 
     const addSwitch = (key, title, desc, onClick, nativeOnly = false) => {
@@ -1786,7 +1805,9 @@
       const sw = h('button', 'win-set-switch');
       sw.type = 'button';
       sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-label', title);
+      localize(info.firstChild, desktopLabels[key][0]);
+      localize(info.lastChild, desktopLabels[key][1]);
+      localized.push(() => sw.setAttribute('aria-label', info.firstChild.textContent));
       sw.append(h('i'));
       sw.addEventListener('click', onClick);
       settingsSwitchEls[key] = sw;
@@ -1824,7 +1845,6 @@
         '注册为当前用户 macOS 登录项（SMAppService），开机自动就绪',
         () => {
           native.toggleAutostart?.();
-          showToast('已更新登录项设置', 'ok');
         },
         true
       );
@@ -1855,7 +1875,6 @@
         '写入当前用户 HKCU 启动项（无需管理员权限），开机后台静默待命',
         () => {
           native.toggleAutostart?.();
-          showToast('已更新开机自启设置', 'ok');
         },
         true
       );
@@ -1898,18 +1917,31 @@
       h('span', '', '原生窗口、启动页与工作区共用「外观与语言」中的「跟随系统 / 浅色 / 深色」设置')
     );
     const themeJump = h('button', 'wcc-btn', '前往外观设置 →');
+    localize(themeInfo.firstChild, 'Shared theme');
+    localize(themeInfo.lastChild, 'The app window, startup screen and workspace use the same appearance settings.');
+    localize(themeJump, 'Appearance →');
     themeJump.type = 'button';
     themeJump.addEventListener('click', () => {
-      document.querySelector('[data-settings-section="appearance"]')?.click();
+      window.ccodeClearSettingsSearch?.();
+      const tab = document.querySelector('[data-settings-section="appearance"]');
+      tab?.click();
+      tab?.focus();
     });
     themeRow.append(themeInfo, themeJump);
     toggleList.append(themeRow);
     body.append(toggleList);
 
     const acts = h('div', 'win-set-actions');
+    const actionLabels = {
+      [`打开 ${OS_NAME} 操控中心`]: `Open ${OS_NAME} Control Center`,
+      '查看本地服务状态':'Service status', '重启本地服务':'Restart service',
+      '打开本地数据目录':'Open data folder', '打开原生系统设置窗口':'System settings',
+      '清理页面缓存并重新载入…':'Clear cache and reload…', '清理渲染缓存并重启':'Clear cache and restart'
+    };
     const addAct = (label, fn) => {
       const b = h('button', 'wcc-btn', label);
       b.type = 'button';
+      localize(b, actionLabels[label]);
       b.addEventListener('click', fn);
       acts.append(b);
     };
@@ -1931,6 +1963,8 @@
       }
     }
     body.append(acts);
+    refreshDesktopLabels = () => localized.forEach(apply => apply());
+    refreshDesktopLabels();
     syncNativeStateUI();
   }
 
@@ -2293,6 +2327,7 @@
   }
 
   window.ccodeRefreshDesktopI18n = function () {
+    refreshDesktopLabels?.();
     const cmdBtn = document.getElementById('tbCmdkBar');
     if (cmdBtn) {
       cmdBtn.title = tx(`打开命令面板 (${MOD_LABEL}K)`, `Open Command Palette (${MOD_LABEL}K)`);
@@ -2323,10 +2358,6 @@
       if (lbl) lbl.textContent = isMacPlatform ? tx('macOS 桌面', 'macOS Desktop') : tx('Windows 桌面', 'Windows Desktop');
       const hdr = winBody.querySelector('.settings-section-title');
       if (hdr) hdr.textContent = isMacPlatform ? tx('macOS 桌面与系统集成', 'macOS Desktop & Integration') : tx('Windows 桌面与系统集成', 'Windows Desktop & Integration');
-    }
-    if (modalEl && modalEl.hidden) {
-      modalEl.remove();
-      modalEl = null;
     }
   };
 

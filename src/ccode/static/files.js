@@ -119,7 +119,9 @@ async function uploadOne(file) {
     if (pendingEl.parentNode) pendingEl.remove();
     addFileToList(d);
     addChat('user', d.filename);
-    const fileHint = fileKind(d) === 'image' ? (lang === 'zh' ? '可分析图像元数据或提取 LSB。' : 'Image metadata and LSB extraction are available.') : (lang === 'zh' ? '可分析文件内容或提取字符串。' : 'Content analysis and string extraction are available.');
+    const fileHint = window.ccodeOffice?.supports(d)
+      ? (lang === 'zh' ? '点击附件旁的「预览」可在本机阅读。发送消息会将文档前 24,000 个字符交给所选模型。' : 'Preview locally. Sending a message shares up to 24,000 characters with the selected model.')
+      : fileKind(d) === 'image' ? (lang === 'zh' ? '可分析图像元数据或提取 LSB。' : 'Image metadata and LSB extraction are available.') : (lang === 'zh' ? '可分析文件内容或提取字符串。' : 'Content analysis and string extraction are available.');
     addChat('agent', (lang === 'zh' ? '收到 **' : 'Received **') + d.filename + '** (' + d.file_type + ', ' + fmtSize(d.size) + ')。' + fileHint);
     // Codex-parity: an upload is a first-class Outputs card, like a tool result.
     appendRunLog('file_upload', d.filename + '  ·  ' + d.file_type + '  ·  ' + fmtSize(d.size), 'result');
@@ -182,6 +184,9 @@ function addFileToList(d) {
 // and the startup restore so the Sources list survives an app restart.
 function createFileRow(d) {
   const kind = fileKind(d);
+  // Rough UTF-8 size heuristic for plain text only, never billed usage.
+  const estimate = /\.(txt|md|json|xml|ya?ml|csv|log|html?|js|ts|py|css|go|rs|swift)$/i.test(d.filename) && d.size > 0
+    ? ' · ≈' + Math.ceil(d.size / 3).toLocaleString() + ' tokens' : '';
   const el = document.createElement('div');
   el.className = 'file-item fi-' + kind;
   if (isBurpLikeFile(d)) el.classList.add('is-http');
@@ -192,12 +197,13 @@ function createFileRow(d) {
     : '<span class="fi-thumb fi-glyph" data-kind="' + kind + '">' + FI_GLYPH_LABEL[kind] + '</span>';
   el.innerHTML = thumb +
     '<span class="fi-body"><span class="fn">' + esc(d.filename) + (isBurpLikeFile(d) ? '<em>HTTP</em>' : '') + '</span>' +
-    '<span class="fi-meta">' + esc(d.file_type || '') + ' · ' + esc(fmtRunTime(d.uploaded_at)) + '</span></span>' +
+    '<span class="fi-meta">' + esc(d.file_type || '') + ' · ' + esc(fmtRunTime(d.uploaded_at)) + estimate + '</span></span>' +
     '<span class="fs">' + fmtSize(d.size) + '</span><span class="fd" data-action="del">&times;</span>';
   el.addEventListener('click', function(e) {
     if (e.target.dataset.action === 'del') { removeFile(d.file_id); return; }
     selectFile(d.file_id);
-    window.CcodeArtifacts?.previewSource(uploadedFiles[d.file_id]);
+    if (window.ccodeOffice?.supports(d)) window.ccodeOffice.open(d);
+    else window.CcodeArtifacts?.previewSource(uploadedFiles[d.file_id]);
   });
   return el;
 }
@@ -221,11 +227,16 @@ async function loadFiles() {
     });
     if (rows.childElementCount) list.appendChild(rows);
     if (selectedFileId && uploadedFiles[selectedFileId]) selectFile(selectedFileId);
+    else if (selectedFileId) {
+      clearSelectedFile();
+      persistThreadSnapshot();
+    }
     updateRightbarCounts();
   } catch (e) {}
 }
 
 function clearSelectedFile() {
+  globalThis.ccodeOffice?.reset();
   if (selectedFileId) $('source-file-' + selectedFileId)?.classList.remove('on');
   selectedFileId = null;
   const thumb = $('fileChipThumb');
@@ -261,9 +272,14 @@ globalThis.ccodeOpenImageLightbox = openImageLightbox;
 
 function selectFile(id) {
   const changed = selectedFileId !== id;
+  if (changed) globalThis.ccodeOffice?.reset();
   if (changed && selectedFileId) $('source-file-' + selectedFileId)?.classList.remove('on');
   selectedFileId = id;
   const info = uploadedFiles[id];
+  if ($('officeOpen')) {
+    $('officeOpen').hidden = !window.ccodeOffice?.supports(info);
+    $('officeOpen').onclick = () => window.ccodeOffice.open(info);
+  }
   if (info && $('fileChipName')) $('fileChipName').textContent = info.filename;
   const thumb = $('fileChipThumb');
   if (thumb) {

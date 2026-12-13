@@ -102,15 +102,25 @@ class UsageTracker:
 
             # 12-hour hourly buckets for sparkline
             hourly = [0] * 12
-            hour_base = ts_now - 11 * 3600
+            hour_base = int(ts_now // 3600) * 3600 - 11 * 3600
             for (ev_ts, ev_in, ev_out) in db.execute(
-                "SELECT ts, prompt_tokens, completion_tokens FROM usage_events WHERE ts >= ?",
-                (hour_base - 3600,),
+                "SELECT ts, prompt_tokens, completion_tokens FROM usage_events WHERE ts BETWEEN ? AND ?",
+                (hour_base, ts_now),
             ):
                 bucket = int((ev_ts - hour_base) // 3600)
                 if 0 <= bucket < 12:
                     hourly[bucket] += int(ev_in or 0) + int(ev_out or 0)
 
+            models = [
+                dict(provider=provider, model=model, input_tokens=inp, output_tokens=out,
+                     cached_tokens=cached, avg_duration_ms=round(duration or 0))
+                for provider, model, inp, out, cached, duration in db.execute(
+                    "SELECT provider, model, SUM(prompt_tokens), SUM(completion_tokens), "
+                    "SUM(cached_tokens), AVG(NULLIF(duration_ms, 0)) FROM usage_events "
+                    "WHERE ts BETWEEN ? AND ? GROUP BY provider, model ORDER BY MAX(ts) DESC",
+                    (month_start, ts_now),
+                )
+            ]
             providers = []
             for (prov, turns, total, cache, inp) in db.execute(
                 "SELECT provider, COUNT(*), COALESCE(SUM(prompt_tokens+completion_tokens),0), "
@@ -130,6 +140,7 @@ class UsageTracker:
             "month": month,
             "window_5h": window_5h,
             "hourly": hourly,
+            "models": models,
             "providers": providers,
             "updated_at": ts_now,
         }
