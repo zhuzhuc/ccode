@@ -17,7 +17,7 @@ def source_build_id(root: Path | None = None) -> str:
     if root is None:
         for candidate in (base / "build-id.txt", base.parent / "build-id.txt", base.parent.parent / "build-id.txt"):
             if candidate.is_file():
-                text = candidate.read_text(encoding="utf-8", errors="ignore").strip()
+                text = candidate.read_text(encoding="utf-8-sig", errors="ignore").strip()
                 if text:
                     return text[:16]
     digest = hashlib.sha256()
