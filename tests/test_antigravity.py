@@ -305,3 +305,87 @@ def test_parse_status_email_and_usage_meta():
     })
     assert meta == {"email": "alice.dev@gmail.com", "plan": "Google AI Ultra"}
 
+
+def test_per_slot_os_keyring_vault_prevents_overwrite(tmp_path, monkeypatch):
+    from ccode.account_profile import profile
+
+    class FakeOSKeyring:
+        def __init__(self):
+            self.current: bytes | None = None
+
+        def read(self) -> bytes | None:
+            return self.current
+
+        def write(self, blob: bytes) -> None:
+            self.current = bytes(blob)
+
+        def delete(self) -> None:
+            self.current = None
+
+        def protect(self, blob: bytes) -> bytes:
+            return b"DPAPI:" + blob
+
+        def unprotect(self, blob: bytes) -> bytes | None:
+            return blob[6:] if blob.startswith(b"DPAPI:") else None
+
+    fake_os = FakeOSKeyring()
+    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(agy, "_keyring_override", fake_os)
+    monkeypatch.setattr(agy, "_cred_lock", None)
+
+    async def run():
+        # Slot 1 signs in as Alice
+        t1 = profile.set("1")
+        try:
+            async with agy._slot_keyring_scope("login"):
+                assert fake_os.current is None
+                fake_os.write(b"token-alice")
+        finally:
+            profile.reset(t1)
+
+        # Slot 2 has NOT signed in yet -> must see empty OS keyring, NOT Alice's token!
+        t2 = profile.set("2")
+        try:
+            async with agy._slot_keyring_scope("use"):
+                assert fake_os.current is None
+            # Slot 2 signs in as Bob
+            async with agy._slot_keyring_scope("login"):
+                assert fake_os.current is None
+                fake_os.write(b"token-bob")
+        finally:
+            profile.reset(t2)
+
+        # Slot 1 still loads Alice's token (NOT overwritten by Bob!)
+        t1b = profile.set("1")
+        try:
+            async with agy._slot_keyring_scope("use"):
+                assert fake_os.current == b"token-alice"
+                # Simulate token refresh by agy CLI
+                fake_os.write(b"token-alice-refreshed")
+        finally:
+            profile.reset(t1b)
+
+        # Slot 2 still loads Bob's token
+        t2b = profile.set("2")
+        try:
+            async with agy._slot_keyring_scope("use"):
+                assert fake_os.current == b"token-bob"
+            # Logout Slot 2 only clears Slot 2
+            async with agy._slot_keyring_scope("logout"):
+                pass
+            async with agy._slot_keyring_scope("use"):
+                assert fake_os.current is None
+        finally:
+            profile.reset(t2b)
+
+        # Slot 1 STILL has its refreshed Alice token intact!
+        t1c = profile.set("1")
+        try:
+            async with agy._slot_keyring_scope("use"):
+                assert fake_os.current == b"token-alice-refreshed"
+        finally:
+            profile.reset(t1c)
+
+    asyncio.run(run())
+
+

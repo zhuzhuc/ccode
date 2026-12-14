@@ -1,9 +1,12 @@
 """Google Antigravity CLI provider, with an app-specific user profile."""
 import asyncio
+import ctypes
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -19,6 +22,307 @@ _verified_at = {}
 _identities = {}
 _login = None
 _login_slot = None
+_cred_lock: asyncio.Lock | None = None
+_keyring_override = None
+
+_WINCRED_TARGET = "gemini:antigravity-unified"
+_WINCRED_USER = "antigravity-unified"
+_MAC_KEYCHAIN_SERVICE = "gemini"
+_MAC_KEYCHAIN_ACCOUNT = "antigravity-unified"
+_VAULT_FILENAME = ".ccode-keyring-vault.bin"
+
+
+def _get_cred_lock() -> asyncio.Lock:
+    global _cred_lock
+    if _cred_lock is None:
+        _cred_lock = asyncio.Lock()
+    return _cred_lock
+
+
+class _WinCredKeyring:
+    """Windows Credential Manager + DPAPI vault backend for isolating agy per-slot OAuth tokens."""
+
+    def __init__(self):
+        import ctypes.wintypes as wt
+
+        class _CREDENTIALW(ctypes.Structure):
+            _fields_ = [
+                ("Flags", wt.DWORD),
+                ("Type", wt.DWORD),
+                ("TargetName", wt.LPWSTR),
+                ("Comment", wt.LPWSTR),
+                ("LastWritten", wt.FILETIME),
+                ("CredentialBlobSize", wt.DWORD),
+                ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                ("Persist", wt.DWORD),
+                ("AttributeCount", wt.DWORD),
+                ("Attributes", ctypes.c_void_p),
+                ("TargetAlias", wt.LPWSTR),
+                ("UserName", wt.LPWSTR),
+            ]
+
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [
+                ("cbData", wt.DWORD),
+                ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+            ]
+
+        self._wt = wt
+        self._CREDENTIALW = _CREDENTIALW
+        self._DATA_BLOB = _DATA_BLOB
+        self._adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._adv.CredReadW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.POINTER(ctypes.POINTER(_CREDENTIALW))]
+        self._adv.CredReadW.restype = wt.BOOL
+        self._adv.CredWriteW.argtypes = [ctypes.POINTER(_CREDENTIALW), wt.DWORD]
+        self._adv.CredWriteW.restype = wt.BOOL
+        self._adv.CredDeleteW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD]
+        self._adv.CredDeleteW.restype = wt.BOOL
+        self._adv.CredFree.argtypes = [ctypes.c_void_p]
+        self._adv.CredFree.restype = None
+
+        self._crypt = ctypes.WinDLL("crypt32", use_last_error=True)
+        self._crypt.CryptProtectData.argtypes = [
+            ctypes.POINTER(_DATA_BLOB), wt.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_DATA_BLOB),
+        ]
+        self._crypt.CryptProtectData.restype = wt.BOOL
+        self._crypt.CryptUnprotectData.argtypes = [
+            ctypes.POINTER(_DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_DATA_BLOB),
+        ]
+        self._crypt.CryptUnprotectData.restype = wt.BOOL
+
+        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._k32.LocalFree.argtypes = [ctypes.c_void_p]
+        self._k32.LocalFree.restype = ctypes.c_void_p
+
+    def read(self) -> bytes | None:
+        ptr = ctypes.POINTER(self._CREDENTIALW)()
+        if not self._adv.CredReadW(_WINCRED_TARGET, 1, 0, ctypes.byref(ptr)):
+            return None
+        try:
+            cred = ptr.contents
+            size = int(cred.CredentialBlobSize or 0)
+            if size <= 0 or not cred.CredentialBlob:
+                return None
+            return bytes(ctypes.string_at(cred.CredentialBlob, size))
+        finally:
+            self._adv.CredFree(ptr)
+
+    def write(self, blob: bytes) -> None:
+        if not blob:
+            self.delete()
+            return
+        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+        cred = self._CREDENTIALW()
+        cred.Type = 1  # CRED_TYPE_GENERIC
+        cred.TargetName = _WINCRED_TARGET
+        cred.CredentialBlobSize = len(blob)
+        cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
+        cred.Persist = 2  # CRED_PERSIST_LOCAL_MACHINE
+        cred.UserName = _WINCRED_USER
+        self._adv.CredWriteW(ctypes.byref(cred), 0)
+
+    def delete(self) -> None:
+        self._adv.CredDeleteW(_WINCRED_TARGET, 1, 0)
+
+    def protect(self, blob: bytes) -> bytes:
+        if not blob:
+            return b""
+        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+        in_blob = self._DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+        out_blob = self._DATA_BLOB()
+        if not self._crypt.CryptProtectData(ctypes.byref(in_blob), "ccode-agy-slot", None, None, None, 0x1, ctypes.byref(out_blob)):
+            raise OSError("CryptProtectData failed")
+        try:
+            return bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
+        finally:
+            self._k32.LocalFree(out_blob.pbData)
+
+    def unprotect(self, blob: bytes) -> bytes | None:
+        if not blob:
+            return None
+        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+        in_blob = self._DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+        out_blob = self._DATA_BLOB()
+        if not self._crypt.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)):
+            return None
+        try:
+            return bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
+        finally:
+            self._k32.LocalFree(out_blob.pbData)
+
+
+class _MacKeychainKeyring:
+    """macOS Keychain vault backend for isolating agy per-slot OAuth tokens."""
+
+    def read(self) -> bytes | None:
+        proc = subprocess.run(
+            ["security", "find-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        val = proc.stdout.rstrip("\r\n")
+        return val.encode("utf-8") if val else None
+
+    def write(self, blob: bytes) -> None:
+        if not blob:
+            self.delete()
+            return
+        subprocess.run(
+            ["security", "add-generic-password", "-U", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w", blob.decode("utf-8", "replace")],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+
+    def delete(self) -> None:
+        subprocess.run(
+            ["security", "delete-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+
+    def protect(self, blob: bytes) -> bytes:
+        return blob
+
+    def unprotect(self, blob: bytes) -> bytes | None:
+        return blob or None
+
+
+_singleton_keyring = None
+
+
+def _active_keyring():
+    global _singleton_keyring
+    if _keyring_override is not None:
+        return _keyring_override
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if _singleton_keyring is None:
+        if os.name == "nt":
+            _singleton_keyring = _WinCredKeyring()
+        elif sys.platform == "darwin":
+            _singleton_keyring = _MacKeychainKeyring()
+        else:
+            _singleton_keyring = False
+    return _singleton_keyring or None
+
+
+def _profile_root_for(slot: str | None = None) -> Path:
+    tok = profile.set(slot) if slot is not None else None
+    try:
+        return data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("antigravity-account")
+    finally:
+        if tok is not None:
+            profile.reset(tok)
+
+
+def _vault_path_for(slot: str | None = None) -> Path:
+    return _profile_root_for(slot) / _VAULT_FILENAME
+
+
+def _save_slot_vault(backend, blob: bytes, slot: str | None = None) -> None:
+    path = _vault_path_for(slot)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sealed = backend.protect(blob)
+    tmp = path.with_suffix(".bin.tmp")
+    tmp.write_bytes(sealed)
+    if os.name != "nt":
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+    tmp.replace(path)
+    if os.name != "nt":
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+
+def _load_slot_vault(backend, slot: str | None = None) -> bytes | None:
+    path = _vault_path_for(slot)
+    if not path.is_file():
+        return None
+    try:
+        return backend.unprotect(path.read_bytes())
+    except OSError:
+        return None
+
+
+def _delete_slot_vault(slot: str | None = None) -> None:
+    try:
+        _vault_path_for(slot).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _maybe_migrate_legacy_slot1(backend) -> None:
+    """If an existing Slot 1 user upgraded from pre-vault ccode, snapshot their current OS keyring entry into Slot 1 once."""
+    if _vault_path_for("1").is_file():
+        return
+    if any(_vault_path_for(s).is_file() for s in ("2", "3")):
+        return
+    if not (_profile_root_for("1") / ".gemini" / "antigravity-unified-session").is_file():
+        return
+    existing = backend.read()
+    if existing:
+        try:
+            _save_slot_vault(backend, existing, "1")
+        except OSError:
+            pass
+
+
+def _keyring_mode_for_args(args: tuple) -> str:
+    if not args:
+        return "use"
+    first = str(args[0])
+    if first == "login" and "--status" not in args:
+        return "login"
+    if first == "logout":
+        return "logout"
+    return "use"
+
+
+@asynccontextmanager
+async def _slot_keyring_scope(mode: str = "use"):
+    backend = _active_keyring()
+    if backend is None:
+        yield
+        return
+    slot = profile.get()
+    async with _get_cred_lock():
+        _maybe_migrate_legacy_slot1(backend)
+        loaded_blob: bytes | None = None
+        if mode == "login":
+            # Start login with a clean OS keyring entry so agy cannot reuse another slot's token.
+            backend.delete()
+        else:
+            loaded_blob = _load_slot_vault(backend, slot)
+            if loaded_blob:
+                backend.write(loaded_blob)
+            else:
+                backend.delete()
+        try:
+            yield
+        finally:
+            if mode == "logout":
+                _delete_slot_vault(slot)
+                backend.delete()
+            elif mode == "login":
+                fresh = backend.read()
+                if fresh:
+                    try:
+                        _save_slot_vault(backend, fresh, slot)
+                    except OSError:
+                        pass
+            else:
+                if loaded_blob is not None:
+                    updated = backend.read()
+                    if updated and updated != loaded_blob:
+                        try:
+                            _save_slot_vault(backend, updated, slot)
+                        except OSError:
+                            pass
 
 
 def executable():
@@ -64,29 +368,31 @@ def environment():
 
 @asynccontextmanager
 async def process(*args, pipe=False, stderr=False):
-    with tempfile.TemporaryDirectory(prefix="ccode-agy-") as cwd:
-        try:
-            child = await asyncio.create_subprocess_exec(
-                executable(), *args, cwd=cwd, env=environment(),
-                stdin=asyncio.subprocess.PIPE if pipe else asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL,
-                limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0)
-        except OSError as exc:
-            raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
-        try:
-            yield child
-        finally:
-            if child.returncode is None:
-                try:
-                    child.terminate()
-                except ProcessLookupError:
-                    pass
-                try:
-                    await asyncio.wait_for(child.wait(), 2)
-                except asyncio.TimeoutError:
-                    child.kill()
-                    await child.communicate()
+    mode = _keyring_mode_for_args(args)
+    async with _slot_keyring_scope(mode):
+        with tempfile.TemporaryDirectory(prefix="ccode-agy-") as cwd:
+            try:
+                child = await asyncio.create_subprocess_exec(
+                    executable(), *args, cwd=cwd, env=environment(),
+                    stdin=asyncio.subprocess.PIPE if pipe else asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL,
+                    limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0)
+            except OSError as exc:
+                raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
+            try:
+                yield child
+            finally:
+                if child.returncode is None:
+                    try:
+                        child.terminate()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(child.wait(), 2)
+                    except asyncio.TimeoutError:
+                        child.kill()
+                        await child.communicate()
 
 
 async def command(*args, timeout=25):
@@ -506,13 +812,31 @@ class StreamSession:
 
 async def _spawn_persistent(model: str, effort: str = "", signature=None) -> StreamSession:
     tmpdir = tempfile.TemporaryDirectory(prefix="ccode-agy-")
+    backend = _active_keyring()
     try:
-        child = await asyncio.create_subprocess_exec(
-            executable(), *_cli_args_for_model(model, effort),
-            cwd=tmpdir.name, env=environment(),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
-        )
+        if backend is not None:
+            async with _get_cred_lock():
+                _maybe_migrate_legacy_slot1(backend)
+                blob = _load_slot_vault(backend, profile.get())
+                if blob:
+                    backend.write(blob)
+                else:
+                    backend.delete()
+                child = await asyncio.create_subprocess_exec(
+                    executable(), *_cli_args_for_model(model, effort),
+                    cwd=tmpdir.name, env=environment(),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
+                )
+                # Give agy a brief startup window to read its keyring token before releasing the lock.
+                await asyncio.sleep(0.35)
+        else:
+            child = await asyncio.create_subprocess_exec(
+                executable(), *_cli_args_for_model(model, effort),
+                cwd=tmpdir.name, env=environment(),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
+            )
     except OSError as exc:
         tmpdir.cleanup()
         raise HTTPException(503, "无法启动 Antigravity CLI。") from exc

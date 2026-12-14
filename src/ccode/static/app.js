@@ -3420,64 +3420,185 @@ function drawGreeting() {
   if (!msgs) return;
   const zh = lang === 'zh';
   const project = window.ccodeFolderPath?.() || '';
+  const projectName = project ? (project.split(/[\\/]/).filter(Boolean).pop() || project) : '';
   const sc = desktopShortcuts();
-  const actions = [
-    ...(project ? [['userInput', 'plus', zh ? '开始对话' : 'Start a chat', project.split(/[\\/]/).filter(Boolean).pop() || project]] : []),
-    ['attachFolderBtn', 'folder', project ? (zh ? '切换项目文件夹' : 'Switch project folder') : (zh ? '打开项目文件夹' : 'Open project folder'), zh ? '挂载本地代码仓库' : 'Attach a local repository'],
-    ['attachBtn', 'file', zh ? '添加文件' : 'Attach files', zh ? '文档、图片或日志分析' : 'Docs, images, or logs'],
-    ...(!project ? [['cpPaletteBtn', 'search', zh ? '查找命令或对话' : 'Find commands or chats', (zh ? '全局快捷搜索 ' : 'Quick search ') + sc.palette]] : []),
+  const hour = new Date().getHours();
+  const timeGreet = zh
+    ? (hour < 6 ? '夜深了，继续专注构建' : hour < 12 ? '早上好，今天想构建什么？' : hour < 18 ? '下午好，随时开始工作' : '晚上好，今天想构建什么？')
+    : (hour < 12 ? 'Good morning — what shall we build?' : hour < 18 ? 'Good afternoon — ready when you are' : 'Good evening — what shall we build?');
+  const heroTitle = projectName
+    ? (zh ? '已连接工作区 · ' + projectName : 'Workspace · ' + projectName)
+    : timeGreet;
+  const heroSub = zh
+    ? '代码工程 · 办公全家桶（Word / Excel / PPT / PDF）· 多账号模型协同'
+    : 'Code Engineering · Office Suite (Word / Excel / PPT / PDF) · Multi-Account AI';
+
+  const curModel = typeof getModel === 'function' ? getModel() : '';
+  const curProv = typeof providerDisplayName === 'function' ? providerDisplayName(selectedProvider) : (selectedProvider || '');
+  const modelPillText = curModel
+    ? (typeof shortModelName === 'function' ? shortModelName(curModel) : curModel)
+    : (curProv || (zh ? '配置模型与账号' : 'Configure model'));
+
+  const ICONS = {
+    emblem: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="13.5" y1="5.5" x2="10.5" y2="18.5"/></svg>',
+    folder: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+    office: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+    upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
+    search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    spark: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 6.2L20.5 11l-6.3 1.8L12 19l-2.2-6.2L3.5 11l6.3-1.8L12 3z"/></svg>',
+    quota: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="0.5"/><rect x="12" y="8" width="3" height="10" rx="0.5"/><rect x="17" y="5" width="3" height="13" rx="0.5"/></svg>',
+    arrow: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>',
+  };
+
+  const bentoCards = [
+    {
+      kind: 'folder',
+      primary: true,
+      icon: ICONS.folder,
+      badge: project ? (zh ? '已挂载' : 'Active') : (zh ? '代码工程' : 'Codebase'),
+      title: project ? (zh ? '切换项目文件夹' : 'Switch project folder') : (zh ? '打开项目文件夹' : 'Open project folder'),
+      desc: project ? project : (zh ? '挂载本地代码仓库，浏览文件树并在线编辑重构' : 'Mount a local repository for editing & refactoring'),
+      onClick: () => $('attachFolderBtn')?.click(),
+    },
+    {
+      kind: 'office',
+      icon: ICONS.office,
+      badge: 'Word · Excel · PDF',
+      title: zh ? '办公文档工坊' : 'Office Doc Studio',
+      desc: zh ? '一键生成或修改 Word、Excel、PPT 与中文 PDF，右侧实时预览' : 'Create & edit Word, Excel, PPT & PDF with live preview',
+      onClick: () => {
+        const tmpl = zh
+          ? '帮我生成一份结构化的 Word + PDF 报告，主题是：'
+          : 'Create a structured Word + PDF report about: ';
+        setComposerValue(tmpl);
+        $('userInput')?.focus();
+      },
+    },
+    {
+      kind: 'file',
+      icon: ICONS.upload,
+      badge: zh ? '多格式解析' : 'Analyze',
+      title: zh ? '上传文件分析' : 'Attach & analyze files',
+      desc: zh ? '拖入或选择 PDF、Word、表格、代码截图与日志快速解读' : 'Drop PDFs, Word docs, spreadsheets, screenshots or logs',
+      onClick: () => $('attachBtn')?.click(),
+    },
+    {
+      kind: 'search',
+      icon: ICONS.search,
+      badge: sc.palette,
+      title: zh ? '全局命令与检索' : 'Command palette',
+      desc: zh ? '快速搜索历史对话、切换模型提供商与工作区快捷功能' : 'Search chats, switch models, and trigger quick actions',
+      popup: true,
+      onClick: () => openPalette(),
+    },
   ];
-  msgs.innerHTML = '<section class="empty-thread project-start">' +
-    '<div class="empty-inner">' +
-    '<div class="project-start-actions"></div>' +
-    '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
-    '</div></section>';
+
+  msgs.innerHTML =
+    '<section class="empty-thread project-start home-redesign">' +
+      '<div class="home-aura" aria-hidden="true"></div>' +
+      '<div class="empty-inner">' +
+        '<header class="home-hero">' +
+          '<div class="home-emblem" aria-hidden="true">' + ICONS.emblem + '</div>' +
+          '<h1 class="home-title">' + esc(heroTitle) + '</h1>' +
+          '<p class="home-subtitle">' + esc(heroSub) + '</p>' +
+          '<div class="home-status-strip" role="group" aria-label="' + (zh ? '快捷状态' : 'Quick status') + '">' +
+            '<button type="button" class="home-pill is-model" id="homeModelPill">' +
+              '<span class="home-pill-dot" aria-hidden="true"></span>' +
+              '<span>' + esc(modelPillText) + '</span>' +
+            '</button>' +
+            '<button type="button" class="home-pill" id="homeQuotaPill">' +
+              ICONS.quota + '<span>' + (zh ? '多账号额度池' : 'Account Quotas') + '</span>' +
+            '</button>' +
+            '<button type="button" class="home-pill" id="homeSkillsPill">' +
+              ICONS.spark + '<span>' + (zh ? '办公 MCP & Skills' : 'Office MCP & Skills') + '</span>' +
+            '</button>' +
+          '</div>' +
+        '</header>' +
+        '<div class="project-start-actions home-bento"></div>' +
+        '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
+        '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
+      '</div>' +
+    '</section>';
+
+  msgs.querySelector('#homeModelPill')?.addEventListener('click', () => {
+    if (typeof window.ccodeToggleModelPop === 'function') window.ccodeToggleModelPop();
+    else openSettings('providerSelect');
+  });
+  msgs.querySelector('#homeQuotaPill')?.addEventListener('click', () => {
+    openSettings();
+    if (typeof selectSettingsSection === 'function') selectSettingsSection('usage');
+  });
+  msgs.querySelector('#homeSkillsPill')?.addEventListener('click', () => {
+    window.CCodeWorkspace?.show('skills');
+  });
+
   const group = msgs.querySelector('.project-start-actions');
   group.dataset.project = project;
-  for (const [control, icon, label, sub] of actions) {
+  for (const card of bentoCards) {
     const button = document.createElement('button');
     button.type = 'button';
-    const glyph = document.createElement('span');
-    glyph.className = 'project-start-icon';
-    button.dataset.cardKind = icon;
-    if (control === (project ? 'userInput' : 'attachFolderBtn')) button.classList.add('project-start-primary');
-    glyph.dataset.workspaceIcon = icon;
-    glyph.setAttribute('aria-hidden', 'true');
-    const body = document.createElement('span');
-    body.className = 'project-start-copy';
-    const title = document.createElement('span');
-    title.className = 'project-start-title';
-    title.textContent = label;
-    const desc = document.createElement('span');
-    desc.className = 'project-start-desc';
-    desc.textContent = sub;
-    body.append(title, desc);
-    button.append(glyph, body);
-    if (control === 'userInput') {
-      button.addEventListener('click', () => $('userInput')?.focus());
-    } else if (control === 'cpPaletteBtn') {
-      button.setAttribute('aria-haspopup', 'dialog');
-      button.addEventListener('click', openPalette);
-    } else {
-      button.addEventListener('click', () => $(control)?.click());
-    }
+    button.dataset.cardKind = card.kind;
+    if (card.primary) button.classList.add('project-start-primary');
+    if (card.popup) button.setAttribute('aria-haspopup', 'dialog');
+    button.innerHTML =
+      '<div class="bento-top">' +
+        '<span class="project-start-icon" aria-hidden="true">' + card.icon + '</span>' +
+        '<span class="bento-badge">' + esc(card.badge) + '</span>' +
+        '<span class="bento-arrow" aria-hidden="true">' + ICONS.arrow + '</span>' +
+      '</div>' +
+      '<div class="project-start-copy">' +
+        '<span class="project-start-title">' + esc(card.title) + '</span>' +
+        '<span class="project-start-desc">' + esc(card.desc) + '</span>' +
+      '</div>';
+    button.addEventListener('click', card.onClick);
     group.appendChild(button);
   }
-  window.CCodeWorkspace?.fillIcons(group);
+
+  const promptHost = msgs.querySelector('.home-prompts');
+  if (promptHost) {
+    const starters = project
+      ? [
+          { label: zh ? '梳理当前项目架构' : 'Map codebase architecture', prompt: zh ? '分析当前项目的目录结构、核心模块与技术栈，给出清晰架构概览。' : 'Analyze this project structure, core modules, and architecture.' },
+          { label: zh ? '生成项目 Word + PDF 报告' : 'Generate Word + PDF report', prompt: zh ? '基于当前项目真实源码生成一份包含架构、模块与改进建议的 Word 和 PDF 报告。' : 'Generate a Word and PDF architecture report from this codebase.' },
+          { label: zh ? '审查最近代码变更' : 'Review recent changes', prompt: zh ? '检查当前项目的 git status 与近期改动，指出潜在 bug 与优化点。' : 'Inspect git status and recent changes, highlighting risks and improvements.' },
+          { label: zh ? '排查性能与安全隐患' : 'Audit performance & security', prompt: zh ? '帮我检查当前代码库中最需要优先修复的性能瓶颈或安全风险。' : 'Identify top performance bottlenecks and security risks in this repository.' },
+        ]
+      : [
+          { label: zh ? '生成 Word + PDF 报告' : 'Word + PDF report', prompt: zh ? '帮我制作一份带目录层级与对比表格的专业报告，同时导出 Word (.docx) 和 PDF (.pdf)：' : 'Create a formatted report exported as both Word (.docx) and PDF (.pdf) about: ', fillOnly: true },
+          { label: zh ? '制作带公式 Excel 表格' : 'Excel with formulas', prompt: zh ? '帮我创建一个多工作表 Excel (.xlsx) 统计表，包含自动汇总公式和样式表头：' : 'Build a multi-sheet Excel (.xlsx) workbook with summary formulas for: ', fillOnly: true },
+          { label: zh ? '本机配置与监听端口' : 'PC specs & ports', prompt: zh ? '帮我查看本机的 CPU、内存、显卡配置以及当前正在监听的本地端口。' : 'Check this machine hardware specs and currently listening local ports.' },
+          { label: zh ? 'PDF 合并与水印编辑' : 'Merge or watermark PDF', prompt: zh ? '请帮我处理 PDF 文件（支持合并、拆分、旋转、加水印或文字替换），我接下来提供文件路径：' : 'Help me edit a PDF (merge, split, rotate, watermark, or redact): ', fillOnly: true },
+        ];
+    for (const item of starters) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'home-prompt-chip';
+      chip.textContent = item.label;
+      chip.addEventListener('click', () => {
+        if (item.fillOnly) {
+          setComposerValue(item.prompt);
+          $('userInput')?.focus();
+        } else {
+          submitMessage(item.prompt);
+        }
+      });
+      promptHost.appendChild(chip);
+    }
+  }
+
   const recent = readThreads().filter(th => th.id !== currentThreadKey && th.messages?.length);
   if (recent.length) {
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:12px';
+    row.className = 'home-recents';
     const seen = new Set();
     for (const th of recent) {
       const path = threadProjectPath(th);
       if (seen.has(path) || (seen.size && !path)) continue;
       const resume = document.createElement('button');
       resume.type = 'button';
-      resume.className = 'btn btn-s';
-      resume.style.cssText = 'max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      resume.className = 'home-recent-chip';
       resume.textContent = seen.size ? path.split(/[\\/]/).filter(Boolean).pop() :
-        (zh ? '继续上次任务 · ' : 'Resume · ') + th.title;
+        (zh ? '继续 · ' : 'Resume · ') + th.title;
       resume.title = [path, th.title].filter(Boolean).join(' · ');
       resume.onclick = () => loadThread(th.id);
       row.append(resume);
@@ -3646,6 +3767,14 @@ function updateModelBadge() {
   var model = getModel();
   var badge = $('modelBadge');
   if (badge) { badge.textContent = model ? shortModelName(model) : '--'; badge.title = model || ''; }
+  var homePill = $('homeModelPill');
+  if (homePill) {
+    var pillSpan = homePill.querySelector('span:last-child');
+    if (pillSpan) {
+      var provTitle = typeof providerDisplayName === 'function' ? providerDisplayName(selectedProvider) : (selectedProvider || '');
+      pillSpan.textContent = model ? (shortModelName(model) + (provTitle ? ' · ' + provTitle : '')) : (provTitle || (lang === 'zh' ? '配置模型与账号' : 'Configure model'));
+    }
+  }
   var chip = $('composerModel');
   if (chip) {
     var label = model ? shortModelName(model) : selectedProvider === 'codex'
