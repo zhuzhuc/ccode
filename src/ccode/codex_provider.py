@@ -12,9 +12,11 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException
 
 from ccode.configuration import data_dir
+from ccode.account_profile import directory as profile_directory, profile
 
 router = APIRouter(prefix="/api/codex")
 _login = None
+_login_slot = None
 
 # The built-in provider can retry WebSocket upgrades five times before
 # falling back to HTTP. Use the same official auth and default endpoint,
@@ -100,7 +102,7 @@ EVENTS = {"account/rateLimits/updated", "error", "account/login/completed", "ite
 
 def private_environment():
     """Every operation, including logout, uses ccode's own credential store."""
-    home = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / "codex-account"
+    home = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("codex-account")
     try:
         external = { (Path.home() / ".codex").resolve() }
         if os.environ.get("CODEX_HOME"):
@@ -265,9 +267,10 @@ async def authorize():
 
 @router.post("/login")
 async def login():
-    global _login
+    global _login, _login_slot
     if _login:
         raise HTTPException(409, "正在等待浏览器授权。")
+    _login_slot = profile.get()
     _login = asyncio.create_task(bounded(authorize(), 300))
     try:
         return await _login
@@ -275,11 +278,12 @@ async def login():
         raise HTTPException(409, "已取消登录。")
     finally:
         _login = None
+        _login_slot = None
 
 
 @router.post("/cancel")
 async def cancel_login():
-    if _login:
+    if _login and _login_slot == profile.get():
         pending = _login
         pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)

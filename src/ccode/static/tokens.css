@@ -461,3 +461,76 @@ body .app.sidebar-hidden .sidebar {
   border-right-width: 0 !important;
   overflow: hidden !important;
 }
+
+#browseSaved, .saved-browser button {
+  color: var(--secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+#browseSaved { margin-left: auto; }
+.saved-browser {
+  margin: auto;
+  width: min(480px, 92vw);
+  max-height: 75vh;
+  color: var(--ink);
+  background: var(--canvas);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 16px;
+  padding: 0 16px 12px;
+  overflow: auto;
+}
+.saved-browser::backdrop { background: rgb(0 0 0 / 35%); }
+.saved-browser header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  background: var(--canvas);
+  padding: 12px 0;
+}
+.saved-browser header button { font-size: 20px; }
+.saved-browser section button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 10px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#browseSaved:hover, .saved-browser button:hover { background: var(--chrome); }
+.saved-browser p:empty { display: none; }
+
+.chat-consent {
+  box-sizing: border-box;
+  width: min(100%, 680px);
+  margin: 12px auto 16px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: var(--field);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font: inherit;
+  scroll-margin-block: 20px;
+}
+.chat-consent strong { font-weight: 600; }
+.chat-consent p { color: var(--secondary); font-size: 13px; line-height: 1.6; margin: 6px 0 14px; }
+.chat-consent div { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.chat-consent button {
+  color: var(--ink);
+  background: var(--chrome);
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: 20px;
+  padding: 7px 15px;
+  cursor: pointer;
+}
+.chat-consent button:last-child { color: var(--canvas); background: var(--ink); }
+.chat-consent button:hover { opacity: .8; }
+.chat-consent button:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }

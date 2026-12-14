@@ -537,7 +537,7 @@ window.addEventListener('storage', event => {
 
 function writeThreads(list) {
   const KEY = 'cyberfox_threads';
-  const protectedThread = th => th.pinned || th.id === currentThreadKey;
+  const protectedThread = th => th.pinned || th.archived || th.id === currentThreadKey;
   let slots = 40 - list.filter(protectedThread).length;
   let next = list.filter(th => protectedThread(th) || slots-- > 0);
   const attempt = items => {
@@ -571,7 +571,7 @@ function writeThreads(list) {
   // Drop the oldest unpinned, inactive threads one at a time.
   while (next.length > 1) {
     let idx = -1;
-    for (let i = next.length - 1; i >= 0; i--) if (!isActive(next[i]) && !next[i].pinned) { idx = i; break; }
+    for (let i = next.length - 1; i >= 0; i--) if (!protectedThread(next[i])) { idx = i; break; }
     if (idx < 0) break;
     next.splice(idx, 1);
     if (attempt(next)) { warnThreadQuota(); return next; }
@@ -614,7 +614,7 @@ function renderHistoryList(list, prependTo) {
     window.__ccodeBulkRender = false;
   }
   renderChatRail();
-  if (!prependTo) scrollDown(true);
+  if (!prependTo) { scrollDown(true); window.ccodeRestoreUsage?.(); }
   window.CcodeLongform?.refresh();
   window.CcodeHistoryPages?.refresh();
 }
@@ -671,6 +671,7 @@ function persistThreadSnapshot() {
       file_id: selectedFileId,
       office_scope: selectedFileId ? window.ccodeOffice?.scope(selectedFileId) : undefined,
       pinned: prev && prev.pinned ? true : false,
+      archived: !!prev?.archived,
       branch: prev && prev.branch ? prev.branch : undefined,
       project_root: prev && prev.project_root ? prev.project_root : undefined,
       messages: snapshotHistory.slice(-200)
@@ -691,6 +692,7 @@ function persistThreadSnapshot() {
     }
     renderThreadList(saved);
     renderChatRail();
+    return true;
   } finally {
     savingThreadSnapshot = false;
   }
@@ -708,13 +710,13 @@ function threadRowHtml(th) {
   const active = th.id === currentThreadKey ? ' active' : '';
   const current = active ? ' aria-current="true"' : '';
   const pinOn = th.pinned ? ' on' : '';
-  const pinLabel = th.pinned ? t('unpin') : t('pin');
+  const pinLabel = th.archived ? (lang === 'zh' ? '取消归档' : 'Unarchive') : th.pinned ? t('unpin') : t('pin');
   return '<div class="thread-item' + active + (th.branch ? ' is-branch' : '') + '" role="button" tabindex="0"' + current + ' data-thread-id="' + esc(th.id) + '" title="' + esc(th.title || '') + '">' +
     (th.branch ? '<span class="thread-branch" title="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '" aria-label="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7"/></svg></span>' : '') +
     '<span class="thread-title">' + esc(th.title || '') + '</span>' +
     '<span class="thread-time">' + esc(fmtRunTime(th.updated_at)) + '</span>' +
     '<button class="thread-edit" type="button" data-thread-edit="' + esc(th.id) + '" title="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '" aria-label="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>' +
-    '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + pinIcon() + '</button>' +
+    '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + (th.archived ? '↑' : pinIcon()) + '</button>' +
     '<button class="thread-del" type="button" data-thread-del="' + esc(th.id) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&#215;</button>' +
   '</div>';
 }
@@ -831,6 +833,7 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
 if (typeof document !== 'undefined' && !window.__ccodeThreadHotkeyBound) {
   window.__ccodeThreadHotkeyBound = true;
   document.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.isComposing || document.querySelector?.('dialog[open]')) return;
     const isWin = Boolean(document.documentElement?.classList?.contains('win-client')) || (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || ''));
     const primaryMod = isWin ? (e.ctrlKey && !e.metaKey) : (e.metaKey && !e.ctrlKey);
     if (!(primaryMod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key))) return;
@@ -848,10 +851,25 @@ function pinIcon() {
   return '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 }
 
+function setThreadArchived(id, archived) {
+  const list = readThreads();
+  const item = list.find(th => th.id === id);
+  if (!item) return;
+  item.archived = archived;
+  const saved = writeThreads(list);
+  if (!saved) {
+    toast(lang === 'zh' ? '本地空间不足，无法更新归档' : 'Insufficient local storage', 'err');
+    return;
+  }
+  renderThreadList(saved);
+  if (archived && $('threadArchive')) $('threadArchive').open = true;
+}
+
 function togglePin(id) {
   const list = readThreads();
   const th = list.find(x => x.id === id);
   if (!th) return;
+  if (th.archived) return setThreadArchived(id,false);
   th.pinned = !th.pinned;
   writeThreads(list);
   renderThreadList();
@@ -874,12 +892,20 @@ function renderThreadList(saved) {
     matches(thread.summary) ||
     (thread.messages || []).some(message => matches(message?.text || message?.x))
   ) : threads;
-  const pinned = list.filter(th => th.pinned);
-  const recent = list.filter(th => !th.pinned);
+  const pinned = list.filter(th => th.pinned && !th.archived);
+  const recent = list.filter(th => !th.pinned && !th.archived);
+  const archive = $('threadArchive');
+  if (archive) {
+    const archived = list.filter(th => th.archived);
+    archive.hidden = !archived.length;
+    archive.querySelector('summary').textContent = (lang === 'zh' ? '已归档' : 'Archived') + ' · ' + archived.length;
+    if (query && archived.length) archive.open = true;
+    renderThreadItems($('archivedList'), archived, null, false);
+  }
   const sec = $('pinnedSec');
   if (sec) sec.hidden = pinned.length === 0;
   renderThreadItems($('pinnedList'), pinned, 'no_pinned');
-  renderThreadItems(el, recent, query ? (pinned.length ? null : 'no_thread_matches') : 'no_threads', !query);
+  renderThreadItems(el, recent, query ? (list.length ? null : 'no_thread_matches') : 'no_threads', !query);
   if (previousIndex < 0 || focused.isConnected) return;
   const rows = visibleRows();
   const sameRow = rows.find(row => row.dataset.threadId === focusedRow.dataset.threadId);
@@ -897,7 +923,14 @@ async function deleteThread(id) {
     catch (e) { toast(e.message, 'err'); return; }
   }
   const list = readThreads().filter(th => th.id !== id);
-  if (deleted?.conv_id) discardComposerDraft(deleted.conv_id);
+  if (deleted?.conv_id) {
+    discardComposerDraft(deleted.conv_id);
+    try {
+      const key = 'ccode.restore-index';
+      const index = JSON.parse(localStorage.getItem(key) || '[]');
+      if (index.length) localStorage.setItem(key,JSON.stringify(index.filter(item=>item.conv_id!==deleted.conv_id)));
+    } catch {}
+  }
   writeThreads(list);
   if (currentThreadKey === id) {
     resetThreadState();
@@ -993,11 +1026,9 @@ function loadThread(id) {
   if (selectedFileId && uploadedFiles[selectedFileId]) selectFile(selectedFileId);
   lastUserMsg = "";
   chatHistory = (found.messages || []).map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+  const fromSearch = window.CCodeWorkspace?.closeThreadSearch();
   renderHistoryList(chatHistory);
   saveChatHistory();
-  const fromSearch = window.CCodeWorkspace?.closeThreadSearch();
-  renderThreadList();
-  renderChatRail();
   closeSidebar();
   if (fromSearch) $('userInput')?.focus({preventScroll: true});
 }
@@ -1005,10 +1036,15 @@ function loadThread(id) {
 function saveChatHistory() {
   if (window.CcodeHistoryPages?.isBrowsing()) return;
   window.CcodeArtifacts?.render();
-  const slim = chatHistory.slice(-200).map(m => ({t:m.type, x:m.text, activity:m.activity, directory:m.directory, seq:m.seq}));
-  try { localStorage.setItem('cyberfox_chat', JSON.stringify(slim)); } catch(e) {}
-  try { localStorage.setItem('cyberfox_conv_id', conversationId || ''); } catch(e) {}
-  persistThreadSnapshot();
+  if (persistThreadSnapshot()) {
+    try { localStorage.removeItem('cyberfox_chat'); } catch {}
+  } else if (chatHistory.length) {
+    try {
+      localStorage.setItem('cyberfox_chat', JSON.stringify(chatHistory.slice(-200)));
+      localStorage.setItem('cyberfox_conv_id', conversationId || '');
+      localStorage.removeItem('cyberfox_current_thread');
+    } catch {}
+  }
   window.CcodeHistoryPages?.refresh();
 }
 
@@ -1045,6 +1081,7 @@ function resetThreadState() {
   $("userInput").value = "";
   autosizeComposer();
   updateComposerStatus();
+  window.ccodeRestoreUsage?.();
 }
 
 function clearChatHistory() {
@@ -1795,6 +1832,7 @@ let paletteThreads = [];
 let paletteRemoteHits = [];
 let paletteRemoteTimer = 0;
 let paletteRemoteSeq = 0;
+let paletteRequest;
 let paletteReturnFocus = null;
 let cmdkIndex = 0;
 
@@ -1817,11 +1855,25 @@ function paletteCommands() {
     { id: 'quick_open', group: () => t('grp_tools'), label: () => lang === 'zh' ? '快速打开项目文件' : 'Quick open project file', kbd: sc.quickOpen || (sc.mod + 'P'), glyph: '⌕', run: () => { closePalette(); window.ccodeOpenFileQuickOpen?.(''); } },
     { id: 'new_project_task', group: () => t('grp_chat'), label: () => lang === 'zh' ? '新建项目任务（选择目录或隔离工作区）' : 'New project task or isolated workspace', glyph: '▣', run: () => window.ccodeOpenNewTask() },
     { id: 'new_chat', group: () => t('grp_chat'), label: () => t('cmd_new'), kbd: sc.newChat || (sc.mod + 'N'), glyph: '✎', run: () => { const b = $('newThreadBtn'); if (b) b.click(); } },
+    { id: 'saved_prompts', group: () => t('grp_chat'), glyph: '☆',
+      label: () => lang === 'zh' ? '常用提示词 · 收藏当前草稿' : 'Saved prompts · Save current draft',
+      run: () => window.ccodeOpenPrompts() },
+    { id: 'archive_chat', group: () => t('grp_chat'), glyph: '↓',
+      label: () => lang === 'zh' ? '归档当前对话' : 'Archive current conversation',
+      run: () => { closePalette(); setThreadArchived(currentThreadKey,true); } },
+    { id: 'restore_chat', group: () => t('grp_chat'), glyph: '↑',
+      label: () => lang === 'zh' ? '取消归档当前对话' : 'Unarchive current conversation',
+      run: () => { closePalette(); setThreadArchived(currentThreadKey,false); } },
     { id: 'find_chat', group: () => t('grp_chat'), label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', kbd: sc.shift + 'F', glyph: '⌕', run: () => { closePalette(); window.CcodeLongform?.toggleSearch(true); } },
     { id: 'mode_plan', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：规划模式 (Plan)' : 'Switch to Plan mode', glyph: '❖', run: () => { closePalette(); window.ccodeSetChatMode?.('plan'); } },
     { id: 'mode_agent', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：自动执行 (Agent)' : 'Switch to Agent mode', glyph: '⚡', run: () => { closePalette(); window.ccodeSetChatMode?.('agent'); } },
     { id: 'mode_ask', group: () => t('grp_chat'), label: () => lang === 'zh' ? '切换模式：快速问答 (Ask)' : 'Switch to Ask mode', glyph: '💬', run: () => { closePalette(); window.ccodeSetChatMode?.('ask'); } },
     { id: 'compact', group: () => t('grp_chat'), label: () => lang === 'zh' ? '压缩当前对话记忆 (/compact)' : 'Compact conversation memory', glyph: '⇪', run: () => { closePalette(); window.CcodeLongform?.compactNow(); } },
+    ...['docx','pdf'].map(ext => ({
+      id: 'export_' + ext, group: () => t('grp_chat'), glyph: '↓',
+      label: () => (lang === 'zh' ? '导出已保存对话为 ' : 'Export saved chat to ') + (ext === 'pdf' ? 'PDF' : 'Word'),
+      run: () => { closePalette(); window.CcodeLongform?.exportDocument(ext); },
+    })),
     { id: 'export_md', group: () => t('grp_chat'), label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', kbd: sc.shift + 'E', glyph: '⤓', run: () => { closePalette(); window.CcodeLongform?.exportMarkdown(); } },
     { id: 'clear_chat', group: () => t('grp_chat'), label: () => t('cmd_clear'), glyph: '⌫', run: () => clearChatHistory() },
     { id: 'help', group: () => t('grp_chat'), label: () => t('cmd_help'), glyph: '?', run: () => { closePalette(); showHelp(); } },
@@ -1897,6 +1949,7 @@ async function openGlobalSearchHit(cid, query) {
       return;
     }
   }
+  if (!query) return;
   setTimeout(() => {
     if (conversationId !== cid) return;
     window.CcodeLongform?.toggleSearch(true);
@@ -1910,6 +1963,11 @@ async function openGlobalSearchHit(cid, query) {
 
 function renderPalette(skipRemote = false) {
   const skip = skipRemote === true;
+  if (!skip) {
+    paletteRequest?.abort();
+    paletteRemoteHits = [];
+    paletteRemoteSeq++;
+  }
   const list = $('cmdkList');
   const input = $('cmdkInput');
   if (!list || !input) return;
@@ -1948,17 +2006,18 @@ function renderPalette(skipRemote = false) {
   input.removeAttribute('aria-activedescendant');
   if (!skip) {
     clearTimeout(paletteRemoteTimer);
-    if (q.length < 2) {
+    if (commandsOnly || q.length < 2) {
       paletteRemoteHits = [];
     } else {
       const seq = ++paletteRemoteSeq;
       paletteRemoteTimer = setTimeout(async () => {
         try {
-          const r = await fetch('/api/chats/search?q=' + encodeURIComponent(q) + '&limit=10');
+          paletteRequest = new AbortController();
+          const r = await fetch('/api/chats/search?q=' + encodeURIComponent(q) + '&limit=10', {signal:paletteRequest.signal});
           if (!r.ok || seq !== paletteRemoteSeq) return;
           const data = await r.json();
           const curQ = ($('cmdkInput')?.value || '').trim();
-          if (curQ !== q || $('cmdkOverlay')?.hidden) return;
+          if (seq !== paletteRemoteSeq || curQ !== q || $('cmdkOverlay')?.hidden) return;
           paletteRemoteHits = (data.matches || []).map(hit => ({
             group: () => lang === 'zh' ? '全部历史消息匹配' : 'Global history matches',
             label: () => hit.title || hit.cid,
@@ -2050,6 +2109,8 @@ function closePalette() {
   cmdkItems = [];
   paletteThreads = [];
   paletteRemoteHits = [];
+  paletteRequest?.abort();
+  paletteRemoteSeq++;
   clearTimeout(paletteRemoteTimer);
   cmdkIndex = 0;
 }
@@ -2143,6 +2204,9 @@ function slashCommands() {
     { cmd: '/agent', label: () => lang === 'zh' ? '切换为自动执行模式（读写文件与验证）' : 'Switch to Agent mode (full execution)', run: () => window.ccodeSetChatMode?.('agent') },
     { cmd: '/ask', label: () => lang === 'zh' ? '切换为快速问答模式（纯流式对话）' : 'Switch to Ask mode (fast direct chat)', run: () => window.ccodeSetChatMode?.('ask') },
     { cmd: '/compact', label: () => lang === 'zh' ? '压缩整理当前对话记忆' : 'Compact conversation memory', run: () => window.CcodeLongform?.compactNow() },
+    { cmd: '/prompts', label: () => lang === 'zh' ? '常用提示词' : 'Saved prompts', run: () => window.ccodeOpenPrompts() },
+    { cmd: '/word', label: () => lang === 'zh' ? '导出已保存对话为 Word' : 'Export saved chat to Word', run: () => window.CcodeLongform?.exportDocument('docx') },
+    { cmd: '/pdf', label: () => lang === 'zh' ? '导出已保存对话为 PDF' : 'Export saved chat to PDF', run: () => window.CcodeLongform?.exportDocument('pdf') },
     { cmd: '/export', label: () => lang === 'zh' ? '导出完整对话为 Markdown' : 'Export full conversation (.md)', run: () => window.CcodeLongform?.exportMarkdown() },
     { cmd: '/find', label: () => lang === 'zh' ? '在当前对话中查找' : 'Find in conversation', run: () => window.CcodeLongform?.toggleSearch(true) },
     { cmd: '/clear', label: () => t('cmd_clear'), run: () => clearChatHistory() },
@@ -2601,6 +2665,7 @@ function setupEvents() {
     if (distBottom < 80) setChatUnread(false);
   }, {passive: true});
   document.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '/') {
       e.preventDefault();
       openShortcutsModal();
@@ -3150,7 +3215,7 @@ function updateModelBadge() {
       ? (codexAccountData?.loggedIn === false ? codexText('登录 ChatGPT','Sign in to ChatGPT') : 'Codex')
       : (lang === 'zh' ? '选择模型' : 'Select model');
     if (!model && typeof bootstraps !== 'undefined' && bootstraps.has(selectedProvider)) {
-      label = (selectedProvider === 'codex' ? 'Codex' : 'Antigravity') + ' …';
+      label = $('modelSelect').selectedOptions?.[0]?.textContent || (selectedProvider === 'codex' ? 'Codex' : 'Antigravity') + ' …';
     }
     var tier = selectedProvider === 'antigravity' ? '' : selectedProvider === 'codex' ? codexEffortLabel(codexEffort(model)) : window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
     chip.innerHTML = '<span class="cm-name">' + esc(label) + '</span>' +
@@ -3416,6 +3481,8 @@ async function loadModels() {
   ollamaCatalogRequest?.abort();
   ollamaCatalogRequest = null;
   const prov = selectedProvider;
+  window.syncProfilePicker?.(prov);
+  window.ccodeRestoreUsage?.();
   $('modelSelect').disabled = false;
   if (['antigravity','codex'].includes(prov)) {
     const loader = prov === 'codex' ? loadCodexAccount : loadAgyAccount;
@@ -4769,3 +4836,48 @@ function esc(s) {
   if (s == null) return '';
   return String(s).replace(/[&<>"']/g, ch => ESC_MAP[ch]);
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+  const browse = document.getElementById('browseSaved');
+  if (!browse) return;
+  browse.textContent = lang === 'zh' ? '全部历史' : 'All chats';
+  browse.onclick = () => {
+    const zh = lang === 'zh';
+    const dialog = document.createElement('dialog');
+    dialog.className = 'saved-browser';
+    dialog.setAttribute('aria-label', browse.textContent);
+    dialog.innerHTML = '<header><strong></strong><button type="button">×</button></header><section></section><p role="status"></p><button type="button"></button>';
+    const close = dialog.querySelector('header button'), list = dialog.querySelector('section');
+    const status = dialog.querySelector('p'), more = dialog.lastElementChild;
+    dialog.querySelector('strong').textContent = browse.textContent;
+    close.setAttribute('aria-label', zh ? '关闭' : 'Close');
+    close.onclick = () => dialog.close();
+    const controller = new AbortController();
+    dialog.onclose = () => { controller.abort(); dialog.remove(); };
+    let cursor = null;
+    more.textContent = zh ? '加载更多' : 'Load more';
+    more.onclick = async () => {
+      more.disabled = true;
+      status.textContent = zh ? '正在加载…' : 'Loading…';
+      try {
+        const page = await apiJson('/api/chats/recent?limit=30' + (cursor ? '&before=' + cursor : ''), {signal:controller.signal});
+        for (const row of page.items) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = row.title || (zh ? '未命名对话' : 'Untitled chat');
+          button.title = button.textContent;
+          button.onclick = () => { dialog.close(); openGlobalSearchHit(row.cid, ''); };
+          list.append(button);
+        }
+        cursor = page.before;
+        more.hidden = !cursor;
+        status.textContent = list.childElementCount ? '' : zh ? '暂无记录' : 'No chats yet';
+      } catch (err) {
+        status.textContent = err.message;
+      } finally { more.disabled = false; }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    more.click();
+  };
+});

@@ -91,7 +91,7 @@
     const empty = document.getElementById('settingsEmpty');
     const sections = [...nav.querySelectorAll('[data-settings-section]')];
     const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity account login limits',
-      appearance:'外观 主题 颜色 语言 字体 字号 密度 theme palette font language',
+      appearance:'备份 恢复 快捷键 更新 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font language',
       mcp:'插件 plugins mcp',windows:'桌面 系统 热键 desktop startup hotkey'};
     function filter() {
       const query = search.value.trim().toLowerCase();
@@ -249,6 +249,7 @@
         file.click();
       });
       action(t('重置自定义外观','Reset style'), () => replace({}));
+      window.ccodeDesktopOptions?.(box,group,row,value=>replace(validate(value)));
     }
     window.ccodeRefreshAppearance = render;
     new MutationObserver(() => {

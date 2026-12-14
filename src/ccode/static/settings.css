@@ -153,3 +153,8 @@
 #settingsPanel .model-results button[aria-pressed=true]::after {content:'✓'; position:absolute; right:12px; top:9px; color:var(--link)}
 #settingsPanel .model-results small {display:block; font-size:11px; color:var(--secondary); white-space:normal; overflow-wrap:anywhere}
 #settingsPanel #modelPicker[hidden], #settingsPanel #modelSelect[hidden] {display:none!important}
+#restoreConfirm {max-width:min(90vw,440px); padding:22px; border-radius:14px; border:1px solid var(--edge); background:var(--canvas); color:var(--ink)}
+#restoreConfirm::backdrop {background:#0006}
+#restoreConfirm footer {display:flex; gap:10px; margin-top:20px; justify-content:flex-end}
+#restoreConfirm button {color:inherit; background:var(--wash); border:1px solid var(--edge); border-radius:8px; padding:7px 14px}
+#settingsPanel .appearance-options>p {color:var(--secondary); font-size:12px; line-height:1.65; overflow-wrap:anywhere}

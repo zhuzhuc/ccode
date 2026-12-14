@@ -37,7 +37,7 @@ function setChatMode(next, silent = false) {
   }
   if (btn) {
     btn.dataset.mode = chatMode;
-    btn.title = account ? (zh ? '自动可列出桌面、下载和文档目录，查看配置、PCI、已保存的 Wi-Fi 名称和所选项目文件，打开应用需确认。规划和问答不操作电脑。Shift+Tab 切换' : 'Agent can list Desktop, Downloads and Documents and check device specs. Confirm each app launch. Plan and Ask have no device access. Shift+Tab switches modes.') : (zh ? '切换模式 (Shift+Tab)' : 'Switch mode (Shift+Tab)');
+    btn.title = account && chatMode !== 'agent' ? (zh ? '本模式不调用本机工具。按 Shift+Tab 切换至自动模式。' : 'Device tools are off. Use Shift+Tab to select Agent.') : account ? (zh ? '自动可列出桌面、下载和文档目录，查看配置、PCI、已保存的 Wi-Fi 名称和所选项目文件，打开应用需确认。规划和问答不操作电脑。Shift+Tab 切换' : 'Agent can list Desktop, Downloads and Documents and check device specs. Confirm each app launch. Plan and Ask have no device access. Shift+Tab switches modes.') : (zh ? '切换模式 (Shift+Tab)' : 'Switch mode (Shift+Tab)');
   }
   if (mainBox && mainBox.dataset) mainBox.dataset.mode = chatMode;
   if (lbl) lbl.textContent = labels[chatMode];
@@ -130,7 +130,8 @@ function renderFollowups() {
   }
 }
 function queuedAttachment() {
-  return JSON.stringify([selectedFileId, globalThis.ccodeOffice?.scope(selectedFileId) || {}]);
+  const provider = typeof selectedProvider === 'string' ? selectedProvider : '';
+  return JSON.stringify([provider, typeof accountSlot === 'function' ? accountSlot(provider) : '',selectedFileId, globalThis.ccodeOffice?.scope(selectedFileId) || {}]);
 }
 function enqueueFollowup(text) {
   const cid=ensureConversationId();
@@ -172,6 +173,9 @@ function ensureConversationId() {
   return conversationId;
 }
 async function apiJson(url, options) {
+  const provider = /^\/api\/(codex|antigravity)\//.exec(url)?.[1];
+  if (provider && typeof profileHeaders === 'function')
+    options = {...options, headers:{...options?.headers,...profileHeaders(provider)}};
   const r = await fetch(url, options);
   const d = await readResponseJson(r);
   if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : ('HTTP ' + r.status));
@@ -205,26 +209,41 @@ async function sendMessage() {
 
 // Shared by sendMessage() and 重新生成 (regenerateLast) — one path for turning
 // a user message into a full turn.
+function pendingSendScope() {
+  return JSON.stringify([conversationId, globalThis.ccodeFolderPath?.() || '', chatMode,
+    queuedAttachment(), $('userInput').value, typeof threadNavigation === 'number' ? threadNavigation : null]);
+}
+
 async function submitMessage(msg, options = {}) {
   if (options.resumeTaskId && isChatBusy()) throw Error(busyMessage());
   if (!options.resumeTaskId && msg.trim() === '/stop') { await stopActiveTask(); return; }
+  // Local commands do not need a provider or available quota.
+  if (!options.queued && !options.resumeTaskId && msg.startsWith('/') && !isChatBusy()) {
+    if (!options.preserveDraft && $('userInput').value.trim() === msg) {
+      setComposerValue('');
+      hideSlashMenu();
+    }
+    if (runSlashText(msg)) return;
+  }
   const boot = typeof bootstraps !== 'undefined' && bootstraps.get(selectedProvider);
   if (boot && !getModel() && !msg.startsWith('/') && !isChatBusy()) {
     if (boot.waitingForSend) return;
-    const draft = $('userInput').value, cid = conversationId, version = modelLoadVersion;
+    const scope = pendingSendScope(), version = modelLoadVersion;
     boot.waitingForSend = true;
     toast(codexText('正在连接账号，模型就绪后发送','Connecting. Sending when ready.'), 'inf');
     try { await Promise.race([boot.ready, boot.promise.catch(() => {})]); }
     finally { boot.waitingForSend = false; }
-    if (version !== modelLoadVersion || cid !== conversationId || draft !== $('userInput').value) return;
+    if (version !== modelLoadVersion || scope !== pendingSendScope()) {
+      toast(codexText('对话或附件已变化，请重新确认发送','Chat or attachment changed. Review before sending.'), 'inf');
+      return;
+    }
   }
   if (typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' && codexAccountData?.blocked) {
     const resetDue = codexAccountData.limits?.some(w => w.resetsAt && w.resetsAt * 1000 <= Date.now());
     if (resetDue || Date.now() - codexCheckedAt > 30000) {
-      const cid = conversationId;
-      const draft = $('userInput').value;
+      const scope = pendingSendScope(), model = getModel(), version = modelLoadVersion;
       await refreshCodexLimits();
-      if (selectedProvider !== 'codex' || cid !== conversationId || $('userInput').value !== draft) return;
+      if (selectedProvider !== 'codex' || version !== modelLoadVersion || model !== getModel() || scope !== pendingSendScope()) return;
     }
     if (codexAccountData?.blocked) {
       toast(codexLimitNotice(), 'inf');
@@ -236,7 +255,6 @@ async function submitMessage(msg, options = {}) {
     else toast(busyMessage(),'inf');
     return;
   }
-  if (!options.queued && !options.resumeTaskId && msg.startsWith('/') && runSlashText(msg)) return;
   if (typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider)) {
     if (!getModel()) {
       openSettings('providerSelect');
@@ -285,33 +303,56 @@ async function submitMessage(msg, options = {}) {
   }
 }
 
-function confirmLocalApp(name, read, signal) {
+function confirmLocalApp(name, read, signal, host = $('chatMessages')) {
+  if (!host || signal?.aborted) return Promise.resolve(false);
+  const scope = [conversationId, selectedProvider, getModel(), queuedAttachment()];
+  const zh = lang === 'zh';
   return new Promise(resolve => {
-    const dialog = document.createElement('dialog');
-    dialog.className = 'folder-dialog';
-    const title = document.createElement('h3');
-    title.textContent = lang === 'zh' ? '允许 ccode 打开「' + name + '」？' : 'Allow ccode to open ' + name + '?';
+    const card = document.createElement('section');
+    card.className = 'chat-consent';
+    card.setAttribute('role','group');
+    card.setAttribute('aria-live','polite');
+    const title = document.createElement('strong');
     const details = document.createElement('p');
-    details.textContent = lang === 'zh' ? '仅允许本次启动，不授予后续操作权限。' : 'Only this launch will be allowed.';
-    if (read) {
-      title.textContent = lang === 'zh' ? '允许读取并发送「' + read.label + '」？' : 'Read and send ' + read.label + '?';
+    if (!read) {
+      title.textContent = zh ? '允许打开「' + name + '」？' : 'Open ' + name + '?';
+      details.textContent = zh ? '仅启动一次，不授予后续操作权限。' : 'This launch only. No further control.';
+    } else if (read.localOnly) {
+      title.textContent = zh ? '允许读取「' + read.label + '」？' : 'Read ' + read.label + '?';
+      details.textContent = zh ? '结果保存在本机对话中，不发送给模型。' : 'Saved in local chat only. Not sent to the model.';
+    } else {
+      title.textContent = zh ? '允许读取并发送「' + read.label + '」？' : 'Read and share ' + read.label + '?';
       const target = read.provider + ' · ' + read.model;
-      details.textContent = lang === 'zh' ? '仅本次发送给 ' + target + ' 继续分析。目录只发送名称，不含文件内容。90 秒后自动取消。' :
-        'Share once with ' + target + ' for analysis. Directory names only, no file contents. Expires in 90 seconds.';
-      signal.addEventListener('abort', () => dialog.close('cancel'), {once:true});
+      details.textContent = zh ? '仅本次发送给 ' + target + '。目录只发送名称，不含文件内容。' :
+        'Share once with ' + target + '. Directory names only, no file contents.';
     }
+    details.textContent += zh ? ' 90 秒未选择将自动拒绝。' : ' Expires in 90 seconds.';
+    card.setAttribute('aria-label',title.textContent);
     const actions = document.createElement('div');
-    actions.className = 'folder-actions';
-    for (const [value, label] of [['cancel', lang === 'zh' ? '取消' : 'Cancel'], ['allow', lang === 'zh' ? '仅允许一次' : 'Allow once']]) {
+    let done = false;
+    const cancel = () => finish(false);
+    const timer = setTimeout(cancel, 90000);
+    function finish(allow) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
+      card.remove();
+      resolve(allow && scope[0] === conversationId && scope[1] === selectedProvider &&
+        scope[2] === getModel() && scope[3] === queuedAttachment());
+    }
+    for (const allow of [false,true]) {
       const button = document.createElement('button');
-      button.textContent = label;
-      button.onclick = () => dialog.close(value);
+      button.type = 'button';
+      button.textContent = allow ? (zh ? '仅允许一次' : 'Allow once') : (zh ? '拒绝' : 'Deny');
+      button.onclick = () => finish(allow);
       actions.append(button);
     }
-    dialog.append(title, details, actions);
-    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === 'allow'); };
-    document.body.append(dialog);
-    dialog.showModal();
+    card.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
+    signal?.addEventListener('abort',cancel,{once:true});
+    card.append(title,details,actions);
+    host.append(card);
+    card.scrollIntoView({block:'nearest'});
   });
 }
 
@@ -352,6 +393,22 @@ globalThis.ccodeResumeTask = info => {
   return submitMessage(info.goal, {resumeTaskId:info.task_id, resumeDigest:info.digest, root:info.root});
 };
 
+// Normalize CRLF after joining chunks: either byte of a separator may arrive alone.
+function chatEventDecoder(handle) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return (value, done) => {
+    buffer += decoder.decode(value, {stream: !done});
+    let end;
+    while ((end = /\r?\n\r?\n/.exec(buffer))) {
+      const block = buffer.slice(0, end.index);
+      buffer = buffer.slice(end.index + end[0].length);
+      if (block.trim()) handle(block.replaceAll('\r\n', '\n'));
+    }
+    if (done && buffer.trim()) handle(buffer.replaceAll('\r\n', '\n'));
+  };
+}
+
 async function sendToLLM(msg, model, useTools = true, options = {}) {
   globalThis.CcodeHistoryPages?.returnLatest();
   if (!model) { toast(t('select_model'), 'err'); return; }
@@ -359,22 +416,25 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   chatRequestActive = true;
   renderFollowups();
   setRunControls(false);
-  globalThis.CcodeHistoryPages?.returnLatest();
   const effectiveMode = options.mode || chatMode || 'agent';
+  if (activeAccountTurn && effectiveMode === 'agent' && selectedFileId && typeof uploadedFiles !== "undefined" && globalThis.ccodeOffice?.supports?.(uploadedFiles[selectedFileId]))
+    toast(lang === 'zh' ? '附件问答仅使用所选文档，本轮不调用本机工具' : 'Document Q&A uses selected files only. Device tools are off.', 'inf');
   const view = startHarness({ mode: effectiveMode });
-  const pendingLabel = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex'
-    ? view.pending?.querySelector?.('.hp-shimmer') : null;
+  const provider = selectedProvider;
+  const pendingLabel = view.pending?.querySelector?.('.hp-shimmer');
+  const started = performance.now();
+  let firstTextMs;
   const turnAccount = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' ? codexAccountData : null;
   let waitTimer, updatePhase;
   if (pendingLabel) {
-    let phase = 'starting';
+    let phase = provider === 'codex' ? 'starting' : 'connecting';
     const labels = lang === 'zh'
       ? {starting:'启动 Codex', connecting:'连接模型', waiting:'等待首字', retrying:'连接中断，正在重试'}
       : {starting:'Starting Codex', connecting:'Connecting to model', waiting:'Waiting for first token', retrying:'Reconnecting'};
-    const started = Date.now();
     const tick = () => {
-      const seconds = Math.floor((Date.now() - started) / 1000);
-      pendingLabel.textContent = labels[phase] + ' · ' + seconds + 's';
+      const seconds = Math.floor((performance.now() - started) / 1000);
+      pendingLabel.textContent = labels[phase] + ' · ' + seconds + 's' +
+        (seconds < 15 ? '' : lang === 'zh' ? ' · 响应较慢，可停止本轮' : ' · Slow response, you can stop this turn');
     };
     updatePhase = next => {
       if (Object.hasOwn(labels, next)) {
@@ -390,7 +450,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   let completed = false;
   const approvals = new AbortController();
   async function decideRead(event) {
-    const allow = conversationId === cid && await confirmLocalApp(null, event, approvals.signal);
+    const visible = view.pending && !view.pending.hidden;
+    if (visible) view.pending.hidden = true;
+    const allow = conversationId === cid && await confirmLocalApp(null, event, approvals.signal, view.root);
+    if (visible && !approvals.signal.aborted) view.pending.hidden = false;
     if (approvals.signal.aborted) return;
     try {
       const response = await fetch('/api/chat/read-decision', {
@@ -404,7 +467,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   }
   try {
     const response = await fetch('/api/chat/stream', {
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
         ollama_url:getBaseUrl(), api_key:['codex','antigravity'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
         mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : undefined,
@@ -413,9 +476,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         target:$('targetUrl')?.value.trim() || null})
     });
     if (!response.ok) { const d = await readResponseJson(response); throw Error(d.detail || ('HTTP ' + response.status)); }
-    const reader = response.body.getReader(), decoder = new TextDecoder();
-    let buffer = '';
+    const reader = response.body.getReader();
+    updatePhase?.('waiting');
     const handle = block => {
+      if (completed) return;
       const lines = block.split('\n');
       const kind = lines.find(s=>s.startsWith('event:'))?.slice(6).trim();
       const data = lines.filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trimStart()).join('\n');
@@ -429,7 +493,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
           else updatePhase?.(event.codexPhase);
           return;
         }
-        if (waitTimer) clearInterval(waitTimer);
+        if (!event.reset && event.text?.trim() && firstTextMs == null) {
+          firstTextMs = Math.round(performance.now() - started);
+          clearInterval(waitTimer);
+        }
         if (event.reset) view.resetStream();
         else view.delta(event.text || '');
       }
@@ -444,6 +511,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       else if (kind === 'done') {
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
+        if (!event.local_only && firstTextMs == null && event.response?.trim()) firstTextMs = Math.round(performance.now() - started);
+        if (firstTextMs != null) event.telemetry = {...event.telemetry, first_text_ms:firstTextMs};
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
@@ -457,21 +526,26 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         } else window.ccodeRefreshUsage?.();
       }
     };
+    const decode = chatEventDecoder(handle);
     try {
-      while (true) {
+      while (!completed) {
         const {done, value} = await reader.read();
-        buffer += decoder.decode(value || new Uint8Array(), {stream:!done}).replaceAll('\r\n','\n');
-        let boundary;
-        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-          const block = buffer.slice(0,boundary); buffer = buffer.slice(boundary+2); handle(block);
-        }
+        decode(value, done);
         if (done) break;
       }
-      if (buffer.trim()) handle(buffer);
       if (!completed) throw Error(lang === 'zh' ? '连接已中断，可以重新生成回复。' : 'Connection interrupted. You can regenerate the reply.');
-    } finally { reader.releaseLock(); }
+    } finally {
+      reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   } catch (error) {
-    view.error(t('chat_error') + (error.message || t('connection_failed')));
+    const stage = firstTextMs != null ? (lang === 'zh' ? '流式输出' : 'Streaming') :
+      pendingLabel?.textContent || (lang === 'zh' ? '等待首字' : 'Waiting for text');
+    const elapsed = Math.round((performance.now() - started) / 1000);
+    const hint = /timeout|timed out|超时/i.test(error.message || '')
+      ? firstTextMs != null ? (lang === 'zh' ? '输出中断，检查网络后重试' : 'Stream timed out. Check the network.')
+      : (lang === 'zh' ? '尚未收到首字，请检查模型连接和登录状态' : 'No text received. Check connection and sign-in.') : '';
+    view.error([t('chat_error') + (error.message || t('connection_failed')), stage, elapsed + 's', hint].filter(Boolean).join(' · '));
     if (options.resumeTaskId) throw error;
   } finally {
     if (waitTimer) clearInterval(waitTimer);

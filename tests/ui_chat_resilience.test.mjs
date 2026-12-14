@@ -73,3 +73,15 @@ test('discard cancels queued writes and clears temporary drafts',()=>{
   assert.equal(input.value,'');
   assert.equal(data.size,0);
 });
+
+test('stream preserves split CRLF events, UTF-8 characters and final unframed event',()=>{
+  const chat = readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8');
+  const ctx = vm.createContext({TextDecoder});
+  vm.runInContext(chat.slice(chat.indexOf('function chatEventDecoder'),chat.indexOf('async function sendToLLM')),ctx);
+  const blocks = [];
+  const decode = ctx.chatEventDecoder(block=>blocks.push(block));
+  const bytes = new TextEncoder().encode('event: delta\r\ndata: 中文\r\n\r\nevent: delta\ndata: hello\n\nevent: done\ndata: {}');
+  for (const byte of bytes) decode(Uint8Array.of(byte), false);
+  decode(undefined,true);
+  assert.deepEqual(blocks,['event: delta\ndata: 中文','event: delta\ndata: hello','event: done\ndata: {}']);
+});

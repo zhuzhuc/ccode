@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261212-speed6">
-<link rel="stylesheet" href="/static/tokens.css?v=20261212-dark2">
+<link rel="stylesheet" href="/static/tokens.css?v=20261214-2">
 <link rel="stylesheet" href="/static/settings.css?v=20261213-1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 </head>
@@ -121,10 +121,15 @@
       <div class="side-sec">
         <div class="side-kicker">
           <span data-i18n="recents">最近</span>
+          <button id="browseSaved" type="button">全部历史</button>
           <span class="side-kicker-act" id="recentsNewBtn" role="button" tabindex="0"
                 title="新建对话" aria-label="新建对话">+</span>
         </div>
         <div class="thread-list" id="threadList"></div>
+        <details id="threadArchive" hidden>
+          <summary>已归档</summary>
+          <div class="thread-list" id="archivedList"></div>
+        </details>
       </div>
     </div>
 
@@ -490,6 +495,10 @@
             <option value="custom" data-i18n="custom_provider">自定义</option>
           </select>
         </div>
+        <div class="field" id="profileField" hidden>
+          <label class="field-label" for="profilePicker">独立账号</label>
+          <select id="profilePicker"><option value="1">账号 1</option><option value="2">账号 2</option><option value="3">账号 3</option></select>
+        </div>
         <div class="field" id="apiKeyGroup">
           <label class="field-label" for="apiKey">API Key</label>
           <input type="password" id="apiKey" placeholder="输入 API Key（自动加密保存至本机，重启不丢失）" autocomplete="off">
@@ -633,16 +642,16 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
-<script src="/static/harness.js?v=20261212-speed6"></script>
+<script src="/static/harness.js?v=20261214-1"></script>
 <script src="/static/code-viewer.js?v=20261212-ag1"></script>
-<script src="/static/chat.js?v=20261212-speed6"></script>
+<script src="/static/chat.js?v=20261214-2"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261212-perf2"></script>
 <script src="/static/files.js?v=20261212-1"></script>
 <script src="/static/history-rail.js?v=20261211-ux6"></script>
-<script src="/static/codex-account.js?v=20261212-settings1"></script>
-<script src="/static/accounts.js?v=20261212-settings1"></script>
-<script src="/static/app.js?v=20261212-settings1"></script>
+<script src="/static/codex-account.js?v=20261214-1"></script>
+<script src="/static/accounts.js?v=20261214-1"></script>
+<script src="/static/app.js?v=20261214-1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261211-ux7"></script>
 <script src="/static/artifacts.js?v=20261211-ux7"></script>
@@ -661,6 +670,8 @@
 <script src="/static/folders.js?v=20261212-local5"></script>
 <script src="/static/win-control.js?v=20261212-settings1"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
+<script src="/static/prompt-library.js?v=1"></script>
+<script src="/static/desktop-options.js?v=1"></script>
 <script src="/static/office.js?v=2"></script>
 </body>
 </html>

@@ -277,8 +277,10 @@ function selectFile(id) {
   selectedFileId = id;
   const info = uploadedFiles[id];
   if ($('officeOpen')) {
-    $('officeOpen').hidden = !window.ccodeOffice?.supports(info);
-    $('officeOpen').onclick = () => window.ccodeOffice.open(info);
+    const image = /\.(png|jpe?g|bmp|webp)$/i.test(info?.filename || '');
+    $('officeOpen').hidden = !image && !window.ccodeOffice?.supports(info);
+    if (image) $('officeOpen').textContent = 'OCR';
+    $('officeOpen').onclick = () => image ? window.ccodeOffice.recognize(info) : window.ccodeOffice.open(info);
   }
   if (info && $('fileChipName')) $('fileChipName').textContent = info.filename;
   const thumb = $('fileChipThumb');

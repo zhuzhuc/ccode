@@ -111,3 +111,27 @@ def test_new_conversation_never_receives_other_answers(monkeypatch, request_chat
     assert contexts[:2] == [[], []]
     assert contexts[2] == [{'role': 'user', 'content': request_chat.message},
                            {'role': 'assistant', 'content': 'answer-test-account'}]
+
+
+@pytest.mark.parametrize("provider", ["codex", "antigravity"])
+def test_deny_local_read_before_access(request_chat, provider, monkeypatch):
+    req = request_chat.model_copy(update={"provider": provider, "message": "桌面有哪些东西？"})
+    def deny(cid, event):
+        assert event["localOnly"] and cid == req.conversation_id
+        asyncio.create_task(web.read_decision(web.ReadDecision(token=event["readApproval"], allow=False)))
+    monkeypatch.setattr(web, "_progress_delta", deny)
+    monkeypatch.setattr(web, "list_user_folder", lambda *args: pytest.fail("read without approval"))
+    result = asyncio.run(web.chat(req))
+    assert result["local_only"] and not result["steps"] and "未获授权" in result["response"]
+    assert not web._read_prompts
+
+
+def test_read_only_chat_skips_snapshots(request_chat, tmp_path, monkeypatch):
+    from ccode import task_studio
+    monkeypatch.setattr(task_studio, "snapshot", lambda *_: pytest.fail("unexpected directory scan"))
+    studio = task_studio.TaskStudio(tmp_path / "chat.db")
+    for provider in ("codex", "antigravity"):
+        req = request_chat.model_copy(update={"provider": provider, "use_tools": True})
+        task = studio.start(req, tmp_path)
+        studio.finish(task, "completed", "done")
+        assert not studio.get_meta(task)["changes"]

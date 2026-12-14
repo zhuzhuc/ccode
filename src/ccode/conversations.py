@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -315,6 +316,28 @@ class ConversationStore:
             'total_visible': int(total_visible),
         }
 
+    def recent_page(self, before=None, limit=30):
+        """Page by last visible insertion, without materializing message bodies for other pages."""
+        limit = max(1, min(60, int(limit)))
+        with self._connect() as db:
+            db.execute('BEGIN')
+            for (cid,) in db.execute('SELECT id FROM conversations WHERE id NOT IN (SELECT id FROM conversation_heads)').fetchall():
+                self._head(db, cid)
+            rows = db.execute(
+                'SELECT cid, MAX(rowid) AS last_id, COUNT(*) FROM conversation_messages '
+                'WHERE visible=1 GROUP BY cid HAVING (? IS NULL OR MAX(rowid) < ?) '
+                'ORDER BY last_id DESC LIMIT ?', (before, before, limit + 1)
+            ).fetchall()
+            items = []
+            for cid, _, count in rows[:limit]:
+                first = db.execute(
+                    "SELECT body,ui FROM conversation_messages WHERE cid=? AND visible=1 AND role='user' ORDER BY seq LIMIT 1",
+                    (cid,)
+                ).fetchone()
+                title = self._extract_visible_text(*first) if first else ''
+                items.append(dict(cid=cid, title=' '.join(title[:160].split()), count=count))
+            return dict(items=items, before=rows[limit-1][1] if len(rows) > limit else None)
+
     def search_all(self, query: str, *, limit: int = 30) -> dict[str, object]:
         """Search across all saved conversations in SQLite (FTS5 trigram indexed for >=3 chars)."""
         needle = str(query or '').strip()
@@ -380,6 +403,39 @@ class ConversationStore:
                 for m in matches:
                     m['title'] = titles.get(m['cid'], m['cid'])
         return {'query': needle, 'matches': matches, 'total_matches': total_matches}
+
+    def portable_history(self):
+        """Export visible text only. Exclude model instructions, tool payloads and credentials."""
+        with self._connect() as db:
+            db.execute('BEGIN')
+            legacy = db.execute('SELECT id FROM conversations WHERE id NOT IN (SELECT id FROM conversation_heads)').fetchall()
+            for (cid,) in legacy:
+                self._head(db, cid)
+            result = {}
+            for cid, role, body, ui in db.execute(
+                'SELECT cid,role,body,ui FROM conversation_messages WHERE visible=1 ORDER BY cid,seq'
+            ):
+                if role in ('user', 'assistant'):
+                    text = self._extract_visible_text(body, ui)
+                    if text:
+                        result.setdefault(cid, []).append({'role': role, 'content': text})
+        return result
+
+    def restore_history(self, chats):
+        """Import under fresh IDs in one transaction. Rebuild the search index."""
+        mapping = {}
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for old_id, messages in chats.items():
+                cid = 'c' + uuid.uuid4().hex
+                mapping[old_id] = cid
+                db.execute('INSERT INTO conversation_heads VALUES (?,?,1,?)', (cid,len(messages),len(messages)))
+                for seq, message in enumerate(messages, 1):
+                    body = json.dumps(message, ensure_ascii=False)
+                    db.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,1,NULL)',
+                               (cid,seq,message['role'],body))
+                    self._fts_upsert(db, cid, seq, message['content'])
+        return mapping
 
     def export_markdown(self, cid: str, *, title: str | None = None, lang: str = 'zh') -> dict[str, object]:
         """Export the complete SQLite history for a conversation as clean Markdown."""

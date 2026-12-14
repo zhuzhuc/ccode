@@ -20,6 +20,7 @@ window.renderAccountQuota = function () {
   if (button.hidden) return;
   const data = agy ? agyData : codexAccountData;
   const provider = agy ? 'Antigravity' : 'Codex';
+  updateProfileLabels(selectedProvider, data);
   if (!data?.limits?.length) {
     const state = !data || data.pending ? codexText('正在查询…','Checking…') :
       data.loggedIn === false && !data.error ? codexText('登录查看额度','Sign in for limits') :
@@ -48,7 +49,7 @@ window.renderAccountQuota = function () {
     button.append(item);
   }
   if (rows.length > 2) button.append('+' + (rows.length-2));
-  button.title = rows.map(r => r.label + ' ' + r.percent + '%' +
+  button.title = provider + ' · #' + accountSlot(selectedProvider) + '\n' + rows.map(r => r.label + ' ' + r.percent + '%' +
     (r.reset ? codexText(' · 重置于 ',' · Resets ') + r.reset : '')).join('\n');
 };
 
@@ -86,7 +87,7 @@ function refreshAgyLabels() {
   const refresh = $('agyRefresh');
   refresh.textContent = codexText('刷新','Refresh');
   logout.textContent = codexText('退出登录','Sign out');
-  $('agyHint').textContent = codexText('独立登录 · 自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。对话最多携带最近 16 条非本机消息。','Separate sign-in. Agent asks before sharing file names or hardware summaries. Up to 16 recent nonlocal messages.');
+  $('agyHint').textContent = codexText('独立登录 · 自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。历史最多 16 条、24,000 字符，超出后使用早期消息摘录，仅限本地的内容不发送。','Separate sign-in. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
   if (!agyBusy) login.textContent = codexText('使用 Google 登录','Sign in with Google');
   if (agyData?.loggedIn && selectedModel && !agyData.error && !agyBusy)
     $('agyStatus').textContent = codexText('Antigravity 已登录','Signed in to Antigravity');
@@ -102,7 +103,7 @@ async function loadAgyAccount(current) {
   refreshAgyLabels();
   selectedModel = '';
   select.disabled = refresh.disabled = logout.hidden = login.hidden = true;
-  select.replaceChildren(new Option('…',''));
+  select.replaceChildren(new Option(pendingModelLabel('antigravity', preferred),''));
   agyData = null;
   renderAgyLimits();
   if (agyBusy) {
@@ -143,6 +144,7 @@ async function loadAgyAccount(current) {
       status.textContent = codexText('已登录 · 模型更新失败，使用上次列表','Signed in · Using previous catalog');
       return;
     }
+    select.replaceChildren(new Option(codexText('加载失败，请刷新','Load failed. Refresh to retry.'),''));
     agyData = {error:true, models:[]};
     status.textContent = error.message;
   } finally {
@@ -184,11 +186,13 @@ const bootstraps = new Map();
 function invalidateBootstrap(provider) {
   bootstraps.get(provider)?.controller.abort();
   bootstraps.delete(provider);
+  slotLimits.delete(catalogKey(provider));
+  try { localStorage.removeItem(catalogKey(provider)+'.model'); } catch {}
   delete providerModels[provider];
   selectedModel = '';
   $('modelSelect').replaceChildren();
   saveSettings();
-  try { localStorage.removeItem('ccode.catalog.' + provider); } catch {}
+  try { localStorage.removeItem(catalogKey(provider)); } catch {}
 }
 function accountBootstrap(provider, onStage) {
   let job = bootstraps.get(provider);
@@ -196,9 +200,14 @@ function accountBootstrap(provider, onStage) {
     job = {controller:new AbortController(), stages:[], listeners:new Set()};
     job.ready = new Promise(resolve => { job.markReady = resolve; });
     bootstraps.set(provider, job);
+    let expired = false;
+    const deadline = setTimeout(() => {
+      expired = true;
+      job.controller.abort();
+    }, 45000);
     job.promise = (async () => {
       const response = await fetch('/api/accounts/' + provider + '/bootstrap', {
-        cache:'no-store',signal:job.controller.signal
+        cache:'no-store',headers:profileHeaders(provider),signal:job.controller.signal
       });
       if (!response.ok) throw Error('HTTP ' + response.status);
       const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -217,7 +226,12 @@ function accountBootstrap(provider, onStage) {
           for (const fn of job.listeners) fn(stage,data);
         }
       }
-    })().finally(() => {
+    })().catch(error => {
+      if (expired) throw Error(codexText('账号连接超时，请检查网络后刷新','Account connection timed out. Check your network and refresh.'));
+      throw error;
+    }).finally(() => {
+      clearTimeout(deadline);
+      job.listeners.clear();
       if (bootstraps.get(provider) === job) bootstraps.delete(provider);
     });
   }
@@ -228,7 +242,7 @@ function accountBootstrap(provider, onStage) {
 
 function rememberCatalog(provider, data) {
   try {
-    const key = 'ccode.catalog.' + provider;
+    const key = catalogKey(provider);
     if (!data.loggedIn) localStorage.removeItem(key);
     else if (data.models?.length) localStorage.setItem(key, JSON.stringify({at:Date.now(), models:data.models}));
   } catch {}
@@ -236,11 +250,17 @@ function rememberCatalog(provider, data) {
 
 function cachedCatalog(provider) {
   try {
-    const cached = JSON.parse(localStorage.getItem('ccode.catalog.' + provider));
-    if (cached && Date.now()-cached.at < 86400000 && Array.isArray(cached.models))
+    const cached = JSON.parse(localStorage.getItem(catalogKey(provider)));
+    if (cached && cached.at <= Date.now() && Date.now()-cached.at < 86400000 && Array.isArray(cached.models))
       return cached.models.filter(m => typeof m?.name === 'string' && typeof m.label === 'string');
   } catch {}
   return [];
+}
+
+function pendingModelLabel(provider, preferred) {
+  const last = cachedCatalog(provider).find(m => m.name === preferred);
+  if (!last) return '…';
+  return codexText('上次使用 · ', 'Last used · ') + last.label + codexText('（核验中）', ' (checking)');
 }
 
 function showCatalog(provider, data, preferred, identityOnly=false) {
@@ -253,6 +273,7 @@ function showCatalog(provider, data, preferred, identityOnly=false) {
   const models = data.models || [];
   const chosen = models.find(m => m.name === (selectedModel || preferred)) || models.find(m => m.default) || models[0];
   select.replaceChildren(...models.map(m => new Option(provider === 'codex' ? codexModelLabel(m.name) : m.label,m.name)));
+  if (identityOnly) select.replaceChildren(new Option(pendingModelLabel(provider, preferred), ''));
   selectedModel = select.value = chosen?.name || '';
   if (selectedModel) bootstraps.get(provider)?.markReady();
   select.disabled = !selectedModel;
@@ -260,3 +281,92 @@ function showCatalog(provider, data, preferred, identityOnly=false) {
   window.ccodeSyncCodexPicker?.();
   window.ccodeRenderUsage?.();
 }
+
+// Recover after sleep or network changes without automatically replaying a message.
+document.addEventListener('DOMContentLoaded', () => {
+  let lastRefresh = 0;
+  function resume() {
+    if (document.hidden || !navigator.onLine || typeof selectedProvider === 'undefined') return;
+    if (!['codex','antigravity'].includes(selectedProvider) || bootstraps.has(selectedProvider)) return;
+    if (Date.now() - lastRefresh < 30000 || isChatBusy() || agyBusy || codexSigningIn) return;
+    lastRefresh = Date.now();
+    const account = selectedProvider === 'codex' ? codexAccountData : agyData;
+    if (account?.loggedIn && selectedModel) window.ccodeRefreshUsage?.();
+    else if (!account || account.error || account.loggedIn) loadModels();
+  }
+  setInterval(resume, 60000);
+  window.addEventListener('online', resume);
+  document.addEventListener('visibilitychange', resume);
+});
+
+// Keep the active tab stable even when a second window changes its default.
+const desktopSlots = new Map();
+const slotLimits = new Map();
+function updateProfileLabels(provider, data) {
+  const picker = $('profilePicker');
+  if (!picker?.options) return;
+  const key = catalogKey(provider);
+  if (data?.loggedIn === false || data?.error || (data && !data.pending && !data.limits?.length)) slotLimits.delete(key);
+  else if (data?.limits?.length) {
+    const rows = data.limits.map(w => {
+      const value = provider === 'codex' ? 100 - w.used : w.remaining;
+      const label = provider === 'codex' ? codexWindowLabel(w.minutes) : w.label;
+      return Number.isFinite(value) ? compactQuotaLabel(String(label || '')) + ' ' + Math.round(value*10)/10 + '%' : '';
+    }).filter(Boolean);
+    slotLimits.set(key, {text:rows.slice(0,2).join(' · '), time:Date.now()});
+  }
+  for (const option of picker.options) {
+    const cached = slotLimits.get(catalogKey(provider,option.value));
+    const current = option.value === accountSlot(provider);
+    const stamp = cached && new Date(cached.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    option.textContent = codexText('账号 ','Account ') + option.value +
+      (cached?.text ? ' · ' + codexText('剩余 ','Remaining ') + cached.text + ' · ' + stamp : '') +
+      (current && !data && bootstraps.has(provider) ? ' …' : '');
+  }
+}
+function accountSlot(provider) {
+  if (!desktopSlots.has(provider)) {
+    let value;
+    try { value = localStorage.getItem('ccode.profile.' + provider); } catch {}
+    desktopSlots.set(provider, ['2','3'].includes(value) ? value : '1');
+  }
+  return desktopSlots.get(provider);
+}
+function catalogKey(provider, slot = accountSlot(provider)) {
+  return 'ccode.catalog.' + provider + (slot === '1' ? '' : '.' + slot);
+}
+function profileHeaders(provider) {
+  return ['codex','antigravity'].includes(provider) ? {'X-Ccode-Profile':accountSlot(provider)} : {};
+}
+window.syncProfilePicker = provider => {
+  const field = $('profileField'), picker = $('profilePicker');
+  if (!field || !picker) return;
+  field.hidden = !['codex','antigravity'].includes(provider);
+  if (field.hidden) return;
+  field.querySelector('label').textContent = codexText('独立账号','Separate account');
+  updateProfileLabels(provider);
+  picker.value = accountSlot(provider);
+  picker.onchange = () => {
+    if (isChatBusy() || agyBusy || codexSigningIn || $('codexLogout').disabled) {
+      picker.value = accountSlot(provider);
+      return toast(codexText('请等待当前操作完成','Wait for the current operation'));
+    }
+    bootstraps.get(provider)?.controller.abort();
+    bootstraps.delete(provider);
+    try { localStorage.setItem(catalogKey(provider)+'.model', selectedModel || providerModels[provider] || ''); } catch {}
+    desktopSlots.set(provider,picker.value);
+    selectedModel = '';
+    try {
+      localStorage.setItem('ccode.profile.'+provider,picker.value);
+      selectedModel = localStorage.getItem(catalogKey(provider)+'.model') || '';
+    } catch {}
+    providerModels[provider] = selectedModel;
+    if (provider === 'codex') {
+      codexAccountData = codexStatusPending = null;
+      codexCheckedAt = 0;
+    } else agyData = null;
+    $('modelSelect').replaceChildren();
+    window.ccodeRenderUsage?.();
+    loadModels();
+  };
+};

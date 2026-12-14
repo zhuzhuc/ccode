@@ -97,6 +97,10 @@ def test_account_directory_turn(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "studio", MagicMock(start=lambda *args: "test", get_meta=lambda *_: {}))
     monkeypatch.setattr(web, "project_store", MagicMock(get=lambda cid: None))
     monkeypatch.setattr(web, "_terminal", lambda cid: MagicMock(cwd=str(tmp_path)))
+    def allow_once(cid, event):
+        assert event["localOnly"] and "桌面" in event["label"]
+        asyncio.create_task(web.read_decision(web.ReadDecision(token=event["readApproval"], allow=True)))
+    monkeypatch.setattr(web, "_progress_delta", allow_once)
     for provider in ("codex", "antigravity"):
         cid = "folder-test-" + provider
         monkeypatch.setitem(web.conversations, cid, [])

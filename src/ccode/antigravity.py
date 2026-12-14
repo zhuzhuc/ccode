@@ -12,10 +12,12 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from ccode.configuration import data_dir
+from ccode.account_profile import directory as profile_directory, profile
 
 router = APIRouter(prefix="/api/antigravity")
-_verified_at = None
+_verified_at = {}
 _login = None
+_login_slot = None
 
 
 def executable():
@@ -35,7 +37,7 @@ def executable():
 
 
 def environment():
-    root = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / "antigravity-account"
+    root = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("antigravity-account")
     try:
         if root.is_symlink() or (root / ".gemini").is_symlink():
             raise HTTPException(503, "Antigravity 登录目录必须独立。")
@@ -133,11 +135,11 @@ async def status():
 
 
 async def signed_in(*, reuse=False):
-    global _verified_at
-    if reuse and _verified_at is not None and time.monotonic() - _verified_at < 60:
+    verified = _verified_at.get(profile.get())
+    if reuse and verified is not None and time.monotonic() - verified < 60:
         return True
     code, _ = await command("login", "--status")
-    _verified_at = time.monotonic() if code == 0 else None
+    _verified_at[profile.get()] = time.monotonic() if code == 0 else None
     if code not in (0, 1):
         raise HTTPException(503, "无法检查 Antigravity 登录状态。")
     return code == 0
@@ -154,10 +156,11 @@ async def inspect_account(publish=None):
 
 @router.post("/login")
 async def login():
-    global _login, _verified_at
-    _verified_at = None
+    global _login, _login_slot
+    _verified_at.pop(profile.get(), None)
     if _login:
         raise HTTPException(409, "请在浏览器中完成 Google 登录。")
+    _login_slot = profile.get()
     _login = asyncio.create_task(command("login", timeout=300))
     try:
         code, _ = await _login
@@ -168,11 +171,12 @@ async def login():
         raise HTTPException(409, "已取消 Google 登录。")
     finally:
         _login = None
+        _login_slot = None
 
 
 @router.post("/cancel")
 async def cancel():
-    task = _login
+    task = _login if _login_slot == profile.get() else None
     if task:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -181,8 +185,7 @@ async def cancel():
 
 @router.post("/logout")
 async def logout():
-    global _verified_at
-    _verified_at = None
+    _verified_at.pop(profile.get(), None)
     if _login:
         raise HTTPException(409, "请先取消登录。")
     code, _ = await command("logout")

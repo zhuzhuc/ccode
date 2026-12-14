@@ -1313,3 +1313,21 @@ test('retry preserves a new unsent composer draft',async()=>{
  await vm.runInContext("submitMessage('retry',{preserveDraft:true})",c);
  assert.equal(vm.runInContext("$('userInput').value",c),'unsent');
 });
+
+test('changing file while account loads cancels delayed send without clearing draft',async()=>{
+ const c=chatContext();
+ vm.runInContext(`
+   var resolveReady,boot={ready:new Promise(resolve=>resolveReady=resolve),promise:new Promise(()=>{})};
+   var selectedProvider='codex',modelLoadVersion=1,bootstraps=new Map([['codex',boot]]);
+   var codexText=zh=>zh,delivered=false;
+   getModel=()=>'';
+   dispatchMessage=async()=>{delivered=true};
+   var waiting=submitMessage('草稿');
+   selectedFileId='another';
+   resolveReady();
+ `,c);
+ await c.waiting;
+ assert.equal(c.delivered,false);
+ assert.equal(c.$().value,'草稿');
+ assert.equal(c.boot.waitingForSend,false);
+});

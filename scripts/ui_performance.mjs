@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 // From the repository root, run node scripts/ui_performance.mjs with Node 22+.
@@ -61,7 +61,11 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 870, deviceScaleFactor: 1, mobile: false });
   await cdp('Performance.enable',{timeDomain:'threadTicks'});
   const metrics = async () => Object.fromEntries((await cdp('Performance.getMetrics')).metrics.map(m=>[m.name,m.value]));
-  for (const scenario of ['terminal','stream','scroll']) {
+  // Measure the actual history renderer with repository text, kept in memory.
+  const documentMode = process.argv.includes('--document');
+  const paragraphs = documentMode ? readFileSync(join(root,'README.md'),'utf8')
+    .split(/\r?\n\s*\r?\n/).filter(s=>s.trim()).slice(0,200) : [];
+  for (const scenario of documentMode ? ['document'] : ['terminal','stream','scroll']) {
     await cdp('Page.navigate',{url:base+'/?client=macos&bench='+scenario});
     await retry(()=>evaluate("document.readyState==='complete' && location.search.endsWith('"+scenario+"') && typeof startHarness==='function'"));
     await evaluate(`(async()=>{
@@ -70,7 +74,14 @@ try {
       chat.replaceChildren();
       const viewport=document.getElementById('chatScroll');
       let step;
-      if ('${scenario}'==='terminal') {
+      if ('${scenario}'==='document') {
+        const messages = ${JSON.stringify(paragraphs)}.map(text=>({type:'agent',text}));
+        const before = performance.now();
+        renderHistoryList(messages);
+        if (viewport.scrollHeight <= viewport.clientHeight) throw Error('Document did not overflow');
+        window.renderStats={paragraphs:messages.length,layoutMs:performance.now()-before};
+        step=i=>viewport.scrollTop=(viewport.scrollHeight-viewport.clientHeight)*i/100;
+      } else if ('${scenario}'==='terminal') {
         // Compare incremental updates against a fresh full render.
         const vt=new window.CcodeVtScreen(40,6,12);
         const cached=document.createElement('pre');
@@ -112,7 +123,7 @@ try {
           times.push(now-last);last=now;
         }
         const total=times.reduce((a,b)=>a+b,0);
-        return {fps:1000*count/total,p95:times.sort((a,b)=>a-b)[Math.ceil(.95*count)-1],slow:times.filter(n=>n>25).length};
+        return {...window.renderStats,fps:1000*count/total,p95:times.sort((a,b)=>a-b)[Math.ceil(.95*count)-1],slow:times.filter(n=>n>25).length};
       };
       await runBench(10);
     })()`);

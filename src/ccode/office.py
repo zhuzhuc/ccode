@@ -195,10 +195,15 @@ def extract(info, page=None, sheet=None):
 def edit_pdf(info, page, action, text):
     if validate(info) != '.pdf':
         raise HTTPException(415, '请选择 PDF。')
+    import pymupdf
     with pdf(info) as doc:
-        if page >= len(doc):
+        if not 0 <= page < len(doc):
             raise HTTPException(400, '页码超出范围。')
         p = doc[page]
+        if action == 'extract':
+            with pymupdf.open() as single:
+                single.insert_pdf(doc, from_page=page, to_page=page)
+                return single.tobytes(deflate=True)
         if action == 'rotate':
             p.set_rotation((p.rotation + 90) % 360)
         elif action == 'delete' and len(doc)>1:
@@ -213,3 +218,192 @@ def edit_pdf(info, page, action, text):
         else:
             raise HTTPException(400, '请输入文字，或确认文件至少保留一页。')
         return doc.tobytes(deflate=True)
+
+
+def export_chat(markdown: str, extension: str) -> bytes:
+    """Export plain conversation content without resolving Markdown links or embeds."""
+    import re
+
+    text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]', '', markdown)
+    output = io.BytesIO()
+    if extension == 'docx':
+        from docx import Document
+        document = Document()
+        for line in text.splitlines():
+            if line.startswith('# '):
+                document.add_heading(line[2:], 0)
+            elif line.startswith('## '):
+                document.add_heading(line[3:], 1)
+            else:
+                document.add_paragraph(line)
+        document.save(output)
+    elif extension == 'pdf':
+        import pymupdf
+        from html import escape
+        # Only literal text enters the layout engine, including pasted HTML.
+        blocks = []
+        for line in text.splitlines():
+            tag, value = ('h1', line[2:]) if line.startswith('# ') else (
+                ('h2', line[3:]) if line.startswith('## ') else ('div', line))
+            # Add wrap opportunities for long unbroken URLs and code.
+            value = re.sub(r'([!-~]{40})(?=[!-~])', r'\1' + '\u200b', value)
+            blocks.append(f'<{tag}>{escape(value) or "&#160;"}</{tag}>')
+        story = pymupdf.Story(html='<body lang="zh-CN">' + ''.join(blocks) + '</body>',
+                               user_css='body { font-size: 11pt; line-height: 1.5; } h2 { color: #385174; }')
+        paper = pymupdf.paper_rect('a4')
+        with pymupdf.DocumentWriter(output) as writer:
+            story.write(writer, lambda *_: (paper, paper + (45, 48, -45, -48), None))
+    else:
+        raise HTTPException(400, '不支持的导出格式。')
+    return output.getvalue()
+
+
+def ocr_page(info, page: int):
+    """Run an explicitly requested, single-page local OCR pass."""
+    import shutil
+    import subprocess
+    import sys
+
+    if page < 0 or info.size > 64 * 1024**2:
+        raise HTTPException(400, '页码或文件大小超出范围。')
+    ext = kind(info)
+    if ext not in {'.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.webp'}:
+        raise HTTPException(415, '请选择 PDF、PNG、JPEG、BMP 或 WebP。')
+    exe = shutil.which('tesseract')
+    if not exe and sys.platform == 'darwin':
+        exe = next((path for path in ('/opt/homebrew/bin/tesseract', '/usr/local/bin/tesseract')
+                    if Path(path).is_file()), None)
+    if not exe:
+        raise HTTPException(503, '本机未找到 Tesseract，请安装并添加到 PATH 后重新启动。')
+
+    def run(args, data=None):
+        try:
+            result = subprocess.run([exe, *args], input=data, capture_output=True,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=30)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(504, '识别超时，请裁剪图片后重试。') from exc
+        if result.returncode:
+            raise HTTPException(422, '本机 OCR 失败，请检查图片和语言包。')
+        return result.stdout.decode('utf-8', errors='replace')
+
+    available = set(run(['--list-langs']).splitlines())
+    languages = [name for name in ('chi_sim', 'chi_tra', 'eng') if name in available]
+    if not languages:
+        raise HTTPException(503, '请安装 Tesseract 中文或英文语言包。')
+    if ext == '.pdf':
+        import pymupdf
+        with pdf(info) as doc:
+            if page >= len(doc):
+                raise HTTPException(400, '页码超出范围。')
+            source = doc[page]
+            scale = min(3, 2800 / max(source.rect.width, source.rect.height))
+            data = source.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY).tobytes('png')
+    else:
+        from PIL import Image, ImageOps
+        with Image.open(info.file_path) as img:
+            if page or img.width * img.height > 24000000:
+                raise HTTPException(400, '请使用单张不超过 2400 万像素的图片。')
+            img.thumbnail((2800, 2800))
+            buf = io.BytesIO()
+            ImageOps.exif_transpose(img).convert('L').save(buf, 'PNG')
+            data = buf.getvalue()
+    text = run(['stdin', 'stdout', '-l', '+'.join(languages)], data).strip()
+    if not text:
+        raise HTTPException(422, '未识别到文字，请检查图像清晰度和语言包。')
+    return {'text': text, 'languages': languages}
+
+
+def replace_document_text(info, original: str, replacement: str):
+    """Replace literal text within formatting runs while preserving other package parts."""
+    import re
+    from lxml import etree
+
+    ext = validate(info)
+    if ext not in {'.docx', '.pptx'} or not original.strip() or original == replacement:
+        raise HTTPException(400, '请选择 Word 或 PPTX 并填写不同的查找与替换内容。')
+    word = ext == '.docx'
+    namespace = ('http://schemas.openxmlformats.org/wordprocessingml/2006/main' if word else
+                 'http://schemas.openxmlformats.org/drawingml/2006/main')
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    output = io.BytesIO()
+    matches = 0
+    with zipfile.ZipFile(info.file_path) as source, zipfile.ZipFile(output, 'w') as target:
+        for part in source.infolist():
+            data = source.read(part)
+            name = part.filename
+            if (name == 'word/document.xml' if word else re.fullmatch(r'ppt/slides/slide[0-9]+\.xml', name)):
+                root = etree.fromstring(data, parser)
+                changed = False
+                for node in root.iter('{' + namespace + '}t'):
+                    if not node.text or original not in node.text:
+                        continue
+                    matches += node.text.count(original)
+                    if matches > 10000 or matches * len(replacement) > 2000000:
+                        raise HTTPException(413, '替换内容过多，请缩小匹配范围。')
+                    node.text = node.text.replace(original, replacement)
+                    if word and node.text != node.text.strip():
+                        node.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+                    changed = True
+                if changed:
+                    data = etree.tostring(root, encoding='UTF-8', xml_declaration=True)
+            target.writestr(part, data)
+    if not matches:
+        raise HTTPException(400, '未找到完整的文字片段，跨格式或分段文字请分开替换。')
+    return output.getvalue(), matches
+
+
+def document_context(infos, page=None, sheet=None):
+    """Share the context budget without allowing a long first file to hide the rest."""
+    import json
+
+    if not 1 <= len(infos) <= 5:
+        raise HTTPException(400, '每次请选择 1 至 5 个文件。')
+    documents = []
+    budget = 24000 // len(infos)
+    for index, info in enumerate(infos):
+        try:
+            text = extract(info, page if not index else None, sheet if not index else None)
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, f'{info.filename} · {exc.detail}') from exc
+        if len(text) > budget:
+            text = text[:budget-6] + '（已截断）'
+        documents.append({'filename': info.filename, 'document': text})
+    return json.dumps(documents[0] if len(documents) == 1 else {'documents': documents}, ensure_ascii=False)
+
+
+def chart_copy(info, change):
+    from openpyxl import load_workbook
+    from openpyxl.chart import BarChart, LineChart, Reference
+    from openpyxl.utils import get_column_letter, range_boundaries
+
+    if validate(info) != '.xlsx':
+        raise HTTPException(415, '请选择 XLSX 工作簿。')
+    book = load_workbook(info.file_path)
+    try:
+        if change.sheet not in book.sheetnames or book[change.sheet].sheet_state != 'visible':
+            raise HTTPException(400, '请重新选择工作表。')
+        ws = book[change.sheet]
+        if change.index is not None:
+            if change.index >= len(ws._charts):
+                raise HTTPException(400, '该图表不存在。')
+            chart = ws._charts[change.index]
+        else:
+            left, top, right, bottom = range_boundaries(change.region.upper())
+            if not (1 <= left < right <= min(512, ws.max_column) and right-left <= 12
+                    and 1 <= top < bottom <= ws.max_row and bottom-top <= 10000):
+                raise HTTPException(400, '范围应包含标题行、标签列及 1 至 12 个数值列，最多 10000 行数据。')
+            for col in range(left+1, right+1):
+                if not any(ws.cell(row, col).data_type in ('n','f') and ws.cell(row, col).value is not None
+                           for row in range(top+1, bottom+1)):
+                    raise HTTPException(400, f'{get_column_letter(col)} 列没有数值或公式。')
+            chart = LineChart() if change.kind == 'line' else BarChart()
+            chart.add_data(Reference(ws, min_col=left+1, max_col=right, min_row=top, max_row=bottom),
+                           titles_from_data=True)
+            chart.set_categories(Reference(ws, min_col=left, min_row=top+1, max_row=bottom))
+            ws.add_chart(chart, f'{get_column_letter(right+2)}{top}')
+        chart.title = change.title.strip()
+        output = io.BytesIO()
+        book.save(output)
+        return output.getvalue()
+    finally:
+        book.close()

@@ -35,10 +35,14 @@
     latest.hidden = !state.browsing && !state.canRestore;
     bar.hidden = !state.before && !state.browsing && !state.canRestore && !notice.textContent;
   }
+  let historyRequest;
   async function request(query, id, anchor = null) {
+    historyRequest?.abort();
+    historyRequest = new AbortController();
+    const {signal} = historyRequest;
     const base = '/api/chat/' + encodeURIComponent(id) + '/history';
-    const response = anchor ? await fetch(base + '/anchor', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({type:anchor.type, text:anchor.text, same_after:anchor.same_after, limit:1})}) : await fetch(base + '?' + query);
+    const response = anchor ? await fetch(base + '/anchor', {signal, method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({type:anchor.type, text:anchor.text, same_after:anchor.same_after, limit:1})}) : await fetch(base + '?' + query, {signal});
     const value = await response.json();
     if (!response.ok) throw Error(typeof value.detail === 'string' ? value.detail : 'History request failed');
     return value;
@@ -61,6 +65,7 @@
     if (rendering) return;
     const id = cid();
     if (id !== state.cid) {
+      historyRequest?.abort();
       state = {cid:id, key:null, before:null, remaining:0, canRestore:false, latest:null, browsing:false, busy:false, generation:state.generation + 1};
       notice.textContent = '';
     }
@@ -75,10 +80,10 @@
     const generation = ++state.generation;
     const query = new URLSearchParams({limit:'1'});
     if (anchor.seq) query.set('before', String(anchor.seq));
-    else { query.set('anchor_type', anchor.type); query.set('anchor_text', anchor.text); query.set('same_after', String(anchor.same_after)); }
     try {
       const result = await request(query, id, anchor.seq ? null : anchor);
       if (!sameThread(id, generation)) return;
+      notice.textContent = '';
       const boundary = anchor.seq || result.anchor_seq;
       if (boundary && !anchor.item.seq) anchor.item.seq = boundary;
       state.before = result.messages.length ? boundary : null;

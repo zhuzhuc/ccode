@@ -1,7 +1,7 @@
 #officeReader {width:min(1050px,94vw); height:88dvh; padding:0; background:var(--canvas); color:var(--ink); border:1px solid var(--h-line); border-radius:16px; box-shadow:0 20px 80px #0004}
 #officeReader[open] {display:flex; flex-direction:column}
 #officeReader::backdrop {background:#0007}
-#officeReader :is(header,nav,footer,[data-edit]) {display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 16px}
+#officeReader :is(header,nav,footer,[data-edit],[data-replace]) {display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 16px}
 #officeReader header {background:var(--chrome)}
 #officeReader strong {flex:1; overflow-wrap:anywhere}
 #officeReader a,#officeOpen {color:var(--link); cursor:pointer}
@@ -26,3 +26,26 @@
 #officeReader [data-use] {background:var(--action); color:white}
 #officeReader section p {white-space:pre-wrap; overflow-wrap:anywhere; background:var(--canvas); padding:12px; border-radius:8px}
 #officeOpen {max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+
+#officeReader nav [data-filter] {flex:1 1 150px; max-width:300px; margin-inline-start:auto}
+#officeReader [data-count] {font-variant-numeric:tabular-nums; color:var(--secondary)}
+#officeReader section pre {white-space:pre-wrap; overflow-wrap:anywhere; padding:16px; background:var(--canvas); color:var(--ink); font:inherit; line-height:1.7}
+#officeReader section img {max-width:none}
+#officeReader .sheet tr:first-child td:first-child {z-index:2}
+#officeReader nav select {min-width:0; max-width:min(36vw,260px)}
+@media (max-height:580px) {
+  #officeReader[open] {overflow:auto}
+  #officeReader section {min-height:150px}
+}
+#ocrResult {width:min(620px,90vw); color:var(--ink); background:var(--canvas); padding:20px; border:1px solid var(--h-line); border-radius:14px}
+#ocrResult::backdrop {background:#0006}
+#ocrResult p {color:var(--secondary); font-size:13px}
+#ocrResult textarea {width:100%; height:48dvh; padding:12px; box-sizing:border-box; background:var(--field); color:inherit; border:1px solid var(--h-line); font:inherit; line-height:1.65}
+#ocrResult button {padding:6px 14px; margin-top:8px; border:1px solid var(--h-line); border-radius:8px; color:inherit; background:var(--field); cursor:pointer}
+#officeReader details {padding:6px 16px; color:var(--secondary); font-size:13px; border-bottom:1px solid var(--h-line); max-height:25vh; overflow:auto}
+#officeReader summary {cursor:pointer}
+#officeReader details[open] summary {margin-bottom:8px}
+#officeReader details small {display:block; margin-top:6px}
+#officeReader [data-related] label {display:block; overflow-wrap:anywhere; line-height:1.8}
+#officeReader [data-related] input {min-width:0; vertical-align:middle; margin-right:8px}
+#officeReader [data-chart] input {width:145px}

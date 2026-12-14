@@ -21,6 +21,7 @@ class StartRunRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    office_files: list[str] = Field(default_factory=list, max_length=4)
     office_page: int | None = Field(default=None, ge=0, le=20000)
     office_sheet: str | None = Field(default=None, max_length=255)
     _office_text: str = PrivateAttr(default="")

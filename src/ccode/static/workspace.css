@@ -287,3 +287,25 @@ html.mac-client .app .rightbar { top: 0; max-height: 100%; }
 html.mac-client .workspace-chat-header { min-height: 52px; }
 
 .studio-notice[data-kind="success"]{color:#7dd3a8;background:rgba(52,160,111,.10)}
+
+#threadArchive[hidden] {display:none}
+#threadArchive summary {font-size:12px; color:var(--secondary); padding:10px 8px; cursor:pointer}
+#threadArchive summary:hover {color:var(--ink)}
+#threadArchive .thread-pin {font-size:15px}
+
+#promptLibrary {
+  width:min(510px,90vw); max-height:82dvh; color:var(--ink); background:var(--canvas);
+  padding:18px; border:1px solid var(--h-line); border-radius:16px; box-shadow:0 16px 64px #0003;
+}
+#promptLibrary[open] {display:flex; flex-direction:column; gap:14px}
+#promptLibrary::backdrop {background:#0006}
+#promptLibrary :is(header,footer,.prompt-list>div) {display:flex; gap:8px; align-items:center}
+#promptLibrary header {justify-content:space-between}
+#promptLibrary footer {flex-wrap:wrap}
+#promptLibrary :is(input,button) {background:var(--field); color:inherit; font:inherit; padding:7px 11px; border:1px solid var(--h-line); border-radius:8px}
+#promptLibrary button {cursor:pointer; flex:none}
+#promptLibrary button:hover {background:var(--wash)}
+#promptLibrary :is(small,.prompt-list) {color:var(--secondary); line-height:1.6}
+#promptLibrary .prompt-list {overflow:auto; overscroll-behavior:contain}
+#promptLibrary .prompt-list>div {border-bottom:1px solid var(--h-line); padding-block:5px}
+#promptLibrary .prompt-list button:first-child {flex:1; min-width:0; color:var(--ink); text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; border:0; max-height:10em; overflow:auto}

@@ -280,10 +280,12 @@ class TaskStudio:
 
     def start(self, request, root):
         resolved_root = str(Path(root).resolve())
-        before, skipped = snapshot(root) if request.use_tools else ({}, [])
+        # Account chat supports approved reads only. Never diff the implicit desktop cwd.
+        track_changes = request.use_tools and request.provider not in {"codex", "antigravity"}
+        before, skipped = snapshot(root) if track_changes else ({}, [])
         task = dict(id=uuid.uuid4().hex, conversation_id=request.conversation_id, title=request.message[:120],
                     provider=request.provider, model=request.model, root=resolved_root,
-                    status='running', started=time.time(), before=before, snapshot_enabled=request.use_tools, skipped=skipped,
+                    status='running', started=time.time(), before=before, snapshot_enabled=track_changes, skipped=skipped,
                     changes=[], review='pending', response='', token_usage=None,
                     goal=request.message, request={key: getattr(request, key, None) for key in
                         ('folder_path', 'file_id', 'use_tools', 'deep_think', 'target')})

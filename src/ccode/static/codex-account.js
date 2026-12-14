@@ -89,9 +89,10 @@ function codexQuotaView(el) {
 }
 
 function codexStatus() {
-  if (!codexStatusPending) codexStatusPending = apiJson('/api/codex/status',{cache:'no-store'})
-    .then(data => { codexCheckedAt = Date.now(); return data; })
-    .finally(() => {codexStatusPending = null;});
+  if (codexStatusPending) return codexStatusPending;
+  const request = codexStatusPending = apiJson('/api/codex/status',{cache:'no-store'})
+    .then(data => { if (request === codexStatusPending) codexCheckedAt = Date.now(); return data; })
+    .finally(() => {if (request === codexStatusPending) codexStatusPending = null;});
   return codexStatusPending;
 }
 
@@ -143,8 +144,8 @@ function refreshCodexLabels() {
   login.textContent = codexText('使用 ChatGPT 登录', 'Sign in with ChatGPT');
   logout.textContent = codexText('退出登录', 'Sign out');
   $('codexHint').textContent = codexText(
-    'ccode 独立登录，不使用外部 Codex 的登录凭证。自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。对话最多携带最近 16 条非本机消息。',
-    'Sign in separately for ccode. External Codex credentials are not used. Agent asks before sharing file names or hardware summaries. Up to 16 recent nonlocal messages.');
+    'ccode 独立登录，不使用外部 Codex 的登录凭证。自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。历史最多 16 条、24,000 字符，超出后使用早期消息摘录，仅限本地的内容不发送。',
+    'Sign in separately for ccode. External Codex credentials are not used. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
   if (codexSigningIn) login.textContent = codexText('取消登录','Cancel sign-in');
   if (codexAccountData?.loggedIn && !codexSigningIn) {
     $('codexStatus').textContent = ['ChatGPT',codexAccountData.plan,codexText('已登录','Signed in')].filter(Boolean).join(' · ');
@@ -171,7 +172,7 @@ async function loadCodexAccount(current) {
   login.hidden = logout.hidden = refresh.disabled = select.disabled = true;
   selectedModel = '';
   updateCodexNotice();
-  select.replaceChildren(new Option('…', ''));
+  select.replaceChildren(new Option(pendingModelLabel('codex', preferred), ''));
   try {
     const data = await accountBootstrap('codex', (stage,info) => {
       if (!current()) return;

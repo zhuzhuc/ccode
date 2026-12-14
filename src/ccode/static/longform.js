@@ -371,13 +371,14 @@
     if (!pop.hidden) { pop.hidden = true; return; }
     pop.hidden = false;
     pop.innerHTML = '<div class="mem-loading">' + (isZh() ? '正在读取记忆…' : 'Loading memory…') + '</div>';
+    const cid = conversationId;
     try {
-      const cid = conversationId;
       const data = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory');
       if (cid !== conversationId || pop.hidden) return;
       setMemory(data);
       renderMemoryPop(pop, data);
     } catch (err) {
+      if (cid !== conversationId || pop.hidden) return;
       pop.innerHTML = '<div class="mem-loading">' + esc(err?.message || 'Error') + '</div>';
     }
   }
@@ -617,6 +618,27 @@
     }
   }
 
+  async function exportDocument(extension) {
+    const cid = conversationId;
+    if (!cid || !['docx','pdf'].includes(extension)) {
+      toast(isZh() ? '暂无已保存的对话' : 'No saved conversation', 'inf');
+      return;
+    }
+    try {
+      const response = await fetch('/api/chat/' + encodeURIComponent(cid) + '/export/' + extension +
+        '?lang=' + (isZh() ? 'zh' : 'en'), {cache:'no-store'});
+      if (!response.ok) throw Error((await response.json()).detail);
+      const blob = await response.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'ccode-' + new Date().toISOString().replace(/[:.]/g,'-') + '.' + extension;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch (error) {
+      toast((isZh() ? '导出失败 · ' : 'Export failed · ') + error.message, 'err');
+    }
+  }
+
   async function exportMarkdown() {
     const items = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : [];
     const cid = typeof conversationId === 'string' ? conversationId : '';
@@ -635,6 +657,7 @@
         }
       } catch (_) {}
     }
+    const fullHistory = !!mdText;
     if (!mdText) {
       if (!items.length) {
         if (typeof toast === 'function') toast(isZh() ? '当前对话暂无内容可导出' : 'Nothing to export yet', 'inf');
@@ -655,10 +678,11 @@
     const a = document.createElement('a');
     a.href = url; a.download = `${safeName}.md`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (typeof toast === 'function') toast(isZh() ? `已导出完整对话 ${safeName}.md（${exportCount} 条）` : `Exported ${safeName}.md (${exportCount} messages)`, 'ok');
+    if (typeof toast === 'function') toast(isZh() ? `已导出${fullHistory ? '已保存对话' : '当前可见记录'} ${safeName}.md（${exportCount} 条）` : `Exported ${fullHistory ? 'saved chat' : 'visible messages only'} ${safeName}.md (${exportCount} messages)`, 'ok');
   }
 
   document.addEventListener('keydown', ev => {
+    if (ev.defaultPrevented || ev.isComposing || document.querySelector('dialog[open]')) return;
     if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
       ev.preventDefault();
       toggleSearch(true);
@@ -694,7 +718,7 @@
     }
   }
 
-  g.CcodeLongform = { resetSearch, decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, compactNow, get memory() { return memoryState; } };
+  g.CcodeLongform = { resetSearch, decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, get memory() { return memoryState; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

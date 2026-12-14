@@ -430,6 +430,10 @@ class HarnessTurn {
     const running = merged.status === 'running', pending = merged.status === 'pending';
     const isFileStep = ['project_file_write', 'project_file_read', 'host_file_read'].includes(merged.tool);
     item.dataset.status = merged.status;
+    if (merged.status === 'failed') {
+      const detail = item.querySelector('details');
+      if (detail) detail.open = true;
+    }
     item.classList.toggle('is-file-step', isFileStep);
     item.querySelector('.hs-icon').innerHTML = stepIconFor(merged);
     item.querySelector('.hs-title').innerHTML = formatStepRichHtml(merged, running, pending);
@@ -449,7 +453,7 @@ class HarnessTurn {
     if (merged.tool === 'local_read') {
       outBox.hidden = true;
       reasonEl.hidden = false;
-      reasonEl.textContent = [merged.command, merged.duration_ms != null ? merged.duration_ms + ' ms' : ''].filter(Boolean).join(' · ');
+      reasonEl.textContent = [merged.reason, merged.command, merged.duration_ms != null ? merged.duration_ms + ' ms' : ''].filter(Boolean).join(' · ');
     }
     const rawOut = String(merged.output || '');
     const truncated = rawOut.length > HS_OUTPUT_MAX_CHARS;
@@ -783,10 +787,10 @@ class HarnessTurn {
     if (this.finished && this.mode !== 'plan' && !failed && values.length && values.every(s => s.status === 'completed')) {
       const categories = new Set();
       for (const s of values) {
-        if (s.tool === 'local_read') categories.add(s.command === 'open_target' ? (zh ? '已打开应用' : 'Opened app') : (zh ? '已查询本机信息' : 'Read device info'));
+        if (s.command === 'list_user_folder') categories.add(zh ? '已查看文件夹' : 'Listed folder');
+        else if (s.tool === 'local_read') categories.add(s.command === 'open_target' ? (zh ? '已打开应用' : 'Opened app') : (zh ? '已查询本机信息' : 'Read device info'));
         else if (/web_search|search_web/.test(s.tool)) categories.add(zh ? '已搜索网页' : 'Searched the web');
         else if (/search/.test(s.tool)) categories.add(zh ? '已搜索文件' : 'Searched files');
-        else if (s.command === 'list_user_folder') categories.add(zh ? '已查看文件夹' : 'Listed folder');
         else if (/file_read|file_outline|folder_read|file_list/.test(s.tool)) categories.add(zh ? '已读取文件' : 'Read files');
         else if (/file_write|file_patch/.test(s.tool)) categories.add(zh ? '已编辑文件' : 'Edited files');
         else if (s.tool === 'terminal_run') categories.add(zh ? '已运行命令' : 'Ran commands');
@@ -1022,6 +1026,9 @@ class HarnessTurn {
       else if (this.mode === 'ask') metaBits.push(zh ? '问答模式' : 'Ask');
       if ((this.elapsed || 0) >= 1000) metaBits.push(formatTurnDuration(this.elapsed));
       const tel = this.telemetry || {};
+      if (Number.isFinite(tel.first_text_ms)) {
+        metaBits.push((zh ? '首字 ' : 'First text ') + (tel.first_text_ms / 1000).toFixed(2) + 's');
+      }
       const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
       const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
       if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
@@ -1460,13 +1467,37 @@ function highlightCodeLine(line, ext) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
-  function renderTelemetry(data) {
+  let restoredUsage, usageRequest;
+  window.ccodeRestoreUsage = async () => {
+    usageRequest?.abort();
+    restoredUsage = null;
+    renderTelemetry();
+    if (!conversationId || !['codex','antigravity'].includes(selectedProvider)) return;
+    const cid = conversationId, request = usageRequest = new AbortController();
+    try {
+      const usage = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/history-usage', {signal:request.signal});
+      if (request.signal.aborted || conversationId !== cid) return;
+      restoredUsage = {cid,usage};
+      renderTelemetry();
+    } catch { /* Retain last known measurements if offline. */ }
+  };
+  function renderTelemetry(data, draftOnly = false) {
     const ring = document.getElementById('composerInlineRing');
     const history = typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) ? chatHistory : [];
-    const metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
+    let metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
+    const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+    if (account && restoredUsage && restoredUsage.cid === conversationId) metrics = {...metrics,...restoredUsage.usage};
+    const compatible = !metrics || account === (metrics.context_scope === 'history');
+    if (!compatible) metrics = undefined;
     const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
     const cache = metrics?.reported_cache_hit_rate ?? metrics?.cache_hit_rate;
-    const context = metrics?.context_pct ?? (history.length ? undefined : 0);
+    const draft = document.getElementById('userInput')?.value || '';
+    const budget = metrics?.context_budget || (account ? 24000 : 0);
+    const baseline = metrics?.context_chars ?? (history.length ? undefined : 0);
+    const context = budget && baseline != null
+      ? Math.min(100, Math.ceil((baseline + Array.from(draft).length) * 100 / budget))
+      : metrics?.context_pct ?? (history.length ? undefined : 0);
+    const nearLimit = context >= 90 || metrics?.context_messages >= 15 || metrics?.context_compacted;
     const zh = lang === 'zh';
     const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
     const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
@@ -1480,9 +1511,15 @@ function highlightCodeLine(line, ext) {
         ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
         : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
       if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
+      if (budget) ring.title += zh ? ' 含当前草稿，按字符估算。' : ' Character estimate including draft.';
+      if (nearLimit) {
+        ring.title += zh ? ' 长对话将自动压缩，原文保留。' : ' Long chats are condensed automatically. Originals stay available.';
+        ring.querySelector('.cir-context').textContent += metrics?.context_compacted ? (zh ? ' · 已压缩' : ' · Condensed') : (zh ? ' · 接近上限' : ' · Near limit');
+      }
       ring.setAttribute('aria-label', ring.title);
       ring.querySelector('.cir-arc').setAttribute('stroke-dasharray', `${((context || 0) / 100 * 31.4).toFixed(1)} 31.4`);
     }
+    if (draftOnly) return;
     const strip = document.getElementById('composerStatsStrip');
     if (strip) {
       let turns = 0, steps = 0, totalTok = 0;
@@ -1758,6 +1795,7 @@ function highlightCodeLine(line, ext) {
       const timingRows = [];
       if (ev.completedAt) timingRows.push(['Finished', fmtTimestamp(ev.completedAt)]);
       if (ev.durationMs) timingRows.push(['Total duration', fmtTraceDur(ev.durationMs)]);
+      if (Number.isFinite(tel.first_text_ms)) timingRows.push(['First text', tel.first_text_ms + ' ms']);
       if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
       if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);
       const timingHtml = timingRows.length
@@ -2073,6 +2111,13 @@ function highlightCodeLine(line, ext) {
       ringBtn.setAttribute('aria-label', lang === 'zh' ? '上下文与缓存命中状态' : 'Context & cache hit status');
       ringBtn.innerHTML = '<span class="cir-speed"></span><span class="cir-cache"></span><svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".22" stroke-width="1.8"/><circle class="cir-arc" cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="0 31.4" transform="rotate(-90 7 7)"/></svg><span class="cir-context"></span>';
       document.getElementById('cpPaletteBtn').before(ringBtn);
+      let frame;
+      document.getElementById('userInput')?.addEventListener('input', () => {
+        if (!frame) frame = requestAnimationFrame(() => {
+          frame = null;
+          renderTelemetry(null, true);
+        });
+      });
     }
     const inputArea = document.getElementById('inputArea');
     if (inputArea && !document.getElementById('composerStatsStrip')) {
@@ -2258,6 +2303,8 @@ function highlightCodeLine(line, ext) {
   };
 
   window.ccodeUpdateTelemetry = data => {
+    usageRequest?.abort();
+    restoredUsage = data?.context_scope === 'history' ? {cid:conversationId,usage:data} : null;
     renderTelemetry(data);
     if (activeView === 'trace') renderTraceView();
   };

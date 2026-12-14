@@ -31,12 +31,12 @@ class Element {
 }
 function fixture() {
   const calls=[], nodes=[], box=new Element();
-  const context=vm.createContext({window:{}, console, URLSearchParams, conversationId:'one', lang:'zh',
+  const context=vm.createContext({window:{}, console, AbortController, URLSearchParams, conversationId:'one', lang:'zh',
     chatHistory:[{type:'user',text:'recent',seq:101},{type:'agent',text:'answer',seq:102}],
     isChatBusy:()=>false, renderHistoryList:()=>{},
     document:{readyState:'complete',createElement:()=>{const n=new Element();nodes.push(n);return n;},
       getElementById:id=>id==='chatMessages'?box:null},
-    fetch:url=>new Promise(resolve=>calls.push({url,reply:data=>resolve({ok:true,json:async()=>data})}))});
+    fetch:(url,options)=>new Promise(resolve=>calls.push({url,signal:options.signal,reply:data=>resolve({ok:true,json:async()=>data})}))});
   context.window=context;
   vm.runInContext(source,context);
   return {context,calls,nodes,api:context.CcodeHistoryPages, earlier:nodes[1],latest:nodes[2]};
@@ -72,4 +72,15 @@ test('an in-flight page cannot replace messages added while it loads', async()=>
   f.calls[1].reply({messages:[{seq:1,type:'user',text:'old'}],before:null});await pending;
   assert.equal(f.context.chatHistory.at(-1).text,'new message');
   assert.equal(f.api.isBrowsing(),false);
+});
+
+test('switching conversations cancels pending history read',async()=>{
+  const f=fixture();
+  f.context.conversationId='next';
+  f.context.chatHistory=[];
+  await f.api.refresh();
+  assert.equal(f.calls[0].signal.aborted,true);
+  f.calls[0].reply({messages:[{seq:99}],total:100});
+  await flush();
+  assert.equal(f.context.chatHistory.length,0);
 });
