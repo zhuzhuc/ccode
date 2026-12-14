@@ -1661,7 +1661,7 @@ body .app .code-viewer .cvt-node.is-active {
   background: var(--win-accent-soft) !important;
   color: var(--win-accent) !important;
   font-weight: 580 !important;
-  box-shadow: inset 2px 0 0 var(--win-accent);
+  box-shadow: none !important;
 }
 body:not(.theme-dark) .app .code-viewer .cvt-dir-ico {
   color: #4f79c7 !important;
@@ -1711,67 +1711,262 @@ body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-img { color: #f472b6 !imp
 body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-git { color: #fb923c !important; }
 body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-cfg { color: #94a3b8 !important; }
 
-/* Code Viewer Syntax Highlighting (Light Theme — Crisp GitHub Light / Antigravity) */
-body:not(.theme-dark) .app .code-viewer .cv-code-scroll {
-  background: var(--canvas) !important;
+/* ─── Open-Source Code Syntax Theme Tokens (10 Curated IDE Themes) ─── */
+/* Default Auto: Light -> GitHub Light; Dark -> Tokyo Night */
+body:not(.theme-dark),
+body[data-code-theme="github-light"] {
+  --syn-bg: #ffffff;
+  --syn-ink: #1f2328;
+  --syn-ln: #8c959f;
+  --syn-hl: rgba(37, 99, 235, 0.08);
+  --syn-kw: #8250df;
+  --syn-str: #0a3069;
+  --syn-num: #0550ae;
+  --syn-fn: #6639ba;
+  --syn-type: #953800;
+  --syn-attr: #0550ae;
+  --syn-meta: #cf222e;
+  --syn-com: #6e7781;
+  --syn-head: #0550ae;
+  --syn-bold: #1f2328;
+  --syn-code: #953800;
+  --syn-code-bg: rgba(175, 184, 193, 0.22);
+  --syn-link: #0969da;
+  --syn-punct: #57606a;
 }
-body:not(.theme-dark) .app .code-viewer .cv-ln {
-  color: #8c959f !important;
-  opacity: 0.92 !important;
+body.theme-dark,
+body[data-code-theme="tokyo-night"] {
+  --syn-bg: #1a1b26;
+  --syn-ink: #c0caf5;
+  --syn-ln: #565f89;
+  --syn-hl: rgba(122, 162, 247, 0.12);
+  --syn-kw: #bb9af7;
+  --syn-str: #9ece6a;
+  --syn-num: #ff9e64;
+  --syn-fn: #7aa2f7;
+  --syn-type: #2ac3de;
+  --syn-attr: #7dcfff;
+  --syn-meta: #e0af68;
+  --syn-com: #7882a6;
+  --syn-head: #7aa2f7;
+  --syn-bold: #f1f5f9;
+  --syn-code: #ff9e64;
+  --syn-code-bg: rgba(255, 158, 100, 0.13);
+  --syn-link: #7dcfff;
+  --syn-punct: #89ddff;
 }
-body:not(.theme-dark) .app .code-viewer .tok-kw { color: #7c3aed !important; font-weight: 560; }
-body:not(.theme-dark) .app .code-viewer .tok-str { color: #0f7b3e !important; }
-body:not(.theme-dark) .app .code-viewer .tok-num,
-body:not(.theme-dark) .app .code-viewer .tok-val { color: #c2410c !important; }
-body:not(.theme-dark) .app .code-viewer .tok-fn { color: #1d4ed8 !important; }
-body:not(.theme-dark) .app .code-viewer .tok-type,
-body:not(.theme-dark) .app .code-viewer .tok-tag { color: #0e7490 !important; }
-body:not(.theme-dark) .app .code-viewer .tok-attr,
-body:not(.theme-dark) .app .code-viewer .tok-prop { color: #0369a1 !important; }
-body:not(.theme-dark) .app .code-viewer .tok-sel,
-body:not(.theme-dark) .app .code-viewer .tok-meta { color: #a21caf !important; }
-body:not(.theme-dark) .app .code-viewer .tok-comment { color: #6b7280 !important; font-style: italic; }
-body:not(.theme-dark) .app .code-viewer .tok-heading { color: #1e40af !important; font-weight: 660; }
-body:not(.theme-dark) .app .code-viewer .tok-bold { color: var(--ink) !important; font-weight: 660; }
-body:not(.theme-dark) .app .code-viewer .tok-code {
-  color: #9a3412 !important;
-  background: rgba(154, 52, 18, 0.07);
-  border-radius: 4px;
-  padding: 0 3px;
+/* Auto keeps canvas seamless with workspace surface */
+body:not([data-code-theme]),
+body[data-code-theme="auto"] {
+  --syn-bg: var(--canvas);
 }
-body:not(.theme-dark) .app .code-viewer .tok-link { color: #2563eb !important; text-decoration: underline; text-underline-offset: 2px; }
-body:not(.theme-dark) .app .code-viewer .tok-punct { color: #64748b !important; }
+body[data-code-theme="github-dark"] {
+  --syn-bg: #0d1117;
+  --syn-ink: #e6edf3;
+  --syn-ln: #6e7681;
+  --syn-hl: rgba(56, 139, 253, 0.14);
+  --syn-kw: #ff7b72;
+  --syn-str: #a5d6ff;
+  --syn-num: #79c0ff;
+  --syn-fn: #d2a8ff;
+  --syn-type: #ffa657;
+  --syn-attr: #79c0ff;
+  --syn-meta: #f0883e;
+  --syn-com: #8b949e;
+  --syn-head: #79c0ff;
+  --syn-bold: #f0f6fc;
+  --syn-code: #ffa657;
+  --syn-code-bg: rgba(110, 118, 129, 0.24);
+  --syn-link: #58a6ff;
+  --syn-punct: #8b949e;
+}
+body[data-code-theme="one-dark-pro"] {
+  --syn-bg: #282c34;
+  --syn-ink: #abb2bf;
+  --syn-ln: #636d83;
+  --syn-hl: rgba(97, 175, 239, 0.12);
+  --syn-kw: #c678dd;
+  --syn-str: #98c379;
+  --syn-num: #d19a66;
+  --syn-fn: #61afef;
+  --syn-type: #e5c07b;
+  --syn-attr: #e06c75;
+  --syn-meta: #56b6c2;
+  --syn-com: #7f848e;
+  --syn-head: #61afef;
+  --syn-bold: #f8fafc;
+  --syn-code: #e5c07b;
+  --syn-code-bg: rgba(229, 192, 123, 0.12);
+  --syn-link: #56b6c2;
+  --syn-punct: #848b98;
+}
+body[data-code-theme="catppuccin-latte"] {
+  --syn-bg: #eff1f5;
+  --syn-ink: #4c4f69;
+  --syn-ln: #8c8fa1;
+  --syn-hl: rgba(30, 102, 245, 0.09);
+  --syn-kw: #8839ef;
+  --syn-str: #40a02b;
+  --syn-num: #fe640b;
+  --syn-fn: #1e66f5;
+  --syn-type: #df8e1d;
+  --syn-attr: #179299;
+  --syn-meta: #ea76cb;
+  --syn-com: #7c7f93;
+  --syn-head: #1e66f5;
+  --syn-bold: #303446;
+  --syn-code: #d20f39;
+  --syn-code-bg: rgba(210, 15, 57, 0.08);
+  --syn-link: #04a5e5;
+  --syn-punct: #6c6f85;
+}
+body[data-code-theme="catppuccin-mocha"] {
+  --syn-bg: #1e1e2e;
+  --syn-ink: #cdd6f4;
+  --syn-ln: #6c7086;
+  --syn-hl: rgba(137, 180, 250, 0.12);
+  --syn-kw: #cba6f7;
+  --syn-str: #a6e3a1;
+  --syn-num: #fab387;
+  --syn-fn: #89b4fa;
+  --syn-type: #f9e2af;
+  --syn-attr: #94e2d5;
+  --syn-meta: #f5c2e7;
+  --syn-com: #7f849c;
+  --syn-head: #89b4fa;
+  --syn-bold: #f5f7ff;
+  --syn-code: #fab387;
+  --syn-code-bg: rgba(250, 179, 135, 0.14);
+  --syn-link: #89dceb;
+  --syn-punct: #9399b2;
+}
+body[data-code-theme="nord"] {
+  --syn-bg: #2e3440;
+  --syn-ink: #d8dee9;
+  --syn-ln: #616e88;
+  --syn-hl: rgba(136, 192, 208, 0.12);
+  --syn-kw: #81a1c1;
+  --syn-str: #a3be8c;
+  --syn-num: #b48ead;
+  --syn-fn: #88c0d0;
+  --syn-type: #8fbcbb;
+  --syn-attr: #ebcb8b;
+  --syn-meta: #d08770;
+  --syn-com: #7b88a1;
+  --syn-head: #88c0d0;
+  --syn-bold: #eceff4;
+  --syn-code: #ebcb8b;
+  --syn-code-bg: rgba(235, 203, 139, 0.12);
+  --syn-link: #81a1c1;
+  --syn-punct: #81a1c1;
+}
+body[data-code-theme="dracula"] {
+  --syn-bg: #282a36;
+  --syn-ink: #f8f8f2;
+  --syn-ln: #6272a4;
+  --syn-hl: rgba(189, 147, 249, 0.14);
+  --syn-kw: #ff79c6;
+  --syn-str: #f1fa8c;
+  --syn-num: #bd93f9;
+  --syn-fn: #50fa7b;
+  --syn-type: #8be9fd;
+  --syn-attr: #50fa7b;
+  --syn-meta: #ffb86c;
+  --syn-com: #7e8ec0;
+  --syn-head: #bd93f9;
+  --syn-bold: #ffffff;
+  --syn-code: #ffb86c;
+  --syn-code-bg: rgba(255, 184, 108, 0.13);
+  --syn-link: #8be9fd;
+  --syn-punct: #a6b1d6;
+}
+body[data-code-theme="solarized-light"] {
+  --syn-bg: #fdf6e3;
+  --syn-ink: #586e75;
+  --syn-ln: #93a1a1;
+  --syn-hl: rgba(38, 139, 210, 0.09);
+  --syn-kw: #859900;
+  --syn-str: #2aa198;
+  --syn-num: #d33682;
+  --syn-fn: #268bd2;
+  --syn-type: #b58900;
+  --syn-attr: #268bd2;
+  --syn-meta: #cb4b16;
+  --syn-com: #839496;
+  --syn-head: #cb4b16;
+  --syn-bold: #073642;
+  --syn-code: #cb4b16;
+  --syn-code-bg: rgba(203, 75, 22, 0.09);
+  --syn-link: #268bd2;
+  --syn-punct: #657b83;
+}
 
-/* Code Viewer Syntax Highlighting (Dark Theme — Crisp Tokyo Night / One Dark Pro) */
-body.theme-dark .app .code-viewer .cv-code-scroll {
-  background: var(--canvas) !important;
+/* Bind Syntax Tokens to Code Viewer + Chat Code Blocks */
+body .app .code-viewer .cv-code-scroll {
+  background: var(--syn-bg) !important;
 }
-body.theme-dark .app .code-viewer .cv-ln {
-  color: #64748b !important;
+body .app .code-viewer .cv-code {
+  color: var(--syn-ink) !important;
+}
+body .app .code-viewer .cv-ln {
+  color: var(--syn-ln) !important;
   opacity: 0.9 !important;
 }
-body.theme-dark .app .code-viewer .tok-kw { color: #c792ea !important; font-weight: 530; }
-body.theme-dark .app .code-viewer .tok-str { color: #9ece6a !important; }
-body.theme-dark .app .code-viewer .tok-num,
-body.theme-dark .app .code-viewer .tok-val { color: #ff9e64 !important; }
-body.theme-dark .app .code-viewer .tok-fn { color: #7aa2f7 !important; }
-body.theme-dark .app .code-viewer .tok-type,
-body.theme-dark .app .code-viewer .tok-tag { color: #2ac3de !important; }
-body.theme-dark .app .code-viewer .tok-attr,
-body.theme-dark .app .code-viewer .tok-prop { color: #7dcfff !important; }
-body.theme-dark .app .code-viewer .tok-sel,
-body.theme-dark .app .code-viewer .tok-meta { color: #e0af68 !important; }
-body.theme-dark .app .code-viewer .tok-comment { color: #7f8ea3 !important; font-style: italic; }
-body.theme-dark .app .code-viewer .tok-heading { color: #7aa2f7 !important; font-weight: 660; }
-body.theme-dark .app .code-viewer .tok-bold { color: #f8fafc !important; font-weight: 660; }
-body.theme-dark .app .code-viewer .tok-code {
-  color: #ff9e64 !important;
-  background: rgba(255, 158, 100, 0.12);
+body .app .code-viewer .cv-line:hover,
+body .app .code-viewer .cv-line.is-selected,
+body .app .code-viewer .cv-line.is-highlighted {
+  background: var(--syn-hl) !important;
+}
+body .app .code-viewer .tok-kw,
+body .app .md-code .tok-kw { color: var(--syn-kw) !important; font-weight: 550; }
+body .app .code-viewer .tok-str,
+body .app .md-code .tok-str { color: var(--syn-str) !important; }
+body .app .code-viewer .tok-num,
+body .app .code-viewer .tok-val,
+body .app .md-code .tok-num { color: var(--syn-num) !important; }
+body .app .code-viewer .tok-fn,
+body .app .md-code .tok-fn { color: var(--syn-fn) !important; }
+body .app .code-viewer .tok-type,
+body .app .code-viewer .tok-tag,
+body .app .md-code .tok-type { color: var(--syn-type) !important; }
+body .app .code-viewer .tok-attr,
+body .app .code-viewer .tok-prop,
+body .app .md-code .tok-attr { color: var(--syn-attr) !important; }
+body .app .code-viewer .tok-sel,
+body .app .code-viewer .tok-meta,
+body .app .md-code .tok-var { color: var(--syn-meta) !important; }
+body .app .code-viewer .tok-comment,
+body .app .md-code .tok-com { color: var(--syn-com) !important; font-style: italic; }
+body .app .code-viewer .tok-heading { color: var(--syn-head) !important; font-weight: 660; }
+body .app .code-viewer .tok-bold { color: var(--syn-bold) !important; font-weight: 660; }
+body .app .code-viewer .tok-code {
+  color: var(--syn-code) !important;
+  background: var(--syn-code-bg);
   border-radius: 4px;
   padding: 0 3px;
 }
-body.theme-dark .app .code-viewer .tok-link { color: #7dcfff !important; text-decoration: underline; text-underline-offset: 2px; }
-body.theme-dark .app .code-viewer .tok-punct { color: #7f8ea3 !important; }
+body .app .code-viewer .tok-link { color: var(--syn-link) !important; text-decoration: underline; text-underline-offset: 2px; }
+body .app .code-viewer .tok-punct { color: var(--syn-punct) !important; }
+
+/* Status bar inline code-theme switcher */
+body .app .code-viewer .cv-sb-theme {
+  margin-left: auto;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--h-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--secondary);
+  font: 500 11px/1 inherit;
+  cursor: pointer;
+  outline: none;
+}
+body .app .code-viewer .cv-sb-theme:hover,
+body .app .code-viewer .cv-sb-theme:focus {
+  color: var(--ink);
+  border-color: var(--win-border-strong);
+  background: var(--h-soft);
+}
 
 /* ─── Code Viewer Native Image Preview Stage (.cv-img-view) ─── */
 body .app .code-viewer .cv-code-scroll.is-image-scroll {
@@ -1932,4 +2127,11 @@ body .app .code-viewer .cv-img-err {
   background: var(--canvas);
   color: var(--secondary);
   font-size: 13px;
+}
+
+/* Keep composer placeholder on a clean single line when split Code Viewer narrows chat */
+body .app .composer-main textarea#userInput::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -1166,18 +1166,28 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   const turnAccount = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' ? codexAccountData : null;
   let waitTimer, updatePhase;
   if (pendingLabel) {
-    let phase = provider === 'codex' ? 'starting' : 'connecting';
-    const labels = lang === 'zh'
-      ? {starting:'准备 Codex 会话', connecting:'连接模型', waiting:'等待首字', retrying:'连接中断，正在重试'}
-      : {starting:'Preparing Codex session', connecting:'Connecting to model', waiting:'Waiting for first token', retrying:'Reconnecting'};
+    let phase = 'thinking';
+    const zhWait = lang === 'zh';
+    const baseLabel = effectiveMode === 'plan'
+      ? (zhWait ? '正在规划方案…' : 'Planning…')
+      : (zhWait ? '正在思考…' : 'Thinking…');
     const tick = () => {
+      if (view._liveStatus) return;
       const seconds = Math.floor((performance.now() - started) / 1000);
-      pendingLabel.textContent = labels[phase] + ' · ' + seconds + 's' +
-        (seconds < 15 ? '' : lang === 'zh' ? ' · 响应较慢，可停止本轮' : ' · Slow response, you can stop this turn');
+      if (phase === 'retrying') {
+        pendingLabel.textContent = zhWait ? '连接中断，正在重试…' : 'Reconnecting…';
+      } else if (seconds >= 20) {
+        pendingLabel.textContent = baseLabel + ' · ' + seconds + 's' + (zhWait ? ' · 可随时停止' : ' · You can stop anytime');
+      } else {
+        pendingLabel.textContent = baseLabel;
+      }
     };
     updatePhase = next => {
-      if (Object.hasOwn(labels, next)) {
-        phase = next;
+      if (next === 'retrying') {
+        phase = 'retrying';
+        tick();
+      } else if (phase === 'retrying' && next === 'waiting') {
+        phase = 'thinking';
         tick();
       }
     };

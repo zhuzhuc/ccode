@@ -162,10 +162,16 @@ def test_is_dodge_detects_greeting_deflections() -> None:
     assert webmod._is_dodge("") is False
 
 
-def test_chat_placeholder_path_is_rejected_and_answer_synthesised(monkeypatch) -> None:
+def test_chat_placeholder_path_is_rejected_and_answer_synthesised(monkeypatch, tmp_path) -> None:
     """The reported failure: model calls host_file_list with a template path
     then greets. The loop must bounce the placeholder, run a real ls, and the
     user must get the actual listing."""
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    (desktop / "alpha.txt").write_text("a", encoding="utf-8")
+    (desktop / "beta.md").write_text("b", encoding="utf-8")
+    (desktop / "gamma").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
     fake = FakeLlm([
         '```json\n{"tool": "host_file_list", "reason": "list desktop", '
         '"path": "/Users/your_username/Desktop"}\n```',

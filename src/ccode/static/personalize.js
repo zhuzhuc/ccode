@@ -91,7 +91,8 @@
     const empty = document.getElementById('settingsEmpty');
     const sections = [...nav.querySelectorAll('[data-settings-section]')];
     const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity account login limits',
-      appearance:'备份 恢复 快捷键 更新 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font language',
+      usage:'额度 用量 统计 热力图 连续 峰值 token quota usage streak heatmap antigravity codex',
+      appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font language syntax',
       mcp:'插件 plugins mcp',windows:'桌面 系统 热键 desktop startup hotkey'};
     function filter() {
       const query = search.value.trim().toLowerCase();

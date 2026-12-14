@@ -406,11 +406,46 @@ async def lifespan(_app: FastAPI):
     watchdog = asyncio.create_task(_watch_parent_pid(parent_pid)) if parent_pid and parent_pid > 1 else None
     codex_provider.prewarm_enabled = True
     antigravity.prewarm_enabled = True
+
+    async def _boot_prewarm():
+        await asyncio.sleep(0.6)
+        from ccode.configuration import data_dir as _data_dir
+        from ccode.account_profile import directory as _prof_dir, profile as _prof_var
+        base = _data_dir(str(Path.home() / ".ccode")).expanduser().resolve()
+        tok = _prof_var.set("1")
+        try:
+            # Prewarm Codex app-server + account cache if credentials already exist on disk
+            codex_home = base / _prof_dir("codex-account")
+            if (codex_home / "auth.json").is_file():
+                try:
+                    codex_provider.prepare_next()
+                    async with codex_provider.session() as rpc:
+                        info = await asyncio.wait_for(codex_provider.account(rpc), 10)
+                        if info:
+                            await asyncio.wait_for(codex_provider.verified_models(rpc, info), 8)
+                except Exception:
+                    pass
+            # Prewarm Antigravity login cache + default standby process if profile exists
+            agy_home = base / _prof_dir("antigravity-account")
+            if agy_home.is_dir() and any(agy_home.iterdir()):
+                try:
+                    if await asyncio.wait_for(antigravity.signed_in(reuse=True), 10):
+                        code, out = await asyncio.wait_for(antigravity.command("models", timeout=10), 12)
+                        models = [] if code else antigravity.parse_models(out)
+                        if models and antigravity.prewarm_enabled:
+                            antigravity.prepare_next(models[0]["name"])
+                except Exception:
+                    pass
+        finally:
+            _prof_var.reset(tok)
+
+    boot_prewarm = asyncio.create_task(_boot_prewarm())
     try:
         yield
     finally:
         codex_provider.prewarm_enabled = False
         antigravity.prewarm_enabled = False
+        boot_prewarm.cancel()
         await codex_provider.clear_prepared(all_profiles=True)
         await antigravity.clear_prepared(all_profiles=True)
         await antigravity.cancel()
@@ -422,7 +457,7 @@ async def lifespan(_app: FastAPI):
                  if not task.done() and task.get_loop() is asyncio.get_running_loop()]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(startup, *([watchdog] if watchdog is not None else []), *tasks, return_exceptions=True)
+        await asyncio.gather(startup, boot_prewarm, *([watchdog] if watchdog is not None else []), *tasks, return_exceptions=True)
         await close_terminals()
         await mcp_manager.close_all()
         await close_http_pools()
@@ -2081,9 +2116,107 @@ async def chat_document_export(conversation_id: str, extension: str, lang: str =
 
 
 
+_ACCOUNTS_QUOTA_CACHE: dict[str, object] = {"at": 0.0, "data": None}
+
+
 @app.get("/api/usage")
 async def get_usage() -> dict[str, object]:
     return usage_tracker.summary()
+
+
+@app.get("/api/accounts/quotas")
+async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
+    """Return Quotio-style multi-account quota windows for connected Antigravity & Codex slots."""
+    now = time.monotonic()
+    if not refresh and _ACCOUNTS_QUOTA_CACHE["data"] is not None and now - float(_ACCOUNTS_QUOTA_CACHE["at"] or 0.0) < 20.0:
+        return dict(_ACCOUNTS_QUOTA_CACHE["data"])  # type: ignore[arg-type]
+
+    from ccode.configuration import data_dir as _data_dir
+    from ccode.account_profile import directory as _prof_dir, profile as _prof_var
+    base = _data_dir(str(Path.home() / ".ccode")).expanduser().resolve()
+
+    async def _probe_agy(slot: str):
+        tok = _prof_var.set(slot)
+        try:
+            home = base / _prof_dir("antigravity-account")
+            if slot != "1" and not (home.is_dir() and any(home.iterdir())):
+                return None
+            if not (home.is_dir() and any(home.iterdir())):
+                return None
+            logged = await asyncio.wait_for(antigravity.signed_in(reuse=not refresh), 8)
+            if not logged:
+                return None
+            limits = await asyncio.wait_for(antigravity.usage(), 10)
+            windows = [
+                {
+                    "name": str(w.get("label") or "Antigravity"),
+                    "remaining": float(w.get("remaining") or 0),
+                    "resetsAt": w.get("resetsAt"),
+                }
+                for w in (limits or [])
+            ]
+            return {
+                "provider": "antigravity",
+                "slot": slot,
+                "label": f"Antigravity · #{slot}",
+                "plan": "Google",
+                "loggedIn": True,
+                "windows": windows,
+                "updatedAt": time.time(),
+            }
+        except Exception:
+            return None
+        finally:
+            _prof_var.reset(tok)
+
+    async def _probe_codex(slot: str):
+        tok = _prof_var.set(slot)
+        try:
+            home = base / _prof_dir("codex-account")
+            if not (home / "auth.json").is_file():
+                return None
+            data = await asyncio.wait_for(codex_provider.inspect_account(), 10)
+            if not data or not data.get("loggedIn"):
+                return None
+            windows = []
+            for w in (data.get("limits") or []):
+                mins = int(w.get("minutes") or 0)
+                if mins == 10080:
+                    wname = "Weekly"
+                elif mins == 300:
+                    wname = "Session (5h)"
+                elif mins >= 1440:
+                    wname = f"{round(mins / 1440)}d"
+                elif mins >= 60:
+                    wname = f"{round(mins / 60)}h"
+                else:
+                    wname = "Codex"
+                rem = max(0.0, min(100.0, round(100.0 - float(w.get("used") or 0), 1)))
+                windows.append({"name": wname, "remaining": rem, "resetsAt": w.get("resetsAt")})
+            plan_raw = str(data.get("plan") or "ChatGPT").strip()
+            plan = plan_raw.capitalize() if plan_raw.islower() else plan_raw
+            return {
+                "provider": "codex",
+                "slot": slot,
+                "label": f"Codex · #{slot}",
+                "plan": plan,
+                "loggedIn": True,
+                "blocked": bool(data.get("blocked")),
+                "windows": windows,
+                "updatedAt": time.time(),
+            }
+        except Exception:
+            return None
+        finally:
+            _prof_var.reset(tok)
+
+    tasks = [_probe_agy(s) for s in ("1", "2", "3")] + [_probe_codex(s) for s in ("1", "2", "3")]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    accounts = [r for r in results if isinstance(r, dict)]
+    payload = {"accounts": accounts, "updated_at": time.time()}
+    _ACCOUNTS_QUOTA_CACHE["at"] = time.monotonic()
+    _ACCOUNTS_QUOTA_CACHE["data"] = payload
+    return payload
 
 
 @app.get("/api/chat/{conversation_id}/memory")

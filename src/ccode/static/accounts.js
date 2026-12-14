@@ -175,7 +175,10 @@ async function agyAction(action) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  $('accountQuota').onclick = () => openSettings('providerSelect');
+  $('accountQuota').onclick = () => {
+    openSettings();
+    if (typeof selectSettingsSection === 'function') selectSettingsSection('usage');
+  };
   $('agyRefresh').onclick = () => loadModels();
   $('agyLogin').onclick = () => agyAction('login');
   $('agyLogout').onclick = () => agyAction('logout');

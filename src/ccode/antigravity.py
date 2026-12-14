@@ -115,8 +115,20 @@ def parse_usage(value, group=""):
     if isinstance(percent, str) and re.fullmatch(r"\d+(?:\.\d+)?%?", percent):
         percent = float(percent.rstrip("%"))
     if type(percent) in (float, int) and 0 <= percent <= 100:
-        return [{"label": " · ".join(filter(None, (label, period)))[:90] or "Antigravity",
-                 "remaining": round(percent, 1)}]
+        row = {"label": " · ".join(filter(None, (label, period)))[:90] or "Antigravity",
+               "remaining": round(percent, 1)}
+        reset_raw = fields.get("resetsat", fields.get("resetat", fields.get("resettime")))
+        if isinstance(reset_raw, (int, float)) and reset_raw > 0:
+            row["resetsAt"] = int(reset_raw)
+        elif isinstance(reset_raw, str) and reset_raw.strip():
+            try:
+                from datetime import datetime
+                ts = datetime.fromisoformat(reset_raw.strip().replace("Z", "+00:00")).timestamp()
+                if ts > 0:
+                    row["resetsAt"] = int(ts)
+            except ValueError:
+                pass
+        return [row]
     return [row for item in value.values() if isinstance(item, (list, dict))
             for row in parse_usage(item, label)][:24]
 
@@ -136,7 +148,7 @@ async def status():
 
 async def signed_in(*, reuse=False):
     verified = _verified_at.get(profile.get())
-    if reuse and verified is not None and time.monotonic() - verified < 300:
+    if reuse and verified is not None and time.monotonic() - verified < 600:
         return True
     code, _ = await command("login", "--status")
     _verified_at[profile.get()] = time.monotonic() if code == 0 else None

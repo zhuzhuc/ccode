@@ -103,14 +103,68 @@
     window.__ccodeWinState?.({ followSystemTheme: theme === 'system', theme });
   }
 
+  const CODE_THEMES = [
+    { id: 'auto', name: '跟随外观', nameEn: 'Auto', kind: 'auto', dots: ['#8250df', '#0969da', '#9ece6a', '#ff9e64'] },
+    { id: 'github-light', name: 'GitHub Light', nameEn: 'GitHub Light', kind: 'light', bg: '#ffffff', dots: ['#8250df', '#0a3069', '#0550ae', '#cf222e'] },
+    { id: 'github-dark', name: 'GitHub Dark', nameEn: 'GitHub Dark', kind: 'dark', bg: '#0d1117', dots: ['#ff7b72', '#a5d6ff', '#d2a8ff', '#ffa657'] },
+    { id: 'tokyo-night', name: 'Tokyo Night', nameEn: 'Tokyo Night', kind: 'dark', bg: '#1a1b26', dots: ['#bb9af7', '#9ece6a', '#7aa2f7', '#ff9e64'] },
+    { id: 'one-dark-pro', name: 'One Dark Pro', nameEn: 'One Dark Pro', kind: 'dark', bg: '#282c34', dots: ['#c678dd', '#98c379', '#61afef', '#e5c07b'] },
+    { id: 'catppuccin-latte', name: 'Catppuccin Latte', nameEn: 'Catppuccin Latte', kind: 'light', bg: '#eff1f5', dots: ['#8839ef', '#40a02b', '#1e66f5', '#fe640b'] },
+    { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', nameEn: 'Catppuccin Mocha', kind: 'dark', bg: '#1e1e2e', dots: ['#cba6f7', '#a6e3a1', '#89b4fa', '#fab387'] },
+    { id: 'nord', name: 'Nord', nameEn: 'Nord', kind: 'dark', bg: '#2e3440', dots: ['#81a1c1', '#a3be8c', '#88c0d0', '#ebcb8b'] },
+    { id: 'dracula', name: 'Dracula', nameEn: 'Dracula', kind: 'dark', bg: '#282a36', dots: ['#ff79c6', '#f1fa8c', '#50fa7b', '#bd93f9'] },
+    { id: 'solarized-light', name: 'Solarized Light', nameEn: 'Solarized Light', kind: 'light', bg: '#fdf6e3', dots: ['#859900', '#2aa198', '#268bd2', '#cb4b16'] },
+  ];
+  const VALID_CODE_THEME_IDS = new Set(CODE_THEMES.map(t => t.id));
+
+  function applyCodeTheme(value) {
+    const id = VALID_CODE_THEME_IDS.has(value) ? value : 'auto';
+    if (id === 'auto') delete body.dataset.codeTheme;
+    else body.dataset.codeTheme = id;
+    try { localStorage.setItem('ccode.code_theme', id); } catch {}
+    document.querySelectorAll('#codeThemeGrid [data-code-theme-id]').forEach(btn => {
+      const on = btn.dataset.codeThemeId === id;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    const sel = document.getElementById?.('cvSbThemeSelect');
+    if (sel && sel.value !== id) sel.value = id;
+  }
+
+  function renderCodeThemePicker() {
+    const grid = document.getElementById?.('codeThemeGrid');
+    if (!grid) return;
+    const isZh = (localStorage.getItem('cyberfox_lang') || 'zh') !== 'en';
+    const current = body.dataset.codeTheme || 'auto';
+    grid.replaceChildren(...CODE_THEMES.map(theme => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ct-card' + (theme.id === current ? ' is-active' : '');
+      btn.dataset.codeThemeId = theme.id;
+      btn.setAttribute('aria-pressed', String(theme.id === current));
+      const dots = theme.dots.map(c => `<i style="background:${c}"></i>`).join('');
+      const swatchStyle = theme.bg ? `style="background:${theme.bg}"` : '';
+      btn.innerHTML =
+        `<span class="ct-swatch is-${theme.kind}" ${swatchStyle}>${dots}</span>` +
+        `<span class="ct-name">${isZh ? theme.name : theme.nameEn}</span>`;
+      btn.addEventListener('click', () => applyCodeTheme(theme.id));
+      return btn;
+    }));
+  }
+
+  window.CCodeCodeThemes = CODE_THEMES;
   window.ccodeApplyTheme = applyTheme;
   window.ccodeApplyDensity = applyDensity;
+  window.ccodeApplyCodeTheme = applyCodeTheme;
+  window.ccodeRenderCodeThemePicker = renderCodeThemePicker;
   const stored = localStorage.getItem('cyberfox_theme');
   const density = localStorage.getItem('ccode_density');
+  const storedCodeTheme = localStorage.getItem('ccode.code_theme');
   const nativeTheme = window.ccodeNative?.initialTheme;
   const nativeDensity = window.ccodeNative?.initialDensity;
   applyDensity(density || nativeDensity || (stored === 'codex' ? 'compact' : 'standard'));
   applyTheme(!density && nativeTheme === 'system' ? 'system' : stored || nativeTheme || 'system');
+  applyCodeTheme(storedCodeTheme || 'auto');
 
   media.addEventListener('change', () => {
     if (body.dataset.theme === 'system') applyTheme('system');
@@ -118,6 +172,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     markSelection('#themeToggle [data-theme]', 'theme', body.dataset.theme);
     markSelection('#densityToggle [data-density]', 'density', body.dataset.density);
+    renderCodeThemePicker();
     shortcuts.syncDom(document);
     for (const button of document.querySelectorAll('#themeToggle [data-theme]')) {
       button.addEventListener('click', () => applyTheme(button.dataset.theme));

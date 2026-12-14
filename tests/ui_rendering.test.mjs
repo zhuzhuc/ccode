@@ -1662,3 +1662,46 @@ test('Code Viewer highlights Markdown, XML, Java, JSON, Shell cleanly and file t
   assert.ok(ctx.changeFileIcon('需求.md').includes('ext-md'));
   assert.ok(ctx.changeFileIcon('package.json').includes('ext-json'));
 });
+
+test('Beta release UI: Groq removed, active tree border artifact removed, 10 open-source code themes, quiet first-token, and Quotio dashboard helpers', () => {
+  const indexHtml = readFileSync(new URL('../src/ccode/static/index.html', import.meta.url), 'utf8');
+  const cvSrc = readFileSync(new URL('../src/ccode/static/code-viewer.js', import.meta.url), 'utf8');
+  const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../src/ccode/static/appearance.js', import.meta.url), 'utf8');
+  const chatSrc = readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8');
+
+  // 1. Groq removed from provider UI
+  assert.ok(!indexHtml.includes('value="groq"'), 'Groq option must be removed from settings providerSelect');
+  assert.ok(!cvSrc.includes("id: 'groq'"), 'Groq must be removed from composer modelPop PROVIDERS');
+
+  // 2. Curved blue left accent on active file tree node removed
+  assert.ok(!tokensCss.includes('inset 2px 0 0 var(--win-accent)'), 'Curved left blue border artifact must be removed from .cvt-node.is-active');
+
+  // 3. Settings has Quotio usage section and 10 open-source code themes
+  assert.ok(indexHtml.includes('data-settings-section="usage"'));
+  assert.ok(indexHtml.includes('id="usageDashboardRoot"'));
+  assert.ok(indexHtml.includes('id="codeThemeGrid"'));
+  for (const th of ['github-light', 'github-dark', 'tokyo-night', 'one-dark-pro', 'catppuccin-latte', 'catppuccin-mocha', 'nord', 'dracula', 'solarized-light']) {
+    assert.ok(tokensCss.includes(`data-code-theme="${th}"`), `Missing CSS theme ${th}`);
+    assert.ok(appSrc.includes(`'${th}'`), `Missing theme registration ${th}`);
+  }
+
+  // 4. Waiting ticker no longer flashes "Waiting for first token" / "等待首字" on every turn
+  assert.ok(!chatSrc.includes("waiting:'等待首字'"));
+  assert.ok(!chatSrc.includes("waiting:'Waiting for first token'"));
+
+  // 5. Quotio dashboard formatters work cleanly
+  const qCtx = vm.createContext({
+    document: { getElementById: () => null },
+    window: {},
+    lang: 'zh',
+  });
+  qCtx.window = qCtx;
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/usage-dashboard.js', import.meta.url), 'utf8'), qCtx);
+  const h = qCtx.ccodeUsageDashboardHelpers;
+  assert.equal(h.fmtTokens(2200000000), '2.2B');
+  assert.equal(h.fmtTokens(385400000), '385.4M');
+  assert.equal(h.fmtTokens(12400), '12.4K');
+  assert.equal(h.fmtDuration(44 * 60000 + 33000), '44m 33s');
+  assert.equal(h.sliceDaily(Array.from({ length: 365 }, (_, i) => ({ date: `2026-01-${i}`, tokens: i })), '7d').length, 7);
+});

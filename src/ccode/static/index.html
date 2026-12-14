@@ -15,12 +15,12 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261212-speed6">
-<link rel="stylesheet" href="/static/tokens.css?v=20261214-img1">
-<link rel="stylesheet" href="/static/settings.css?v=20261213-1">
+<link rel="stylesheet" href="/static/tokens.css?v=20261214-beta1">
+<link rel="stylesheet" href="/static/settings.css?v=20261214-beta1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 </head>
 <body>
-<script src="/static/appearance.js?v=20261212-inline4"></script>
+<script src="/static/appearance.js?v=20261214-beta1"></script>
 <script src="/static/personalize.js?v=20261212-settings1"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
@@ -436,6 +436,7 @@
   <div class="settings-layout">
   <nav class="settings-nav" aria-label="设置分类">
     <button type="button" data-settings-section="model" aria-controls="settings-model" aria-pressed="true"><span class="settings-nav-icon" data-workspace-icon="model" aria-hidden="true"></span><span data-i18n="model">模型</span></button>
+    <button type="button" data-settings-section="usage" aria-controls="settings-usage" aria-pressed="false"><span class="settings-nav-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="0.6"/><rect x="12" y="8" width="3" height="10" rx="0.6"/><rect x="17" y="5" width="3" height="13" rx="0.6"/></svg></span><span data-i18n="usage_quota">额度与用量</span></button>
     <button type="button" data-settings-section="appearance" aria-controls="settings-appearance" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="appearance">外观与语言</span></button>
     <button type="button" data-settings-section="mcp" aria-controls="settings-mcp" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="puzzle" aria-hidden="true"></span><span data-i18n="cmd_plugins">插件</span></button>
     <button type="button" data-settings-section="scan" aria-controls="settings-scan" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="target" aria-hidden="true"></span><span data-i18n="scan_target">扫描目标</span></button>
@@ -443,6 +444,12 @@
   </nav>
   <div class="settings-body">
     <div id="settingsEmpty" role="status" hidden><span data-workspace-icon="search" aria-hidden="true"></span><strong></strong><button type="button" class="btn btn-s"></button></div>
+    <div class="block settings-card" id="settings-usage" hidden>
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="usage_quota_title">账号额度与 Token 统计</h4>
+        <div id="usageDashboardRoot"></div>
+      </div>
+    </div>
     <div class="block settings-card" id="settings-appearance" hidden>
       <div class="block-body">
         <h4 class="settings-section-title" data-i18n="appearance">外观与语言</h4>
@@ -466,6 +473,19 @@
           <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
             <button type="button" class="theme-pill" data-density="standard" aria-pressed="true" data-i18n="density_standard">标准</button>
             <button type="button" class="theme-pill" data-density="compact" aria-pressed="false" data-i18n="density_compact">紧凑</button>
+          </div>
+        </div>
+        <div class="ct-section">
+          <div class="ct-head">
+            <span class="set-label" id="codeThemeLabel">代码配色主题</span>
+            <small class="ct-sub">精选开源 IDE 配色，同时应用于文件树代码查看器与对话代码块</small>
+          </div>
+          <div class="ct-grid" id="codeThemeGrid" role="group" aria-labelledby="codeThemeLabel"></div>
+          <div class="ct-preview" aria-label="代码配色实时预览">
+            <div class="ct-preview-line"><span class="ct-pln">1</span><span><span class="tok-meta">@Override</span> <span class="tok-kw">public</span> <span class="tok-type">String</span> <span class="tok-fn">renderTheme</span>(<span class="tok-kw">int</span> count) {</span></div>
+            <div class="ct-preview-line"><span class="ct-pln">2</span><span>  <span class="tok-comment">// Open-source syntax highlighting preview</span></span></div>
+            <div class="ct-preview-line"><span class="ct-pln">3</span><span>  <span class="tok-kw">return</span> <span class="tok-str">"ccode"</span> + <span class="tok-num">2026</span> + <span class="tok-fn">format</span>(count);</span></div>
+            <div class="ct-preview-line"><span class="ct-pln">4</span><span>}</span></div>
           </div>
         </div>
       </div>
@@ -493,7 +513,6 @@
             <option value="antigravity">Google Antigravity</option>
             <option value="codex">Codex · ChatGPT</option>
             <option value="openai">OpenAI</option>
-            <option value="groq">Groq</option>
             <option value="deepseek">DeepSeek</option>
             <option value="custom" data-i18n="custom_provider">自定义</option>
           </select>
@@ -645,16 +664,17 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
-<script src="/static/harness.js?v=20261214-color1"></script>
-<script src="/static/code-viewer.js?v=20261214-fast1"></script>
-<script src="/static/chat.js?v=20261214-fast1"></script>
+<script src="/static/harness.js?v=20261214-beta1"></script>
+<script src="/static/code-viewer.js?v=20261214-beta1"></script>
+<script src="/static/chat.js?v=20261214-beta1"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-perm4"></script>
 <script src="/static/files.js?v=20261212-1"></script>
 <script src="/static/history-rail.js?v=20261211-ux6"></script>
 <script src="/static/codex-account.js?v=20261214-1"></script>
-<script src="/static/accounts.js?v=20261214-fast1"></script>
-<script src="/static/app.js?v=20261214-perm4"></script>
+<script src="/static/accounts.js?v=20261214-beta1"></script>
+<script src="/static/usage-dashboard.js?v=20261214-beta1"></script>
+<script src="/static/app.js?v=20261214-beta1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261211-ux7"></script>
 <script src="/static/artifacts.js?v=20261211-ux7"></script>

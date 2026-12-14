@@ -2,8 +2,8 @@
 #settingsPanel {
   --edge: color-mix(in srgb, var(--ink) 12%, transparent);
   --wash: color-mix(in srgb, var(--ink) 5%, var(--canvas));
-  width:min(850px,calc(100vw - 32px))!important;
-  height:min(660px,calc(100dvh - 32px))!important;
+  width:min(940px,calc(100vw - 32px))!important;
+  height:min(740px,calc(100dvh - 28px))!important;
   max-width:none!important; max-height:none!important;
   background:var(--canvas)!important; color:var(--ink)!important;
   border:1px solid var(--edge)!important; border-radius:18px!important;
@@ -44,10 +44,20 @@
 #settingsPanel .field-label {display:block; font-size:13px; font-weight:500; color:var(--ink); margin:0 0 7px}
 #settingsPanel :is(select,input:not([type=checkbox],[type=range],[type=color],[type=radio])) {
   font:inherit!important; width:100%; min-width:0!important; height:38px!important;
-  background:var(--wash)!important; color:var(--ink)!important; border:1px solid var(--edge)!important;
+  background-color:var(--wash)!important; color:var(--ink)!important; border:1px solid var(--edge)!important;
   border-radius:8px!important; padding:0 11px!important; box-shadow:none!important;
 }
-#settingsPanel select {appearance:auto!important; text-overflow:ellipsis}
+#settingsPanel select {
+  appearance:none!important; -webkit-appearance:none!important;
+  padding-right:34px!important; text-overflow:ellipsis; cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")!important;
+  background-repeat:no-repeat!important;
+  background-position:right 12px center!important;
+  background-size:12px 12px!important;
+}
+body.theme-dark #settingsPanel select {
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")!important;
+}
 #settingsPanel option {background:var(--canvas); color:var(--ink)}
 #settingsPanel #settingsSearch {height:34px!important; margin:0 0 10px; background:var(--canvas)!important}
 #settingsPanel :is(button,input,select):focus-visible {outline:2px solid var(--link)!important; outline-offset:1px}
@@ -158,3 +168,516 @@
 #restoreConfirm footer {display:flex; gap:10px; margin-top:20px; justify-content:flex-end}
 #restoreConfirm button {color:inherit; background:var(--wash); border:1px solid var(--edge); border-radius:8px; padding:7px 14px}
 #settingsPanel .appearance-options>p {color:var(--secondary); font-size:12px; line-height:1.65; overflow-wrap:anywhere}
+
+/* ─── Settings -> Appearance: Open-Source Code Syntax Theme Picker (.ct-*) ─── */
+#settingsPanel .ct-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--edge);
+}
+#settingsPanel .ct-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 12px;
+}
+#settingsPanel .ct-head .set-label {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+}
+#settingsPanel .ct-sub {
+  font-size: 12px;
+  color: var(--secondary);
+}
+#settingsPanel .ct-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+#settingsPanel .ct-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--wash);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+#settingsPanel .ct-card:hover {
+  border-color: color-mix(in srgb, var(--link) 45%, var(--edge));
+}
+#settingsPanel .ct-card.is-active {
+  border-color: var(--link);
+  background: color-mix(in srgb, var(--link) 10%, var(--canvas));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--link) 28%, transparent);
+}
+#settingsPanel .ct-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  background: linear-gradient(135deg, #ffffff 50%, #1a1b26 50%);
+}
+#settingsPanel .ct-swatch i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+#settingsPanel .ct-name {
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+#settingsPanel .ct-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--syn-bg);
+  color: var(--syn-ink);
+  font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow-x: auto;
+}
+#settingsPanel .ct-preview-line {
+  display: flex;
+  gap: 12px;
+  white-space: pre;
+}
+#settingsPanel .ct-pln {
+  width: 16px;
+  text-align: right;
+  color: var(--syn-ln);
+  user-select: none;
+  flex: none;
+}
+#settingsPanel .ct-preview .tok-kw { color: var(--syn-kw); font-weight: 560; }
+#settingsPanel .ct-preview .tok-str { color: var(--syn-str); }
+#settingsPanel .ct-preview .tok-num { color: var(--syn-num); }
+#settingsPanel .ct-preview .tok-fn { color: var(--syn-fn); }
+#settingsPanel .ct-preview .tok-type { color: var(--syn-type); }
+#settingsPanel .ct-preview .tok-meta { color: var(--syn-meta); }
+#settingsPanel .ct-preview .tok-comment { color: var(--syn-com); font-style: italic; }
+
+/* ─── Settings -> Quota & Token Usage Dashboard (Quotio Style, .qd-*) ─── */
+#settingsPanel .qd-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#settingsPanel .qd-panel {
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--wash);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#settingsPanel .qd-kpi-row {
+  display: grid;
+  gap: 7px;
+}
+#settingsPanel .qd-kpi-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#settingsPanel .qd-kpi-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#settingsPanel .qd-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  padding: 9px 7px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+  min-width: 0;
+}
+#settingsPanel .qd-kpi strong {
+  font-size: 15px;
+  font-weight: 660;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+#settingsPanel .qd-kpi span {
+  font-size: 11px;
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+#settingsPanel .qd-mid-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+}
+#settingsPanel .qd-mid-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 540;
+  color: var(--ink);
+  min-width: 0;
+}
+#settingsPanel .qd-mid-info svg { color: var(--link); flex: none; }
+#settingsPanel .qd-range-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+#settingsPanel .qd-pill {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--secondary);
+  font: 540 11px/1 inherit;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+#settingsPanel .qd-pill:hover { color: var(--ink); background: var(--wash); }
+#settingsPanel .qd-pill.is-on {
+  background: color-mix(in srgb, var(--link) 16%, var(--canvas));
+  border-color: color-mix(in srgb, var(--link) 45%, transparent);
+  color: var(--link);
+}
+#settingsPanel .qd-trend-box {
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+}
+#settingsPanel .qd-trend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+#settingsPanel .qd-trend-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+#settingsPanel .qd-trend-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#settingsPanel .qd-ttab {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 500 11.5px/1 inherit;
+  padding: 4px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#settingsPanel .qd-ttab:hover { color: var(--ink); }
+#settingsPanel .qd-ttab.is-on {
+  color: var(--ink);
+  font-weight: 620;
+  background: var(--wash);
+}
+#settingsPanel .qd-hm-scroll {
+  overflow: hidden;
+  padding-bottom: 2px;
+}
+#settingsPanel .qd-hm-months {
+  display: grid;
+  gap: 2.5px;
+  margin-bottom: 4px;
+  width: 100%;
+}
+#settingsPanel .qd-hm-month {
+  font-size: 10px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+#settingsPanel .qd-hm-grid {
+  display: grid;
+  gap: 2.5px;
+  width: 100%;
+}
+#settingsPanel .qd-hm-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  min-width: 0;
+}
+#settingsPanel .qd-hm-cell {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 12px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  transition: transform 0.1s ease;
+}
+#settingsPanel .qd-hm-cell:hover { transform: scale(1.22); }
+#settingsPanel .qd-hm-cell.lvl-1 { background: color-mix(in srgb, var(--link) 28%, var(--canvas)); }
+#settingsPanel .qd-hm-cell.lvl-2 { background: color-mix(in srgb, var(--link) 52%, var(--canvas)); }
+#settingsPanel .qd-hm-cell.lvl-3 { background: color-mix(in srgb, var(--link) 76%, var(--canvas)); }
+#settingsPanel .qd-hm-cell.lvl-4 { background: var(--link); }
+#settingsPanel .qd-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 108px;
+  padding-top: 6px;
+}
+#settingsPanel .qd-bar-col {
+  flex: 1 1 0%;
+  min-width: 18px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+#settingsPanel .qd-bar-track {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  overflow: hidden;
+}
+#settingsPanel .qd-bar-fill {
+  width: 100%;
+  border-radius: 5px 5px 0 0;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+#settingsPanel .qd-bar-fill.is-lit {
+  background: linear-gradient(180deg, var(--link), color-mix(in srgb, var(--link) 62%, var(--canvas)));
+}
+#settingsPanel .qd-bar-lbl {
+  font-size: 9.5px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+#settingsPanel .qd-cum-wrap { display: flex; flex-direction: column; gap: 6px; }
+#settingsPanel .qd-cum-svg { width: 100%; height: 102px; display: block; }
+#settingsPanel .qd-cum-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+#settingsPanel .qd-chart-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+/* Account Quota Cards (Quotio Right Panel) */
+#settingsPanel .qd-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#settingsPanel .qd-prov-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+}
+#settingsPanel .qd-ptab {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font: 520 12px/1 inherit;
+  cursor: pointer;
+}
+#settingsPanel .qd-ptab:hover { color: var(--ink); }
+#settingsPanel .qd-ptab.is-on {
+  background: color-mix(in srgb, var(--link) 14%, var(--canvas));
+  color: var(--link);
+  font-weight: 600;
+}
+#settingsPanel .qd-refresh-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  height: 30px !important;
+  font-size: 12px !important;
+}
+#settingsPanel .qd-acct-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#settingsPanel .qd-acct-card {
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid var(--edge);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#settingsPanel .qd-acct-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#settingsPanel .qd-acct-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--wash);
+  color: var(--ink);
+  flex: none;
+}
+#settingsPanel .qd-acct-ico.is-codex { color: #10a37f; background: color-mix(in srgb, #10a37f 14%, var(--canvas)); }
+#settingsPanel .qd-acct-ico.is-agy { color: var(--link); background: color-mix(in srgb, var(--link) 14%, var(--canvas)); }
+#settingsPanel .qd-acct-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#settingsPanel .qd-acct-plan {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--link) 16%, var(--canvas));
+  color: var(--link);
+  flex: none;
+}
+#settingsPanel .qd-acct-plan.is-codex {
+  background: color-mix(in srgb, #10a37f 15%, var(--canvas));
+  color: #10a37f;
+}
+#settingsPanel .qd-win-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#settingsPanel .qd-win-tile {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--wash);
+  border: 1px solid var(--edge);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+#settingsPanel .qd-win-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+#settingsPanel .qd-win-name {
+  font-weight: 540;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+#settingsPanel .qd-win-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+#settingsPanel .qd-win-reset {
+  font-size: 11px;
+  color: var(--secondary);
+}
+#settingsPanel .qd-win-pct { font-size: 12px; font-weight: 650; }
+#settingsPanel .qd-win-pct.is-good { color: #16a34a; }
+#settingsPanel .qd-win-pct.is-warn { color: #d97706; }
+#settingsPanel .qd-win-pct.is-low { color: #dc2626; }
+body.theme-dark #settingsPanel .qd-win-pct.is-good { color: #4ade80; }
+body.theme-dark #settingsPanel .qd-win-pct.is-warn { color: #fbbf24; }
+body.theme-dark #settingsPanel .qd-win-pct.is-low { color: #f87171; }
+#settingsPanel .qd-win-track {
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  overflow: hidden;
+}
+#settingsPanel .qd-win-bar {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+#settingsPanel .qd-win-bar.is-good { background: linear-gradient(90deg, #22c55e, #4ade80); }
+#settingsPanel .qd-win-bar.is-warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+#settingsPanel .qd-win-bar.is-low { background: linear-gradient(90deg, #ef4444, #f87171); }
+#settingsPanel .qd-acct-foot {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 11px;
+  color: var(--secondary);
+}
+#settingsPanel .qd-win-empty,
+#settingsPanel .qd-quota-empty {
+  grid-column: 1 / -1;
+  padding: 16px 14px;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px dashed var(--edge);
+  color: var(--secondary);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+@media (max-width: 720px) {
+  #settingsPanel .ct-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #settingsPanel .qd-kpi-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #settingsPanel .qd-kpi-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #settingsPanel .qd-win-grid { grid-template-columns: 1fr; }
+}

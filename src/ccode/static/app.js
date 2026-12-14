@@ -9,7 +9,7 @@ const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
-    language:'语言', theme:'主题', appearance:'外观与语言', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
+    language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
     clear_history:'清空', delete:'删除',
     model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
     scope_mode:'目标范围不受主机白名单限制，仅检查 URL 格式。',
@@ -171,7 +171,7 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
-    language:'Language', theme:'Theme', appearance:'Appearance', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
+    language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
     clear_history:'Clear', delete:'Delete',
     model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
     scope_mode:'No host allowlist is enforced; URLs are checked for format only.',
@@ -1393,6 +1393,8 @@ function selectSettingsSection(section) {
   });
   const body = $('settingsPanel')?.querySelector('.settings-body');
   if (body) body.scrollTop = 0;
+  if (section === 'usage') window.ccodeRenderUsageDashboard?.({ refresh: false });
+  if (section === 'appearance') window.ccodeRenderCodeThemePicker?.();
 }
 
 function setupSettingsNavigation() {
@@ -1403,6 +1405,11 @@ function setupSettingsNavigation() {
 
 // ---- Provider UI ----
 function updateProviderUI() {
+  if (selectedProvider === 'groq') {
+    selectedProvider = 'openai';
+    const sel = $('providerSelect');
+    if (sel) sel.value = 'openai';
+  }
   const p = selectedProvider;
   window.ccodeSetChatMode?.(getChatMode(), true);
   const listed = ['ollama','codex','antigravity'].includes(p);
@@ -1417,7 +1424,7 @@ function updateProviderUI() {
   $('modelSelect').style.display = listed ? '' : 'none';
   $('modelCustom').style.display = listed ? 'none' : '';
   if (p !== 'ollama') {
-    $('modelCustom').placeholder = (p === 'openai') ? 'gpt-4o' : (p === 'groq') ? 'llama-3.3-70b-versatile' : (p === 'deepseek') ? 'deepseek-chat' : 'model-name';
+    $('modelCustom').placeholder = (p === 'openai') ? 'gpt-4o' : (p === 'deepseek') ? 'deepseek-chat' : 'model-name';
   }
 }
 
@@ -3439,7 +3446,7 @@ function updateConnectionStatus(state, message) {
   } else if (!model) {
     nextState = 'warn';
     nextMessage = selectedProvider === 'codex' ? $('codexStatus').textContent : selectedProvider === 'antigravity' ? $('agyStatus').textContent : t('model_missing');
-  } else if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
+  } else if (['openai', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
   }
@@ -3496,7 +3503,7 @@ async function loadModels() {
     return pending;
   }
   if (prov !== 'ollama') {
-    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4.1' : (prov === 'groq') ? 'llama-3.3-70b-versatile' : (prov === 'deepseek') ? 'deepseek-flash' : 'model-name';
+    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4.1' : (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
     selectedModel = $('modelCustom').value;
     updateModelBadge();
     if (typeof window.ccodeRefreshCloudModels === 'function') {
@@ -3850,8 +3857,8 @@ async function startFullScan() {
   const normalizedTarget = normalizeTargetField();
   if (!normalizedTarget) { addChat('agent', t('enter_target')); return; }
   rememberRecentTarget(normalizedTarget);
-  if (['openai', 'groq', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
-    const name = selectedProvider === 'deepseek' ? 'DeepSeek' : selectedProvider === 'groq' ? 'Groq' : 'OpenAI';
+  if (['openai', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
+    const name = selectedProvider === 'deepseek' ? 'DeepSeek' : 'OpenAI';
     addChat('system', name + (lang === 'zh' ? ' API Key 未填写，请先在模型配置中填写 API Key' : ' API Key is required. Enter it in Model Config.'));
     toast(lang === 'zh' ? '请先填写 API Key' : 'Enter the API Key first', 'err');
     return;

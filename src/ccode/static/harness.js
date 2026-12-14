@@ -1259,9 +1259,6 @@ class HarnessTurn {
       else if (this.mode === 'ask') metaBits.push(zh ? '问答模式' : 'Ask');
       if ((this.elapsed || 0) >= 1000) metaBits.push(formatTurnDuration(this.elapsed));
       const tel = this.telemetry || {};
-      if (Number.isFinite(tel.first_text_ms)) {
-        metaBits.push((zh ? '首字 ' : 'First text ') + (tel.first_text_ms / 1000).toFixed(2) + 's');
-      }
       const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
       const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
       if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
@@ -1270,6 +1267,9 @@ class HarnessTurn {
         const pill = document.createElement('span');
         pill.className = 'turn-meta-pill';
         pill.textContent = metaBits.join(' · ');
+        if (Number.isFinite(tel.first_text_ms)) {
+          pill.title = (zh ? '首字耗时 ' : 'TTFT ') + (tel.first_text_ms / 1000).toFixed(2) + 's';
+        }
         tools.prepend(pill);
       }
     }

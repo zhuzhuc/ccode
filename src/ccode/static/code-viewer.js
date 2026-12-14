@@ -268,11 +268,24 @@
             '<span class="cv-sb-lang" id="cvSbLang">—</span>' +
             '<span class="cv-sb-lines" id="cvSbLines">0</span>' +
             '<button type="button" class="cv-sb-pos" id="cvSbPos" title="跳转到指定行">' + (lang === 'zh' ? '行 1' : 'Ln 1') + '</button>' +
+            '<select class="cv-sb-theme" id="cvSbThemeSelect" title="' + (zh ? '切换代码高亮主题' : 'Code syntax theme') + '" aria-label="' + (zh ? '代码配色主题' : 'Code theme') + '"></select>' +
           '</div>' +
         '</div>' +
       '</div>';
     pane.classList.toggle('has-tree', fileBrowserOpen);
     host.appendChild(pane);
+    const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
+    if (sbThemeSel && Array.isArray(window.CCodeCodeThemes)) {
+      const curCodeTheme = document.body.dataset.codeTheme || 'auto';
+      for (const th of window.CCodeCodeThemes) {
+        const opt = document.createElement('option');
+        opt.value = th.id;
+        opt.textContent = zh ? th.name : th.nameEn;
+        sbThemeSel.appendChild(opt);
+      }
+      sbThemeSel.value = curCodeTheme;
+      sbThemeSel.addEventListener('change', () => window.ccodeApplyCodeTheme?.(sbThemeSel.value));
+    }
 
     function formatLineCitation(relPath, startLine = 0, endLine = 0) {
       const clean = String(relPath || '').trim();
@@ -1180,6 +1193,8 @@
     if (copyBtn) copyBtn.hidden = isImage;
     if (wrapBtn) wrapBtn.hidden = isImage;
     if (searchBtn) searchBtn.hidden = isImage;
+    const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
+    if (sbThemeSel) sbThemeSel.hidden = isImage;
     if (isImage && searchBar) searchBar.hidden = true;
     if (isImage) editMode = false;
     refreshPendingReview(pane, current);
@@ -1472,7 +1487,6 @@
     {id: 'codex', label: 'Codex'},
     {id: 'openai', label: 'OpenAI'},
     {id: 'deepseek', label: 'DeepSeek'},
-    {id: 'groq', label: 'Groq'},
     {id: 'custom', label: 'Custom'}
   ];
   window.ccodeModelTier = localStorage.getItem('ccode.model_tier') || 'Medium';

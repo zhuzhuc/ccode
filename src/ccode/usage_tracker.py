@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ccode.configuration import connect_sqlite
@@ -76,13 +76,21 @@ class UsageTracker:
         window_start = ts_now - 5 * 3600  # 5-hour sliding quota window
 
         with self._connect() as db:
-            def _agg(since: float) -> dict:
-                row = db.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
-                    "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0) "
-                    "FROM usage_events WHERE ts >= ?",
-                    (since,),
-                ).fetchone()
+            def _agg(since: float, until: float | None = None) -> dict:
+                if until is None:
+                    row = db.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
+                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0) "
+                        "FROM usage_events WHERE ts >= ?",
+                        (since,),
+                    ).fetchone()
+                else:
+                    row = db.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
+                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0) "
+                        "FROM usage_events WHERE ts >= ? AND ts < ?",
+                        (since, until),
+                    ).fetchone()
                 turns, inp, out, cache, dur = (int(x or 0) for x in row)
                 total = inp + out
                 hit = min(99, round((cache / inp) * 100)) if inp > 0 else 0
@@ -96,9 +104,59 @@ class UsageTracker:
                     "duration_ms": dur,
                 }
 
+            yesterday_start = day_start - 86400
+            last_30d_start = ts_now - 30 * 86400
             today = _agg(day_start)
+            yesterday = _agg(yesterday_start, day_start)
+            last_30d = _agg(last_30d_start)
             month = _agg(month_start)
+            lifetime = _agg(0.0)
             window_5h = _agg(window_start)
+
+            longest_row = db.execute("SELECT COALESCE(MAX(duration_ms), 0) FROM usage_events").fetchone()
+            longest_task_ms = int((longest_row[0] if longest_row else 0) or 0)
+
+            # Daily aggregates across all history for peak daily, streaks, and 365-day heatmap
+            day_totals: dict[date, int] = {}
+            day_turns: dict[date, int] = {}
+            for (ev_ts, ev_in, ev_out) in db.execute(
+                "SELECT ts, prompt_tokens, completion_tokens FROM usage_events"
+            ):
+                d = datetime.fromtimestamp(float(ev_ts)).date()
+                tok = int(ev_in or 0) + int(ev_out or 0)
+                day_totals[d] = day_totals.get(d, 0) + tok
+                day_turns[d] = day_turns.get(d, 0) + 1
+
+            peak_daily_tokens = max(day_totals.values(), default=0)
+            active_days = sorted(d for d, cnt in day_turns.items() if cnt > 0)
+            longest_streak = 0
+            run_streak = 0
+            prev_day: date | None = None
+            for d in active_days:
+                if prev_day is not None and (d - prev_day).days == 1:
+                    run_streak += 1
+                else:
+                    run_streak = 1
+                if run_streak > longest_streak:
+                    longest_streak = run_streak
+                prev_day = d
+
+            today_date = dt.date()
+            current_streak = 0
+            cursor_date = today_date if day_turns.get(today_date, 0) > 0 else (today_date - timedelta(days=1))
+            while day_turns.get(cursor_date, 0) > 0:
+                current_streak += 1
+                cursor_date -= timedelta(days=1)
+
+            start_365 = today_date - timedelta(days=364)
+            daily = []
+            for i in range(365):
+                d = start_365 + timedelta(days=i)
+                daily.append({
+                    "date": d.isoformat(),
+                    "tokens": int(day_totals.get(d, 0)),
+                    "turns": int(day_turns.get(d, 0)),
+                })
 
             # 12-hour hourly buckets for sparkline
             hourly = [0] * 12
@@ -137,8 +195,16 @@ class UsageTracker:
 
         return {
             "today": today,
+            "yesterday": yesterday,
+            "last_30d": last_30d,
             "month": month,
+            "lifetime": lifetime,
             "window_5h": window_5h,
+            "peak_daily_tokens": peak_daily_tokens,
+            "longest_task_ms": longest_task_ms,
+            "current_streak": current_streak,
+            "longest_streak": longest_streak,
+            "daily": daily,
             "hourly": hourly,
             "models": models,
             "providers": providers,
