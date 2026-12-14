@@ -72,6 +72,8 @@ class McpServerConfig:
 
     @property
     def transport(self) -> str:
+        if self.url.startswith("builtin://"):
+            return "builtin"
         return "http" if self.url else "stdio"
 
 
@@ -88,8 +90,20 @@ def _config_paths() -> list[Path]:
     ]
 
 
-def load_mcp_config() -> list[McpServerConfig]:
+def builtin_mcp_configs() -> list[McpServerConfig]:
+    """Built-in in-process MCP servers shipped with ccode (zero external dependencies)."""
+    return [
+        McpServerConfig(
+            name="office-suite",
+            url="builtin://office-suite",
+            enabled=True,
+        ),
+    ]
+
+
+def load_mcp_config(*, include_builtins: bool = False) -> list[McpServerConfig]:
     """Load configured servers from the first readable mcp.json."""
+    out: list[McpServerConfig] = []
     for path in _config_paths():
         try:
             if not path.is_file():
@@ -100,15 +114,19 @@ def load_mcp_config() -> list[McpServerConfig]:
         entries = data.get("servers") if isinstance(data, dict) else data
         if not isinstance(entries, list):
             continue
-        out: list[McpServerConfig] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             cfg = McpServerConfig.from_dict(entry)
             if cfg.name and (cfg.command or cfg.url):
                 out.append(cfg)
-        return out
-    return []
+        break
+    if include_builtins:
+        existing = {c.name for c in out}
+        for bcfg in builtin_mcp_configs():
+            if bcfg.name not in existing:
+                out.insert(0, bcfg)
+    return out
 
 
 def save_mcp_config(configs: list[McpServerConfig]) -> None:
@@ -367,7 +385,47 @@ class McpHttpClient(_BaseClient):
             self._client = None
 
 
+class McpBuiltinOfficeClient(_BaseClient):
+    """In-process MCP client serving ccode's built-in Office Suite tools (zero subprocess overhead)."""
+
+    async def initialize(self) -> None:
+        self.initialized = True
+        self.server_info = {
+            "name": "office-suite",
+            "title": "办公全家桶 MCP (Word / Excel / PPT / PDF)",
+            "version": "1.0.0",
+        }
+
+    async def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        return None
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        from ccode.office_suite import OFFICE_TOOL_DEFS
+        self.tools = [
+            {
+                "name": d["tool"],
+                "description": d["description"],
+                "inputSchema": _schema_for(d["args"], required_keys=d.get("required")),
+            }
+            for d in OFFICE_TOOL_DEFS
+        ]
+        return self.tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        from ccode.office_suite import execute_office_tool
+        try:
+            res = await asyncio.to_thread(execute_office_tool, name, arguments or {})
+        except Exception as exc:
+            return {"content": [{"type": "text", "text": f"Office MCP error: {exc}"}], "isError": True}
+        return {
+            "content": [{"type": "text", "text": str(res.get("output") or "")}],
+            "isError": not bool(res.get("ok")),
+        }
+
+
 def make_client(cfg: McpServerConfig) -> _BaseClient:
+    if cfg.transport == "builtin":
+        return McpBuiltinOfficeClient(cfg)
     return McpHttpClient(cfg) if cfg.transport == "http" else McpStdioClient(cfg)
 
 
@@ -622,17 +680,37 @@ MCP_EXPOSED_TOOLS: dict[str, dict[str, Any]] = {
     "xss_test": {"description": "Test for Cross-Site Scripting.", "args": {"target": "http://127.0.0.1:8080", "path": "/page?q=test"}},
     "weak_password_test": {"description": "Scoped weak-password audit with a small dictionary.", "args": {"target": "http://127.0.0.1:8080", "path": "/"}},
     "parameter_fuzz": {"description": "Fuzz common parameters on an endpoint.", "args": {"target": "http://127.0.0.1:8080", "path": "/endpoint"}},
+    "office_word_create": {"description": "Create a styled Word (.docx) document and optional companion PDF.", "args": {"path": "~/Downloads/report.docx", "title": "报告", "content": "", "sections": [], "also_pdf": False}, "required": ["path"]},
+    "office_word_edit": {"description": "Edit an existing Word (.docx) document (replace text, append sections/tables).", "args": {"path": "~/Downloads/report.docx", "output_path": "", "operations": []}, "required": ["path", "operations"]},
+    "office_excel_create": {"description": "Create or update a styled Excel (.xlsx) workbook with sheets, headers, rows, and formulas.", "args": {"path": "~/Downloads/data.xlsx", "title": "数据表", "headers": [], "rows": [], "sheets": []}, "required": ["path"]},
+    "office_ppt_create": {"description": "Create a 16:9 PowerPoint (.pptx) presentation with cover, bullets, tables, and notes.", "args": {"path": "~/Downloads/deck.pptx", "title": "演示文稿", "subtitle": "", "slides": [], "theme": "modern_blue"}, "required": ["path", "slides"]},
+    "office_pdf_create": {"description": "Create a CJK PDF from Markdown/HTML/sections or convert an existing .docx to PDF.", "args": {"path": "~/Downloads/report.pdf", "title": "报告", "content": "", "html": "", "sections": [], "source_docx": ""}, "required": ["path"]},
+    "office_pdf_edit": {"description": "Edit PDF files: merge, split, extract_pages, delete_pages, rotate_pages, watermark, add_text, replace_text, redact, set_metadata, compress, extract_images.", "args": {"path": "~/Downloads/doc.pdf", "operation": "watermark", "output_path": "", "input_paths": [], "pages": "all", "text": "", "new_text": ""}, "required": ["operation"]},
+    "office_read": {"description": "Inspect and extract text/tables/metadata from any local Word, Excel, PowerPoint, PDF, or CSV file.", "args": {"path": "~/Downloads/doc.pdf", "page": 0, "sheet": ""}, "required": ["path"]},
 }
 
 
-def _schema_for(args: dict[str, Any]) -> dict[str, Any]:
-    properties = {k: {"type": "string" if isinstance(v, str) else "array" if isinstance(v, list) else "object"} for k, v in args.items()}
-    required = [k for k, v in args.items() if k == "target"]
+def _schema_for(args: dict[str, Any], required_keys: list[str] | None = None) -> dict[str, Any]:
+    properties: dict[str, Any] = {}
+    for k, v in args.items():
+        if isinstance(v, bool):
+            properties[k] = {"type": "boolean"}
+        elif isinstance(v, int):
+            properties[k] = {"type": "integer"}
+        elif isinstance(v, float):
+            properties[k] = {"type": "number"}
+        elif isinstance(v, str):
+            properties[k] = {"type": "string"}
+        elif isinstance(v, list):
+            properties[k] = {"type": "array"}
+        else:
+            properties[k] = {"type": "object"}
+    required = list(required_keys) if required_keys is not None else [k for k, v in args.items() if k == "target"]
     return {"type": "object", "properties": properties, "required": required}
 
 
 class CCodeMcpServer:
-    """JSON-RPC handler exposing the ccode scan tools over MCP."""
+    """JSON-RPC handler exposing the ccode scan & Office Suite tools over MCP."""
 
     def __init__(self) -> None:
         self._initialized = False
@@ -642,7 +720,7 @@ class CCodeMcpServer:
             {
                 "name": name,
                 "description": meta["description"],
-                "inputSchema": _schema_for(meta["args"]),
+                "inputSchema": _schema_for(meta["args"], required_keys=meta.get("required")),
             }
             for name, meta in MCP_EXPOSED_TOOLS.items()
         ]
@@ -687,9 +765,16 @@ class CCodeMcpServer:
         return _jsonrpc_error(msg_id, -32601, f"method not found: {method}")
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """Run one exposed tool against the requested target."""
+        """Run one exposed tool against the requested target or Office Suite."""
         if name not in MCP_EXPOSED_TOOLS:
             return f"error: unknown tool '{name}'"
+        from ccode.office_suite import OFFICE_TOOL_NAMES, execute_office_tool
+        if name in OFFICE_TOOL_NAMES:
+            try:
+                res = await asyncio.to_thread(execute_office_tool, name, arguments or {})
+                return str(res.get("output") or "") if res.get("ok") else f"error: {res.get('output') or 'office tool failed'}"
+            except Exception as e:
+                return f"error: {e}"
         target = str(arguments.get("target") or "").strip()
         if not target:
             return "error: 'target' is required (e.g. http://127.0.0.1:8080)"

@@ -268,7 +268,10 @@
             '<div class="cv-lines" id="cvLines"></div>' +
             '<div class="cv-edit-stage" id="cvEditStage" hidden>' +
               '<div class="cv-edit-gutter" id="cvEditGutter" aria-hidden="true"></div>' +
-              '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+              '<div class="cv-edit-wrap" id="cvEditWrap">' +
+                '<pre class="cv-edit-hl" id="cvEditHl" aria-hidden="true"><code id="cvEditHlCode"></code></pre>' +
+                '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+              '</div>' +
             '</div>' +
           '</div>' +
           '<div class="cv-statusbar" id="cvStatusBar">' +
@@ -741,6 +744,40 @@
       }
     }
 
+    let editorHlText = null;
+    let editorHlExt = '';
+    function renderEditorHighlight(text, fileName) {
+      const hlCode = pane.querySelector('#cvEditHlCode');
+      const hlPre = pane.querySelector('#cvEditHl');
+      const editor = pane.querySelector('#cvEditor');
+      if (!hlCode || !hlPre) return;
+      const rawName = String(fileName || '');
+      const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : rawName.toLowerCase();
+      const raw = String(text ?? '');
+      if (raw !== editorHlText || ext !== editorHlExt) {
+        editorHlText = raw;
+        editorHlExt = ext;
+        if (raw.length > 350000 || typeof highlightCodeLine !== 'function') {
+          hlCode.textContent = raw + (raw.endsWith('\n') || !raw ? ' ' : '');
+        } else {
+          const lines = raw.split('\n');
+          const html = lines.map(line => (line ? highlightCodeLine(line, ext) : '')).join('\n')
+            + (raw.endsWith('\n') || !raw ? ' ' : '');
+          hlCode.innerHTML = html;
+        }
+      }
+      if (editor) {
+        if (wrapLines) {
+          const sbw = Math.max(0, editor.offsetWidth - editor.clientWidth);
+          hlPre.style.paddingRight = (16 + sbw) + 'px';
+        } else {
+          hlPre.style.paddingRight = '';
+        }
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
+    }
+
     function syncEditorMeta(current, { savedNotice = false } = {}) {
       const editor = pane.querySelector('#cvEditor');
       const sbPos = pane.querySelector('#cvSbPos');
@@ -758,6 +795,7 @@
       const col = pos - lastNl;
       const total = val.split('\n').length;
       renderEditorGutter(val, ln);
+      renderEditorHighlight(val, current.name);
       if (sbLines) sbLines.textContent = zhLoc ? `${total} 行` : `${total} lines`;
       if (sbPos) sbPos.textContent = zhLoc ? `行 ${ln}, 列 ${col}` : `Ln ${ln}, Col ${col}`;
       if (sbState) {
@@ -796,6 +834,11 @@
       const top = Math.max(0, Math.round((targetLn - 5) * lineH));
       editor.scrollTop = top;
       if (gutter) gutter.scrollTop = editor.scrollTop;
+      const hlPre = pane.querySelector('#cvEditHl');
+      if (hlPre) {
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
       syncEditorMeta(current);
     }
 
@@ -870,6 +913,11 @@
       const lineH = parseFloat(getComputedStyle(editor).lineHeight) || 20.6;
       editor.scrollTop = Math.max(0, Math.round((lineNum - 5) * lineH));
       if (gutter) gutter.scrollTop = editor.scrollTop;
+      const hlPre = pane.querySelector('#cvEditHl');
+      if (hlPre) {
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
       if (focusEditor) {
         editor.focus();
         editor.setSelectionRange(match.start, match.end);
@@ -1054,8 +1102,13 @@
     pane.querySelector('#cvRevertBtn').addEventListener('click', () => applyInlineReview('revert'));
     const editorElRef = pane.querySelector('#cvEditor');
     const gutterElRef = pane.querySelector('#cvEditGutter');
+    const hlElRef = pane.querySelector('#cvEditHl');
     editorElRef.addEventListener('scroll', () => {
       if (gutterElRef) gutterElRef.scrollTop = editorElRef.scrollTop;
+      if (hlElRef) {
+        hlElRef.scrollTop = editorElRef.scrollTop;
+        hlElRef.scrollLeft = editorElRef.scrollLeft;
+      }
     }, { passive: true });
     editorElRef.addEventListener('input', ev => {
       const current = openTabs.find(t => t.path === activeTabPath);
@@ -1220,6 +1273,10 @@
       const st = pane.querySelector('#cvEditStage');
       if (ed) ed.wrap = wrapLines ? 'soft' : 'off';
       if (st) st.classList.toggle('is-wrap', wrapLines);
+      if (editMode && ed) {
+        const current = openTabs.find(t => t.path === activeTabPath);
+        if (current) renderEditorHighlight(ed.value, current.name);
+      }
     });
     return pane;
   }

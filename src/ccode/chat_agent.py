@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from ccode.api_models import ChatRequest
 from ccode.conversations import context_window, memory_prompt, refresh_memory
 from ccode.chat_support import (
-    is_conversation_only, may_need_tools, requested_home_file, clean_reply, directory_result, _progress_delta, _progress_reset,
+    is_conversation_only, is_office_task, may_need_tools, requested_home_file, clean_reply, directory_result, _progress_delta, _progress_reset,
     _PROP_TYPES,
     _PLACEHOLDER_RE,
     _DIR_WORDS,
@@ -37,6 +37,9 @@ from ccode.chat_support import (
     _needs_data_rewrite,
     _raw_output_answer,
     _looks_ungrounded,
+    _looks_like_fabricated_tool_transcript,
+    _sanitize_historical_text,
+    _strip_fabricated_tool_transcript,
     _extract_tool_call,
     is_schema_or_tutorial_dump
 )
@@ -96,6 +99,8 @@ _HOST_CORE_TOOLS = {
     "mac_screenshot", "mac_notify", "mac_network_services",
     "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
+    "office_word_create", "office_word_edit", "office_excel_create", "office_ppt_create",
+    "office_pdf_create", "office_pdf_edit", "office_read",
     "http_request", "note", "finish",
 }
 
@@ -269,9 +274,16 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     wants_files = bool(re.search(r"文件|目录|桌面|下载|文档|主目录|文件夹|路径|列出|读取|创建|新建|建一个|删除|删掉|移动|复制|重命名|压缩|解压|整理|清理|file|dir|folder|desktop|downloads|documents|home|list|read|create|mkdir|delete|remove|copy|move", msg, re.I))
     wants_bg_term = bool(re.search(r"后台|日志|已安装|有哪些工具|background|logs?|installed tools", msg, re.I))
     wants_http = bool(re.search(r"https?://|\b(?:http|curl|api|request|fetch|url)\b", msg, re.I))
+    wants_office = is_office_task(msg)
 
     if host_machine_query:
         selected.update({sys_tool, "host_info", "terminal_run"})
+    if wants_office:
+        selected.update({
+            "office_word_create", "office_word_edit", "office_excel_create",
+            "office_ppt_create", "office_pdf_create", "office_pdf_edit", "office_read",
+            "host_folder_read", "host_file_read", "host_file_list", "terminal_run",
+        })
     if wants_process and os_prefix:
         selected.update({f"{os_prefix}process_list", f"{os_prefix}process_kill", sys_tool, "terminal_run"})
     if wants_network and os_prefix:
@@ -379,8 +391,9 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
+        office_task = is_office_task(request.message)
         tools = None
-        if not is_ask_mode and not pure_chitchat and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and not pure_chitchat and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
@@ -601,6 +614,19 @@ Remember you are a helpful security assistant, not a malicious tool. Only help
 with legal, authorized security research and CTFs!
 Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]" transcript blocks in your reply — invoke real tools when needed, or write your direct answer to the user.
 """
+        if office_task and tools is not None:
+            tail_prompt += """
+## Active Skill: 办公全家桶 MCP & Skill (Word / Excel / PPT / PDF)
+你已自动激活内置的「办公全家桶」MCP 与 Skill，以下原生工具可直接调用且已预装全部依赖，**无需**通过 `terminal_run` 探测 `python-docx` / `openpyxl` / `pymupdf` / LibreOffice / Word COM：
+- `office_word_create`: 直接生成专业排版 Word (`.docx`)，支持 Markdown 标题/列表/表格/代码块与结构化 `sections`；设置 `also_pdf=true` 可**一步同时产出 `.docx` 和 `.pdf`**。
+- `office_word_edit`: 修改已有 `.docx`（替换文本、追加标题/段落/列表/表格、删除段落）。
+- `office_excel_create`: 直接生成或更新多工作表样式 Excel (`.xlsx`)，支持公式（`=SUM(...)`）、自动列宽与冻结表头。
+- `office_ppt_create`: 直接生成 16:9 宽屏 PowerPoint (`.pptx`)，支持封面、要点页、表格页、双栏对比页与备注。
+- `office_pdf_create`: 从 Markdown/HTML/结构化段落直接生成中文矢量 PDF，或通过 `source_docx` 将 Word 转为 PDF（自动兜底，不依赖外部软件）。
+- `office_pdf_edit`: 直接编辑已有 PDF（`merge` 合并、`split`/`extract_pages` 拆分提取、`delete_pages` 删页、`rotate_pages` 旋转、`watermark` 加水印、`add_text` 插字、`replace_text`/`redact` 替换与脱敏、`compress` 压缩、`extract_images` 提图）。
+- `office_read`: 直接按本地路径读取任意 `.docx`/`.xlsx`/`.pptx`/`.pdf`/`.csv` 文件。
+规则：生成或修改文档后，务必在最终回复中清晰列出输出文件的完整绝对路径、文件大小与页数/表数。
+"""
         tail_prompt += _model_prompt_hint(request.provider, request.model)
         if request._resume_context:
             tail_prompt += '\n\n## Recovery checkpoint\n' + request._resume_context
@@ -616,12 +642,13 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         native_system_prompt = base_system_prompt + native_tool_block + tail_prompt
         system_prompt = base_system_prompt + text_tool_block + tail_prompt
 
-        def _format_hist_observation(raw_obs: str, limit: int = 4000) -> str:
-            body = str(raw_obs or "").strip()
-            body = re.sub(r"^(?:Tool result:\s*)+", "", body, flags=re.I)
+        def _format_hist_observation(raw_obs: str, limit: int = 2400) -> str:
+            body = _sanitize_historical_text(raw_obs)
             if len(body) > limit:
                 body = body[:limit] + " …(truncated)"
-            return f"[Prior tool output — reference only]\n{body}"
+            if not body:
+                return ""
+            return f"<context_excerpt>\n{body}\n</context_excerpt>"
 
         def _history_text() -> str:
             parts = []
@@ -632,7 +659,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 elif role == "assistant":
                     parts.append(f"Assistant: {content}")
                 else:
-                    parts.append(_format_hist_observation(content, 4000))
+                    obs_excerpt = _format_hist_observation(content, 2400)
+                    if obs_excerpt:
+                        parts.append(obs_excerpt)
             return "\n\n".join(parts)
 
         steps: list[dict[str, object]] = []
@@ -695,6 +724,13 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         return '{"tool"' in compact or '"tool":' in compact or (len(compact) < 12 and '{"tool"'.startswith(compact))
                     return False
                 return len(s) < 3 and "```".startswith(s)
+            if allow_tools and (
+                low.startswith("[prior tool output")
+                or (len(low) < 18 and "[prior tool output".startswith(low))
+                or low.startswith("tool result")
+                or (len(low) < 11 and "tool result".startswith(low))
+            ):
+                return True
             return False
 
         async def guided_native(messages, schemas):
@@ -747,8 +783,17 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                     _progress_delta(conversation_id, joined)
                                     emitted = True
                             else:
-                                if not buffered and ('```json' in joined or '{"tool"' in joined or '"tool":' in joined):
-                                    # Stop streaming raw tool-call JSON into the user bubble.
+                                if not buffered and (
+                                    '```json' in joined
+                                    or '{"tool"' in joined
+                                    or '"tool":' in joined
+                                    or (schemas and (
+                                        '[Prior tool output' in joined
+                                        or 'Tool result for ' in joined
+                                        or '[Archived output: tool_output_read(' in joined
+                                    ))
+                                ):
+                                    # Stop streaming raw tool-call JSON or fabricated tool transcripts into the user bubble.
                                     buffered = True
                                 if not buffered and not tool_calls:
                                     _progress_delta(conversation_id, delta)
@@ -758,10 +803,11 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     full_content = "".join(content_parts).strip()
                     full_reasoning = "".join(reasoning_parts).strip()
                     extracted_text_tool = (not tool_calls and full_content and _extract_tool_call(full_content) is not None)
-                    if (tool_calls or extracted_text_tool) and emitted:
+                    fabricated_transcript = bool(schemas and not tool_calls and full_content and _looks_like_fabricated_tool_transcript(full_content))
+                    if (tool_calls or extracted_text_tool or fabricated_transcript) and emitted:
                         _progress_reset(conversation_id)
                         emitted = False
-                    elif buffered and full_content and not tool_calls and not extracted_text_tool:
+                    elif buffered and full_content and not tool_calls and not extracted_text_tool and not fabricated_transcript:
                         _progress_delta(conversation_id, full_content)
                         emitted = True
                     out_dict: dict[str, Any] = {"content": full_content, "tool_calls": tool_calls, "emitted": emitted}
@@ -844,6 +890,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         }
                         steps.append(r_step)
                         _progress_add(conversation_id, r_step)
+                    if _looks_like_fabricated_tool_transcript(response):
+                        response = _strip_fabricated_tool_transcript(response)
                     response = clean_reply(response)
                     if buffered and response:
                         _progress_delta(conversation_id, response)
@@ -857,9 +905,19 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
 
         response = ""
         recovery_attempts = 0
+        max_consecutive_failures = 2
+        recovery_exhausted = False
         verification = await asyncio.to_thread(ProjectVerification, request.folder_path) if (request.folder_path and not is_plan_mode) else None
         rerouted = 0
-        max_tool_calls = 20 if request.folder_path else 6
+        fake_transcript_retries = 0
+        try:
+            env_max_tools = int(os.environ.get("CCODE_MAX_TOOL_CALLS") or 0)
+        except ValueError:
+            env_max_tools = 0
+        if env_max_tools > 0:
+            max_tool_calls = max(8, min(env_max_tools, 80))
+        else:
+            max_tool_calls = 48 if (request.folder_path or office_task) else 32
         cjk = any("\u4e00" <= ch <= "\u9fff" for ch in request.message)
         lang_note = ("\n\nIMPORTANT: the user wrote Chinese. Write your entire reply in "
                      "Simplified Chinese (简体中文), including list items.") if cjk else ""
@@ -882,10 +940,14 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     _append_native_user(str(past.get("content", "")))
                 elif role == "assistant":
                     content = str(past.get("content", ""))
+                    if _looks_like_fabricated_tool_transcript(content):
+                        content = _strip_fabricated_tool_transcript(content)
                     if content:
                         native_msgs.append({"role": "assistant", "content": content})
                 else:
-                    _append_native_user(_format_hist_observation(str(past.get("content", "")), 4000))
+                    hist_excerpt = _format_hist_observation(str(past.get("content", "")), 2400)
+                    if hist_excerpt:
+                        _append_native_user(hist_excerpt)
             _append_native_user(request.message + lang_note)
 
         def add_observation(text, observation, pending_call=None, reasoning_content=None):
@@ -1094,6 +1156,29 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                             }
                             pending_call = None
                 if data is None:
+                    # Fabricated tool-transcript guard: reject replies where the model
+                    # role-plays '[Prior tool output]' / 'Tool result for ...' / 'CCode:'
+                    # in plain text instead of actually invoking a real tool.
+                    if (not final_round and fake_transcript_retries < 2
+                            and turn < max_tool_calls - 1
+                            and _looks_like_fabricated_tool_transcript(text)):
+                        if round_emitted:
+                            _progress_reset(conversation_id)
+                        fake_transcript_retries += 1
+                        nudge = (
+                            "Answer REJECTED: you simulated fake tool execution in plain text "
+                            "(writing '[Prior tool output]', 'Tool result for ...', '[exit ...]', or 'CCode:') "
+                            "instead of calling a real function tool. NEVER invent or role-play command output. "
+                            "Call the REAL function tool right now via native tool calling "
+                            "(e.g. `terminal_run`, `host_folder_read`, or `host_file_read`) to inspect the actual "
+                            "files, wait for the real result, and only then write your answer."
+                        )
+                        if native and native_msgs is not None:
+                            native_msgs.append({"role": "user", "content": nudge})
+                        else:
+                            conversation.append({"role": "observation", "content": nudge})
+                        response = ""
+                        continue
                     if await verify_before_finish(text, can_repair=not final_round):
                         if round_emitted:
                             _progress_reset(conversation_id)
@@ -1264,10 +1349,27 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
 
                 summary = action.command or action.path or action.message or action.reason or ""
                 meta = getattr(result, "metadata", {}) or {}
+                generated_files: list[dict[str, object]] = []
+                if ok and action.tool in {
+                    "office_word_create", "office_word_edit", "office_excel_create",
+                    "office_ppt_create", "office_pdf_create", "office_pdf_edit",
+                    "win_screenshot", "mac_screenshot",
+                }:
+                    for p_key, sz_key in (("path", "size_human"), ("pdf_path", "pdf_size_human")):
+                        gp = meta.get(p_key)
+                        if isinstance(gp, str) and gp.strip():
+                            gp_path = Path(gp)
+                            generated_files.append({
+                                "path": gp,
+                                "name": gp_path.name,
+                                "kind": gp_path.suffix.lstrip(".").lower() or "file",
+                                "size_human": str(meta.get(sz_key) or ""),
+                            })
                 steps.append({"tool": action.tool, "call_id": call_id, "reason": action.reason,
                               "path": meta.get("path") or action.path,
                               "added": meta.get("added"), "removed": meta.get("removed"),
                               "start_line": meta.get("start_line"), "end_line": meta.get("end_line"),
+                              **({"generated_files": generated_files} if generated_files else {}),
                               "status": "pending" if meta.get("status") == "pending" else ("completed" if ok else "failed"),
                               "approval_id": meta.get("approval_id"),
                               "exit_code": meta.get("exit_code"),
@@ -1305,15 +1407,18 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     if await asyncio.to_thread(verification.observe, changed=effective_write):
                         _progress_add(conversation_id, {'type': 'verification', **verification.evidence})
 
-                if not ok and steps[-1].get('status') not in {'pending', 'denied', 'cancelled'}:
+                if ok:
+                    recovery_attempts = 0
+                elif steps[-1].get('status') not in {'pending', 'denied', 'cancelled'}:
                     recovery_attempts += 1
                     diagnosis = diagnose(output)
-                    recovery_note = diagnosis['hint'] + f" 恢复预算：{recovery_attempts}/2。"
+                    recovery_note = diagnosis['hint'] + f" 连续重试：{recovery_attempts}/{max_consecutive_failures}。"
                     _progress_add(conversation_id, {'type': 'diagnostic', 'summary': recovery_note,
                                                    'category': diagnosis['category'], 'status': 'failed'})
                     output += "\nRecovery guidance: " + recovery_note
-                    if recovery_attempts >= 2:
-                        response = "执行遇到连续问题，已达到本轮恢复上限。\n" + recovery_note + "\n" + output[-1600:]
+                    if recovery_attempts >= max_consecutive_failures:
+                        recovery_exhausted = True
+                        response = "执行遇到连续问题，已达到本轮连续失败上限。\n" + recovery_note + "\n" + output[-1600:]
                         break
 
                 obs = preview(output, 6000)
@@ -1372,7 +1477,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 and (s.get("tool") == "host_file_list"
                      or str(s.get("summary") or "").lstrip().startswith("ls"))
                 for s in steps)
-            if (recovery_attempts < 2 and tools is not None and dir_match
+            if (not recovery_exhausted and tools is not None and dir_match
                     and is_followup_list
                     and not list_ok):
                 dirpath = _DIR_WORDS[dir_match.group(0).lower()]
@@ -1406,7 +1511,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         # A tool can run fine while the model closes with "已列出" — useless to the
         # user, who never sees tool output. Ask once for a self-contained rewrite
         # when the answer is clearly thinner than the data it just received.
-        if recovery_attempts < 2 and steps and _answer_unusable(response, steps):
+        if not recovery_exhausted and steps and _answer_unusable(response, steps):
             try:
                 repair = (
                     system_prompt +
@@ -1430,7 +1535,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         wants_list = bool(re.search(
             r"列出|列举|列一下|全部|所有文件|有哪些|什么文件|哪些文件|有什么|清单|文件列表|"
             r"list\s+(all|the)|what.*(files|dirs)", request.message, re.I)) or (dir_match is not None and is_followup_list)
-        if recovery_attempts < 2 and steps and (
+        if not recovery_exhausted and steps and (
                 is_schema_or_tutorial_dump(response)
                 or not _ls_covered(response, steps, strict=wants_list)):
             synth = _format_ls_answer(steps, cjk) or _tool_synthesised_answer(steps, cjk)
@@ -1438,11 +1543,13 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 response = synth
         # Still unusable (raw JSON, a dodge, an empty reply)? Build the answer from
         # the tool output itself — honest, verifiable, and always readable.
-        if recovery_attempts < 2 and steps and _answer_unusable(response, steps):
+        if not recovery_exhausted and steps and _answer_unusable(response, steps):
             fallback = _tool_synthesised_answer(steps, cjk)
             if fallback:
                 response = fallback
 
+        if _looks_like_fabricated_tool_transcript(response):
+            response = _strip_fabricated_tool_transcript(response)
         response = clean_reply(response)
         if verification:
             evidence = verification.evidence
@@ -1465,7 +1572,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         conversation.append({"role": "assistant", "content": response})
         return {"response": response, "conversation_id": conversation_id,
                 "mode": chat_mode,
-                "status": "failed" if recovery_attempts >= 2 or (verification and verification.evidence['status'] == 'failed') else "completed",
+                "status": "failed" if recovery_exhausted or (verification and verification.evidence['status'] == 'failed') else "completed",
                 "verification": verification.evidence if verification else {'status': 'not_verified', 'checks': [], 'repair_attempts': 0, 'reason': '本轮未验证项目修改。'},
                 "steps": steps, "directory": directory_result(steps),
                 "tool_calls": sum(1 for s in steps if not _is_think(s)),

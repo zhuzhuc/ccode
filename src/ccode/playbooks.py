@@ -278,6 +278,84 @@ PLAYBOOKS: dict[str, Playbook] = {
             PlaybookStep("note", message="IOC scan complete: review extracted URLs/IPs/emails/domains above.", reason="Summary"),
         ],
     ),
+
+    # ── Built-in Office Suite Skills (auto-activated in chat for Word / Excel / PPT / PDF) ──
+    "office_suite": Playbook(
+        name="办公全家桶 (Word / Excel / PPT / PDF)",
+        description="一站式生成、编辑与解析 Word (.docx)、Excel (.xlsx)、PowerPoint (.pptx) 与 PDF (.pdf) 文档，支持中文排版、样式表格与一键双格式导出。",
+        icon="📑",
+        max_steps=16,
+        category="office",
+        tags=["office", "word", "excel", "ppt", "pdf", "report"],
+        estimated_minutes=1,
+        prompt=(
+            "你已激活「办公全家桶 (Office Suite)」技能。优先直接调用内置工具 "
+            "`office_word_create`、`office_word_edit`、`office_excel_create`、`office_ppt_create`、"
+            "`office_pdf_create`、`office_pdf_edit`、`office_read` 完成文档生成与修改，"
+            "无需通过命令行反复探测 python-docx / openpyxl / LibreOffice / Word COM。"
+            "生成 Word + PDF 报告时直接用 `office_word_create(..., also_pdf=True)` 一步同时产出。"
+        ),
+        steps=[
+            PlaybookStep("office_word_create", reason="Generate styled Word (.docx) and optional companion PDF"),
+            PlaybookStep("office_excel_create", reason="Generate styled Excel (.xlsx) workbook", optional=True),
+            PlaybookStep("office_ppt_create", reason="Generate PowerPoint (.pptx) presentation", optional=True),
+            PlaybookStep("office_pdf_edit", reason="Edit, merge, watermark, or redact PDF", optional=True),
+        ],
+    ),
+    "office_pdf_studio": Playbook(
+        name="PDF 专业生成与编辑",
+        description="从 Markdown/HTML/Word 生成中文矢量 PDF，或对已有 PDF 执行合并、拆分、提取/删除/旋转页面、加水印、插入文字、替换/脱敏文本与压缩。",
+        icon="📕",
+        max_steps=10,
+        category="office",
+        tags=["office", "pdf", "merge", "watermark", "redact"],
+        estimated_minutes=1,
+        prompt=(
+            "使用 `office_pdf_create` 生成或从 Word 转换 PDF，使用 `office_pdf_edit` 执行 PDF "
+            "合并 (merge)、拆分/提取页 (split/extract_pages)、删除页 (delete_pages)、旋转 (rotate_pages)、"
+            "水印 (watermark)、加文字 (add_text)、替换/脱敏 (replace_text/redact) 与压缩 (compress)。"
+        ),
+        steps=[
+            PlaybookStep("office_read", reason="Inspect source PDF pages and metadata", optional=True),
+            PlaybookStep("office_pdf_create", reason="Generate or convert PDF", optional=True),
+            PlaybookStep("office_pdf_edit", reason="Apply PDF edit operation", optional=True),
+        ],
+    ),
+    "office_report_builder": Playbook(
+        name="项目与数据分析报告 (Word + PDF)",
+        description="自动读取项目源码或数据文件，一步生成带目录层级、专业表格与页脚的 Word (.docx) 与 PDF (.pdf) 双格式报告。",
+        icon="📝",
+        max_steps=20,
+        category="office",
+        tags=["office", "report", "word", "pdf"],
+        estimated_minutes=2,
+        prompt=(
+            "先读取真实项目文件或数据，整理成结构化 Markdown（含标题层级与对比表格），"
+            "随后调用 `office_word_create(..., also_pdf=True)` 一步同时产出 `.docx` 和 `.pdf` 报告，"
+            "并在回复中明确列出输出文件的完整路径与大小。"
+        ),
+        steps=[
+            PlaybookStep("host_folder_read", reason="Inspect target project or dataset"),
+            PlaybookStep("office_word_create", reason="Generate Word + PDF executive report"),
+        ],
+    ),
+    "office_spreadsheet_deck": Playbook(
+        name="Excel 表格与 PPT 汇报生成",
+        description="快速创建多工作表 Excel（含样式表头、自动列宽、筛选与公式）以及 16:9 宽屏 PowerPoint 演示文稿。",
+        icon="📊",
+        max_steps=12,
+        category="office",
+        tags=["office", "excel", "ppt", "slides"],
+        estimated_minutes=1,
+        prompt=(
+            "使用 `office_excel_create` 构建结构化多表 Excel（支持公式与自动列宽），"
+            "使用 `office_ppt_create` 构建 16:9 宽屏 PPT（含封面、要点页、表格页、双栏对比页与演讲者备注）。"
+        ),
+        steps=[
+            PlaybookStep("office_excel_create", reason="Create styled Excel workbook", optional=True),
+            PlaybookStep("office_ppt_create", reason="Create widescreen PowerPoint deck", optional=True),
+        ],
+    ),
 }
 
 

@@ -12,10 +12,18 @@ _PROP_TYPES = {
     "url": "string", "target": "string", "param_name": "string", "test_payload": "string",
     "query": "string", "search_query": "string", "log_id": "string", "expected_sha256": "string",
     "content": "string",
-    "params": "object", "headers": "object", "data": "object", "json_data": "object",
+    "params": "object", "headers": "object", "data": "object", "json_data": "object", "metadata": "object",
     "timeout": "integer", "offset": "integer", "start_line": "integer", "end_line": "integer",
-    "approved": "boolean",
+    "angle": "integer", "page": "integer",
+    "font_size": "number", "x": "number", "y": "number",
+    "approved": "boolean", "also_pdf": "boolean", "append_to_existing": "boolean",
     "edits": "array", "wordlist": "array", "ports": "array",
+    "sections": "array", "sheets": "array", "slides": "array", "rows": "array",
+    "operations": "array", "input_paths": "array",
+    "subtitle": "string", "header": "string", "footer": "string", "output_path": "string",
+    "source_docx": "string", "operation": "string", "pages": "string", "text": "string",
+    "new_text": "string", "color": "string", "sheet": "string", "theme": "string",
+    "html": "string", "page_size": "string",
 }
 
 # Paths copied from an LLM's training data instead of the actual machine:
@@ -51,10 +59,24 @@ def requested_home_file(message: str) -> str | None:
     return None
 
 
+_OFFICE_TASK_RE = re.compile(
+    r"word|docx|excel|xlsx|\bxls\b|\bpptx?\b|powerpoint|pdf|幻灯片|演示文稿|工作簿|电子表格|"
+    r"水印|合并\s*pdf|拆分\s*pdf|修改\s*pdf|编辑\s*pdf|转\s*pdf|导出\s*pdf|"
+    r"(?:生成|写一份|写个|制作|创建|导出|整理|汇总).{0,20}(?:报告|文档|表格|合同|简历|方案|总结|汇报|清单|报表)|"
+    r"(?:generate|create|make|export|edit|merge|split|watermark|convert).{0,24}(?:word|docx|excel|xlsx|ppt|pptx|pdf|report|spreadsheet|slides?|deck)",
+    re.I,
+)
+
+
+def is_office_task(message: str) -> bool:
+    """True when the user is asking to create, edit, convert, or inspect Office/PDF documents."""
+    return bool(_OFFICE_TASK_RE.search(message or ""))
+
+
 def may_need_tools(message: str, has_file: bool = False) -> bool:
     if is_conversation_only(message):
         return False
-    if has_file or requested_home_file(message) or re.search(r"vimdc", message, re.I):
+    if has_file or is_office_task(message) or requested_home_file(message) or re.search(r"vimdc", message, re.I):
         return True
     return bool(re.search(
         r"帮我|替我|给我(?:查|找|看|建|写|改|删|装|开|关|测|跑|拉|推|清|打|发|做)|"
@@ -240,12 +262,14 @@ def _tool_schemas(descriptions: list[dict[str, object]]) -> list[dict[str, objec
         props: dict[str, object] = {"reason": {"type": "string"}}
         example = desc.get("args") if isinstance(desc.get("args"), dict) else {}
         for key, value in example.items():
-            kind = _PROP_TYPES.get(key)
+            kind = "array" if isinstance(value, list) else _PROP_TYPES.get(key)
             if kind is None:
                 if isinstance(value, bool):
                     kind = "boolean"
                 elif isinstance(value, int):
                     kind = "integer"
+                elif isinstance(value, float):
+                    kind = "number"
                 elif isinstance(value, list):
                     kind = "array"
                 elif isinstance(value, dict):
@@ -259,8 +283,12 @@ def _tool_schemas(descriptions: list[dict[str, object]]) -> list[dict[str, objec
                     'properties': {'old_text': {'type': 'string'}, 'new_text': {'type': 'string'}},
                     'required': ['old_text', 'new_text'],
                 }
+            elif key in {'sections', 'sheets', 'slides', 'operations'}:
+                prop_schema['items'] = {'type': 'object'}
+            elif key == 'rows':
+                prop_schema['items'] = {'type': 'array', 'items': {'type': 'string'}}
             elif kind == "array":
-                item_type = "integer" if value and isinstance(value[0], int) else "string"
+                item_type = "integer" if value and isinstance(value[0], int) else ("object" if value and isinstance(value[0], dict) else "string")
                 prop_schema['items'] = {"type": item_type}
             props[key] = prop_schema
         schemas.append({"type": "function", "function": {
@@ -508,6 +536,72 @@ def _looks_ungrounded(answer: str, steps: list[dict[str, object]]) -> bool:
         return True                     # no data at all to ground on
     hits = sum(1 for b in bullets if b and b in blob)
     return hits == 0
+
+
+_FAKE_PRIOR_TAG_RE = re.compile(r"(?im)(?:^|\n)\s*\[Prior tool output[^\]]*\]")
+_FAKE_TOOL_RESULT_RE = re.compile(
+    r"(?im)(?:^|\n|\s)Tool result(?:\s+for\s+[a-zA-Z0-9_]+)?\s*(?:\(\s*ok\s*=\s*(?:True|False)\b|[:：]\s*(?:Tool result|Command:|Output:))"
+)
+_FAKE_EXIT_META_RE = re.compile(r"(?i)\[exit\s+-?\d+\s*·\s*\d+\s*ms\s*·\s*cwd\s+[^\]]+\]")
+_FAKE_ARCHIVED_OUT_RE = re.compile(r"(?i)\[Archived output:\s*tool_output_read\([^\]]*\]")
+_FAKE_SPEAKER_LINE_RE = re.compile(r"(?m)(?:^|\n)\s*(?:CCode|ccode)\s*[:：]\s*(?=\n|$)")
+
+
+def _looks_like_fabricated_tool_transcript(text: str) -> bool:
+    """True when a model writes fake harness tool-output transcripts in plain text instead of calling tools."""
+    s = str(text or "")
+    if not s.strip():
+        return False
+    if _FAKE_PRIOR_TAG_RE.search(s):
+        return True
+    if _FAKE_TOOL_RESULT_RE.search(s):
+        return True
+    if _FAKE_ARCHIVED_OUT_RE.search(s):
+        return True
+    if _FAKE_EXIT_META_RE.search(s) and (
+        "Command:" in s or "Output:" in s or _FAKE_SPEAKER_LINE_RE.search(s) or re.search(r"(?i)\btool result\b", s)
+    ):
+        return True
+    if _FAKE_SPEAKER_LINE_RE.search(s) and (
+        re.search(r"(?im)^\s*(?:Command|Output)\s*:", s) or _FAKE_EXIT_META_RE.search(s)
+    ):
+        return True
+    return False
+
+
+def _sanitize_historical_text(text: str) -> str:
+    """Strip internal harness transcript markers from historical messages before re-sending to the LLM."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = _FAKE_PRIOR_TAG_RE.sub("\n", s)
+    s = re.sub(
+        r"(?im)(?:^|\s)Tool result(?:\s+for\s+[a-zA-Z0-9_]+)?\s*(?:\([^)\n]*\)|[:：])?[ \t]*\n?",
+        "\n",
+        s,
+    )
+    s = re.sub(r"(?im)^[ \t]*Command:[ \t]*[^\n]*\n?", "", s)
+    s = re.sub(r"(?im)^[ \t]*Output:[ \t]*\n?", "", s)
+    s = _FAKE_ARCHIVED_OUT_RE.sub("", s)
+    s = _FAKE_EXIT_META_RE.sub("", s)
+    s = _FAKE_SPEAKER_LINE_RE.sub("\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _strip_fabricated_tool_transcript(text: str) -> str:
+    """Best-effort last-resort removal of fabricated tool transcript prefix if retries are exhausted."""
+    s = str(text or "").strip()
+    if not _looks_like_fabricated_tool_transcript(s):
+        return s
+    # If the model appended a real summary after the last fake CCode:/[exit ...] block, keep that tail.
+    matches = list(re.finditer(r"(?m)(?:(?:^|\n)\s*(?:CCode|ccode)\s*[:：]\s*|\[exit\s+-?\d+\s*·\s*\d+\s*ms[^\]]*\]\s*(?:\[Archived output:[^\]]*\]\s*)?(?:(?:CCode|ccode)\s*[:：]\s*)?)", s))
+    if matches:
+        tail = s[matches[-1].end():].strip()
+        if tail and not _looks_like_fabricated_tool_transcript(tail):
+            return tail
+    cleaned = _sanitize_historical_text(s)
+    return cleaned or s
 
 
 def _extract_tool_call(text: str) -> dict[str, object] | None:

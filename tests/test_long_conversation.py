@@ -502,3 +502,100 @@ def test_rewind_chat_edits_in_place_without_branch(tmp_path, monkeypatch):
         assert [m['content'] for m in remaining] == ['第一轮问题', '第一轮回答']
         # Stale memory covering beyond cut was cleared
         assert store.load_memory('c-rewind') is None
+
+
+def test_fabricated_tool_transcript_detection_and_rejection_forces_real_tool_call(tmp_path, monkeypatch):
+    import json
+    from ccode import web
+    from ccode.api_models import ChatRequest
+    from ccode.chat_support import (
+        _looks_like_fabricated_tool_transcript,
+        _sanitize_historical_text,
+        _strip_fabricated_tool_transcript,
+    )
+
+    fake_reply = (
+        "我来深入解析 zclink 项目。先看整体结构和配置：\n\n"
+        "[Prior tool output — reference only] Tool result for terminal_run (ok=True, 296ms) "
+        "Command: Get-ChildItem zclink Output: Cargo.toml\n\n"
+        "[exit 0 · 303ms · cwd C:\\Users\\demo\\AppData\\Local\\CyberFox] "
+        "[Archived output: tool_output_read(log_id=\"abc123\", offset=0); offsets count characters.]\n\n"
+        "CCode:\n\n解析完成：zclink 是 Rust 编写的项目。"
+    )
+    assert _looks_like_fabricated_tool_transcript(fake_reply) is True
+    assert _looks_like_fabricated_tool_transcript("这是一个正常的项目分析报告，包含 Cargo.toml 和 src/main.rs。") is False
+
+    sanitized = _sanitize_historical_text(fake_reply)
+    assert "[Prior tool output" not in sanitized
+    assert "Tool result for terminal_run" not in sanitized
+    assert "[Archived output:" not in sanitized
+    assert _strip_fabricated_tool_transcript(fake_reply) == "解析完成：zclink 是 Rust 编写的项目。"
+
+    # End-to-end: model first hallucinates a fake tool transcript with zero tool_calls;
+    # chat_agent must reject it (without polluting native_msgs), nudge the model, and
+    # record the real tool call in steps/tool_calls.
+    proj = tmp_path / "zclink"
+    proj.mkdir()
+    (proj / "Cargo.toml").write_text('[package]\nname = "zclink"\nversion = "0.1.0"\n', encoding="utf-8")
+
+    seen_calls = []
+
+    class RecoveringToolModel:
+        def __init__(self):
+            self.n = 0
+
+        async def chat_tools(self, messages, tools, **_kw):
+            raise AssertionError("expected stream_chat_tools when stream=True")
+
+        async def stream_chat_tools(self, messages, tools):
+            self.n += 1
+            seen_calls.append(list(messages))
+            if self.n == 1:
+                # Historical observation must NOT contain raw "Tool result for" framing
+                joined = "\n".join(str(m.get("content") or "") for m in messages)
+                assert "[Prior tool output" not in joined
+                assert "Tool result for terminal_run" not in joined
+                yield {"delta": fake_reply, "tool_calls": [], "done": False}
+                yield {"delta": "", "tool_calls": [], "done": True}
+            elif self.n == 2:
+                # Fabricated transcript must NOT have been appended to native_msgs
+                assert not any("[Prior tool output" in str(m.get("content") or "") and m.get("role") == "assistant" for m in messages)
+                yield {
+                    "delta": "",
+                    "tool_calls": [{
+                        "id": "call_real_1",
+                        "type": "function",
+                        "function": {
+                            "name": "host_file_read",
+                            "arguments": json.dumps({"reason": "读取 Cargo.toml", "path": str(proj / "Cargo.toml")}),
+                        },
+                    }],
+                    "done": False,
+                }
+                yield {"delta": "", "tool_calls": [], "done": True}
+            else:
+                yield {"delta": "已通过真实工具读取 Cargo.toml：项目名称为 zclink，版本 0.1.0。", "tool_calls": [], "done": False}
+                yield {"delta": "", "tool_calls": [], "done": True}
+
+    store = ConversationStore(tmp_path / "fake_guard.sqlite3")
+    store.save("c-fake-guard", [
+        {"role": "user", "content": "先看看 zclink 目录"},
+        {"role": "observation", "content": "Tool result for terminal_run (ok=True, 296ms)\nCommand: ls\nOutput:\nCargo.toml"},
+        {"role": "assistant", "content": "目录里有 Cargo.toml。"},
+    ])
+    monkeypatch.setattr(web, "conversation_store", store)
+    monkeypatch.setattr(web, "conversations", {})
+    monkeypatch.setattr(web, "create_llm", lambda **kw: RecoveringToolModel())
+
+    res = asyncio.run(web.chat(ChatRequest(
+        message="深入解析 zclink 项目的 Cargo.toml 文件",
+        conversation_id="c-fake-guard",
+        use_tools=True,
+        stream=True,
+    )))
+    assert len(seen_calls) == 3
+    assert res["tool_calls"] >= 1
+    assert any(s.get("tool") == "host_file_read" and s.get("ok") for s in res["steps"])
+    assert "[Prior tool output" not in res["response"]
+    assert "Tool result for terminal_run" not in res["response"]
+    assert "zclink" in res["response"]

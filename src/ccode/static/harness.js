@@ -282,7 +282,8 @@ class HarnessTurn {
       this._reasoningEl = document.createElement('details');
       this._reasoningEl.className = 'harness-thinking';
       this._reasoningEl.innerHTML = '<summary><span class="ht-dot" aria-hidden="true"></span><span class="ht-title"></span><span class="ht-preview" hidden></span><span class="ht-meta"></span>' + harnessIcons.chevron + '</summary><div class="ht-body"></div>';
-      this.answerEl.before(this._reasoningEl);
+      const anchor = (this.activity && typeof this.activity.before === 'function') ? this.activity : this.answerEl;
+      anchor?.before?.(this._reasoningEl);
     }
     const isLive = !this.finished && !this._thinkingDone;
     this._reasoningEl.classList.toggle('is-thinking', isLive);

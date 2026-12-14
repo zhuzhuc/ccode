@@ -72,7 +72,24 @@ struct WinPrefs {
     #[serde(default)]
     close_to_tray: bool,
     #[serde(default)]
+    close_behavior: String,
+    #[serde(default)]
     follow_system_theme: bool,
+}
+
+fn effective_close_behavior(prefs: &WinPrefs) -> &'static str {
+    match prefs.close_behavior.as_str() {
+        "tray" => "tray",
+        "minimize" => "minimize",
+        "exit" => "exit",
+        _ => {
+            if prefs.close_to_tray {
+                "tray"
+            } else {
+                "exit"
+            }
+        }
+    }
 }
 
 fn default_win_width() -> f64 {
@@ -98,6 +115,7 @@ impl Default for WinPrefs {
             zoom: default_zoom(),
             disable_gpu: false,
             close_to_tray: false,
+            close_behavior: "exit".to_string(),
             follow_system_theme: true,
         }
     }
@@ -138,7 +156,9 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     let hostname = js_str(&host.host_name);
     let initials = js_str(&host.initials);
     let theme = js_str(&prefs.theme);
-    let close_to_tray = if prefs.close_to_tray { "true" } else { "false" };
+    let close_behavior_val = effective_close_behavior(prefs);
+    let close_to_tray = if close_behavior_val == "tray" { "true" } else { "false" };
+    let close_behavior = js_str(close_behavior_val);
     let follow_sys = if prefs.follow_system_theme { "true" } else { "false" };
     let init_max = if prefs.maximized { "true" } else { "false" };
     let autostart = if is_autostart_enabled() { "true" } else { "false" };
@@ -180,6 +200,7 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     frameless: true,
     maximized: {init_max},
     closeToTray: {close_to_tray},
+    closeBehavior: {close_behavior},
     followSystemTheme: {follow_sys},
     autostart: {autostart},
     contextMenu: {ctx_menu},
@@ -202,6 +223,7 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     setTaskbarProgress: (state, value, total) => post({{ type: 'setTaskbarProgress', state: String(state || 'none'), value: value ?? null, total: total ?? null }}),
     notifyBackground: (title, body) => post({{ type: 'notifyBackground', title: String(title || 'ccode'), body: String(body || '') }}),
     toggleCloseToTray: () => post({{ type: 'toggleCloseToTray' }}),
+    setCloseBehavior: (mode) => post({{ type: 'setCloseBehavior', mode: String(mode || 'exit') }}),
     toggleFollowSystemTheme: () => post({{ type: 'toggleFollowSystemTheme' }}),
     toggleAutostart: () => post({{ type: 'toggleAutostart' }}),
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
@@ -655,9 +677,23 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if prefs.close_to_tray && !check_startup_window && !smoke_test {
-                    save_window_prefs(&window, server.data_dir(), &mut prefs);
-                    window.set_visible(false);
+                if !check_startup_window && !smoke_test {
+                    match effective_close_behavior(&prefs) {
+                        "tray" => {
+                            save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            window.set_visible(false);
+                        }
+                        "minimize" => {
+                            save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            window.set_minimized(true);
+                        }
+                        _ => {
+                            save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            shell_guard.cleanup();
+                            server.stop();
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
                 } else {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
                     shell_guard.cleanup();
@@ -740,12 +776,15 @@ fn main() {
                     }
                 }
                 ShellAction::ToggleCloseToTray => {
-                    prefs.close_to_tray = !prefs.close_to_tray;
+                    let next_tray = effective_close_behavior(&prefs) != "tray";
+                    prefs.close_to_tray = next_tray;
+                    prefs.close_behavior = if next_tray { "tray" } else { "exit" }.to_string();
                     set_close_to_tray_flag(prefs.close_to_tray);
                     save_prefs(server.data_dir(), &prefs);
                     let js = format!(
-                        "window.__ccodeWinState && window.__ccodeWinState({{ closeToTray: {} }});",
-                        if prefs.close_to_tray { "true" } else { "false" }
+                        "window.__ccodeWinState && window.__ccodeWinState({{ closeToTray: {}, closeBehavior: {} }});",
+                        if prefs.close_to_tray { "true" } else { "false" },
+                        js_str(effective_close_behavior(&prefs))
                     );
                     let _ = webview.evaluate_script(&js);
                 }
@@ -900,9 +939,10 @@ fn main() {
                         install_webview_hit_test_hook(hwnd);
                         let maxed = is_window_maximized(hwnd);
                         let js = format!(
-                            "window.__ccodeWinState && window.__ccodeWinState({{ maximized: {}, closeToTray: {}, followSystemTheme: {}, autostart: {}, contextMenu: {}, safeRender: {} }});",
+                            "window.__ccodeWinState && window.__ccodeWinState({{ maximized: {}, closeToTray: {}, closeBehavior: {}, followSystemTheme: {}, autostart: {}, contextMenu: {}, safeRender: {} }});",
                             if maxed { "true" } else { "false" },
-                            if prefs.close_to_tray { "true" } else { "false" },
+                            if effective_close_behavior(&prefs) == "tray" { "true" } else { "false" },
+                            js_str(effective_close_behavior(&prefs)),
                             if prefs.follow_system_theme { "true" } else { "false" },
                             if is_autostart_enabled() { "true" } else { "false" },
                             if is_context_menu_enabled() { "true" } else { "false" },
@@ -1121,9 +1161,23 @@ fn main() {
                         let _ = webview.evaluate_script(&js);
                     }
                     "windowClose" => {
-                        if prefs.close_to_tray && !check_startup_window && !smoke_test {
-                            save_window_prefs(&window, server.data_dir(), &mut prefs);
-                            window.set_visible(false);
+                        if !check_startup_window && !smoke_test {
+                            match effective_close_behavior(&prefs) {
+                                "tray" => {
+                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
+                                    window.set_visible(false);
+                                }
+                                "minimize" => {
+                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
+                                    window.set_minimized(true);
+                                }
+                                _ => {
+                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
+                                    shell_guard.cleanup();
+                                    server.stop();
+                                    *control_flow = ControlFlow::Exit;
+                                }
+                            }
                         } else {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
                             shell_guard.cleanup();
@@ -1160,12 +1214,33 @@ fn main() {
                         show_tray_notification(hwnd, title, body);
                     }
                     "toggleCloseToTray" => {
-                        prefs.close_to_tray = !prefs.close_to_tray;
+                        let next_tray = effective_close_behavior(&prefs) != "tray";
+                        prefs.close_to_tray = next_tray;
+                        prefs.close_behavior = if next_tray { "tray" } else { "exit" }.to_string();
                         set_close_to_tray_flag(prefs.close_to_tray);
                         save_prefs(server.data_dir(), &prefs);
                         let js = format!(
-                            "window.__ccodeWinState && window.__ccodeWinState({{ closeToTray: {} }});",
-                            if prefs.close_to_tray { "true" } else { "false" }
+                            "window.__ccodeWinState && window.__ccodeWinState({{ closeToTray: {}, closeBehavior: {} }});",
+                            if prefs.close_to_tray { "true" } else { "false" },
+                            js_str(effective_close_behavior(&prefs))
+                        );
+                        let _ = webview.evaluate_script(&js);
+                    }
+                    "setCloseBehavior" => {
+                        let raw_mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("exit");
+                        let mode = match raw_mode {
+                            "tray" => "tray",
+                            "minimize" => "minimize",
+                            _ => "exit",
+                        };
+                        prefs.close_behavior = mode.to_string();
+                        prefs.close_to_tray = mode == "tray";
+                        set_close_to_tray_flag(prefs.close_to_tray);
+                        save_prefs(server.data_dir(), &prefs);
+                        let js = format!(
+                            "window.__ccodeWinState && window.__ccodeWinState({{ closeToTray: {}, closeBehavior: {} }});",
+                            if prefs.close_to_tray { "true" } else { "false" },
+                            js_str(mode)
                         );
                         let _ = webview.evaluate_script(&js);
                     }

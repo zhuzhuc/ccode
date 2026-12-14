@@ -344,7 +344,7 @@ files: dict[str, FileInfo] = {}
 from ccode.mcp import (CCodeMcpServer, McpManager, McpServerConfig,
                           _jsonrpc_error, load_mcp_config, save_mcp_config)
 
-mcp_manager = McpManager(load_mcp_config())
+mcp_manager = McpManager(load_mcp_config(include_builtins=True))
 mcp_server = CCodeMcpServer()
 
 
@@ -2324,17 +2324,14 @@ async def save_export_file(body: ExportSaveRequest) -> dict[str, object]:
 
 @app.post('/api/export/reveal')
 async def reveal_export_file(body: ExportRevealRequest) -> dict[str, object]:
-    """Reveal an exported file in Windows Explorer / macOS Finder / Linux file manager."""
+    """Reveal an exported or generated file in Windows Explorer / macOS Finder / Linux file manager."""
     import subprocess
     import sys
 
     raw = (body.path or '').strip()
     if not raw or '\0' in raw:
         raise HTTPException(400, '无效路径')
-    target = Path(os.path.expanduser(raw)).resolve()
-    allowed_roots = [_default_export_dir(), (Path.home() / 'Desktop').resolve(), UPLOAD_DIR.resolve(), DATA_DIR.resolve()]
-    if not any(target.is_relative_to(r) for r in allowed_roots):
-        raise HTTPException(403, '仅允许打开导出目录或工作区中的文件')
+    target = _resolve_local_artifact_path(raw)
     if not target.exists():
         raise HTTPException(404, '文件不存在或已被移动')
 
@@ -2347,6 +2344,91 @@ async def reveal_export_file(body: ExportRevealRequest) -> dict[str, object]:
             subprocess.Popen(['xdg-open', str(target.parent)])
 
     await asyncio.to_thread(_open_fm)
+    return {'ok': True, 'path': str(target)}
+
+
+def _resolve_local_artifact_path(raw_path: str, conversation_id: str | None = None) -> Path:
+    """Resolve a user/agent local artifact path safely within home, project root, data/upload, or temp dirs."""
+    import tempfile
+    cleaned = str(raw_path or '').strip().strip('`"\'<>()')
+    if not cleaned or '\0' in cleaned:
+        raise HTTPException(400, '无效路径')
+    # Support Chinese shorthand like "桌面\zclink\report.docx"
+    if re.match(r'^桌面[\\/]', cleaned):
+        cleaned = str(Path.home() / 'Desktop' / cleaned[3:])
+    elif re.match(r'^下载[\\/]', cleaned):
+        cleaned = str(Path.home() / 'Downloads' / cleaned[3:])
+    expanded = os.path.expandvars(cleaned)
+    p = Path(expanded).expanduser()
+    root = Path(resolve_project(conversation_id)).resolve() if conversation_id else Path.cwd().resolve()
+    if not p.is_absolute():
+        for base in (root, Path.home() / 'Desktop', Path.home() / 'Downloads', Path.home() / 'Documents', Path.cwd()):
+            cand = (base / p).resolve()
+            if cand.exists():
+                p = cand
+                break
+        else:
+            p = (root / p).resolve()
+    else:
+        p = p.resolve()
+    allowed_roots = [
+        Path.home().resolve(),
+        root,
+        _default_export_dir(),
+        UPLOAD_DIR.resolve(),
+        DATA_DIR.resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+    ]
+    if not any(p.is_relative_to(r) for r in allowed_roots):
+        raise HTTPException(403, '仅允许访问用户目录或当前工作区内的文件')
+    return p
+
+
+@app.get('/api/office/local-preview')
+async def local_office_preview_endpoint(
+    path: str,
+    page: int = 0,
+    sheet: str | None = None,
+    conversation_id: str | None = None,
+) -> dict[str, object]:
+    """Preview any local generated/referenced Office document (.docx, .pdf, .xlsx, .xls, .pptx, .csv, .tsv) in the right panel."""
+    from types import SimpleNamespace
+    target = await asyncio.to_thread(_resolve_local_artifact_path, path, conversation_id)
+    if not target.is_file():
+        raise HTTPException(404, f'找不到文件：{target}')
+    info = SimpleNamespace(filename=target.name, file_path=target, size=target.stat().st_size)
+    data = await asyncio.to_thread(office.preview, info, max(0, int(page)), sheet or None)
+    size = info.size
+    size_human = f'{size} B' if size < 1024 else (f'{size / 1024:.1f} KB' if size < 1024 * 1024 else f'{size / (1024 * 1024):.2f} MB')
+    return {
+        **data,
+        'path': str(target),
+        'filename': target.name,
+        'format': target.suffix.lstrip('.').lower(),
+        'size': size,
+        'size_human': size_human,
+    }
+
+
+@app.post('/api/local-file/open')
+async def open_local_file_endpoint(body: ExportRevealRequest) -> dict[str, object]:
+    """Open a local generated file with the OS default application (Word, Excel, PDF viewer, etc.)."""
+    import subprocess
+    import sys
+
+    target = await asyncio.to_thread(_resolve_local_artifact_path, body.path)
+    if not target.exists():
+        raise HTTPException(404, '文件不存在或已被移动')
+
+    def _launch() -> None:
+        if sys.platform == 'win32':
+            os.startfile(str(target))
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', str(target)])
+        else:
+            subprocess.Popen(['xdg-open', str(target)])
+
+    await asyncio.to_thread(_launch)
     return {'ok': True, 'path': str(target)}
 
 

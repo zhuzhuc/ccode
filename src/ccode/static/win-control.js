@@ -182,6 +182,7 @@
   let winState = {
     maximized: Boolean(window.ccodeNative?.maximized),
     closeToTray: Boolean(window.ccodeNative?.closeToTray),
+    closeBehavior: String(window.ccodeNative?.closeBehavior || (window.ccodeNative?.closeToTray ? 'tray' : 'exit')),
     showMenuBar: window.ccodeNative?.showMenuBar !== undefined ? Boolean(window.ccodeNative.showMenuBar) : true,
     hotKeyEnabled: Boolean(window.ccodeNative?.hotKeyEnabled),
     followSystemTheme: Boolean(window.ccodeNative?.followSystemTheme),
@@ -190,6 +191,8 @@
     safeRender: Boolean(window.ccodeNative?.safeRender),
   };
   let winMaxBtnEl = null;
+  let winCloseBtnEl = null;
+  let closeBehaviorSelectEl = null;
   const menuCheckEls = {};
   let refreshDesktopLabels;
   const settingsSwitchEls = {};
@@ -199,6 +202,21 @@
     if (winMaxBtnEl) {
       winMaxBtnEl.innerHTML = winState.maximized ? SVG.winRestore : SVG.winMax;
       winMaxBtnEl.title = winState.maximized ? '向下还原' : '最大化';
+    }
+    if (winCloseBtnEl) {
+      const cb = winState.closeBehavior || (winState.closeToTray ? 'tray' : 'exit');
+      winCloseBtnEl.title = cb === 'tray'
+        ? tx('最小化到系统托盘', 'Minimize to tray')
+        : cb === 'minimize'
+          ? tx('最小化到任务栏', 'Minimize to taskbar')
+          : tx('关闭并退出', 'Close and exit');
+    }
+    if (closeBehaviorSelectEl) {
+      const cb = winState.closeBehavior || (winState.closeToTray ? 'tray' : 'exit');
+      if (closeBehaviorSelectEl.value !== cb) {
+        closeBehaviorSelectEl.value = cb;
+      }
+      window.ccodeSyncSettingsSelects?.();
     }
     const syncPair = (key, on, onLabel, offLabel) => {
       if (menuCheckEls[key]) {
@@ -223,7 +241,16 @@
   window.__ccodeWinState = function (patch) {
     if (!patch || typeof patch !== 'object') return;
     if (typeof patch.maximized === 'boolean') winState.maximized = patch.maximized;
-    if (typeof patch.closeToTray === 'boolean') winState.closeToTray = patch.closeToTray;
+    if (typeof patch.closeToTray === 'boolean') {
+      winState.closeToTray = patch.closeToTray;
+      if (typeof patch.closeBehavior !== 'string') {
+        winState.closeBehavior = patch.closeToTray ? 'tray' : (winState.closeBehavior === 'minimize' ? 'minimize' : 'exit');
+      }
+    }
+    if (typeof patch.closeBehavior === 'string' && ['exit', 'minimize', 'tray'].includes(patch.closeBehavior)) {
+      winState.closeBehavior = patch.closeBehavior;
+      winState.closeToTray = patch.closeBehavior === 'tray';
+    }
     if (typeof patch.showMenuBar === 'boolean') winState.showMenuBar = patch.showMenuBar;
     if (typeof patch.hotKeyEnabled === 'boolean') winState.hotKeyEnabled = patch.hotKeyEnabled;
     if (typeof patch.followSystemTheme === 'boolean') winState.followSystemTheme = patch.followSystemTheme;
@@ -1964,13 +1991,52 @@
         false
       );
     } else {
-      addSwitch(
-        'closeToTray',
-        '关闭窗口时最小化到托盘',
-        `点击关闭按钮隐藏到系统托盘，全局热键 ${GLOBAL_HOTKEY_LABEL} 随时唤醒`,
-        () => native.toggleCloseToTray?.(),
-        true
-      );
+      // Explicit 3-way close button behavior selector (Exit / Minimize to taskbar / Minimize to tray)
+      const closeRow = h('div', 'win-set-row');
+      const closeInfo = h('div', 'win-set-info');
+      const closeTitleEl = h('strong', '', '点击关闭按钮 (×) 时');
+      const closeDescEl = h('span', '', `自定义点击右上角 × 的行为：直接退出软件、最小化到任务栏或最小化到系统托盘（热键 ${GLOBAL_HOTKEY_LABEL} 唤醒）`);
+      localize(closeTitleEl, 'When clicking the Close (×) button');
+      localize(closeDescEl, `Choose whether × exits the app, minimizes to taskbar, or minimizes to tray (${GLOBAL_HOTKEY_LABEL} to restore).`);
+      closeInfo.append(closeTitleEl, closeDescEl);
+      const closeSel = document.createElement('select');
+      closeSel.id = 'winCloseBehaviorSelect';
+      closeSel.className = 'win-set-select';
+      closeSel.setAttribute('aria-label', tx('点击关闭按钮行为', 'Close button behavior'));
+      const closeOpts = [
+        ['exit', '直接关闭并退出软件', 'Close and exit'],
+        ['minimize', '最小化到任务栏', 'Minimize to taskbar'],
+        ['tray', '最小化到系统托盘（后台运行）', 'Minimize to system tray'],
+      ];
+      for (const [val, zhTxt, enTxt] of closeOpts) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = tx(zhTxt, enTxt);
+        localize(o, enTxt);
+        closeSel.appendChild(o);
+      }
+      closeSel.value = winState.closeBehavior || (winState.closeToTray ? 'tray' : 'exit');
+      closeSel.addEventListener('change', () => {
+        const mode = closeSel.value;
+        winState.closeBehavior = mode;
+        winState.closeToTray = mode === 'tray';
+        if (native?.setCloseBehavior) {
+          native.setCloseBehavior(mode);
+        } else if (native?.toggleCloseToTray) {
+          const wantTray = mode === 'tray';
+          if (Boolean(native.closeToTray) !== wantTray) native.toggleCloseToTray();
+        }
+        syncNativeStateUI();
+        const label = mode === 'tray'
+          ? tx('最小化到系统托盘', 'Minimize to tray')
+          : mode === 'minimize'
+            ? tx('最小化到任务栏', 'Minimize to taskbar')
+            : tx('直接关闭并退出软件', 'Close and exit');
+        showToast(tx(`点击 × 行为已设为：${label}`, `Close button set to: ${label}`), 'ok');
+      });
+      closeBehaviorSelectEl = closeSel;
+      closeRow.append(closeInfo, closeSel);
+      toggleList.append(closeRow);
       addSwitch(
         'autostart',
         '开机自动启动（静默最小化）',
@@ -2033,7 +2099,8 @@
     toggleList.append(themeRow);
     body.append(toggleList);
 
-    const acts = h('div', 'win-set-actions');
+      const acts = h('div', 'win-set-actions');
+      window.ccodeSyncSettingsSelects?.();
     const actionLabels = {
       [`打开 ${OS_NAME} 操控中心`]: `Open ${OS_NAME} Control Center`,
       '查看本地服务状态':'Service status', '重启本地服务':'Restart service',
@@ -2195,6 +2262,7 @@
         closeBtn.setAttribute('aria-label', '关闭');
         closeBtn.innerHTML = SVG.winClose;
         closeBtn.addEventListener('click', () => window.ccodeNative.windowClose?.());
+        winCloseBtnEl = closeBtn;
 
         cap.append(minBtn, winMaxBtnEl, closeBtn);
         topbar.append(cap);

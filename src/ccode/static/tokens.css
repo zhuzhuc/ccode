@@ -2216,34 +2216,89 @@ body .app .code-viewer .cv-eg-ln.is-active {
   opacity: 1;
   font-weight: 600;
 }
-body .app .code-viewer .cv-editor {
+body .app .code-viewer .cv-edit-wrap {
+  position: relative;
   flex: 1 1 0%;
   min-width: 0;
+  min-height: 0;
   width: 100%;
   height: 100%;
-  min-height: 0;
+  overflow: hidden;
+  background: var(--syn-bg);
+}
+body .app .code-viewer .cv-edit-hl,
+body .app .code-viewer .cv-editor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0 !important;
   border: 0 !important;
   outline: none !important;
   box-shadow: none !important;
-  resize: none;
   padding: 12px 16px 28px 14px;
-  background: transparent !important;
-  color: var(--syn-ink) !important;
-  caret-color: var(--link);
   font: 12.5px/20.625px var(--win-mono) !important;
+  letter-spacing: 0 !important;
+  word-spacing: 0 !important;
+  font-variant-ligatures: none;
   tab-size: 4;
+  -moz-tab-size: 4;
   white-space: pre;
-  overflow: auto;
   box-sizing: border-box;
+}
+body .app .code-viewer .cv-edit-hl {
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent !important;
+  color: var(--syn-ink);
+}
+body .app .code-viewer .cv-edit-hl code {
+  display: block;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  font: inherit !important;
+  line-height: inherit !important;
+  letter-spacing: inherit !important;
+  word-spacing: inherit !important;
+  tab-size: inherit !important;
+  color: inherit;
+}
+body .app .code-viewer .cv-edit-hl .tok-code {
+  padding: 0 !important;
+  border-radius: 2px;
+}
+body .app .code-viewer .cv-edit-hl .tok-kw,
+body .app .code-viewer .cv-edit-hl .tok-heading,
+body .app .code-viewer .cv-edit-hl .tok-bold {
+  font-weight: inherit !important;
+}
+body .app .code-viewer .cv-editor {
+  z-index: 2;
+  resize: none;
+  background: transparent !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--link) !important;
+  overflow: auto;
+}
+body .app .code-viewer .cv-editor::selection {
+  background: color-mix(in srgb, var(--link) 28%, transparent);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 body .app .code-viewer .cv-editor:focus,
 body .app .code-viewer .cv-editor:focus-visible {
   outline: none !important;
   box-shadow: none !important;
 }
+body .app .code-viewer .cv-edit-stage.is-wrap .cv-edit-hl,
 body .app .code-viewer .cv-edit-stage.is-wrap .cv-editor {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  word-break: normal;
 }
 body .app .code-viewer .cv-pill-btn.is-save.is-dirty {
   background: var(--success) !important;
@@ -2686,4 +2741,180 @@ body .app .thread-loose-items {
 }
 body .app .thread-loose-items .thread-item {
   padding: 7px 9px;
+}
+
+/* ─── Right Panel: Inline Office Document & Online Link Preview (.ap-office-*, .ap-link-*) ─── */
+.ap-office-view,
+.ap-link-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+}
+.ap-office-path {
+  font: 11px/1.4 var(--win-mono);
+  color: var(--h-muted);
+  background: color-mix(in srgb, var(--h-ink) 4%, transparent);
+  border: 1px solid var(--h-line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+.ap-office-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+.ap-office-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--h-line);
+  background: var(--h-soft);
+  color: var(--h-ink);
+  font-size: 12px;
+}
+.ap-office-page {
+  font-size: 11.5px;
+  color: var(--h-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+}
+.ap-office-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--canvas);
+  padding: 12px;
+}
+.ap-office-loading {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--h-muted);
+}
+.ap-pdf-page-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+}
+.ap-pdf-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 12px/1.6 var(--win-mono);
+  color: var(--h-ink);
+}
+.ap-doc-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ap-doc-p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--h-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ap-sheet-wrap {
+  width: 100%;
+  overflow: auto;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+}
+.ap-sheet-table,
+.ap-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--h-ink);
+}
+.ap-sheet-table th,
+.ap-doc-table th {
+  background: color-mix(in srgb, var(--link) 11%, var(--h-soft));
+  color: var(--h-ink);
+  font-weight: 600;
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--h-line);
+  border-right: 1px solid var(--h-line);
+  white-space: nowrap;
+}
+.ap-sheet-table td,
+.ap-doc-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--h-line);
+  border-right: 1px solid var(--h-line);
+  vertical-align: top;
+}
+.ap-sheet-rn {
+  color: var(--h-muted);
+  background: var(--h-soft);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  width: 34px;
+}
+.ap-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--h-line);
+  background: var(--h-soft);
+  flex: none;
+}
+.ap-link-host {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--link);
+  text-transform: lowercase;
+}
+.ap-link-url {
+  font: 12px/1.45 var(--win-mono);
+  color: var(--h-ink);
+  word-break: break-all;
+  text-decoration: none;
+}
+.ap-link-url:hover {
+  text-decoration: underline;
+  color: var(--link);
+}
+.ap-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ap-act-btn.is-primary {
+  background: var(--link);
+  border-color: var(--link);
+  color: #ffffff;
+}
+.ap-link-frame-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 0%;
+  min-height: 280px;
+}
+.ap-link-hint {
+  font-size: 11px;
+  color: var(--h-muted);
+}
+.artifact-file-badge.is-link {
+  color: var(--link);
 }

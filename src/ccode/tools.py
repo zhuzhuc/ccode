@@ -231,7 +231,7 @@ class Action(BaseModel):
     method: Literal["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"] = "GET"
     data: dict[str, str] | None = None
     json_data: Any = None
-    headers: dict[str, str] | None = None
+    headers: dict[str, str] | list[str] | None = None
     params: dict[str, str] | None = None
     message: str | None = None
     wordlist: list[str] | None = None
@@ -252,12 +252,39 @@ class Action(BaseModel):
     hwnd: int | None = None
     pid: int | None = None
     keys: str | None = None
-    x: int | None = None
-    y: int | None = None
+    x: float | None = None
+    y: float | None = None
     width: int | None = None
     height: int | None = None
     reveal: bool = False
     title: str | None = None
+    # Office Suite (Word / Excel / PPT / PDF) arguments
+    subtitle: str | None = None
+    header: str | None = None
+    footer: str | None = None
+    also_pdf: bool = False
+    output_path: str | None = None
+    source_docx: str | None = None
+    input_paths: list[str] | None = None
+    operation: str | None = None
+    operations: list[dict[str, Any]] | None = None
+    sections: list[dict[str, Any]] | None = None
+    sheets: list[dict[str, Any]] | None = None
+    slides: list[dict[str, Any]] | None = None
+    rows: list[list[Any]] | None = None
+    pages: str | list[int] | None = None
+    text: str | None = None
+    new_text: str | None = None
+    angle: int | None = None
+    font_size: float | None = None
+    color: str | None = None
+    page: int | None = None
+    sheet: str | None = None
+    theme: str | None = None
+    html: str | None = None
+    page_size: str | None = None
+    append_to_existing: bool = False
+    metadata: dict[str, str] | None = None
 
 
 @dataclass
@@ -286,6 +313,13 @@ PROJECT_TOOL_ARGS = {
     'host_info': (set(), set()),
     'mac_system_info': (set(), set()),
     'win_system_info': (set(), set()),
+    'office_word_create': ({'path', 'title', 'subtitle', 'content', 'sections', 'header', 'footer', 'also_pdf'}, {'path'}),
+    'office_word_edit': ({'path', 'output_path', 'operations'}, {'path', 'operations'}),
+    'office_excel_create': ({'path', 'title', 'headers', 'rows', 'sheets', 'append_to_existing'}, {'path'}),
+    'office_ppt_create': ({'path', 'title', 'subtitle', 'slides', 'theme'}, {'path', 'slides'}),
+    'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size'}, {'path'}),
+    'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata'}, {'operation'}),
+    'office_read': ({'path', 'page', 'sheet'}, {'path'}),
     'note': ({'message'}, set()),
     'finish': ({'message'}, set()),
 }
@@ -841,6 +875,11 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             {"tool": "note", "description": "Record observation.", "args": {"message": "text"}},
             {"tool": "finish", "description": "Stop the scan.", "args": {"message": "summary"}},
         ]
+        try:
+            from ccode.office_suite import OFFICE_TOOL_DEFS
+            base.extend({"tool": d["tool"], "description": d["description"], "args": dict(d["args"])} for d in OFFICE_TOOL_DEFS)
+        except Exception:
+            pass
         if os.name == "nt":
             base.extend([
                 {"tool": "win_system_info", "description": "Get live Windows system telemetry: OS, uptime, CPU cores & usage %, RAM used/total, disk drives, IPv4 addresses.", "args": {}},
@@ -869,9 +908,13 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 {"tool": "mac_network_services", "description": "Inspect macOS listening TCP ports with owning processes and launchctl services.", "args": {"query": ""}},
             ])
         # External MCP tools join the advertised set (mcp__<server>__<tool>).
+        # Skip built-in office-suite duplicates since the same 7 tools are already advertised directly.
         if self.mcp is not None:
             try:
-                base.extend(self.mcp.tool_descriptions())
+                base.extend(
+                    t for t in self.mcp.tool_descriptions()
+                    if t.get("server") != "office-suite"
+                )
             except Exception:
                 pass
         return base
@@ -886,6 +929,42 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             text += '\n[归档达到单条容量上限；此日志不是完整输出。]'
         ok = res.pop('ok')
         return ToolResult(ok=ok, output=text, metadata=res)
+
+    def _office_tool(self, action: Action) -> ToolResult:
+        from ccode.office_suite import execute_office_tool
+        payload = action.model_dump(exclude_none=True)
+        payload.pop("tool", None)
+        payload.pop("reason", None)
+        try:
+            res = execute_office_tool(action.tool, payload)
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"办公工具 {action.tool} 执行失败：{_err_text(exc)}")
+        return ToolResult(
+            ok=bool(res.get("ok")),
+            output=str(res.get("output") or ""),
+            metadata=res.get("metadata") if isinstance(res.get("metadata"), dict) else {},
+        )
+
+    def _office_word_create(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_word_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_excel_create(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_ppt_create(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_pdf_create(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_pdf_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_read(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
 
     async def execute(self, action: Action) -> ToolResult:
         from ccode.project_files import project_root
@@ -971,6 +1050,13 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "mac_screenshot": self._mac_screenshot,
             "mac_notify": self._mac_notify,
             "mac_network_services": self._mac_network_services,
+            "office_word_create": self._office_tool,
+            "office_word_edit": self._office_tool,
+            "office_excel_create": self._office_tool,
+            "office_ppt_create": self._office_tool,
+            "office_pdf_create": self._office_tool,
+            "office_pdf_edit": self._office_tool,
+            "office_read": self._office_tool,
         }
         handler = tool_map.get(action.tool)
         if handler is None:
