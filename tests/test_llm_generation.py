@@ -289,3 +289,28 @@ def test_reasoning_models_automatically_raise_output_token_budget():
     assert flash_med._completion_limit('text')['max_tokens'] == 16384
     plain = llm.OpenAICompatProvider('gpt-4o-mini', 'https://api.openai.com/v1', provider_id='openai', reasoning_effort='medium')
     assert plain._completion_limit('text')['max_completion_tokens'] == 4096
+
+
+def test_custom_provider_normalizes_url_parses_flexible_models_and_reports_http_errors(monkeypatch):
+    # Normalizes accidental /chat/completions suffix
+    p = llm.OpenAICompatProvider('m', 'https://token.sensenova.cn/v1/chat/completions/', api_key='sk-test', provider_id='custom')
+    assert p.base_url == 'https://token.sensenova.cn/v1'
+
+    # Flexible response shapes (standard OpenAI, nested models, bare strings)
+    assert llm.OpenAICompatProvider._extract_model_names({'data': [{'id': 'sensenova-6.8-flash-lite'}, {'model': 'glm-4.5'}]}) == ['glm-4.5', 'sensenova-6.8-flash-lite']
+    assert llm.OpenAICompatProvider._extract_model_names({'data': {'models': [{'name': 'deepseek-r1'}, 'qwen-3']}}) == ['deepseek-r1', 'qwen-3']
+    assert llm.OpenAICompatProvider._extract_model_names(['model-b', 'model-a']) == ['model-a', 'model-b']
+
+    # Surfaces real 401/404 reasons instead of swallowing them
+    def fake_transport(status, body):
+        def handler(request):
+            return httpx.Response(status, json=body, request=request)
+        return httpx.MockTransport(handler)
+
+    monkeypatch.setattr(llm, 'make_client', lambda url=None, timeout=8.0, **kw: httpx.AsyncClient(transport=fake_transport(401, {'error': {'message': 'invalid api key'}})))
+    with pytest.raises(llm.LlmError, match='HTTP 401.*invalid api key'):
+        asyncio.run(p.list_models())
+
+    monkeypatch.setattr(llm, 'make_client', lambda url=None, timeout=8.0, **kw: httpx.AsyncClient(transport=fake_transport(404, {'message': 'not found'})))
+    with pytest.raises(llm.LlmError, match='HTTP 404.*手动输入'):
+        asyncio.run(p.list_models())

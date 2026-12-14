@@ -211,3 +211,68 @@ def test_effort_skipped_for_suffixed_model_and_warm_conversation_pool(monkeypatc
         assert not agy._standby and not agy._convo_sessions
 
     asyncio.run(run())
+
+
+def test_ineligible_account_reports_notice_instead_of_silent_empty_catalog(monkeypatch):
+    monkeypatch.setattr(agy, "command", AsyncMock(side_effect=[(0, ""), (1, "")]))
+    monkeypatch.setattr(agy, "failure_reason", AsyncMock(return_value=agy.describe_failure(
+        "Fetching available models...\nError: Eligibility check failed: Your current account is not "
+        "eligible for Antigravity, because it is not currently available in your location.")))
+    data = asyncio.run(agy.inspect_account())
+    assert data["loggedIn"] and data["models"] == []
+    assert "地区" in data["notice"] and "不是 ccode 故障" in data["notice"]
+    assert agy.describe_failure("Error: boom happened").endswith("boom happened")
+
+
+def test_windows_executable_discovers_localappdata_agy(tmp_path, monkeypatch):
+    agy_bin = tmp_path / "agy" / "bin" / "agy.exe"
+    agy_bin.parent.mkdir(parents=True)
+    agy_bin.write_bytes(b"MZ")
+    monkeypatch.setattr(agy.os, "name", "nt")
+    monkeypatch.setattr(agy.os, "access", lambda p, m: True)
+    monkeypatch.setattr(agy.shutil, "which", lambda _: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert agy.executable() == str(agy_bin)
+
+
+def test_account_proxy_modes_and_env_injection(tmp_path, monkeypatch):
+    from ccode import codex_provider as codex, configuration as cfg
+
+    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cfg.urllib.request, "getproxies", lambda: {"https": "http://127.0.0.1:7897"})
+
+    # Default mode syncs system proxy (Clash Verge)
+    status = cfg.account_proxy_status(probe_ports=False)
+    assert status["mode"] == "system"
+    assert status["effective"] == "http://127.0.0.1:7897"
+    assert "Clash" in status["source"]
+    assert agy.environment()["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert codex.private_environment()["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert "127.0.0.1" in agy.environment()["NO_PROXY"]
+
+    # Custom mode normalizes host:port shorthand and overrides system proxy
+    custom = cfg.set_account_proxy_config("custom", "127.0.0.1:10809")
+    assert custom["mode"] == "custom"
+    assert custom["effective"] == "http://127.0.0.1:10809"
+    assert agy.environment()["HTTPS_PROXY"] == "http://127.0.0.1:10809"
+    assert codex.private_environment()["HTTPS_PROXY"] == "http://127.0.0.1:10809"
+
+    # Direct mode strips all proxy variables
+    direct = cfg.set_account_proxy_config("direct")
+    assert direct["mode"] == "direct" and direct["effective"] == ""
+    assert "HTTPS_PROXY" not in agy.environment()
+    assert "HTTPS_PROXY" not in codex.private_environment()
+
+    # HTTP route integration check (prevents 422 body-schema regressions)
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    client = TestClient(web.app)
+    r_get = client.get("/api/accounts/proxy")
+    assert r_get.status_code == 200
+    assert r_get.json()["mode"] == "direct"
+    r_post = client.post("/api/accounts/proxy", json={"mode": "system", "url": ""})
+    assert r_post.status_code == 200
+    assert r_post.json()["effective"] == "http://127.0.0.1:7897"
+    r_bad = client.post("/api/accounts/proxy", json={"mode": "custom", "url": "not-a-proxy"})
+    assert r_bad.status_code == 400

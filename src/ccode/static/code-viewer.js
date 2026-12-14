@@ -1485,15 +1485,14 @@
     {id: 'ollama', label: 'Ollama'},
     {id: 'antigravity', label: 'Antigravity'},
     {id: 'codex', label: 'Codex'},
-    {id: 'openai', label: 'OpenAI'},
     {id: 'deepseek', label: 'DeepSeek'},
     {id: 'custom', label: 'Custom'}
   ];
   window.ccodeModelTier = localStorage.getItem('ccode.model_tier') || 'Medium';
 
   function baseUrlForProvider(prov) {
-    if (prov === 'ollama') return document.getElementById('ollamaUrl')?.value || 'http://127.0.0.1:11434';
-    if (prov === 'custom') return document.getElementById('customBaseUrl')?.value || '';
+    if (prov === 'ollama') return (document.getElementById('ollamaUrl')?.value || 'http://127.0.0.1:11434').trim();
+    if (prov === 'custom') return (document.getElementById('customBaseUrl')?.value || '').trim();
     return '';
   }
 
@@ -1512,11 +1511,15 @@
     const baseUrl = baseUrlForProvider(prov);
     const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
     const cached = liveProviderModels.get(prov);
-    if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) return;
+    if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) {
+      window.ccodeSyncCloudModelPicker?.(prov, cached);
+      return;
+    }
     if (liveFetchInFlight.get(prov)?.key === cacheKey && !force) return;
     const job = {key:cacheKey};
     liveFetchInFlight.set(prov, job);
     liveProviderModels.delete(prov);
+    window.ccodeSyncCloudModelPicker?.(prov, {loading: true, models: [], live: false, warning: ''});
     const current = () => liveFetchInFlight.get(prov) === job && selectedProvider === prov &&
       baseUrlForProvider(prov) === baseUrl && (document.getElementById('apiKey')?.value?.trim() || '') === apiKey;
     try {
@@ -1525,17 +1528,26 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ provider: prov, ollama_url: baseUrl, api_key: apiKey }),
       });
-      if (!resp.ok) throw Error('offline');
+      if (!resp.ok) throw Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       if (!current()) return;
-      if (!data.live) throw Error('offline');
       const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
-      liveProviderModels.set(prov, { key: cacheKey, ts: Date.now(), models: names, live: Boolean(data.live) });
+      const entry = {
+        key: cacheKey,
+        ts: Date.now(),
+        models: names,
+        live: Boolean(data.live),
+        warning: String(data.warning || ''),
+      };
+      liveProviderModels.set(prov, entry);
+      window.ccodeSyncCloudModelPicker?.(prov, entry);
       const pop = document.getElementById('modelPop');
       if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
-    } catch {
+    } catch (err) {
       if (!current()) return;
-      liveProviderModels.set(prov, {key:cacheKey,ts:Date.now(),models:[],live:false});
+      const entry = {key:cacheKey, ts:Date.now(), models:[], live:false, warning: String(err?.message || '')};
+      liveProviderModels.set(prov, entry);
+      window.ccodeSyncCloudModelPicker?.(prov, entry);
       const pop = document.getElementById('modelPop');
       if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
     } finally {
@@ -1635,9 +1647,9 @@
     } else {
       const cached = liveProviderModels.get(selectedProvider);
       if (cached && !cached.live) {
-        statusHtml = '<div class="mp-status-bar is-warn">' + (zhPop ? '模型同步失败，请刷新或手动输入模型 ID' : 'Sync failed. Refresh or enter a model ID.') + '</div>';
+        statusHtml = '<div class="mp-status-bar is-warn">' + escHtml(cached.warning || (zhPop ? '模型同步失败，请刷新或手动输入模型 ID' : 'Sync failed. Refresh or enter a model ID.')) + '</div>';
       } else if (cached?.live) {
-        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${zhPop ? `已实时同步 · ${cached.models.length} 个可用模型` : `Live synced · ${cached.models.length} models`}</span></div>`;
+        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${escHtml(cached.models.length ? (zhPop ? `已实时同步 · ${cached.models.length} 个可用模型` : `Live synced · ${cached.models.length} models`) : (cached.warning || (zhPop ? '接口返回空列表，可手动输入模型 ID' : 'Empty model list; enter a model ID manually')))}</span></div>`;
       }
     }
     pop.innerHTML =

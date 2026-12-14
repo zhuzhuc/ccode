@@ -123,7 +123,7 @@ async function loadAgyAccount(current) {
       refreshAgyUsage();
     });
     if (!current()) return;
-    if (data.loggedIn && !data.models.length && selectedModel) throw Error('Empty catalog');
+    if (data.loggedIn && !data.models.length && selectedModel && !data.notice) throw Error('Empty catalog');
     rememberCatalog('antigravity',data);
     if (data.loggedIn && agyData?.loggedIn) agyData.models = data.models;
     else agyData = data;
@@ -133,7 +133,13 @@ async function loadAgyAccount(current) {
     selectedModel = select.value = data.models.find(m => m.name === (selectedModel || preferred))?.name || data.models[0]?.name || '';
     select.disabled = !selectedModel;
     status.textContent = !data.loggedIn ? codexText('尚未登录 Google','Signed out') :
-      selectedModel ? codexText('Antigravity 已登录','Signed in to Antigravity') : codexText('已登录，未获取到模型，请刷新','Signed in. Refresh to retry loading models.');
+      selectedModel ? codexText('Antigravity 已登录','Signed in to Antigravity') :
+      data.notice ? codexText('已登录 · ','Signed in · ') + data.notice :
+      codexText('已登录，未获取到模型，请刷新','Signed in. Refresh to retry loading models.');
+    status.title = data.notice || '';
+    if (data.loggedIn && !selectedModel && data.notice) {
+      select.replaceChildren(new Option(codexText('无可用模型（账号不符合条件）','No models available'),''));
+    }
     if (selectedModel) {
       providerModels.antigravity = selectedModel;
       saveSettings();
@@ -400,3 +406,151 @@ window.syncProfilePicker = provider => {
     loadModels();
   };
 };
+
+// Dedicated Antigravity / Codex account proxy (syncs local Clash / v2rayN / system proxy)
+let accountProxyLoaded = false;
+let accountProxyState = null;
+
+function renderAccountProxyState(data) {
+  accountProxyState = data;
+  const modeEl = $('accountProxyMode');
+  const customRow = $('accountProxyCustomRow');
+  const urlEl = $('accountProxyUrl');
+  const statusEl = $('accountProxyStatus');
+  const syncBtn = $('accountProxySyncBtn');
+  const saveBtn = $('accountProxySaveBtn');
+  const labelEl = $('accountProxyLabel');
+  if (!modeEl || !statusEl) return;
+  if (labelEl) labelEl.textContent = codexText('账号网络代理（Antigravity / Codex）', 'Account proxy (Antigravity / Codex)');
+  if (syncBtn) syncBtn.textContent = codexText('同步本机代理', 'Sync local proxy');
+  if (saveBtn) saveBtn.textContent = codexText('应用', 'Apply');
+  const opts = modeEl.options;
+  if (opts.length >= 3) {
+    opts[0].textContent = codexText('自动同步本机代理（Clash / v2rayN / 系统代理）', 'Sync local proxy (Clash / v2rayN / System)');
+    opts[1].textContent = codexText('自定义代理地址', 'Custom proxy URL');
+    opts[2].textContent = codexText('直连（不使用代理）', 'Direct (no proxy)');
+  }
+  const mode = data?.mode || 'system';
+  modeEl.value = mode;
+  if (customRow) customRow.hidden = mode !== 'custom';
+  if (urlEl && data?.url && document.activeElement !== urlEl) urlEl.value = data.url;
+  const detectedUrl = data?.detected?.url || '';
+  const detectedSrc = data?.detected?.source || '';
+  if (mode === 'direct') {
+    statusEl.textContent = codexText('当前模式：直连（不走本地代理，不影响系统浏览器）', 'Active: Direct connection (proxy disabled for CLI)');
+  } else if (mode === 'custom') {
+    statusEl.textContent = data?.effective
+      ? codexText('当前生效：', 'Active: ') + data.effective + (data.source ? '（' + data.source + '）' : '')
+      : codexText('请输入代理地址并点击应用（如 http://127.0.0.1:7897）', 'Enter a proxy URL and click Apply');
+  } else if (data?.effective) {
+    statusEl.textContent = codexText('已同步本机代理：', 'Synced local proxy: ') + data.effective + (data.source ? '（' + data.source + '）' : '');
+  } else {
+    statusEl.textContent = detectedUrl
+      ? codexText('检测到：', 'Detected: ') + detectedUrl + (detectedSrc ? '（' + detectedSrc + '）' : '')
+      : codexText('未检测到运行中的系统代理 / Clash / v2rayN，将直连访问（开启代理软件后点击“同步本机代理”即可）', 'No local system proxy / Clash / v2rayN detected; connecting directly.');
+  }
+}
+
+async function loadAccountProxy(force = false) {
+  if (accountProxyLoaded && !force && accountProxyState) {
+    renderAccountProxyState(accountProxyState);
+    return accountProxyState;
+  }
+  const statusEl = $('accountProxyStatus');
+  if (statusEl) statusEl.textContent = codexText('正在检测本机代理…', 'Detecting local proxy…');
+  try {
+    const data = await apiJson('/api/accounts/proxy');
+    accountProxyLoaded = true;
+    renderAccountProxyState(data);
+    return data;
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err?.message || codexText('代理状态读取失败', 'Failed to read proxy settings');
+    return null;
+  }
+}
+
+async function saveAccountProxy(mode, url = '') {
+  const syncBtn = $('accountProxySyncBtn');
+  const saveBtn = $('accountProxySaveBtn');
+  if (syncBtn) syncBtn.disabled = true;
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    const data = await apiJson('/api/accounts/proxy', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode, url}),
+    });
+    accountProxyLoaded = true;
+    renderAccountProxyState(data);
+    invalidateBootstrap('antigravity');
+    invalidateBootstrap('codex');
+    toast(
+      data.effective
+        ? codexText('账号代理已生效：', 'Account proxy active: ') + data.effective
+        : codexText('账号网络已切换为直连', 'Account proxy set to direct'),
+      'ok'
+    );
+    if (['antigravity', 'codex'].includes(selectedProvider)) loadModels();
+    return data;
+  } catch (err) {
+    toast(err?.message || codexText('代理保存失败', 'Failed to save proxy'), 'err');
+    return null;
+  } finally {
+    if (syncBtn) syncBtn.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+window.syncAccountProxy = provider => {
+  const group = $('accountProxyGroup');
+  if (!group) return;
+  const visible = ['antigravity', 'codex'].includes(provider);
+  group.hidden = !visible;
+  if (visible) loadAccountProxy(false);
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  const modeEl = $('accountProxyMode');
+  const urlEl = $('accountProxyUrl');
+  const syncBtn = $('accountProxySyncBtn');
+  const saveBtn = $('accountProxySaveBtn');
+  if (modeEl) {
+    modeEl.addEventListener('change', () => {
+      const mode = modeEl.value;
+      const customRow = $('accountProxyCustomRow');
+      if (customRow) customRow.hidden = mode !== 'custom';
+      if (mode === 'custom') {
+        if (urlEl && !urlEl.value.trim() && accountProxyState?.detected?.url) {
+          urlEl.value = accountProxyState.detected.url;
+        }
+        urlEl?.focus();
+        renderAccountProxyState({...accountProxyState, mode: 'custom'});
+      } else {
+        saveAccountProxy(mode, urlEl?.value || '');
+      }
+    });
+  }
+  if (saveBtn) {
+    saveBtn.addEventListener('click', () => saveAccountProxy('custom', urlEl?.value || ''));
+  }
+  if (urlEl) {
+    urlEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveAccountProxy('custom', urlEl.value || '');
+      }
+    });
+  }
+  if (syncBtn) {
+    syncBtn.addEventListener('click', async () => {
+      const data = await loadAccountProxy(true);
+      if (!data) return;
+      if (modeEl?.value === 'custom' && data.detected?.url) {
+        if (urlEl) urlEl.value = data.detected.url;
+        await saveAccountProxy('custom', data.detected.url);
+      } else {
+        await saveAccountProxy('system', data.url || '');
+      }
+    });
+  }
+});

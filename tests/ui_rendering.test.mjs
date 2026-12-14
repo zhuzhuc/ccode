@@ -1670,9 +1670,15 @@ test('Beta release UI: Groq removed, active tree border artifact removed, 10 ope
   const appSrc = readFileSync(new URL('../src/ccode/static/appearance.js', import.meta.url), 'utf8');
   const chatSrc = readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8');
 
-  // 1. Groq removed from provider UI
+  // 1. Groq and standalone OpenAI removed from provider UI (Codex covers OpenAI)
   assert.ok(!indexHtml.includes('value="groq"'), 'Groq option must be removed from settings providerSelect');
   assert.ok(!cvSrc.includes("id: 'groq'"), 'Groq must be removed from composer modelPop PROVIDERS');
+  assert.ok(!indexHtml.includes('value="openai"'), 'Standalone OpenAI option must be removed from settings providerSelect');
+  assert.ok(!cvSrc.includes("id: 'openai'"), 'Standalone OpenAI must be removed from composer modelPop PROVIDERS');
+  assert.ok(indexHtml.includes('id="accountProxyGroup"'), 'Dedicated account proxy controls must exist in settings');
+  assert.ok(indexHtml.includes('id="accountProxySyncBtn"'), 'Account proxy sync button must exist in settings');
+  assert.ok(indexHtml.includes('id="cloudFetchModelsBtn"'), 'Custom/cloud fetch models button must exist in settings');
+  assert.ok(indexHtml.includes('id="cloudModelSelect"'), 'Custom/cloud fetched model selector must exist in settings');
 
   // 2. Curved blue left accent on active file tree node removed
   assert.ok(!tokensCss.includes('inset 2px 0 0 var(--win-accent)'), 'Curved left blue border artifact must be removed from .cvt-node.is-active');

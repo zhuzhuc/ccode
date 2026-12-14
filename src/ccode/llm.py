@@ -48,11 +48,18 @@ def make_client(url: str | None = None, timeout: float | httpx.Timeout = 8.0,
     """AsyncClient that bypasses system/env proxies for loopback targets.
 
     Remote providers keep trust_env=True, so corporate proxies still work where
-    they are actually needed.
+    they are actually needed. Falls back to trust_env=False if a SOCKS proxy is
+    configured in the OS/env without socksio installed.
     """
     if "trust_env" not in kwargs:
         kwargs["trust_env"] = not is_loopback_url(url)
-    return httpx.AsyncClient(timeout=timeout, **kwargs)
+    try:
+        return httpx.AsyncClient(timeout=timeout, **kwargs)
+    except ImportError:
+        if kwargs.get("trust_env", True):
+            kwargs["trust_env"] = False
+            return httpx.AsyncClient(timeout=timeout, **kwargs)
+        raise
 
 
 _DEFAULT_MAKE_CLIENT = make_client
@@ -68,10 +75,18 @@ def _get_pooled_client(trust_env: bool) -> httpx.AsyncClient:
     key = (trust_env, loop_id)
     client = _POOLED_CLIENTS.get(key)
     if client is None or client.is_closed:
-        client = httpx.AsyncClient(
-            trust_env=trust_env,
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
-        )
+        try:
+            client = httpx.AsyncClient(
+                trust_env=trust_env,
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
+            )
+        except ImportError:
+            if not trust_env:
+                raise
+            client = httpx.AsyncClient(
+                trust_env=False,
+                limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
+            )
         _POOLED_CLIENTS[key] = client
     return client
 
@@ -705,6 +720,14 @@ class OllamaProvider(LLMProvider):
 class OpenAICompatProvider(LLMProvider):
     """Provider for any OpenAI-compatible chat completions API."""
 
+    def __init__(self, model: str, base_url: str, api_key: str = "", provider_id: str = "openai", **kwargs: Any):
+        clean_url = (base_url or "").strip().rstrip("/")
+        for suffix in ("/chat/completions", "/completions", "/models"):
+            if clean_url.lower().endswith(suffix):
+                clean_url = clean_url[:-len(suffix)].rstrip("/")
+                break
+        super().__init__(model=model, base_url=clean_url, api_key=api_key, provider_id=provider_id, **kwargs)
+
     async def complete_json(self, prompt: str) -> dict[str, Any]:
         messages = [
             {"role": "system", "content": "You are a cybersecurity automation engine. Return ONLY valid JSON objects. No explanations, no markdown."},
@@ -889,18 +912,127 @@ class OpenAICompatProvider(LLMProvider):
                     yield final_chunk
                     return
 
-    async def list_models(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _extract_model_names(payload: Any) -> list[str]:
+        candidates: Any = []
+        if isinstance(payload, list):
+            candidates = payload
+        elif isinstance(payload, dict):
+            for key in ("data", "models", "items", "list", "result"):
+                val = payload.get(key)
+                if isinstance(val, list):
+                    candidates = val
+                    break
+                if isinstance(val, dict):
+                    for nested in ("models", "data", "list", "items"):
+                        if isinstance(val.get(nested), list):
+                            candidates = val[nested]
+                            break
+                    if candidates:
+                        break
+        names: list[str] = []
+        seen: set[str] = set()
+        for item in candidates:
+            raw_name = ""
+            if isinstance(item, str):
+                raw_name = item.strip()
+            elif isinstance(item, dict):
+                for field in ("id", "model", "name", "slug", "model_id"):
+                    val = item.get(field)
+                    if isinstance(val, str) and val.strip():
+                        raw_name = val.strip()
+                        break
+            if raw_name and raw_name not in seen:
+                seen.add(raw_name)
+                names.append(raw_name)
+        names.sort()
+        return names
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str:
         try:
-            async with client_session(self.base_url, timeout=8) as client:
-                response = await client.get(f"{self.base_url}/models", headers=self._headers(), timeout=8)
-                response.raise_for_status()
-            items = response.json().get("data", [])
-            models = [{"name": item.get("id"), "running": False}
-                      for item in items if item.get("id")]
-            models.sort(key=lambda item: item["name"])
-            return models
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
-            raise LlmError("Could not load provider models") from exc
+            body = response.json()
+            if isinstance(body, dict):
+                err = body.get("error")
+                if isinstance(err, dict):
+                    msg = str(err.get("message") or err.get("detail") or "").strip()
+                    if msg:
+                        return msg[:140]
+                elif isinstance(err, str) and err.strip():
+                    return err.strip()[:140]
+                for key in ("message", "detail", "msg"):
+                    val = body.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()[:140]
+        except Exception:
+            pass
+        return ""
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        if not self.base_url:
+            raise LlmError("请先填写接口地址（例如 https://token.sensenova.cn/v1）")
+        urls = [f"{self.base_url}/models"]
+        if not self.base_url.lower().endswith("/v1"):
+            urls.append(f"{self.base_url}/v1/models")
+
+        async def _fetch_once(trust_env: bool) -> tuple[list[dict[str, Any]] | None, int | None, str]:
+            last_status: int | None = None
+            last_detail = ""
+            # Use a fresh client so changes to OS/Clash/v2rayN proxy settings take effect immediately.
+            client_kwargs: dict[str, Any] = {"follow_redirects": True}
+            if make_client is _DEFAULT_MAKE_CLIENT:
+                client_kwargs["trust_env"] = trust_env
+            async with make_client(self.base_url, timeout=12, **client_kwargs) as client:
+                for idx, url in enumerate(urls):
+                    response = await client.get(url, headers=self._headers(), timeout=12)
+                    if response.status_code in (404, 405) and idx + 1 < len(urls):
+                        last_status = response.status_code
+                        last_detail = self._extract_error_detail(response)
+                        continue
+                    if response.status_code >= 400:
+                        last_status = response.status_code
+                        last_detail = self._extract_error_detail(response)
+                        return None, last_status, last_detail
+                    names = self._extract_model_names(response.json())
+                    return [{"name": n, "running": False} for n in names], response.status_code, ""
+            return None, last_status, last_detail
+
+        want_env = not is_loopback_url(self.base_url)
+        modes = [True, False] if (want_env and make_client is _DEFAULT_MAKE_CLIENT) else [want_env]
+        last_status: int | None = None
+        last_detail = ""
+        last_exc: Exception | None = None
+        for idx, use_env in enumerate(modes):
+            try:
+                models, status_code, detail = await _fetch_once(use_env)
+                if models is not None:
+                    return models
+                # Retry direct when an active local proxy returns 502/503/504 for a domestic API.
+                if status_code in (502, 503, 504) and idx + 1 < len(modes):
+                    last_status, last_detail = status_code, detail
+                    continue
+                last_status, last_detail = status_code, detail
+                break
+            except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout, ImportError) as exc:
+                last_exc = exc
+                if idx + 1 < len(modes):
+                    continue
+            except httpx.TimeoutException as exc:
+                raise LlmError("拉取模型列表超时，请检查网络连接或接口地址。") from exc
+            except httpx.HTTPError as exc:
+                raise LlmError(f"无法连接接口地址：{type(exc).__name__}") from exc
+            except (ValueError, TypeError) as exc:
+                raise LlmError("接口返回了非 JSON 模型列表，请直接手动输入模型名称。") from exc
+
+        if last_status is None and last_exc is not None:
+            raise LlmError(f"无法连接接口地址：{type(last_exc).__name__}") from last_exc
+
+        suffix = f"（{last_detail}）" if last_detail else ""
+        if last_status in (401, 403):
+            raise LlmError(f"鉴权失败（HTTP {last_status}），请检查 API Key 是否正确{suffix}")
+        if last_status in (404, 405):
+            raise LlmError(f"该接口未开放 /models 模型列表（HTTP {last_status}），请直接手动输入模型名称即可使用{suffix}")
+        raise LlmError(f"拉取模型列表失败（HTTP {last_status}）{suffix}")
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

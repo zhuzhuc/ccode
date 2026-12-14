@@ -452,13 +452,18 @@ impl BootContext {
         let expected = self.bundled_build_id();
 
         for port in ports {
+            if can_bind(port) {
+                // Fast-path (<0.1ms): nothing is listening on this loopback port, so avoid
+                // Windows' ~900ms TCP SYN-retry stall on closed loopback sockets.
+                continue;
+            }
             let rec_token = record
                 .as_ref()
                 .filter(|r| r.port == port)
                 .and_then(|r| r.token.as_deref())
                 .filter(|t| !t.is_empty());
             let Some(version) =
-                fetch_server_version(port, rec_token, Duration::from_millis(900))
+                fetch_server_version(port, rec_token, Duration::from_millis(450))
             else {
                 continue;
             };
@@ -789,6 +794,7 @@ impl BootContext {
         ])
         .current_dir(&self.data_dir)
         .env("PYTHONPATH", &self.server_dir)
+        .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONUTF8", "1")
         .env("CCODE_UI_HOST", "127.0.0.1")
@@ -989,7 +995,7 @@ impl BootContext {
             if self.is_cancelled() {
                 return false;
             }
-            if fetch_server_version(port, Some(auth_token), Duration::from_secs(1)).is_some() {
+            if fetch_server_version(port, Some(auth_token), Duration::from_millis(350)).is_some() {
                 return true;
             }
             let alive = {
@@ -1002,7 +1008,7 @@ impl BootContext {
             if !alive {
                 return false;
             }
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(15));
         }
         false
     }

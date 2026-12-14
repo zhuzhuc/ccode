@@ -430,6 +430,16 @@ fn main() {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    // Start the Python backend immediately on a background thread so it boots in parallel
+    // with Edge WebView2 initialization (~1-2s), shaving a full cold-start cycle off launch.
+    let srv_proxy = proxy.clone();
+    let server = Arc::new(ServerManager::new(Arc::new(move |snap| {
+        let _ = srv_proxy.send_event(AppEvent::ServerUpdated(snap));
+    })));
+    if !check_startup_window {
+        server.start();
+    }
+
     let host_info = HostInfo::collect();
     let mut prefs = load_prefs(&data_dir);
     if prefs.follow_system_theme {
@@ -583,19 +593,12 @@ fn main() {
         let _ = webview.focus();
     }
 
-    let srv_proxy = proxy.clone();
-    let server = Arc::new(ServerManager::new(Arc::new(move |snap| {
-        let _ = srv_proxy.send_event(AppEvent::ServerUpdated(snap));
-    })));
-
     if check_startup_window {
         let exit_proxy = proxy.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(600));
             let _ = exit_proxy.send_event(AppEvent::CheckStartupExit);
         });
-    } else {
-        server.start();
     }
 
     let mut showing_workspace = false;
@@ -603,6 +606,15 @@ fn main() {
     let mut page_attempt: u64 = 0;
     let mut page_error: Option<String> = None;
     let mut latest_snapshot = server.snapshot();
+    if let ServerPhase::Running(ref url) = latest_snapshot.phase {
+        navigating_url = Some(url.clone());
+        page_attempt = 1;
+        spawn_watchdog(proxy.clone(), page_attempt, 30);
+        let nav_url = latest_snapshot
+            .auth_launch_url()
+            .unwrap_or_else(|| url.clone());
+        let _ = webview.load_url(&nav_url);
+    }
 
     let push_boot_state =
         |webview: &wry::WebView, snap: &ServerSnapshot, dark: bool, pg_err: Option<&str>| {

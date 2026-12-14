@@ -5,11 +5,15 @@ import base64
 import ctypes
 import json
 import os
+import select
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -310,3 +314,194 @@ def list_saved_credentials() -> dict[str, dict[str, Any]]:
             "env_configured": bool(env_val),
         }
     return result
+
+
+# ---------------------------------------------------------------------------
+# Dedicated proxy settings for Antigravity & Codex account CLI sessions
+# ---------------------------------------------------------------------------
+
+_PROXY_MODES = ("system", "custom", "direct")
+_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+_KNOWN_LOCAL_PROXIES = (
+    ("127.0.0.1", 7897, "http", "Clash Verge / Mihomo"),
+    ("127.0.0.1", 7890, "http", "Clash"),
+    ("127.0.0.1", 10809, "http", "v2rayN"),
+    ("127.0.0.1", 10808, "socks5", "v2rayN (SOCKS5)"),
+    ("127.0.0.1", 2080, "http", "Nekoray / Sing-box"),
+    ("127.0.0.1", 7891, "socks5", "Clash (SOCKS5)"),
+)
+_PORT_LABELS = {port: label for _, port, _, label in _KNOWN_LOCAL_PROXIES}
+
+
+def account_proxy_path() -> Path:
+    """Resolve persistent account proxy configuration path."""
+    return data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / "account_proxy.json"
+
+
+def normalize_proxy_url(raw: str) -> str:
+    """Validate and normalize an HTTP/HTTPS/SOCKS5 proxy URL (allows host:port shorthand)."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 for ch in text):
+        raise ValueError("代理地址包含非法空白或控制字符")
+    if "://" not in text:
+        text = "http://" + text
+    parsed = urllib.parse.urlsplit(text)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _PROXY_SCHEMES:
+        raise ValueError("仅支持 http://、https:// 或 socks5:// 代理协议")
+    if not parsed.hostname:
+        raise ValueError("代理地址缺少主机名")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("代理端口号无效") from exc
+    if port is None or not (1 <= port <= 65535):
+        raise ValueError("代理地址必须包含有效端口（1–65535）")
+    auth = ""
+    if parsed.username is not None:
+        auth = parsed.username
+        if parsed.password is not None:
+            auth += f":{parsed.password}"
+        auth += "@"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    return f"{scheme}://{auth}{host}:{port}"
+
+
+def _probe_known_local_proxies(timeout: float = 0.06) -> tuple[str, str]:
+    """Non-blocking parallel probe of common local Clash / v2rayN ports (<=60ms total)."""
+    sockets: list[tuple[socket.socket, tuple[str, int, str, str]]] = []
+    try:
+        for item in _KNOWN_LOCAL_PROXIES:
+            host, port, _, _ = item
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            err = sock.connect_ex((host, port))
+            if err == 0:
+                url = f"{item[2]}://{host}:{port}"
+                sock.close()
+                return url, item[3]
+            sockets.append((sock, item))
+        if not sockets:
+            return "", ""
+        raw_socks = [s for s, _ in sockets]
+        _, writable, _ = select.select([], raw_socks, raw_socks, timeout)
+        writable_set = set(writable)
+        for sock, item in sockets:
+            if sock in writable_set and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                host, port, scheme, label = item
+                return f"{scheme}://{host}:{port}", label
+    except OSError:
+        return "", ""
+    finally:
+        for sock, _ in sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return "", ""
+
+
+def _label_for_proxy(url: str, base_source: str) -> str:
+    try:
+        port = urllib.parse.urlsplit(url).port
+    except ValueError:
+        port = None
+    hint = _PORT_LABELS.get(port or 0, "")
+    return f"{base_source} · {hint}" if hint else base_source
+
+
+def detect_local_proxy(*, probe_ports: bool = True) -> dict[str, str]:
+    """Detect active system proxy (WinINet/macOS), env proxy, or running Clash/v2rayN."""
+    try:
+        sys_proxies = urllib.request.getproxies()
+    except Exception:
+        sys_proxies = {}
+    for key in ("https", "http", "all"):
+        candidate = (sys_proxies.get(key) or "").strip()
+        if candidate:
+            try:
+                norm = normalize_proxy_url(candidate)
+                return {"url": norm, "source": _label_for_proxy(norm, "系统代理")}
+            except ValueError:
+                continue
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        candidate = (os.environ.get(key) or "").strip()
+        if candidate:
+            try:
+                norm = normalize_proxy_url(candidate)
+                return {"url": norm, "source": _label_for_proxy(norm, f"环境变量 {key}")}
+            except ValueError:
+                continue
+    if probe_ports:
+        url, label = _probe_known_local_proxies()
+        if url:
+            return {"url": url, "source": f"本地客户端 · {label}"}
+    return {"url": "", "source": ""}
+
+
+def get_account_proxy_config() -> dict[str, str]:
+    path = account_proxy_path()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                mode = str(raw.get("mode") or "system").strip().lower()
+                if mode not in _PROXY_MODES:
+                    mode = "system"
+                url = str(raw.get("url") or "").strip()
+                return {"mode": mode, "url": url}
+        except Exception:
+            pass
+    return {"mode": "system", "url": ""}
+
+
+def account_proxy_status(*, probe_ports: bool = True) -> dict[str, Any]:
+    cfg = get_account_proxy_config()
+    mode = cfg["mode"]
+    saved_url = cfg["url"]
+    detected = detect_local_proxy(probe_ports=probe_ports)
+    if mode == "direct":
+        effective, source = "", "直连"
+    elif mode == "custom":
+        effective, source = saved_url, (_label_for_proxy(saved_url, "自定义代理") if saved_url else "")
+    else:
+        effective, source = detected["url"], detected["source"]
+    return {
+        "mode": mode,
+        "url": saved_url,
+        "detected": detected,
+        "effective": effective,
+        "source": source,
+    }
+
+
+def set_account_proxy_config(mode: str, url: str = "") -> dict[str, Any]:
+    clean_mode = (mode or "system").strip().lower()
+    if clean_mode not in _PROXY_MODES:
+        raise ValueError("不支持的代理模式")
+    clean_url = normalize_proxy_url(url) if (url or "").strip() else ""
+    if clean_mode == "custom" and not clean_url:
+        raise ValueError("自定义模式下请输入代理地址，例如 http://127.0.0.1:7897")
+    write_json_atomic(account_proxy_path(), {"mode": clean_mode, "url": clean_url, "updated_at": int(time.time())})
+    return account_proxy_status(probe_ports=True)
+
+
+def apply_account_proxy(env: dict[str, str], *, probe_ports: bool = True) -> dict[str, str]:
+    """Apply dedicated Antigravity/Codex proxy configuration to a subprocess environment."""
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        env.pop(key, None)
+    status = account_proxy_status(probe_ports=probe_ports)
+    effective = status["effective"]
+    if effective:
+        env["HTTP_PROXY"] = effective
+        env["HTTPS_PROXY"] = effective
+        env["http_proxy"] = effective
+        env["https_proxy"] = effective
+        if effective.startswith(("socks5://", "socks5h://")):
+            env["ALL_PROXY"] = effective
+            env["all_proxy"] = effective
+        env.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+        env.setdefault("no_proxy", "localhost,127.0.0.1,::1")
+    return env

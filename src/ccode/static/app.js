@@ -462,10 +462,10 @@ async function persistApiKey(prov, rawKey) {
     savedCredentials = d.credentials || savedCredentials;
     renderApiKeyStatus();
     updateConnectionStatus();
-    if (typeof window.ccodeRefreshCloudModels === 'function') {
-      window.ccodeRefreshCloudModels(targetProv, true);
-    }
   } catch {}
+  if (typeof window.ccodeRefreshCloudModels === 'function') {
+    window.ccodeRefreshCloudModels(targetProv, true);
+  }
 }
 
 async function deleteSavedApiKey(prov) {
@@ -1405,10 +1405,10 @@ function setupSettingsNavigation() {
 
 // ---- Provider UI ----
 function updateProviderUI() {
-  if (selectedProvider === 'groq') {
-    selectedProvider = 'openai';
+  if (selectedProvider === 'groq' || selectedProvider === 'openai') {
+    selectedProvider = 'codex';
     const sel = $('providerSelect');
-    if (sel) sel.value = 'openai';
+    if (sel) sel.value = 'codex';
   }
   const p = selectedProvider;
   window.ccodeSetChatMode?.(getChatMode(), true);
@@ -1418,15 +1418,65 @@ function updateProviderUI() {
   window.ccodeRenderUsage?.();
   $('codexAccount').hidden = p !== 'codex';
   $('codexAccount').style.display = p === 'codex' ? '' : 'none';
+  window.syncAccountProxy?.(p);
   $('apiKeyGroup').style.display = listed ? 'none' : '';
   $('ollamaUrlGroup').style.display = (p === 'ollama') ? '' : 'none';
   $('customUrlGroup').style.display = (p === 'custom') ? '' : 'none';
   $('modelSelect').style.display = listed ? '' : 'none';
   $('modelCustom').style.display = listed ? 'none' : '';
+  if ($('cloudFetchModelsBtn')) $('cloudFetchModelsBtn').hidden = listed;
+  if ($('cloudModelPickerWrap')) $('cloudModelPickerWrap').hidden = listed;
+  if (!listed) {
+    if ($('cloudModelSelect')) {
+      $('cloudModelSelect').hidden = true;
+      $('cloudModelSelect').replaceChildren();
+    }
+    if ($('cloudModelStatus')) $('cloudModelStatus').textContent = '';
+  }
   if (p !== 'ollama') {
-    $('modelCustom').placeholder = (p === 'openai') ? 'gpt-4o' : (p === 'deepseek') ? 'deepseek-chat' : 'model-name';
+    $('modelCustom').placeholder = (p === 'deepseek') ? 'deepseek-chat' : '输入模型名（或点右侧获取模型）';
   }
 }
+
+window.ccodeSyncCloudModelPicker = function (prov, state) {
+  if (prov !== selectedProvider) return;
+  const wrap = $('cloudModelPickerWrap');
+  const sel = $('cloudModelSelect');
+  const status = $('cloudModelStatus');
+  const fetchBtn = $('cloudFetchModelsBtn');
+  if (!wrap || !sel || !status) return;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  if (fetchBtn) {
+    fetchBtn.disabled = Boolean(state?.loading);
+    fetchBtn.textContent = state?.loading ? (zh ? '获取中…' : 'Fetching…') : (zh ? '获取模型' : 'Fetch');
+  }
+  if (state?.loading) {
+    status.textContent = zh ? '正在从接口拉取可用模型列表…' : 'Fetching available models…';
+    return;
+  }
+  const models = Array.isArray(state?.models) ? state.models : [];
+  if (models.length) {
+    sel.hidden = false;
+    const current = ($('modelCustom')?.value || selectedModel || '').trim();
+    const opts = [new Option(zh ? `从接口返回的 ${models.length} 个模型中选择…` : `Pick from ${models.length} models…`, '')];
+    for (const name of models) opts.push(new Option(name, name));
+    sel.replaceChildren(...opts);
+    if (models.includes(current)) {
+      sel.value = current;
+    } else if (!current && $('modelCustom')) {
+      $('modelCustom').value = models[0];
+      selectedModel = models[0];
+      sel.value = models[0];
+      saveSettings();
+      updateModelBadge();
+    }
+    status.textContent = zh ? `已实时获取 ${models.length} 个模型，可直接选择或手动输入` : `Loaded ${models.length} models`;
+  } else {
+    sel.hidden = true;
+    sel.replaceChildren();
+    status.textContent = state?.warning || '';
+  }
+};
 
 // ---- Report Modal ----
 function setupReportModal() {
@@ -2736,7 +2786,45 @@ function setupEvents() {
     }, 450);
   });
 
-  $('customBaseUrl').addEventListener('input', saveSettings);
+  let customUrlTimer;
+  $('customBaseUrl').addEventListener('input', () => {
+    saveSettings();
+    if (selectedProvider !== 'custom') return;
+    clearTimeout(customUrlTimer);
+    const val = $('customBaseUrl').value.trim();
+    if (/^https?:\/\/\S+/i.test(val)) {
+      customUrlTimer = setTimeout(() => {
+        if (selectedProvider === 'custom' && $('customBaseUrl').value.trim() === val) {
+          window.ccodeRefreshCloudModels?.('custom', true);
+        }
+      }, 550);
+    }
+  });
+  $('customBaseUrl').addEventListener('blur', () => {
+    clearTimeout(customUrlTimer);
+    const val = $('customBaseUrl').value.trim();
+    if (selectedProvider === 'custom' && /^https?:\/\/\S+/i.test(val)) {
+      window.ccodeRefreshCloudModels?.('custom', true);
+    }
+  });
+  if ($('cloudFetchModelsBtn')) {
+    $('cloudFetchModelsBtn').addEventListener('click', async () => {
+      const typedKey = $('apiKey')?.value?.trim() || '';
+      if (typedKey && selectedProvider !== 'ollama') await persistApiKey(selectedProvider, typedKey);
+      window.ccodeRefreshCloudModels?.(selectedProvider, true);
+    });
+  }
+  if ($('cloudModelSelect')) {
+    $('cloudModelSelect').addEventListener('change', () => {
+      const chosen = $('cloudModelSelect').value.trim();
+      if (!chosen) return;
+      if ($('modelCustom')) $('modelCustom').value = chosen;
+      selectedModel = chosen;
+      saveSettings();
+      updateModelBadge();
+      updateConnectionStatus();
+    });
+  }
   $('targetUrl').addEventListener('input', saveSettings);
   $('targetUrl').addEventListener('input', () => { updateTargetBadge(); updatePanelSummary(); });
   $('maxSteps').addEventListener('input', saveSettings);
@@ -3446,7 +3534,7 @@ function updateConnectionStatus(state, message) {
   } else if (!model) {
     nextState = 'warn';
     nextMessage = selectedProvider === 'codex' ? $('codexStatus').textContent : selectedProvider === 'antigravity' ? $('agyStatus').textContent : t('model_missing');
-  } else if (['openai', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
+  } else if (selectedProvider === 'deepseek' && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
   }
@@ -3478,6 +3566,9 @@ async function testConnection() {
       const elapsed = Math.round(performance.now() - started);
       const typedKey = $('apiKey').value.trim();
       if (typedKey && provider !== 'ollama') await persistApiKey(provider, typedKey);
+      else if (provider !== 'ollama' && typeof window.ccodeRefreshCloudModels === 'function') {
+        window.ccodeRefreshCloudModels(provider, true);
+      }
       if (unchanged()) updateConnectionStatus('ok', (lang === 'zh' ? '接口连接成功' : 'API connected') + ' · ' + elapsed + ' ms');
     }
   } catch (e) {
@@ -3503,7 +3594,7 @@ async function loadModels() {
     return pending;
   }
   if (prov !== 'ollama') {
-    $('modelCustom').placeholder = (prov === 'openai') ? 'gpt-4.1' : (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
+    $('modelCustom').placeholder = (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
     selectedModel = $('modelCustom').value;
     updateModelBadge();
     if (typeof window.ccodeRefreshCloudModels === 'function') {
@@ -3857,8 +3948,8 @@ async function startFullScan() {
   const normalizedTarget = normalizeTargetField();
   if (!normalizedTarget) { addChat('agent', t('enter_target')); return; }
   rememberRecentTarget(normalizedTarget);
-  if (['openai', 'deepseek'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
-    const name = selectedProvider === 'deepseek' ? 'DeepSeek' : 'OpenAI';
+  if (selectedProvider === 'deepseek' && !hasProviderKey(selectedProvider)) {
+    const name = 'DeepSeek';
     addChat('system', name + (lang === 'zh' ? ' API Key 未填写，请先在模型配置中填写 API Key' : ' API Key is required. Enter it in Model Config.'));
     toast(lang === 'zh' ? '请先填写 API Key' : 'Enter the API Key first', 'err');
     return;

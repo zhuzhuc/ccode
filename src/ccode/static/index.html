@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261212-speed6">
 <link rel="stylesheet" href="/static/tokens.css?v=20261214-beta1">
-<link rel="stylesheet" href="/static/settings.css?v=20261214-beta1">
+<link rel="stylesheet" href="/static/settings.css?v=20261214-custom1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 </head>
 <body>
@@ -512,7 +512,6 @@
             <option value="ollama">Ollama (本地)</option>
             <option value="antigravity">Google Antigravity</option>
             <option value="codex">Codex · ChatGPT</option>
-            <option value="openai">OpenAI</option>
             <option value="deepseek">DeepSeek</option>
             <option value="custom" data-i18n="custom_provider">自定义</option>
           </select>
@@ -538,8 +537,13 @@
           <span class="field-label" data-i18n="model" id="settingsModelLabel">模型</span>
           <div class="settings-model-line">
             <select id="modelSelect" aria-labelledby="settingsModelLabel" style="flex:1"><option>Loading...</option></select>
-            <input type="text" id="modelCustom" aria-labelledby="settingsModelLabel" style="flex:1;display:none" placeholder="gpt-4o">
+            <input type="text" id="modelCustom" aria-labelledby="settingsModelLabel" style="flex:1;display:none" placeholder="model-name">
+            <button id="cloudFetchModelsBtn" type="button" class="btn btn-s" hidden>获取模型</button>
             <button id="favoriteModel" type="button" class="btn btn-s" aria-label="收藏模型">☆</button>
+          </div>
+          <div id="cloudModelPickerWrap" class="cloud-model-picker" hidden>
+            <select id="cloudModelSelect" aria-label="接口可用模型列表" hidden></select>
+            <small id="cloudModelStatus" role="status"></small>
           </div>
           <select id="favoriteModels" hidden aria-label="常用模型"></select>
         </div>
@@ -562,6 +566,22 @@
             <button type="button" class="btn btn-s" id="codexLogout" hidden>退出登录</button>
           </div>
           <small id="codexHint"></small>
+        </div>
+        <div class="field account-proxy-card" id="accountProxyGroup" hidden>
+          <div class="account-proxy-head">
+            <label class="field-label" for="accountProxyMode" id="accountProxyLabel">账号网络代理（Antigravity / Codex）</label>
+            <button type="button" class="btn btn-s" id="accountProxySyncBtn">同步本机代理</button>
+          </div>
+          <select id="accountProxyMode" aria-labelledby="accountProxyLabel">
+            <option value="system">自动同步本机代理（Clash / v2rayN / 系统代理）</option>
+            <option value="custom">自定义代理地址</option>
+            <option value="direct">直连（不使用代理）</option>
+          </select>
+          <div class="account-proxy-custom" id="accountProxyCustomRow" hidden>
+            <input type="text" id="accountProxyUrl" placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:10808" autocomplete="off" spellcheck="false" aria-label="账号代理地址">
+            <button type="button" class="btn btn-s" id="accountProxySaveBtn">应用</button>
+          </div>
+          <small id="accountProxyStatus" role="status">正在检测本机代理…</small>
         </div>
       </div>
     </div>
@@ -665,16 +685,16 @@
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
 <script src="/static/harness.js?v=20261214-beta1"></script>
-<script src="/static/code-viewer.js?v=20261214-beta1"></script>
+<script src="/static/code-viewer.js?v=20261214-custom1"></script>
 <script src="/static/chat.js?v=20261214-beta1"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-perm4"></script>
 <script src="/static/files.js?v=20261212-1"></script>
 <script src="/static/history-rail.js?v=20261211-ux6"></script>
 <script src="/static/codex-account.js?v=20261214-1"></script>
-<script src="/static/accounts.js?v=20261214-beta1"></script>
+<script src="/static/accounts.js?v=20261214-proxy1"></script>
 <script src="/static/usage-dashboard.js?v=20261214-beta1"></script>
-<script src="/static/app.js?v=20261214-beta1"></script>
+<script src="/static/app.js?v=20261214-custom1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261211-ux7"></script>
 <script src="/static/artifacts.js?v=20261211-ux7"></script>

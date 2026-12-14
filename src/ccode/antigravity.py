@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from ccode.configuration import data_dir
+from ccode.configuration import apply_account_proxy, data_dir
 from ccode.account_profile import directory as profile_directory, profile
 
 router = APIRouter(prefix="/api/antigravity")
@@ -25,6 +25,13 @@ def executable():
     root = Path(__file__).resolve().parent.parent
     candidates = [Path.home() / ".local/bin" / name, Path("/opt/homebrew/bin") / name,
                   Path("/usr/local/bin") / name]
+    if os.name == "nt":
+        local_appdata = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        candidates = [
+            local_appdata / "agy/bin" / name,
+            Path.home() / ".local/bin" / name,
+            Path.home() / ".gemini/antigravity/bin" / name,
+        ]
     if root.name == "server":
         candidates.insert(0, root / "bin" / name)
     found = shutil.which(name)
@@ -51,17 +58,18 @@ def environment():
                XDG_CACHE_HOME=str(root / ".cache"), CLOUDSDK_CONFIG=str(root / ".config/gcloud"))
     if os.name == "nt":
         env.update(APPDATA=str(root / "AppData/Roaming"), LOCALAPPDATA=str(root / "AppData/Local"))
-    return env
+    return apply_account_proxy(env, probe_ports=True)
 
 
 @asynccontextmanager
-async def process(*args, pipe=False):
+async def process(*args, pipe=False, stderr=False):
     with tempfile.TemporaryDirectory(prefix="ccode-agy-") as cwd:
         try:
             child = await asyncio.create_subprocess_exec(
                 executable(), *args, cwd=cwd, env=environment(),
                 stdin=asyncio.subprocess.PIPE if pipe else asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL,
                 limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0)
         except OSError as exc:
             raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
@@ -87,6 +95,32 @@ async def command(*args, timeout=25):
         except asyncio.TimeoutError as exc:
             raise HTTPException(504, "Antigravity 请求超时，请检查网络。") from exc
         return child.returncode, output.decode("utf-8", "replace")
+
+
+def describe_failure(text):
+    """Map a CLI error line to a short, user-facing explanation (no raw dumps)."""
+    lowered = (text or "").lower()
+    if "not eligible" in lowered or "eligibility" in lowered:
+        if "location" in lowered or "region" in lowered or "country" in lowered:
+            return ("Google 拒绝了该账号的 Antigravity 资格：当前账号/所在地区暂不支持 Antigravity。"
+                    "这是 Google 服务端的限制，不是 ccode 故障；请换用符合条件的 Google 账号，或改用其他模型提供方。")
+        return "Google 判定当前账号暂无 Antigravity 使用资格，请换用符合条件的 Google 账号。"
+    if "unauthenticated" in lowered or "not signed in" in lowered or "login" in lowered:
+        return "Antigravity 登录已失效，请退出后重新登录。"
+    if any(k in lowered for k in ("timeout", "timed out", "connection", "network", "proxy", "dial")):
+        return "无法连接 Antigravity 服务，请检查网络后刷新。"
+    line = next((l.strip() for l in reversed((text or "").splitlines()) if l.strip()), "")
+    line = re.sub(r"^error:\s*", "", line, flags=re.IGNORECASE)
+    return ("Antigravity 模型列表获取失败：" + line[:160]) if line else "Antigravity 模型列表获取失败，请刷新重试。"
+
+
+async def failure_reason(*args, timeout=25):
+    try:
+        async with process(*args, stderr=True) as child:
+            out, err = await asyncio.wait_for(child.communicate(), timeout)
+    except (HTTPException, asyncio.TimeoutError, OSError):
+        return "Antigravity 模型列表获取失败，请检查网络后刷新。"
+    return describe_failure((err or b"").decode("utf-8", "replace") + "\n" + (out or b"").decode("utf-8", "replace"))
 
 
 def parse_models(text):
@@ -166,7 +200,10 @@ async def inspect_account(publish=None):
     models = [] if code else parse_models(output)
     if models and prewarm_enabled:
         prepare_next(models[0]["name"])
-    return {"loggedIn": True, "models": models, "limits": []}
+    result = {"loggedIn": True, "models": models, "limits": []}
+    if code:
+        result["notice"] = await failure_reason("models")
+    return result
 
 
 @router.post("/login")

@@ -80,6 +80,18 @@ body.theme-dark #settingsPanel select {
 #settingsPanel :is(#agyQuota,#codexQuota,.field small) {grid-column:1/-1; margin:0; line-height:1.6}
 #settingsPanel .field small {font-size:12px; color:var(--secondary)}
 #settingsPanel :is(#agyQuota,#codexQuota):empty {display:none}
+#settingsPanel #accountProxyGroup:not([hidden]) {
+  display:flex; flex-direction:column; gap:10px;
+  padding:14px 16px; border-radius:12px; border:1px solid var(--edge); background:var(--wash);
+}
+#settingsPanel .account-proxy-head {display:flex; align-items:center; justify-content:space-between; gap:8px}
+#settingsPanel .account-proxy-head .field-label {margin:0}
+#settingsPanel .account-proxy-custom {display:flex; align-items:center; gap:8px}
+#settingsPanel .account-proxy-custom input {flex:1; min-width:0}
+#settingsPanel #accountProxyStatus {margin:0; font-size:12px; color:var(--secondary); line-height:1.5; overflow-wrap:anywhere}
+#settingsPanel .cloud-model-picker:not([hidden]) {display:flex; flex-direction:column; gap:6px; margin-top:8px}
+#settingsPanel #cloudModelStatus {margin:0; font-size:12px; color:var(--secondary); line-height:1.5; overflow-wrap:anywhere}
+#settingsPanel #cloudModelStatus:empty {display:none}
 #settingsPanel :is(.row,.win-set-row) {
   display:flex; align-items:center; justify-content:space-between; gap:16px;
   margin:0; padding:10px 0; min-height:52px; border:0; border-bottom:1px solid var(--edge);

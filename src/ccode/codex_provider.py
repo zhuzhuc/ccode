@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 
-from ccode.configuration import data_dir
+from ccode.configuration import apply_account_proxy, data_dir
 from ccode.account_profile import directory as profile_directory, profile
 
 router = APIRouter(prefix="/api/codex")
@@ -37,10 +37,23 @@ def executable():
     bundled = package_root / "bin" / name
     if package_root.name == "server" and bundled.is_file() and os.access(bundled, os.X_OK):
         return str(bundled)
-    found = shutil.which(name)
+    found = shutil.which(name) or (shutil.which("codex") if os.name == "nt" else None)
     roots = [Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
     if os.name == "nt":
-        roots = [Path(os.environ.get("APPDATA", Path.home())) / "npm"]
+        appdata = Path(os.environ.get("APPDATA", Path.home() / "AppData/Roaming"))
+        local_appdata = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        roots = [appdata / "npm", Path.home() / ".local/bin"]
+        desktop_bin = local_appdata / "OpenAI/Codex/bin"
+        if desktop_bin.is_dir():
+            try:
+                subdirs = sorted(
+                    (p for p in desktop_bin.iterdir() if p.is_dir()),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                roots.extend(subdirs)
+            except OSError:
+                pass
     if os.name == "nt" and found and Path(found).parent.resolve() == Path.cwd():
         found = None
     for directory in ([Path(found).parent] if found else []) + roots:
@@ -121,7 +134,7 @@ def private_environment():
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(("CCODE_", "OPENAI_", "CYBERFOX_", "CODEX_", "CHATGPT_"))}
     env["CODEX_HOME"] = str(home)
-    return env
+    return apply_account_proxy(env, probe_ports=True)
 
 
 @asynccontextmanager

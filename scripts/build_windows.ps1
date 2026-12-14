@@ -17,6 +17,7 @@ param(
     [string]$Configuration = "Release",
     [switch]$Zip,
     [switch]$BundlePython,
+    [switch]$BundleCli,
     [switch]$Installer,
     [switch]$SkipSmoke
 )
@@ -139,19 +140,50 @@ Get-ChildItem -Path $SrcCode -Recurse -File | Where-Object {
 }
 
 Copy-Item $ReqSrc (Join-Path $ServerDir "requirements.txt")
-if ($env:CCODE_AGY_BINARY) {
+$AgyBinary = $env:CCODE_AGY_BINARY
+if (-not $AgyBinary -and $BundleCli) {
+    $agyCandidates = @(
+        (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe"),
+        (Join-Path $env:USERPROFILE ".local\bin\agy.exe"),
+        (Get-Command agy.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
+    )
+    $AgyBinary = $agyCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+if ($AgyBinary) {
     $AgyDir = Join-Path $ServerDir "bin"
     New-Item -ItemType Directory -Force -Path $AgyDir | Out-Null
-    Copy-Item -LiteralPath $env:CCODE_AGY_BINARY -Destination (Join-Path $AgyDir "agy.exe")
+    Copy-Item -LiteralPath $AgyBinary -Destination (Join-Path $AgyDir "agy.exe") -Force
     & (Join-Path $AgyDir "agy.exe") --version
     if ($LASTEXITCODE -ne 0) { throw "Bundled Agy CLI cannot start" }
+    Write-Host "      Bundled Antigravity CLI -> server\bin\agy.exe"
 }
-if ($env:CCODE_CODEX_BINARY) {
+$CodexBinary = $env:CCODE_CODEX_BINARY
+if (-not $CodexBinary -and $BundleCli) {
+    $codexCandidates = @()
+    $npmPkg = Join-Path $env:APPDATA "npm\node_modules\@openai\codex\node_modules"
+    if (Test-Path $npmPkg) {
+        $codexCandidates += Get-ChildItem -Path $npmPkg -Recurse -Filter "codex.exe" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName
+    }
+    $desktopCodex = Join-Path $env:LOCALAPPDATA "OpenAI\Codex\bin"
+    if (Test-Path $desktopCodex) {
+        $codexCandidates += Get-ChildItem -Path $desktopCodex -Recurse -Filter "codex.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -ExpandProperty FullName
+    }
+    $codexCandidates += @(
+        (Join-Path $env:USERPROFILE ".local\bin\codex.exe"),
+        (Get-Command codex.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
+    )
+    $CodexBinary = $codexCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+if ($CodexBinary) {
     $CodexDir = Join-Path $ServerDir "bin"
     New-Item -ItemType Directory -Force -Path $CodexDir | Out-Null
-    Copy-Item -LiteralPath $env:CCODE_CODEX_BINARY -Destination (Join-Path $CodexDir "codex.exe")
+    Copy-Item -LiteralPath $CodexBinary -Destination (Join-Path $CodexDir "codex.exe") -Force
     & (Join-Path $CodexDir "codex.exe") --version
     if ($LASTEXITCODE -ne 0) { throw "Bundled Codex CLI cannot start" }
+    Write-Host "      Bundled Codex CLI -> server\bin\codex.exe"
 }
 
 # Slim staged static CSS (comments & redundant whitespace) for faster WebView2 cold parse

@@ -408,7 +408,7 @@ async def lifespan(_app: FastAPI):
     antigravity.prewarm_enabled = True
 
     async def _boot_prewarm():
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(2.5)
         from ccode.configuration import data_dir as _data_dir
         from ccode.account_profile import directory as _prof_dir, profile as _prof_var
         base = _data_dir(str(Path.home() / ".ccode")).expanduser().resolve()
@@ -1099,30 +1099,61 @@ async def list_models_post(request: Request) -> dict[str, object]:
     if not isinstance(body, dict):
         body = {}
     provider = str(body.get("provider") or "ollama").strip().lower()
-    ollama_url = str(body.get("ollama_url") or body.get("base_url") or "http://127.0.0.1:11434").strip()
+    raw_url = str(body.get("ollama_url") or body.get("base_url") or "").strip()
+    if provider == "custom" and not raw_url:
+        return {"models": [], "live": False, "warning": "请先填写自定义接口地址（例如 https://token.sensenova.cn/v1）"}
+    ollama_url = raw_url or "http://127.0.0.1:11434"
     api_key = str(body.get("api_key") or "").strip()
     base_url = ollama_url.rstrip("/") if provider in {"ollama", "custom"} else ""
     client = create_llm(provider=provider, base_url=base_url, api_key=api_key)
     try:
         models = await client.list_models()
-        return {"models": models, "live": True}
+        warning = "" if models else "接口返回空模型列表，请直接手动输入模型名称"
+        return {"models": models, "live": True, "warning": warning}
     except LlmError as error:
         return {"models": [], "live": False, "warning": str(error)}
 
 
 @app.post("/api/models/test")
 async def test_model_connection(request: ChatRequest) -> dict[str, object]:
-    from ccode.llm import make_client
+    from ccode.llm import OpenAICompatProvider, make_client
+    raw_base = (request.ollama_url or "").strip() if request.provider in {"ollama", "custom"} else ""
+    if request.provider == "custom" and not raw_base:
+        raise HTTPException(status_code=400, detail="请先填写自定义接口地址（例如 https://token.sensenova.cn/v1）")
     model = create_llm(provider=request.provider, model=request.model,
-                       base_url=request.ollama_url if request.provider in {"ollama", "custom"} else "",
+                       base_url=raw_base,
                        api_key=request.api_key)
     path = "/api/tags" if request.provider == "ollama" else "/models"
     headers = {"Authorization": "Bearer " + model.api_key} if model.api_key else {}
     try:
-        async with make_client(model.base_url, timeout=8) as client:
-            response = await client.get(model.base_url.rstrip("/") + path, headers=headers)
-            response.raise_for_status()
-            response.json()
+        async def _probe(trust_env: bool):
+            async with make_client(model.base_url, timeout=12, trust_env=trust_env, follow_redirects=True) as client:
+                response = await client.get(model.base_url.rstrip("/") + path, headers=headers)
+                if response.status_code in (404, 405) and request.provider != "ollama" and (request.model or "").strip():
+                    probe = await client.post(
+                        model.base_url.rstrip("/") + "/chat/completions",
+                        headers={**headers, "Content-Type": "application/json"},
+                        json={"model": request.model.strip(), "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1},
+                    )
+                    probe.raise_for_status()
+                    probe.json()
+                    return {"ok": True, "models_endpoint": False}
+                response.raise_for_status()
+                response.json()
+                return {"ok": True}
+
+        from ccode.llm import is_loopback_url
+        want_env = not is_loopback_url(model.base_url)
+        try:
+            return await _probe(want_env)
+        except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout, ImportError):
+            if want_env:
+                return await _probe(False)
+            raise
+    except httpx.HTTPStatusError as exc:
+        detail = OpenAICompatProvider._extract_error_detail(exc.response) if isinstance(model, OpenAICompatProvider) else ""
+        msg = f"HTTP {exc.response.status_code}" + (f" · {detail}" if detail else "")
+        raise HTTPException(status_code=502, detail=f"接口连接失败：{msg}") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Model connection failed: {type(exc).__name__}") from exc
     return {"ok": True}
@@ -1155,6 +1186,32 @@ async def account_updates(inspect):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+class AccountProxyUpdateRequest(BaseModel):
+    mode: str = "system"
+    url: str = ""
+
+
+@app.get("/api/accounts/proxy")
+async def get_account_proxy() -> dict[str, object]:
+    from ccode.configuration import account_proxy_status
+    return account_proxy_status(probe_ports=True)
+
+
+@app.post("/api/accounts/proxy")
+async def update_account_proxy(payload: AccountProxyUpdateRequest) -> dict[str, object]:
+    from ccode.configuration import set_account_proxy_config
+    try:
+        status = set_account_proxy_config(payload.mode, payload.url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await asyncio.gather(
+        codex_provider.clear_prepared(all_profiles=True),
+        antigravity.clear_prepared(all_profiles=True),
+        return_exceptions=True,
+    )
+    return status
 
 
 @app.get("/api/accounts/{provider}/bootstrap")

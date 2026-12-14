@@ -295,3 +295,20 @@ def test_prepared_session_is_single_use(monkeypatch):
         await codex.clear_prepared(all_profiles=True)
         assert all(s.closed for s in created) and not codex._ready
     asyncio.run(check())
+
+
+def test_windows_executable_discovers_codex_desktop_bin(tmp_path, monkeypatch):
+    older = tmp_path / "OpenAI" / "Codex" / "bin" / "oldhash" / "codex.exe"
+    newer = tmp_path / "OpenAI" / "Codex" / "bin" / "newhash" / "codex.exe"
+    older.parent.mkdir(parents=True)
+    newer.parent.mkdir(parents=True)
+    older.write_bytes(b"MZ")
+    newer.write_bytes(b"MZ")
+    codex.os.utime(older.parent, (1000, 1000))
+    codex.os.utime(newer.parent, (2000, 2000))
+    monkeypatch.setattr(codex.os, "name", "nt")
+    monkeypatch.setattr(codex.os, "access", lambda p, m: True)
+    monkeypatch.setattr(codex.shutil, "which", lambda _: None)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert codex.executable() == str(newer)
