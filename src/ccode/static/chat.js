@@ -366,7 +366,7 @@ function showComposerApprovalDock(config) {
   card.setAttribute('aria-live', 'polite');
   card.setAttribute('aria-label', config.ariaLabel || (zh ? '权限请求' : 'Permissions'));
 
-  // Row 1: Eyebrow (Hand icon + "权限请求" / "Permissions" + quiet timer)
+  // Row 1: Compact Codex header (icon + eyebrow + optional badge + quiet timer)
   const eyebrow = document.createElement('div');
   eyebrow.className = 'cc-dock-eyebrow';
   const eyeLeft = document.createElement('span');
@@ -374,10 +374,16 @@ function showComposerApprovalDock(config) {
   const eyeIcon = document.createElement('span');
   eyeIcon.className = 'cc-dock-eyebrow-ico';
   eyeIcon.setAttribute('aria-hidden', 'true');
-  eyeIcon.innerHTML = CC_HAND_SVG;
+  eyeIcon.innerHTML = config.eyebrowIcon || CC_HAND_SVG;
   const eyeTxt = document.createElement('span');
   eyeTxt.textContent = config.eyebrow || (zh ? '权限请求' : 'Permissions');
   eyeLeft.append(eyeIcon, eyeTxt);
+  if (config.badge) {
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'cc-dock-badge';
+    badgeEl.textContent = config.badge;
+    eyeLeft.append(badgeEl);
+  }
   eyebrow.append(eyeLeft);
 
   let timerEl = null;
@@ -388,11 +394,17 @@ function showComposerApprovalDock(config) {
     eyebrow.append(timerEl);
   }
 
-  // Row 2: Natural headline sentence with inline blue target token
+  // Row 2: Crisp 1-line headline (short inline tokens stay inline; long commands move to dedicated code block)
+  let commandText = String(config.command || '').trim();
   const headline = document.createElement('div');
   headline.className = 'cc-dock-headline';
   for (const part of (config.headlineParts || [])) {
     if (part.target != null) {
+      const targetStr = String(part.target);
+      if (!commandText && part.mono && (targetStr.length > 44 || targetStr.includes('\n'))) {
+        commandText = targetStr;
+        continue;
+      }
       const chip = document.createElement('span');
       chip.className = 'cc-dock-target' + (part.mono ? ' is-mono' : '');
       if (part.icon) {
@@ -403,7 +415,7 @@ function showComposerApprovalDock(config) {
         chip.append(ic);
       }
       const lbl = document.createElement('span');
-      lbl.textContent = part.target;
+      lbl.textContent = targetStr;
       chip.append(lbl);
       headline.append(chip);
     } else if (part.text) {
@@ -411,14 +423,56 @@ function showComposerApprovalDock(config) {
     }
   }
 
-  // Row 3: Quiet 1-line subtitle
+  // Row 3: Purpose / explanation right under the headline
   const sub = document.createElement('p');
   sub.className = 'cc-dock-sub';
   sub.textContent = config.subtitle || '';
 
-  // Row 4: Bottom-right Codex pill buttons ("拒绝 Esc" + "允许一次 ↵ | ⌄")
+  // Optional Row 3b: Dedicated Codex-style terminal command block (never crammed inline before an orphan "？")
+  let cmdBox = null;
+  if (commandText) {
+    cmdBox = document.createElement('div');
+    cmdBox.className = 'cc-dock-cmd-box';
+
+    const cmdBar = document.createElement('div');
+    cmdBar.className = 'cc-dock-cmd-bar';
+    const cmdLabel = document.createElement('span');
+    cmdLabel.className = 'cc-dock-cmd-label';
+    cmdLabel.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>' +
+      '<span>' + (config.commandLabel || (zh ? '终端命令' : 'Shell command')) + '</span>';
+    const copyCmdBtn = document.createElement('button');
+    copyCmdBtn.type = 'button';
+    copyCmdBtn.className = 'cc-dock-cmd-copy';
+    copyCmdBtn.textContent = zh ? '复制' : 'Copy';
+    copyCmdBtn.onclick = () => {
+      try {
+        navigator?.clipboard?.writeText?.(commandText);
+        copyCmdBtn.textContent = zh ? '已复制' : 'Copied';
+        setTimeout(() => { copyCmdBtn.textContent = zh ? '复制' : 'Copy'; }, 1400);
+      } catch {}
+    };
+    cmdBar.append(cmdLabel, copyCmdBtn);
+
+    const cmdPre = document.createElement('pre');
+    cmdPre.className = 'cc-dock-cmd-code';
+    const cmdCode = document.createElement('code');
+    cmdCode.textContent = commandText;
+    cmdPre.append(cmdCode);
+
+    cmdBox.append(cmdBar, cmdPre);
+  }
+
+  // Row 4: Balanced Codex footer (quiet keyboard hint on left + crisp pill actions on right)
   const actions = document.createElement('div');
   actions.className = 'cc-dock-actions';
+  const footHint = document.createElement('span');
+  footHint.className = 'cc-dock-foot-hint';
+  footHint.textContent = canRemember
+    ? (zh ? 'Enter 允许一次 · Shift+Enter 本会话记住 · Esc 拒绝' : 'Enter once · Shift+Enter remember · Esc deny')
+    : (zh ? 'Enter 允许一次 · Esc 拒绝' : 'Enter allow · Esc deny');
+  const btnRow = document.createElement('div');
+  btnRow.className = 'cc-dock-btn-row';
 
   let settled = false;
   let menuOpen = false;
@@ -547,7 +601,8 @@ function showComposerApprovalDock(config) {
   }
 
   splitWrap.append(splitPill);
-  actions.append(denyBtn, splitWrap);
+  btnRow.append(denyBtn, splitWrap);
+  actions.append(footHint, btnRow);
 
   const onDocClick = (e) => {
     if (menuOpen && !splitWrap.contains(e.target)) setMenuOpen(false);
@@ -589,6 +644,7 @@ function showComposerApprovalDock(config) {
 
   card.append(eyebrow, headline);
   if (sub.textContent) card.append(sub);
+  if (cmdBox) card.append(cmdBox);
   card.append(actions);
 
   dock.replaceChildren(card);

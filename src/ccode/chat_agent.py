@@ -1372,6 +1372,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                               **({"generated_files": generated_files} if generated_files else {}),
                               "status": "pending" if meta.get("status") == "pending" else ("completed" if ok else "failed"),
                               "approval_id": meta.get("approval_id"),
+                              **({"command": str(action.command)[:4000]} if action.command else {}),
                               "exit_code": meta.get("exit_code"),
                               "log_id": meta.get("log_id"),
                               "summary": str(summary)[:200], "offset": action.offset, "signature": signature, "ok": ok,

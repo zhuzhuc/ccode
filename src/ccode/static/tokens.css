@@ -526,26 +526,23 @@ body .app.sidebar-hidden .sidebar {
 .cc-dock-card {
   box-sizing: border-box;
   width: 100%;
-  padding: 16px 20px 15px;
-  border-radius: 20px;
+  padding: 14px 16px 13px;
+  border-radius: 16px;
   background: #ffffff;
-  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
   color: var(--ink);
-  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
   font: inherit;
   animation: ccConsentEnter 0.16s ease-out;
 }
 body.theme-dark .cc-dock-card {
-  background: #1f2023;
-  border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.42);
+  background: #1c1d21;
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(0, 0, 0, 0.45);
 }
-.cc-dock-card:focus {
-  outline: none;
-}
-.cc-dock-card:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 2px;
+body .app .cc-dock-card:focus,
+body .app .cc-dock-card:focus-visible {
+  outline: none !important;
 }
 
 .cc-dock-eyebrow {
@@ -553,15 +550,15 @@ body.theme-dark .cc-dock-card {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
-  font-size: 13px;
+  margin-bottom: 6px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--secondary);
 }
 .cc-dock-eyebrow-left {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 .cc-dock-eyebrow-ico {
   display: inline-flex;
@@ -569,11 +566,23 @@ body.theme-dark .cc-dock-card {
   justify-content: center;
   color: var(--secondary);
 }
+.cc-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 7%, transparent);
+}
 .cc-dock-timer {
-  font-size: 12px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--secondary);
-  opacity: 0.8;
+  opacity: 0.78;
 }
 .cc-dock-timer.is-urgent {
   color: var(--warning);
@@ -582,11 +591,11 @@ body.theme-dark .cc-dock-card {
 }
 
 .cc-dock-headline {
-  font-size: 15px;
-  font-weight: 560;
-  line-height: 1.5;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
   color: var(--ink);
-  letter-spacing: -0.008em;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 .cc-dock-target {
@@ -598,11 +607,13 @@ body.theme-dark .cc-dock-card {
   vertical-align: baseline;
 }
 .cc-dock-target.is-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13.5px;
-  padding: 1px 7px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 6px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--link) 10%, transparent);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
 }
 .cc-dock-target-ico {
   display: inline-flex;
@@ -613,45 +624,131 @@ body.theme-dark .cc-dock-card {
 }
 
 .cc-dock-sub {
-  margin: 5px 0 0;
-  font-size: 13px;
+  margin: 4px 0 0;
+  font-size: 12.5px;
   line-height: 1.5;
   color: var(--secondary);
+}
+
+/* Dedicated Codex-style terminal command block */
+.cc-dock-cmd-box {
+  margin-top: 10px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
+  background: #f6f7f9;
+  overflow: hidden;
+}
+body.theme-dark .cc-dock-cmd-box {
+  background: #141519;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.cc-dock-cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 7%, transparent);
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+}
+body.theme-dark .cc-dock-cmd-bar {
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.025);
+}
+.cc-dock-cmd-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.cc-dock-cmd-copy {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 500 11px inherit;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.cc-dock-cmd-copy:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+.cc-dock-cmd-code {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 152px;
+  overflow: auto;
+  font-family: var(--win-mono, "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.58;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+.cc-dock-cmd-code code {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
 }
 
 .cc-dock-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
-  margin-top: 18px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--ink) 6%, transparent);
+}
+body.theme-dark .cc-dock-actions {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+.cc-dock-foot-hint {
+  font-size: 11.5px;
+  color: var(--secondary);
+  opacity: 0.85;
+}
+.cc-dock-btn-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .cc-pill-deny {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 15px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 body.theme-dark .cc-pill-deny {
-  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
 }
 .cc-pill-deny:hover {
-  background: color-mix(in srgb, var(--ink) 11%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .cc-pill-hint {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--secondary);
   font-weight: 450;
 }
@@ -663,12 +760,16 @@ body.theme-dark .cc-pill-deny {
 .cc-pill-split {
   display: inline-flex;
   align-items: stretch;
-  height: 34px;
-  border-radius: 999px;
-  background: var(--ink);
-  color: var(--canvas);
+  height: 32px;
+  border-radius: 9px;
+  background: #18181b;
+  color: #ffffff;
   overflow: hidden;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+body.theme-dark .cc-pill-split {
+  background: #f4f4f5;
+  color: #111215;
 }
 .cc-pill-main,
 .cc-pill-caret {
@@ -684,20 +785,27 @@ body.theme-dark .cc-pill-deny {
 }
 .cc-pill-main {
   gap: 6px;
-  padding: 0 16px;
-  font-size: 13px;
+  padding: 0 13px;
+  font-size: 12.5px;
   font-weight: 560;
 }
 .cc-pill-split.has-caret .cc-pill-main {
-  padding: 0 12px 0 16px;
+  padding: 0 10px 0 13px;
 }
 .cc-pill-caret {
-  padding: 0 11px 0 9px;
-  border-left: 1px solid color-mix(in srgb, var(--canvas) 20%, transparent);
+  padding: 0 9px 0 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+}
+body.theme-dark .cc-pill-caret {
+  border-left-color: rgba(0, 0, 0, 0.15);
 }
 .cc-pill-main:hover,
 .cc-pill-caret:hover {
-  background: color-mix(in srgb, var(--canvas) 12%, transparent);
+  background: rgba(255, 255, 255, 0.12);
+}
+body.theme-dark .cc-pill-main:hover,
+body.theme-dark .cc-pill-caret:hover {
+  background: rgba(0, 0, 0, 0.08);
 }
 .cc-pill-enter {
   font-size: 12px;

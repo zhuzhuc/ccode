@@ -627,10 +627,14 @@ class HarnessTurn {
         const termIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
         dockHandle = showDock({
           eyebrow: zhLoc ? '权限请求' : 'Permissions',
+          eyebrowIcon: termIconSvg,
+          badge: zhLoc ? '终端执行' : 'Terminal',
           ariaLabel: zhLoc ? '确认执行终端命令' : 'Approve terminal command',
           headlineParts: zhLoc
-            ? [{ text: '允许在终端执行 ' }, { target: cmdPreview || '该命令', icon: termIconSvg, mono: true }, { text: '？' }]
-            : [{ text: 'Allow running ' }, { target: cmdPreview || 'command', icon: termIconSvg, mono: true }, { text: ' in terminal?' }],
+            ? [{ text: '是否允许在终端执行以下命令？' }]
+            : [{ text: 'Allow running this command in terminal?' }],
+          command: cmdPreview || '',
+          commandLabel: zhLoc ? 'PowerShell / 终端命令' : 'Shell command',
           subtitle: (reasonPreview && reasonPreview !== cmdPreview)
             ? reasonPreview
             : (zhLoc ? '该命令属于安全模式受控操作，确认后将在当前终端执行。' : 'Controlled command under Safe mode; runs in this terminal once approved.'),
