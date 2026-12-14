@@ -3420,33 +3420,13 @@ function drawGreeting() {
   if (!msgs) return;
   const zh = lang === 'zh';
   const project = window.ccodeFolderPath?.() || '';
-  const projectName = project ? (project.split(/[\\/]/).filter(Boolean).pop() || project) : '';
   const sc = desktopShortcuts();
-  const hour = new Date().getHours();
-  const timeGreet = zh
-    ? (hour < 6 ? '夜深了，继续专注构建' : hour < 12 ? '早上好，今天想构建什么？' : hour < 18 ? '下午好，随时开始工作' : '晚上好，今天想构建什么？')
-    : (hour < 12 ? 'Good morning — what shall we build?' : hour < 18 ? 'Good afternoon — ready when you are' : 'Good evening — what shall we build?');
-  const heroTitle = projectName
-    ? (zh ? '已连接工作区 · ' + projectName : 'Workspace · ' + projectName)
-    : timeGreet;
-  const heroSub = zh
-    ? '代码工程 · 办公全家桶（Word / Excel / PPT / PDF）· 多账号模型协同'
-    : 'Code Engineering · Office Suite (Word / Excel / PPT / PDF) · Multi-Account AI';
-
-  const curModel = typeof getModel === 'function' ? getModel() : '';
-  const curProv = typeof providerDisplayName === 'function' ? providerDisplayName(selectedProvider) : (selectedProvider || '');
-  const modelPillText = curModel
-    ? (typeof shortModelName === 'function' ? shortModelName(curModel) : curModel)
-    : (curProv || (zh ? '配置模型与账号' : 'Configure model'));
 
   const ICONS = {
-    emblem: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="13.5" y1="5.5" x2="10.5" y2="18.5"/></svg>',
     folder: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
     office: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
     upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
     search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    spark: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 6.2L20.5 11l-6.3 1.8L12 19l-2.2-6.2L3.5 11l6.3-1.8L12 3z"/></svg>',
-    quota: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="0.5"/><rect x="12" y="8" width="3" height="10" rx="0.5"/><rect x="17" y="5" width="3" height="13" rx="0.5"/></svg>',
     arrow: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>',
   };
 
@@ -3495,42 +3475,12 @@ function drawGreeting() {
 
   msgs.innerHTML =
     '<section class="empty-thread project-start home-redesign">' +
-      '<div class="home-aura" aria-hidden="true"></div>' +
       '<div class="empty-inner">' +
-        '<header class="home-hero">' +
-          '<div class="home-emblem" aria-hidden="true">' + ICONS.emblem + '</div>' +
-          '<h1 class="home-title">' + esc(heroTitle) + '</h1>' +
-          '<p class="home-subtitle">' + esc(heroSub) + '</p>' +
-          '<div class="home-status-strip" role="group" aria-label="' + (zh ? '快捷状态' : 'Quick status') + '">' +
-            '<button type="button" class="home-pill is-model" id="homeModelPill">' +
-              '<span class="home-pill-dot" aria-hidden="true"></span>' +
-              '<span>' + esc(modelPillText) + '</span>' +
-            '</button>' +
-            '<button type="button" class="home-pill" id="homeQuotaPill">' +
-              ICONS.quota + '<span>' + (zh ? '多账号额度池' : 'Account Quotas') + '</span>' +
-            '</button>' +
-            '<button type="button" class="home-pill" id="homeSkillsPill">' +
-              ICONS.spark + '<span>' + (zh ? '办公 MCP & Skills' : 'Office MCP & Skills') + '</span>' +
-            '</button>' +
-          '</div>' +
-        '</header>' +
         '<div class="project-start-actions home-bento"></div>' +
         '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
         '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
       '</div>' +
     '</section>';
-
-  msgs.querySelector('#homeModelPill')?.addEventListener('click', () => {
-    if (typeof window.ccodeToggleModelPop === 'function') window.ccodeToggleModelPop();
-    else openSettings('providerSelect');
-  });
-  msgs.querySelector('#homeQuotaPill')?.addEventListener('click', () => {
-    openSettings();
-    if (typeof selectSettingsSection === 'function') selectSettingsSection('usage');
-  });
-  msgs.querySelector('#homeSkillsPill')?.addEventListener('click', () => {
-    window.CCodeWorkspace?.show('skills');
-  });
 
   const group = msgs.querySelector('.project-start-actions');
   group.dataset.project = project;
@@ -3767,14 +3717,6 @@ function updateModelBadge() {
   var model = getModel();
   var badge = $('modelBadge');
   if (badge) { badge.textContent = model ? shortModelName(model) : '--'; badge.title = model || ''; }
-  var homePill = $('homeModelPill');
-  if (homePill) {
-    var pillSpan = homePill.querySelector('span:last-child');
-    if (pillSpan) {
-      var provTitle = typeof providerDisplayName === 'function' ? providerDisplayName(selectedProvider) : (selectedProvider || '');
-      pillSpan.textContent = model ? (shortModelName(model) + (provTitle ? ' · ' + provTitle : '')) : (provTitle || (lang === 'zh' ? '配置模型与账号' : 'Configure model'));
-    }
-  }
   var chip = $('composerModel');
   if (chip) {
     var label = model ? shortModelName(model) : selectedProvider === 'codex'
