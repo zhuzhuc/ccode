@@ -33,6 +33,12 @@
       en: 'ChatGPT sign-in · GPT / Codex',
       icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 9 11 12 8 15"/><line x1="13" y1="15" x2="16" y2="15"/><rect x="3" y="4" width="18" height="16" rx="3"/></svg>',
     },
+    claude: {
+      tone: 'claude',
+      zh: 'Anthropic 账号直连 · Claude Opus / Sonnet',
+      en: 'Anthropic sign-in · Claude Opus / Sonnet',
+      icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/><line x1="18.4" y1="5.6" x2="5.6" y2="18.4"/></svg>',
+    },
     deepseek: {
       tone: 'deepseek',
       zh: 'DeepSeek 官方 API 接口',

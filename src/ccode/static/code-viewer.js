@@ -1919,6 +1919,7 @@
     {id: 'ollama', label: 'Ollama'},
     {id: 'antigravity', label: 'Antigravity'},
     {id: 'codex', label: 'Codex'},
+    {id: 'claude', label: 'Claude'},
     {id: 'deepseek', label: 'DeepSeek'},
     {id: 'custom', label: 'Custom'}
   ];
@@ -1932,7 +1933,7 @@
 
   async function fetchLiveProviderModels(prov, { force = false } = {}) {
     if (!prov) return;
-    if (['codex','antigravity'].includes(prov)) {
+    if (['codex','antigravity','claude'].includes(prov)) {
       if (force && selectedProvider === prov) await loadModels();
       return;
     }
@@ -2014,7 +2015,7 @@
       seen.add(clean);
       items.push({name: clean, running, installed});
     };
-    if (['codex','antigravity'].includes(prov)) {
+    if (['codex','antigravity','claude'].includes(prov)) {
       for (const opt of document.getElementById('modelSelect').options) if (opt.value) add(opt.value);
       return items;
     }
@@ -2047,7 +2048,7 @@
     }
     if (modelName) {
       selectedModel = modelName;
-      if (['ollama','codex','antigravity'].includes(selectedProvider)) {
+      if (['ollama','codex','antigravity','claude'].includes(selectedProvider)) {
         const sel = document.getElementById('modelSelect');
         if (sel) {
           if (![...sel.options].some(o => o.value === modelName)) {
@@ -2074,7 +2075,9 @@
     if (!pop) return;
     const currentModel = (typeof getModel === 'function' ? getModel() : '') || '';
     const models = collectModelsForProvider(selectedProvider);
-    const tier = selectedProvider === 'codex' ? codexEffort(currentModel) : window.ccodeModelTier || 'Medium';
+    const tier = selectedProvider === 'codex' ? codexEffort(currentModel)
+      : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(currentModel)
+      : window.ccodeModelTier || 'Medium';
     const zhPop = lang === 'zh';
     let statusHtml = '';
     if (selectedProvider === 'ollama') {
@@ -2100,7 +2103,7 @@
         '</div>' +
       '</div>' +
       statusHtml +
-      (['codex','antigravity','ollama'].includes(selectedProvider) ? '' : '<div class="mp-custom-row">' +
+      (['codex','antigravity','claude','ollama'].includes(selectedProvider) ? '' : '<div class="mp-custom-row">' +
         '<input type="text" class="mp-input" id="mpCustomInput" value="' + escHtml(currentModel) + '" placeholder="' + (lang === 'zh' ? '输入或选择模型名称…' : 'Type or pick a model…') + '" autocomplete="off" spellcheck="false">' +
         '<button type="button" class="mp-apply" id="mpApplyBtn">' + (lang === 'zh' ? '选用' : 'Use') + '</button>' +
       '</div>') +
@@ -2114,9 +2117,9 @@
             : '';
           return `<button type="button" class="mp-item${on ? ' is-selected' : ''}" data-mp-model="${escHtml(m.name)}">` +
             `<span class="mp-item-dot${m.running ? ' is-running' : ''}"></span>` +
-            `<span class="mp-item-name">${escHtml(selectedProvider === 'codex' ? codexModelLabel(m.name) : selectedProvider === 'antigravity' ? agyLabel(m.name) : m.name)}</span>` +
+            `<span class="mp-item-name">${escHtml(selectedProvider === 'codex' ? codexModelLabel(m.name) : selectedProvider === 'antigravity' ? agyLabel(m.name) : selectedProvider === 'claude' && typeof claudeModelLabel === 'function' ? claudeModelLabel(m.name) : m.name)}</span>` +
             stateBadge +
-            `<span class="mp-item-tier">${escHtml(selectedProvider === 'codex' ? codexEffortLabel(codexEffort(m.name)) : tier)}</span>` +
+            `<span class="mp-item-tier">${escHtml(selectedProvider === 'codex' ? codexEffortLabel(codexEffort(m.name)) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffortLabel(claudeEffort(m.name)) : tier)}</span>` +
             (on ? '<span class="mp-item-check">✓</span>' : '') +
           `</button>`;
         }).join('') +
@@ -2124,11 +2127,12 @@
       '<div class="mp-tier-bar">' +
         '<span class="mp-tier-label">' + (lang === 'zh' ? '推理强度' : 'Effort') + '</span>' +
         '<div class="mp-tiers">' +
-          (selectedProvider === 'codex' ? codexEfforts(currentModel) : ['Low', 'Medium', 'High']).map(tName => {
+          (selectedProvider === 'codex' ? codexEfforts(currentModel) : selectedProvider === 'claude' && typeof claudeEfforts === 'function' ? claudeEfforts(currentModel) : ['Low', 'Medium', 'High']).map(tName => {
             const tips = lang === 'zh'
               ? { Low: '极速直出（关闭长思考链，响应最快）', Medium: '均衡推理（使用模型默认思考链）', High: '深度思考（开启完整思考与依据摘要）' }
               : { Low: 'Fast direct reply (disables long thinking)', Medium: 'Balanced reasoning (model default)', High: 'Deep reasoning with evidence summary' };
-            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${selectedProvider === 'codex' ? codexEffortLabel(tName) : tName}</button>`;
+            const btnLbl = selectedProvider === 'codex' ? codexEffortLabel(tName) : selectedProvider === 'claude' && typeof claudeEffortLabel === 'function' ? claudeEffortLabel(tName) : tName;
+            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${btnLbl}</button>`;
           }).join('') +
         '</div>' +
       '</div>' +
@@ -2152,6 +2156,16 @@
         pop.querySelector('.mp-list').textContent = $('codexStatus').textContent;
       }
       pop.querySelector('#mpOpenSettings').textContent = zhPop ? 'Codex 账号与额度 →' : 'Codex account & limits →';
+    }
+    if (selectedProvider === 'claude') {
+      pop.querySelector('.mp-custom-row')?.remove();
+      pop.querySelector('.mp-tiers')?.classList.add('cx-efforts');
+      if (typeof claudeEfforts === 'function' && !claudeEfforts(currentModel).length) pop.querySelector('.mp-tier-bar')?.remove();
+      if (!models.length) {
+        pop.querySelector('.mp-tier-bar')?.remove();
+        pop.querySelector('.mp-list').textContent = $('claudeStatus')?.textContent || '';
+      }
+      pop.querySelector('#mpOpenSettings').textContent = zhPop ? 'Claude 账号与额度 →' : 'Claude account & limits →';
     }
     pop.querySelectorAll('[data-mp-prov]').forEach(btn => {
       btn.addEventListener('click', ev => {
@@ -2177,6 +2191,13 @@
           updateModelBadge();
           renderModelPop();
           window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: codexEffortLabel(nextTier) });
+          return;
+        }
+        if (selectedProvider === 'claude') {
+          localStorage.setItem('ccode.claude.effort', nextTier);
+          updateModelBadge();
+          renderModelPop();
+          window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: typeof claudeEffortLabel === 'function' ? claudeEffortLabel(nextTier) : nextTier });
           return;
         }
         window.ccodeModelTier = nextTier;
@@ -2205,7 +2226,7 @@
     });
     pop.querySelector('#mpOpenSettings')?.addEventListener('click', () => {
       pop.hidden = true;
-      if (typeof openSettings === 'function') openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
+      if (typeof openSettings === 'function') openSettings(['ollama','codex','antigravity','claude'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
     });
     pop.querySelector('#mpRefreshModels')?.addEventListener('click', async ev => {
       ev.stopPropagation();
@@ -2222,7 +2243,7 @@
 
   window.ccodeSyncCodexPicker = () => {
     const pop = document.getElementById('modelPop');
-    if (pop && !pop.hidden && ['codex','antigravity'].includes(selectedProvider)) renderModelPop();
+    if (pop && !pop.hidden && ['codex','antigravity','claude'].includes(selectedProvider)) renderModelPop();
   };
   window.ccodeToggleModelPop = function(ev) {
     ev?.stopPropagation();

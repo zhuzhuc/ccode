@@ -29,7 +29,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, StrictBool
 
 from ccode.account_profile import ProfileMiddleware
-from ccode import antigravity, codex_provider, account_tools, office
+from ccode import antigravity, claude_provider, codex_provider, account_tools, office
 from ccode.device_summary import (
     approved_target, format_device_summary, pci_summary, project_query, folder_question, list_user_folder, user_folder,
     requests_device_summary, requests_pci, requests_saved_wifi, saved_wifi,
@@ -144,6 +144,7 @@ class FileInfo:
 app = FastAPI(title="ccode UI")
 app.include_router(codex_provider.router)
 app.include_router(antigravity.router)
+app.include_router(claude_provider.router)
 
 
 class CacheControlledStaticFiles(StaticFiles):
@@ -448,8 +449,10 @@ async def lifespan(_app: FastAPI):
         boot_prewarm.cancel()
         await codex_provider.clear_prepared(all_profiles=True)
         await antigravity.clear_prepared(all_profiles=True)
+        await claude_provider.clear_prepared(all_profiles=True)
         await antigravity.cancel()
         await codex_provider.cancel_login()
+        await claude_provider.cancel_login()
         startup.cancel()
         if watchdog is not None:
             watchdog.cancel()
@@ -1210,6 +1213,7 @@ async def update_account_proxy(payload: AccountProxyUpdateRequest) -> dict[str, 
     await asyncio.gather(
         codex_provider.clear_prepared(all_profiles=True),
         antigravity.clear_prepared(all_profiles=True),
+        claude_provider.clear_prepared(all_profiles=True),
         return_exceptions=True,
     )
     return status
@@ -1217,7 +1221,11 @@ async def update_account_proxy(payload: AccountProxyUpdateRequest) -> dict[str, 
 
 @app.get("/api/accounts/{provider}/bootstrap")
 async def account_bootstrap(provider: str):
-    inspect = {"codex": codex_provider.inspect_account, "antigravity": antigravity.inspect_account}.get(provider)
+    inspect = {
+        "codex": codex_provider.inspect_account,
+        "antigravity": antigravity.inspect_account,
+        "claude": claude_provider.inspect_account,
+    }.get(provider)
     if inspect is None:
         raise HTTPException(404, "未知提供商")
     return StreamingResponse(account_updates(inspect), media_type="application/x-ndjson",
@@ -1299,7 +1307,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     if office_attachment:
         request.use_tools = False
         request.mode = "ask"
-    if request.provider in {"codex", "antigravity"}:
+    if request.provider in {"codex", "antigravity", "claude"}:
         if request.resume_task_id or (request.file_id and not office_attachment):
             raise HTTPException(400, "请使用 DOCX、PDF、XLSX、XLS、CSV、TSV 或 PPTX 附件。")
         local_summary = request.mode == "agent" and request.use_tools and (
@@ -1342,7 +1350,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     from ccode.project_files import project_root
     from ccode.folders import requested_folder
     folder = request.folder_path
-    if not folder and request.use_tools and request.provider not in {"codex", "antigravity"}:
+    if not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
         folder = await asyncio.to_thread(requested_folder, request.message, conversations[cid], _terminal(cid).cwd)
     if not folder:
         selected = project_store.get(cid)
@@ -1403,7 +1411,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             result['resumed_from'] = request.resume_task_id
         result['history_seq'] = len(conversations[cid])
         result['user_seq'] = history_start + 1 if len(conversations[cid]) > history_start else None
-        if request.provider in {"codex", "antigravity"}:
+        if request.provider in {"codex", "antigravity", "claude"}:
             account_context(conversations[cid], result.setdefault("telemetry", {}))
         if result.get("local_only"):
             # Local hardware summaries have no model usage or generation rate.
@@ -1764,7 +1772,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
 
 
 async def _chat_turn(request: ChatRequest) -> dict[str, object]:
-    if request.provider in {"codex", "antigravity"}:
+    if request.provider in {"codex", "antigravity", "claude"}:
         cid = request.conversation_id
         history = conversations[cid]
         steps = []
@@ -1988,6 +1996,16 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
                                 )
                         except asyncio.TimeoutError as exc:
                             raise HTTPException(504, "Antigravity 回复超时。") from exc
+                    elif request.provider == "claude":
+                        try:
+                            reply, stats = await asyncio.wait_for(
+                                claude_provider.generate(
+                                    request, context, output, progress=report,
+                                    on_limits=windows.extend, activity=activity,
+                                ), 330
+                            )
+                        except asyncio.TimeoutError as exc:
+                            raise HTTPException(504, "Claude 回复超时。") from exc
                     else:
                         reply, stats = await codex_provider.bounded(
                             codex_provider.generate(request, context, output, progress=report,
@@ -2527,7 +2545,45 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
         finally:
             _prof_var.reset(tok)
 
-    tasks = [_probe_agy(s) for s in ("1", "2", "3")] + [_probe_codex(s) for s in ("1", "2", "3")]
+    async def _probe_claude(slot: str):
+        tok = _prof_var.set(slot)
+        try:
+            home = base / _prof_dir("claude-account")
+            if not (home / "credentials.json").is_file():
+                return None
+            data = await asyncio.wait_for(claude_provider.inspect_account(refresh_usage=refresh), 12)
+            if not data or not data.get("loggedIn"):
+                return None
+            windows = [
+                {
+                    "name": str(w.get("name") or w.get("label") or "Claude"),
+                    "remaining": float(w.get("remaining") if w.get("remaining") is not None else max(0.0, 100.0 - float(w.get("used") or 0))),
+                    "resetsAt": w.get("resetsAt"),
+                }
+                for w in (data.get("limits") or [])
+            ]
+            email = str(data.get("email") or "").strip()
+            label = f"Claude · {email}" if email else f"Claude · #{slot}"
+            return {
+                "provider": "claude",
+                "slot": slot,
+                "label": label,
+                "plan": str(data.get("plan") or "Claude"),
+                "loggedIn": True,
+                "blocked": bool(data.get("blocked")),
+                "windows": windows,
+                "updatedAt": time.time(),
+            }
+        except Exception:
+            return None
+        finally:
+            _prof_var.reset(tok)
+
+    tasks = (
+        [_probe_agy(s) for s in ("1", "2", "3")]
+        + [_probe_codex(s) for s in ("1", "2", "3")]
+        + [_probe_claude(s) for s in ("1", "2", "3")]
+    )
     results = await asyncio.gather(*tasks, return_exceptions=True)
     accounts = [r for r in results if isinstance(r, dict)]
     payload = {"accounts": accounts, "updated_at": time.time()}

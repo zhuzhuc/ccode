@@ -29,7 +29,7 @@ function setChatMode(next, silent = false) {
     plan: zh ? '规划模式：描述需求，ccode 先只读调研并输出方案，批准后再执行…' : 'Plan mode: describe your task for a read-only plan before editing…',
     ask: zh ? '快速问答：直接交流与解释，不调用本地工具…' : 'Ask mode: fast direct chat without tool calls…',
   };
-  const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+  const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
   if (account) {
     labels.agent = zh ? '自动 · 需确认' : 'Agent · Ask';
     placeholders.agent = zh ? '发送消息，向模型分享本机信息前会询问…' : 'Chat or check device specs. App launches require approval…';
@@ -173,7 +173,7 @@ function ensureConversationId() {
   return conversationId;
 }
 async function apiJson(url, options) {
-  const provider = /^\/api\/(codex|antigravity)\//.exec(url)?.[1];
+  const provider = /^\/api\/(codex|antigravity|claude)\//.exec(url)?.[1];
   if (provider && typeof profileHeaders === 'function')
     options = {...options, headers:{...options?.headers,...profileHeaders(provider)}};
   const r = await fetch(url, options);
@@ -198,7 +198,7 @@ function getBaseUrl() {
 }
 
 function getModel() {
-  if (selectedProvider === 'ollama' || ['codex','antigravity'].includes(selectedProvider)) return selectedModel;
+  if (selectedProvider === 'ollama' || ['codex','antigravity','claude'].includes(selectedProvider)) return selectedModel;
   return $('modelCustom').value || selectedModel;
 }
 
@@ -250,15 +250,28 @@ async function submitMessage(msg, options = {}) {
       return;
     }
   }
+  if (typeof selectedProvider !== 'undefined' && selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && claudeAccountData?.blocked) {
+    const resetDue = claudeAccountData.limits?.some(w => w.resetsAt && w.resetsAt * 1000 <= Date.now());
+    if (resetDue || Date.now() - claudeCheckedAt > 30000) {
+      const scope = pendingSendScope(), model = getModel(), version = modelLoadVersion;
+      await refreshClaudeUsage();
+      if (selectedProvider !== 'claude' || version !== modelLoadVersion || model !== getModel() || scope !== pendingSendScope()) return;
+    }
+    if (claudeAccountData?.blocked) {
+      toast(claudeLimitNotice(), 'inf');
+      return;
+    }
+  }
   if (isChatBusy()) {
     if ((chatRequestActive || activeRunId || dispatchBusy) && !msg.startsWith('/')) enqueueFollowup(msg);
     else toast(busyMessage(),'inf');
     return;
   }
-  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider)) {
+  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider)) {
     if (!getModel()) {
       openSettings('providerSelect');
-      toast($(selectedProvider === 'codex' ? 'codexStatus' : 'agyStatus').textContent || codexText('请先登录 ChatGPT','Sign in first'), 'inf');
+      const statusId = selectedProvider === 'codex' ? 'codexStatus' : selectedProvider === 'claude' ? 'claudeStatus' : 'agyStatus';
+      toast($(statusId)?.textContent || codexText('请先登录账号','Sign in first'), 'inf');
       return;
     }
     if ((selectedFileId && !window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) || options.resumeTaskId) {
@@ -833,7 +846,7 @@ function confirmLocalApp(name, read, signal, host = $('chatMessages'), options =
     iconSvg = ICONS.share;
     badgeText = zh ? '本机读取授权' : 'Permissions';
     subjectLabel = read.label;
-    const providerLabel = read.provider === 'codex' ? 'Codex' : read.provider === 'antigravity' ? 'Antigravity' : (read.provider || '模型');
+    const providerLabel = read.provider === 'codex' ? 'Codex' : read.provider === 'antigravity' ? 'Antigravity' : read.provider === 'claude' ? 'Claude' : (read.provider || '模型');
     const targetModel = [read.provider, read.model].filter(Boolean).join(' · ');
     headingText = zh ? `允许读取「${read.label}」并发送给模型？` : `Read "${read.label}" and share with model?`;
     descText = zh
@@ -1130,7 +1143,7 @@ async function dispatchMessage(msg) {
   if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) {
     return sendToLLM(msg, getModel(), false, {mode:'ask'});
   }
-  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider)) {
+  if (typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider)) {
     const local = chatMode === 'agent';
     const app = local && msg.trim().match(/^(?:请)?(?:帮我)?(?:打开|启动)(计算器|系统设置|活动监视器|任务管理器|访达|Finder|资源管理器|文本编辑|记事本)[。！!]?$/i);
     let approvedApp = null;
@@ -1182,7 +1195,7 @@ function chatEventDecoder(handle) {
 async function sendToLLM(msg, model, useTools = true, options = {}) {
   globalThis.CcodeHistoryPages?.returnLatest();
   if (!model) { toast(t('select_model'), 'err'); return; }
-  activeAccountTurn = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+  activeAccountTurn = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
   chatRequestActive = true;
   renderFollowups();
   setRunControls(false);
@@ -1194,7 +1207,9 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   const pendingLabel = view.pending?.querySelector?.('.hp-shimmer');
   const started = performance.now();
   let firstTextMs, acceptedMs;
-  const turnAccount = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' ? codexAccountData : null;
+  const turnAccount = typeof selectedProvider !== 'undefined'
+    ? (selectedProvider === 'codex' ? codexAccountData : selectedProvider === 'claude' ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null) : null)
+    : null;
   let waitTimer, updatePhase;
   if (pendingLabel) {
     let phase = 'thinking';
@@ -1255,9 +1270,9 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     const response = await fetch('/api/chat/stream', {
       method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
-        ollama_url:getBaseUrl(), api_key:['codex','antigravity'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
-        mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : undefined,
-        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
+        ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
+        mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
+        deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     });
@@ -1293,7 +1308,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         else view.delta(event.text || '');
       }
       else if (kind === 'error') {
-        if (['codex','antigravity'].includes(selectedProvider)) {
+        if (['codex','antigravity','claude'].includes(selectedProvider)) {
           if (event.status === 401 || event.status === 400) loadModels();
           if (event.status === 429) window.ccodeRefreshUsage?.();
           if (!$('userInput').value && conversationId === cid) setComposerValue(msg);
@@ -1321,6 +1336,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if (turnAccount) {
           if (selectedProvider === 'codex' && turnAccount === codexAccountData &&
               !mergeCodexLimits(turnAccount, event.codexLimits)) refreshCodexLimits();
+          else if (selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && turnAccount === claudeAccountData &&
+              !mergeClaudeLimits?.(turnAccount, event.codexLimits)) refreshClaudeUsage?.();
         } else window.ccodeRefreshUsage?.();
       }
     };

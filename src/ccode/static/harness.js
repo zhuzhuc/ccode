@@ -1918,7 +1918,7 @@ function highlightCodeLine(line, ext) {
     usageRequest?.abort();
     restoredUsage = null;
     renderTelemetry();
-    if (!conversationId || !['codex','antigravity'].includes(selectedProvider)) return;
+    if (!conversationId || !['codex','antigravity','claude'].includes(selectedProvider)) return;
     const cid = conversationId, request = usageRequest = new AbortController();
     try {
       const usage = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/history-usage', {signal:request.signal});
@@ -1931,7 +1931,7 @@ function highlightCodeLine(line, ext) {
     const ring = document.getElementById('composerInlineRing');
     const history = typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) ? chatHistory : [];
     let metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
-    const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+    const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
     if (account && restoredUsage && restoredUsage.cid === conversationId) metrics = {...metrics,...restoredUsage.usage};
     const compatible = !metrics || account === (metrics.context_scope === 'history');
     if (!compatible) metrics = undefined;
@@ -2597,7 +2597,7 @@ function highlightCodeLine(line, ext) {
       wsFooter.before(widget);
 
       const renderWidget = () => {
-        widget.hidden = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
+        widget.hidden = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
         window.renderAccountQuota?.();
         if (widget.hidden) return;
         const d = usageData || {
@@ -2720,7 +2720,13 @@ function highlightCodeLine(line, ext) {
         } catch {}
       };
       window.ccodeRenderUsage = renderWidget;
-      window.ccodeRefreshUsage = () => selectedProvider === 'codex' ? refreshCodexLimits() : selectedProvider === 'antigravity' ? refreshAgyUsage() : refreshUsage();
+      window.ccodeRefreshUsage = () => selectedProvider === 'codex'
+        ? refreshCodexLimits()
+        : selectedProvider === 'antigravity'
+          ? refreshAgyUsage()
+          : selectedProvider === 'claude'
+            ? refreshClaudeUsage?.()
+            : refreshUsage();
       renderWidget();
       refreshUsage();
     }

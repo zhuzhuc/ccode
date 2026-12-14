@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0-beta.4)'
+        description: 'Release tag (e.g. v0.1.0-beta.5)'
         required: true
-        default: 'v0.1.0-beta.4'
+        default: 'v0.1.0-beta.5'
 
 permissions:
   contents: write
@@ -187,12 +187,10 @@ jobs:
 
           ### 本次 Beta 主要更新
 
-          - **内置办公全家桶 MCP & Skill（自动激活）**：新增内置 \`office-suite\` MCP Server 与 4 套办公 Skill（Word / Excel / PPT / PDF），对话提及文档/表格/汇报/PDF 时自动启用 7 个原生工具（\`office_word_create\`、\`office_word_edit\`、\`office_excel_create\`、\`office_ppt_create\`、\`office_pdf_create\`、\`office_pdf_edit\`、\`office_read\`）。支持一键同步导出 \`.docx\` + \`.pdf\`（自动兜底纯 Python 中文矢量 PDF，无需外部软件），以及 PDF 合并、拆分、提取/删页、旋转、中英文水印、插字、查找替换/脱敏与压缩。
-          - **右侧产物面板支持直接预览生成文档与在线链接**：自动收集本轮生成的 Word / PDF / Excel / PPT / 图片与对话中的在线链接（\`https://...\`）；点击即可在右侧直接内联查看 Word 正文与表格、PDF 高清分页与文字提取、Excel 多工作表、PPT 幻灯片及链接卡片，并提供一键「打开」与「所在目录」定位。
-          - **工具调用上限大幅提升与伪造工具日志拦截**：将默认单轮工具调用上限由 6 步提升至 32 步（项目/办公任务 48 步，支持 \`CCODE_MAX_TOOL_CALLS\` 自定义），成功执行后自动清零连续失败计数；新增历史观察净化与伪造工具输出拦截重试机制，杜绝模型角色扮演 \`Tool result for ...\` 文本并确保 Trajectory 完整记录真实工具调用。
-          - **代码查看器在线编辑实时语法高亮**：文件树打开编辑代码时新增像素对齐的实时语法高亮层，适配全部 10 套代码主题与深浅模式，输入、缩进与滚动实时同步。
-          - **Windows 点击关闭按钮（×）三选一设置**：在「设置 → Windows 桌面」新增「点击关闭按钮 (×) 时」下拉选项，支持自由选择「直接关闭并退出软件」「最小化到任务栏」或「最小化到系统托盘（后台运行）」。
-          - **对话思考栏与执行栏顺序修正**：修正 \`Thinking...\` 显示在「正在执行」下方的问题，统一保持 Thinking 在上、执行步骤在中的清晰阅读顺序。
+          - **新增 Claude · Anthropic 账号登录与多账号隔离**：与 Antigravity、Codex 并列支持 3 个独立账号槽位（账号 1 / 2 / 3）及自动同步本机代理（Clash / v2rayN / 系统代理）。支持浏览器 OAuth 2.0 PKCE 一键授权登录、自动刷新令牌，同时支持一键导入本机 Claude Code CLI 凭证（\`~/.claude/.credentials.json\` / macOS Keychain）或直接粘贴 \`claude setup-token\` / Anthropic API Key。
+          - **自动检测 Claude 可用模型与实时额度监控**：登录后自动识别订阅套餐（Claude Pro / Max / Team 等）、账号邮箱与可用 Claude 模型列表（Opus / Sonnet / Haiku，支持推理思考强度切换），实时查询并展示 5 小时会话窗口与 7 天周窗口（含 Sonnet / Opus 分窗口）剩余百分比与重置倒计时；支持在「设置 → 模型」账号卡片、底部输入框额度胶囊及「设置 → 额度与用量」仪表盘（新增 Claude 筛选标签）同步查看。
+          - **Anthropic Messages 流式对话与思考链直连**：原生接入 \`/v1/messages\` SSE 流式输出与扩展思考（\`thinking_delta\`）实时展示、对话 Token 统计与响应头限流额度自动回写，并完整兼容自动模式下的受控本机只读授权与办公附件问答。
+          - **延续 v0.1.0-beta.4 全部桌面与办公增强**：包含内置 \`office-suite\` 办公全家桶 MCP & Skill、右侧产物面板在线预览 Word/PDF/Excel/PPT/链接、代码编辑实时语法高亮、Windows 关闭按钮（×）三选一及纯净覆盖安装修复。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

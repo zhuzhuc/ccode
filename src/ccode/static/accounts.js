@@ -13,13 +13,15 @@ function compactQuotaLabel(label) {
 window.renderAccountQuota = function () {
   const button = $('accountQuota');
   const agy = selectedProvider === 'antigravity';
-  button.hidden = !agy && selectedProvider !== 'codex';
+  const claude = selectedProvider === 'claude';
+  const codex = selectedProvider === 'codex';
+  button.hidden = !agy && !codex && !claude;
   document.body.classList.toggle('account-provider', !button.hidden);
   button.replaceChildren();
   button.title = '';
   if (button.hidden) return;
-  const data = agy ? agyData : codexAccountData;
-  const provider = agy ? 'Antigravity' : 'Codex';
+  const data = agy ? agyData : claude ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null) : codexAccountData;
+  const provider = agy ? 'Antigravity' : claude ? 'Claude' : 'Codex';
   updateProfileLabels(selectedProvider, data);
   if (!data?.limits?.length) {
     const state = !data || data.pending ? codexText('正在查询…','Checking…') :
@@ -30,11 +32,13 @@ window.renderAccountQuota = function () {
     return;
   }
   const rows = data.limits.map(w => {
-    const label = agy ? w.label : codexWindowLabel(w.minutes);
-    const percent = agy ? w.remaining : Math.max(0, Math.min(100, 100 - w.used));
+    const label = agy ? w.label : claude ? (typeof claudeWindowLabel === 'function' ? claudeWindowLabel(w) : (w.label || w.name || 'Claude')) : codexWindowLabel(w.minutes);
+    const percent = agy ? w.remaining : claude
+      ? (Number.isFinite(Number(w.remaining)) ? Number(w.remaining) : Math.max(0, Math.min(100, 100 - Number(w.used || 0))))
+      : Math.max(0, Math.min(100, 100 - w.used));
     const reset = w.resetsAt ? new Date(w.resetsAt * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
       {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-    return {label, percent, reset};
+    return {label, percent: Math.round(percent * 10) / 10, reset};
   });
   if (rows.length > 1) button.append(codexText('剩余','Remaining'));
   for (const row of rows.slice(0,2)) {
@@ -49,7 +53,7 @@ window.renderAccountQuota = function () {
     button.append(item);
   }
   if (rows.length > 2) button.append('+' + (rows.length-2));
-  button.title = provider + ' · #' + accountSlot(selectedProvider) + '\n' + rows.map(r => r.label + ' ' + r.percent + '%' +
+  button.title = provider + ' · #' + accountSlot(selectedProvider) + (data.email ? ' · ' + data.email : '') + '\n' + rows.map(r => r.label + ' ' + r.percent + '%' +
     (r.reset ? codexText(' · 重置于 ',' · Resets ') + r.reset : '')).join('\n');
 };
 
@@ -302,10 +306,11 @@ function showCatalog(provider, data, preferred, identityOnly=false) {
   if (identityOnly) data = {...data, models:[]};
   else rememberCatalog(provider,data);
   if (provider === 'codex') codexAccountData = {...data,pending:true};
+  else if (provider === 'claude') claudeAccountData = {...data,pending:true};
   else agyData = {...data,pending:true};
   const models = data.models || [];
   const chosen = models.find(m => m.name === (selectedModel || preferred)) || models.find(m => m.default) || models[0];
-  select.replaceChildren(...models.map(m => new Option(provider === 'codex' ? codexModelLabel(m.name) : m.label,m.name)));
+  select.replaceChildren(...models.map(m => new Option(provider === 'codex' ? codexModelLabel(m.name) : (m.label || m.name),m.name)));
   if (identityOnly) select.replaceChildren(new Option(pendingModelLabel(provider, preferred), ''));
   selectedModel = select.value = chosen?.name || '';
   if (selectedModel) {
@@ -323,10 +328,10 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastRefresh = 0;
   function resume() {
     if (document.hidden || !navigator.onLine || typeof selectedProvider === 'undefined') return;
-    if (!['codex','antigravity'].includes(selectedProvider) || bootstraps.has(selectedProvider)) return;
-    if (Date.now() - lastRefresh < 30000 || isChatBusy() || agyBusy || codexSigningIn) return;
+    if (!['codex','antigravity','claude'].includes(selectedProvider) || bootstraps.has(selectedProvider)) return;
+    if (Date.now() - lastRefresh < 30000 || isChatBusy() || agyBusy || codexSigningIn || (typeof claudeBusy !== 'undefined' && claudeBusy)) return;
     lastRefresh = Date.now();
-    const account = selectedProvider === 'codex' ? codexAccountData : agyData;
+    const account = selectedProvider === 'codex' ? codexAccountData : selectedProvider === 'claude' ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null) : agyData;
     if (account?.loggedIn && selectedModel) window.ccodeRefreshUsage?.();
     else if (!account || account.error || account.loggedIn) loadModels();
   }
@@ -345,8 +350,8 @@ function updateProfileLabels(provider, data) {
   if (data?.loggedIn === false || data?.error || (data && !data.pending && !data.limits?.length)) slotLimits.delete(key);
   else if (data?.limits?.length) {
     const rows = data.limits.map(w => {
-      const value = provider === 'codex' ? 100 - w.used : w.remaining;
-      const label = provider === 'codex' ? codexWindowLabel(w.minutes) : w.label;
+      const value = provider === 'codex' ? 100 - w.used : (Number.isFinite(Number(w.remaining)) ? Number(w.remaining) : 100 - Number(w.used || 0));
+      const label = provider === 'codex' ? codexWindowLabel(w.minutes) : provider === 'claude' ? (typeof claudeWindowLabel === 'function' ? claudeWindowLabel(w) : (w.label || w.name)) : w.label;
       return Number.isFinite(value) ? compactQuotaLabel(String(label || '')) + ' ' + Math.round(value*10)/10 + '%' : '';
     }).filter(Boolean);
     slotLimits.set(key, {text:rows.slice(0,2).join(' · '), time:Date.now()});
@@ -372,18 +377,18 @@ function catalogKey(provider, slot = accountSlot(provider)) {
   return 'ccode.catalog.' + provider + (slot === '1' ? '' : '.' + slot);
 }
 function profileHeaders(provider) {
-  return ['codex','antigravity'].includes(provider) ? {'X-Ccode-Profile':accountSlot(provider)} : {};
+  return ['codex','antigravity','claude'].includes(provider) ? {'X-Ccode-Profile':accountSlot(provider)} : {};
 }
 window.syncProfilePicker = provider => {
   const field = $('profileField'), picker = $('profilePicker');
   if (!field || !picker) return;
-  field.hidden = !['codex','antigravity'].includes(provider);
+  field.hidden = !['codex','antigravity','claude'].includes(provider);
   if (field.hidden) return;
   field.querySelector('label').textContent = codexText('独立账号','Separate account');
   updateProfileLabels(provider);
   picker.value = accountSlot(provider);
   picker.onchange = () => {
-    if (isChatBusy() || agyBusy || codexSigningIn || $('codexLogout').disabled) {
+    if (isChatBusy() || agyBusy || codexSigningIn || (typeof claudeBusy !== 'undefined' && claudeBusy) || $('codexLogout').disabled) {
       picker.value = accountSlot(provider);
       return toast(codexText('请等待当前操作完成','Wait for the current operation'));
     }
@@ -400,6 +405,9 @@ window.syncProfilePicker = provider => {
     if (provider === 'codex') {
       codexAccountData = codexStatusPending = null;
       codexCheckedAt = 0;
+    } else if (provider === 'claude') {
+      if (typeof claudeAccountData !== 'undefined') claudeAccountData = null;
+      if (typeof claudeCheckedAt !== 'undefined') claudeCheckedAt = 0;
     } else agyData = null;
     $('modelSelect').replaceChildren();
     window.ccodeRenderUsage?.();
@@ -421,7 +429,7 @@ function renderAccountProxyState(data) {
   const saveBtn = $('accountProxySaveBtn');
   const labelEl = $('accountProxyLabel');
   if (!modeEl || !statusEl) return;
-  if (labelEl) labelEl.textContent = codexText('账号网络代理（Antigravity / Codex）', 'Account proxy (Antigravity / Codex)');
+  if (labelEl) labelEl.textContent = codexText('账号网络代理（Antigravity / Codex / Claude）', 'Account proxy (Antigravity / Codex / Claude)');
   if (syncBtn) syncBtn.textContent = codexText('同步本机代理', 'Sync local proxy');
   if (saveBtn) saveBtn.textContent = codexText('应用', 'Apply');
   const opts = modeEl.options;
@@ -484,13 +492,14 @@ async function saveAccountProxy(mode, url = '') {
     renderAccountProxyState(data);
     invalidateBootstrap('antigravity');
     invalidateBootstrap('codex');
+    invalidateBootstrap('claude');
     toast(
       data.effective
         ? codexText('账号代理已生效：', 'Account proxy active: ') + data.effective
         : codexText('账号网络已切换为直连', 'Account proxy set to direct'),
       'ok'
     );
-    if (['antigravity', 'codex'].includes(selectedProvider)) loadModels();
+    if (['antigravity', 'codex', 'claude'].includes(selectedProvider)) loadModels();
     return data;
   } catch (err) {
     toast(err?.message || codexText('代理保存失败', 'Failed to save proxy'), 'err');
@@ -504,7 +513,7 @@ async function saveAccountProxy(mode, url = '') {
 window.syncAccountProxy = provider => {
   const group = $('accountProxyGroup');
   if (!group) return;
-  const visible = ['antigravity', 'codex'].includes(provider);
+  const visible = ['antigravity', 'codex', 'claude'].includes(provider);
   group.hidden = !visible;
   if (visible) loadAccountProxy(false);
 };

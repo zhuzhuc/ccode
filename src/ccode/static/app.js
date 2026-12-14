@@ -1393,6 +1393,7 @@ function setupLangSwitch() {
       window.ccodeClearSettingsSearch?.();
       if (selectedProvider === 'antigravity') { refreshAgyLabels(); renderAgyLimits(); }
       if (selectedProvider === 'codex') refreshCodexLabels();
+      if (selectedProvider === 'claude') { refreshClaudeLabels?.(); renderClaudeLimits?.(); }
       updateConnectionStatus();
     });
   });
@@ -1430,6 +1431,7 @@ function providerDisplayName(prov) {
     case 'ollama': return zh ? 'Ollama (本地)' : 'Ollama (Local)';
     case 'antigravity': return 'Google Antigravity';
     case 'codex': return 'Codex · ChatGPT';
+    case 'claude': return 'Claude · Anthropic';
     case 'deepseek': return 'DeepSeek';
     case 'custom': return zh ? '自定义' : 'Custom';
     default: return String(prov || '');
@@ -1441,6 +1443,7 @@ function modelDisplayName(prov, model) {
   if (!m) return '';
   if (prov === 'codex' && typeof codexModelLabel === 'function') return codexModelLabel(m);
   if (prov === 'antigravity' && typeof agyLabel === 'function') return agyLabel(m);
+  if (prov === 'claude' && typeof claudeModelLabel === 'function') return claudeModelLabel(m);
   return m;
 }
 
@@ -1701,12 +1704,16 @@ function updateProviderUI() {
   }
   const p = selectedProvider;
   window.ccodeSetChatMode?.(getChatMode(), true);
-  const listed = ['ollama','codex','antigravity'].includes(p);
+  const listed = ['ollama','codex','antigravity','claude'].includes(p);
   $('agyAccount').hidden = p !== 'antigravity';
   updateCodexNotice();
   window.ccodeRenderUsage?.();
   $('codexAccount').hidden = p !== 'codex';
   $('codexAccount').style.display = p === 'codex' ? '' : 'none';
+  if ($('claudeAccount')) {
+    $('claudeAccount').hidden = p !== 'claude';
+    $('claudeAccount').style.display = p === 'claude' ? '' : 'none';
+  }
   window.syncAccountProxy?.(p);
   $('apiKeyGroup').style.display = listed ? 'none' : '';
   $('ollamaUrlGroup').style.display = (p === 'ollama') ? '' : 'none';
@@ -1833,7 +1840,7 @@ function setupMobileSidebar() {
   const overlay = $('sidebarOverlay');
 
   if (btn) btn.addEventListener('click', () => openSettings());
-  if ($('modelBadge')) $('modelBadge').addEventListener('click', () => openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom'));
+  if ($('modelBadge')) $('modelBadge').addEventListener('click', () => openSettings(['ollama','codex','antigravity','claude'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom'));
   if ($('targetBadge')) $('targetBadge').addEventListener('click', () => openSettings('targetUrl'));
   if ($('composerTarget')) $('composerTarget').addEventListener('click', () => toggleTargetPop());
   if ($('threadSidebarBtn')) $('threadSidebarBtn').addEventListener('click', toggleSidebar);
@@ -3160,7 +3167,7 @@ function setupEvents() {
   // Codex chrome: composer model chip + workspace header
   if ($('composerModel')) $('composerModel').addEventListener('click', e => {
     if (typeof window.ccodeToggleModelPop === 'function') window.ccodeToggleModelPop(e);
-    else openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
+    else openSettings(['ollama','codex','antigravity','claude'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
   });
   if ($('wsName')) $('wsName').addEventListener('click', () => openSettings());
   if ($('wsSearch')) $('wsSearch').addEventListener('click', () => window.CCodeWorkspace?.searchThreads());
@@ -3575,6 +3582,7 @@ function shortModelName(model) {
   if (!model) return '--';
   if (selectedProvider === 'codex') return codexModelLabel(model);
   if (selectedProvider === 'antigravity') return agyLabel(model);
+  if (selectedProvider === 'claude' && typeof claudeModelLabel === 'function') return claudeModelLabel(model);
   var s = String(model);
   var slash = s.lastIndexOf('/');
   if (slash >= 0 && slash < s.length - 1) s = s.substring(slash + 1);
@@ -3610,14 +3618,21 @@ function refreshModelFavorites(model) {
   for (const name of names) {
     if (selectedProvider === 'codex' && !codexAccountData?.models?.some(m => m.name === name)) continue;
     if (selectedProvider === 'antigravity' && !agyData?.models?.some(m => m.name === name)) continue;
-    const option = new Option(selectedProvider === 'codex' ? codexModelLabel(name) : selectedProvider === 'antigravity' ? agyLabel(name) : name,name);
-    option.disabled = ['ollama','codex','antigravity'].includes(selectedProvider) && !Array.from($('modelSelect').options).some(o => o.value === name);
+    if (selectedProvider === 'claude' && !claudeAccountData?.models?.some(m => m.name === name)) continue;
+    const option = new Option(
+      selectedProvider === 'codex' ? codexModelLabel(name)
+        : selectedProvider === 'antigravity' ? agyLabel(name)
+        : selectedProvider === 'claude' && typeof claudeModelLabel === 'function' ? claudeModelLabel(name)
+        : name,
+      name
+    );
+    option.disabled = ['ollama','codex','antigravity','claude'].includes(selectedProvider) && !Array.from($('modelSelect').options).some(o => o.value === name);
     menu.add(option);
   }
   menu.hidden = menu.options.length < 2;
   menu.onchange = () => {
     if (!menu.value) return;
-    const local = ['ollama','codex','antigravity'].includes(selectedProvider);
+    const local = ['ollama','codex','antigravity','claude'].includes(selectedProvider);
     const input = $(local ? 'modelSelect' : 'modelCustom');
     input.value = menu.value;
     input.dispatchEvent(new Event(local ? 'change' : 'input',{bubbles:true}));
@@ -3635,11 +3650,16 @@ function updateModelBadge() {
   if (chip) {
     var label = model ? shortModelName(model) : selectedProvider === 'codex'
       ? (codexAccountData?.loggedIn === false ? codexText('登录 ChatGPT','Sign in to ChatGPT') : 'Codex')
-      : (lang === 'zh' ? '选择模型' : 'Select model');
+      : selectedProvider === 'claude'
+        ? (typeof claudeAccountData !== 'undefined' && claudeAccountData?.loggedIn === false ? codexText('登录 Claude','Sign in to Claude') : 'Claude')
+        : (lang === 'zh' ? '选择模型' : 'Select model');
     if (!model && typeof bootstraps !== 'undefined' && bootstraps.has(selectedProvider)) {
-      label = $('modelSelect').selectedOptions?.[0]?.textContent || (selectedProvider === 'codex' ? 'Codex' : 'Antigravity') + ' …';
+      label = $('modelSelect').selectedOptions?.[0]?.textContent || (selectedProvider === 'codex' ? 'Codex' : selectedProvider === 'claude' ? 'Claude' : 'Antigravity') + ' …';
     }
-    var tier = selectedProvider === 'antigravity' ? '' : selectedProvider === 'codex' ? codexEffortLabel(codexEffort(model)) : window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
+    var tier = selectedProvider === 'antigravity' ? ''
+      : selectedProvider === 'codex' ? codexEffortLabel(codexEffort(model))
+      : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffortLabel(claudeEffort(model))
+      : window.ccodeModelTier || (deepThink ? 'High' : 'Medium');
     chip.innerHTML = '<span class="cm-name">' + esc(label) + '</span>' +
       (model && tier ? ' <span class="cm-tier">' + esc(tier) + '</span>' : '') +
       ' <span class="cm-caret">⌄</span>';
@@ -3853,9 +3873,15 @@ function updateConnectionStatus(state, message) {
   if (selectedProvider === 'codex' && codexAccountData?.blocked) {
     nextState = 'warn';
     nextMessage = codexLimitNotice();
+  } else if (selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && claudeAccountData?.blocked) {
+    nextState = 'warn';
+    nextMessage = typeof claudeLimitNotice === 'function' ? claudeLimitNotice() : t('model_missing');
   } else if (!model) {
     nextState = 'warn';
-    nextMessage = selectedProvider === 'codex' ? $('codexStatus').textContent : selectedProvider === 'antigravity' ? $('agyStatus').textContent : t('model_missing');
+    nextMessage = selectedProvider === 'codex' ? $('codexStatus').textContent
+      : selectedProvider === 'antigravity' ? $('agyStatus').textContent
+      : selectedProvider === 'claude' ? ($('claudeStatus')?.textContent || t('model_missing'))
+      : t('model_missing');
   } else if (selectedProvider === 'deepseek' && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
@@ -3866,7 +3892,7 @@ function updateConnectionStatus(state, message) {
 }
 
 async function testConnection() {
-  if (['codex','antigravity'].includes(selectedProvider)) return loadModels();
+  if (['codex','antigravity','claude'].includes(selectedProvider)) return loadModels();
   const button = $('testConnectionBtn');
   if (button.disabled) return;
   button.disabled = true;
@@ -3909,8 +3935,8 @@ async function loadModels() {
   window.syncProfilePicker?.(prov);
   window.ccodeRestoreUsage?.();
   $('modelSelect').disabled = false;
-  if (['antigravity','codex'].includes(prov)) {
-    const loader = prov === 'codex' ? loadCodexAccount : loadAgyAccount;
+  if (['antigravity','codex','claude'].includes(prov)) {
+    const loader = prov === 'codex' ? loadCodexAccount : prov === 'claude' ? loadClaudeAccount : loadAgyAccount;
     const pending = loader(() => version === modelLoadVersion && selectedProvider === prov);
     updateModelBadge();
     return pending;
@@ -5022,11 +5048,18 @@ function showInvalidActionCard(message, suggestedModel) {
 }
 
 function switchToSuggestedModel() {
-  openSettings(['ollama','codex','antigravity'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
+  openSettings(['ollama','codex','antigravity','claude'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
   const sug = suggestedModelForSwitch;
   if (!sug || selectedProvider === 'antigravity') return;
   if (selectedProvider === 'codex') {
     if (codexAccountData?.models?.some(m => m.name === sug)) {
+      $('modelSelect').value = sug;
+      $('modelSelect').dispatchEvent(new Event('change'));
+    }
+    return;
+  }
+  if (selectedProvider === 'claude') {
+    if (typeof claudeAccountData !== 'undefined' && claudeAccountData?.models?.some(m => m.name === sug)) {
       $('modelSelect').value = sug;
       $('modelSelect').dispatchEvent(new Event('change'));
     }

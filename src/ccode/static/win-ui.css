@@ -10125,10 +10125,10 @@ body.theme-dark .app :is(#composerMain, .composer-main, .msg.u .b) {
   background:var(--field)!important;
   color:var(--ink)!important;
 }
-#agyAccount[hidden], #agyAccount button[hidden], #accountQuota[hidden], #usageWidget[hidden],
+#agyAccount[hidden], #agyAccount button[hidden], #claudeAccount[hidden], #claudeAccount button[hidden], #claudeTokenRow[hidden], #accountQuota[hidden], #usageWidget[hidden],
 body.account-provider .app #inputArea #composerStatsStrip { display:none!important; }
-#agyAccount { gap:10px; }
-#agyHint { color:var(--secondary); line-height:1.5; }
+#agyAccount, #claudeAccount { gap:10px; }
+#agyHint, #claudeHint { color:var(--secondary); line-height:1.5; }
 #accountQuota:not([hidden]) {
   display:flex; align-items:center; justify-content:flex-end; gap:6px;
   flex:0 1 auto; min-width:0; max-width:42%; margin:0 4px 0 auto; padding:3px 4px; overflow:hidden; border:0; border-radius:8px;

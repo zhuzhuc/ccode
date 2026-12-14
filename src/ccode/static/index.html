@@ -14,14 +14,14 @@
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/win-ui.css?v=20261212-speed6">
+<link rel="stylesheet" href="/static/win-ui.css?v=20261214-claude1">
 <link rel="stylesheet" href="/static/tokens.css?v=20261214-art1">
-<link rel="stylesheet" href="/static/settings.css?v=20261214-close1">
+<link rel="stylesheet" href="/static/settings.css?v=20261214-claude1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 </head>
 <body>
 <script src="/static/appearance.js?v=20261214-beta1"></script>
-<script src="/static/personalize.js?v=20261212-settings1"></script>
+<script src="/static/personalize.js?v=20261214-claude1"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -512,6 +512,7 @@
             <option value="ollama">Ollama (本地)</option>
             <option value="antigravity">Google Antigravity</option>
             <option value="codex">Codex · ChatGPT</option>
+            <option value="claude">Claude · Anthropic</option>
             <option value="deepseek">DeepSeek</option>
             <option value="custom" data-i18n="custom_provider">自定义</option>
           </select>
@@ -579,9 +580,25 @@
           </div>
           <small id="codexHint"></small>
         </div>
+        <div class="field" id="claudeAccount" hidden>
+          <strong id="claudeStatus" role="status"></strong>
+          <div id="claudeQuota" class="cx-limits"></div>
+          <div class="account-actions">
+            <button type="button" class="btn btn-s" id="claudeLogin">使用 Claude 登录</button>
+            <button type="button" class="btn btn-s" id="claudeImportCli" hidden>导入本机 CLI</button>
+            <button type="button" class="btn btn-s" id="claudeTokenToggle" hidden>粘贴 Token</button>
+            <button type="button" class="btn btn-s" id="claudeRefresh">刷新</button>
+            <button type="button" class="btn btn-s" id="claudeLogout" hidden>退出登录</button>
+          </div>
+          <div class="account-proxy-custom" id="claudeTokenRow" hidden>
+            <input type="password" id="claudeTokenInput" placeholder="粘贴 claude setup-token (sk-ant-oat01-...) 或 API Key" autocomplete="off" spellcheck="false" aria-label="Claude Token">
+            <button type="button" class="btn btn-s" id="claudeTokenApply">确认导入</button>
+          </div>
+          <small id="claudeHint"></small>
+        </div>
         <div class="field account-proxy-card" id="accountProxyGroup" hidden>
           <div class="account-proxy-head">
-            <label class="field-label" for="accountProxyMode" id="accountProxyLabel">账号网络代理（Antigravity / Codex）</label>
+            <label class="field-label" for="accountProxyMode" id="accountProxyLabel">账号网络代理（Antigravity / Codex / Claude）</label>
             <button type="button" class="btn btn-s" id="accountProxySyncBtn">同步本机代理</button>
           </div>
           <select id="accountProxyMode" aria-labelledby="accountProxyLabel">
@@ -696,17 +713,18 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
-<script src="/static/harness.js?v=20261214-order1"></script>
-<script src="/static/code-viewer.js?v=20261214-hl1"></script>
-<script src="/static/chat.js?v=20261214-len1"></script>
+<script src="/static/harness.js?v=20261214-claude1"></script>
+<script src="/static/code-viewer.js?v=20261214-claude1"></script>
+<script src="/static/chat.js?v=20261214-claude1"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-perm4"></script>
 <script src="/static/files.js?v=20261214-pdf1"></script>
 <script src="/static/history-rail.js?v=20261211-ux6"></script>
 <script src="/static/codex-account.js?v=20261214-1"></script>
-<script src="/static/accounts.js?v=20261214-proxy1"></script>
-<script src="/static/usage-dashboard.js?v=20261214-beta1"></script>
-<script src="/static/app.js?v=20261214-sep1"></script>
+<script src="/static/claude-account.js?v=20261214-claude1"></script>
+<script src="/static/accounts.js?v=20261214-claude1"></script>
+<script src="/static/usage-dashboard.js?v=20261214-claude1"></script>
+<script src="/static/app.js?v=20261214-claude1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261214-edit2"></script>
 <script src="/static/artifacts.js?v=20261214-art1"></script>
@@ -725,7 +743,7 @@
 <script src="/static/folders.js?v=20261212-local5"></script>
 <script src="/static/win-control.js?v=20261214-close1"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
-<script src="/static/settings-select.js?v=20261214-select1"></script>
+<script src="/static/settings-select.js?v=20261214-claude1"></script>
 <script src="/static/prompt-library.js?v=1"></script>
 <script src="/static/desktop-options.js?v=1"></script>
 <script src="/static/office.js?v=20261214-exp1"></script>

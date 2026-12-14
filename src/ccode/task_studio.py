@@ -291,7 +291,7 @@ class TaskStudio:
         # or read-only modes (ask/plan) — scanning ~ takes 1+ second before the first LLM token.
         track_changes = (
             bool(request.use_tools)
-            and request.provider not in {"codex", "antigravity"}
+            and request.provider not in {"codex", "antigravity", "claude"}
             and mode not in {"ask", "plan"}
             and not is_broad_implicit
         )

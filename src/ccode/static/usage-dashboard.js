@@ -107,6 +107,25 @@
         updatedAt: Date.now() / 1000,
       });
     }
+    if (typeof claudeAccountData !== 'undefined' && claudeAccountData?.loggedIn) {
+      const slot = typeof accountSlot === 'function' ? accountSlot('claude') : '1';
+      accounts.push({
+        provider: 'claude',
+        slot,
+        label: claudeAccountData.email ? `Claude · ${claudeAccountData.email}` : `Claude · #${slot}`,
+        plan: claudeAccountData.plan ? String(claudeAccountData.plan) : 'Claude',
+        loggedIn: true,
+        blocked: Boolean(claudeAccountData.blocked),
+        windows: (claudeAccountData.limits || []).map(w => ({
+          name: String(w.name || w.label || 'Claude'),
+          remaining: Number.isFinite(Number(w.remaining))
+            ? Number(w.remaining)
+            : Math.max(0, Math.min(100, Math.round((100 - Number(w.used || 0)) * 10) / 10)),
+          resetsAt: w.resetsAt || null,
+        })),
+        updatedAt: Date.now() / 1000,
+      });
+    }
     return accounts;
   }
 
@@ -223,17 +242,19 @@
         `<div class="qd-quota-empty">` +
           `<span>${state.loadingQuotas
             ? (zh ? '正在同步已登录账号额度…' : 'Syncing connected account quotas…')
-            : (zh ? '暂未连接 Antigravity 或 Codex 账号，登录后可实时查看各窗口剩余额度与重置倒计时。' : 'No connected Antigravity or Codex accounts yet. Sign in to track live quota windows and reset timers.')}</span>` +
+            : (zh ? '暂未连接 Antigravity、Codex 或 Claude 账号，登录后可实时查看各窗口剩余额度与重置倒计时。' : 'No connected Antigravity, Codex, or Claude accounts yet. Sign in to track live quota windows and reset timers.')}</span>` +
           `<button type="button" class="btn btn-s" id="qdGoLoginBtn">${zh ? '前往模型配置登录' : 'Sign in under Models'}</button>` +
         `</div>`
       );
     }
 
     return filtered.map(acct => {
-      const badgeCls = acct.provider === 'codex' ? 'is-codex' : 'is-agy';
+      const badgeCls = acct.provider === 'codex' ? 'is-codex' : acct.provider === 'claude' ? 'is-claude' : 'is-agy';
       const iconSvg = acct.provider === 'codex'
         ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M9 9.5c1-1.5 5-1.5 6 0s-1 4-3 4.5-3 2-3 2"/><circle cx="12" cy="17.5" r="0.7" fill="currentColor"/></svg>'
-        : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 20h4.5l1.7-4h3.6l1.7 4H20L12 3Z"/></svg>';
+        : acct.provider === 'claude'
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/><line x1="18.4" y1="5.6" x2="5.6" y2="18.4"/></svg>'
+          : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 20h4.5l1.7-4h3.6l1.7 4H20L12 3Z"/></svg>';
       const windows = Array.isArray(acct.windows) ? acct.windows : [];
       const tilesHtml = windows.length
         ? windows.map(w => {
@@ -261,7 +282,7 @@
           `<div class="qd-acct-head">` +
             `<span class="qd-acct-ico ${badgeCls}" aria-hidden="true">${iconSvg}</span>` +
             `<span class="qd-acct-name">${esc(acct.label)}</span>` +
-            `<span class="qd-acct-plan ${badgeCls}">${esc(acct.plan || (acct.provider === 'codex' ? 'ChatGPT' : 'Google'))}</span>` +
+            `<span class="qd-acct-plan ${badgeCls}">${esc(acct.plan || (acct.provider === 'codex' ? 'ChatGPT' : acct.provider === 'claude' ? 'Claude' : 'Google'))}</span>` +
           `</div>` +
           `<div class="qd-win-grid">${tilesHtml}</div>` +
           `<div class="qd-acct-foot"><span>${esc(fmtUpdatedAgo(acct.updatedAt))}</span></div>` +
@@ -298,6 +319,7 @@
       { id: 'all', lbl: zh ? '全部' : 'All' },
       { id: 'antigravity', lbl: 'Antigravity' },
       { id: 'codex', lbl: 'Codex' },
+      { id: 'claude', lbl: 'Claude' },
     ];
 
     root.innerHTML =

@@ -71,15 +71,15 @@ body.theme-dark #settingsPanel select {
 #settingsPanel :is(.btn,.wcc-btn,.conn-test):hover {background:color-mix(in srgb,var(--ink) 10%,var(--canvas))!important}
 #settingsPanel #favoriteModel {width:38px!important; height:38px; font-size:19px!important; padding:0}
 #settingsPanel .connection-card {padding:10px 12px; background:var(--wash)!important; border:0; margin-bottom:18px}
-#settingsPanel :is(#agyAccount,#codexAccount):not([hidden]) {
+#settingsPanel :is(#agyAccount,#codexAccount,#claudeAccount):not([hidden]) {
   display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px;
   align-items:center; padding:16px; border-radius:12px; border:1px solid var(--edge); background:var(--wash);
 }
 #settingsPanel .account-actions {grid-area:1/2; flex-wrap:wrap}
-#settingsPanel :is(#agyStatus,#codexStatus) {grid-area:1/1; overflow-wrap:anywhere}
-#settingsPanel :is(#agyQuota,#codexQuota,.field small) {grid-column:1/-1; margin:0; line-height:1.6}
+#settingsPanel :is(#agyStatus,#codexStatus,#claudeStatus) {grid-area:1/1; overflow-wrap:anywhere}
+#settingsPanel :is(#agyQuota,#codexQuota,#claudeQuota,#claudeTokenRow,.field small) {grid-column:1/-1; margin:0; line-height:1.6}
 #settingsPanel .field small {font-size:12px; color:var(--secondary)}
-#settingsPanel :is(#agyQuota,#codexQuota):empty {display:none}
+#settingsPanel :is(#agyQuota,#codexQuota,#claudeQuota):empty {display:none}
 #settingsPanel #accountProxyGroup:not([hidden]) {
   display:flex; flex-direction:column; gap:10px;
   padding:14px 16px; border-radius:12px; border:1px solid var(--edge); background:var(--wash);
@@ -141,10 +141,11 @@ body.theme-dark #settingsPanel select {
 #settingsPanel .win-set-actions {padding:0; border:none}
 #settingsPanel .win-set-info :is(strong,span) {line-height:1.55; font-size:13px}
 #settingsPanel .win-set-info span {font-size:12px}
-#settingsPanel #agyQuota div {display:grid; grid-template-columns:1fr auto; align-items:center; gap:5px}
-#settingsPanel #agyQuota progress {grid-column:1/-1; width:100%; height:6px; accent-color:var(--link)}
-#settingsPanel #agyQuota strong {font-size:13px; color:var(--ink)}
-#settingsPanel #settings-model:has(:is(#agyAccount,#codexAccount):not([hidden])) .conn-test {display:none}
+#settingsPanel :is(#agyQuota,#claudeQuota) div {display:grid; grid-template-columns:1fr auto; align-items:center; gap:5px}
+#settingsPanel :is(#agyQuota,#claudeQuota) progress {grid-column:1/-1; width:100%; height:6px; accent-color:var(--link)}
+#settingsPanel :is(#agyQuota,#claudeQuota) strong {font-size:13px; color:var(--ink)}
+#settingsPanel #claudeQuota progress {accent-color:#d97757}
+#settingsPanel #settings-model:has(:is(#agyAccount,#codexAccount,#claudeAccount):not([hidden])) .conn-test {display:none}
 #settingsPanel .settings-body {scrollbar-gutter:stable}
 @media(max-width:520px) {
   #settingsPanel .row > input[type=range] {width:100%!important}
@@ -580,6 +581,7 @@ body.theme-dark #settingsPanel select {
   flex: none;
 }
 #settingsPanel .qd-acct-ico.is-codex { color: #10a37f; background: color-mix(in srgb, #10a37f 14%, var(--canvas)); }
+#settingsPanel .qd-acct-ico.is-claude { color: #d97757; background: color-mix(in srgb, #d97757 15%, var(--canvas)); }
 #settingsPanel .qd-acct-ico.is-agy { color: var(--link); background: color-mix(in srgb, var(--link) 14%, var(--canvas)); }
 #settingsPanel .qd-acct-name {
   font-size: 13px;
@@ -603,6 +605,13 @@ body.theme-dark #settingsPanel select {
 #settingsPanel .qd-acct-plan.is-codex {
   background: color-mix(in srgb, #10a37f 15%, var(--canvas));
   color: #10a37f;
+}
+#settingsPanel .qd-acct-plan.is-claude {
+  background: color-mix(in srgb, #d97757 16%, var(--canvas));
+  color: #c86443;
+}
+body.theme-dark #settingsPanel .qd-acct-plan.is-claude {
+  color: #f09575;
 }
 #settingsPanel .qd-win-grid {
   display: grid;
@@ -975,6 +984,10 @@ body.theme-dark #settingsPanel .csel-menu {
   color: #0e8a6b;
   background: color-mix(in srgb, #10a37f 14%, var(--canvas));
 }
+#settingsPanel .csel-ico.is-claude {
+  color: #c86443;
+  background: color-mix(in srgb, #d97757 16%, var(--canvas));
+}
 #settingsPanel .csel-ico.is-deepseek {
   color: #3655d6;
   background: color-mix(in srgb, #4d6bfe 14%, var(--canvas));
@@ -990,6 +1003,10 @@ body.theme-dark #settingsPanel .csel-ico.is-ollama {
 body.theme-dark #settingsPanel .csel-ico.is-codex {
   color: #34d399;
   background: color-mix(in srgb, #10a37f 18%, var(--canvas));
+}
+body.theme-dark #settingsPanel .csel-ico.is-claude {
+  color: #f09575;
+  background: color-mix(in srgb, #d97757 22%, var(--canvas));
 }
 body.theme-dark #settingsPanel .csel-ico.is-deepseek {
   color: #60a5fa;
