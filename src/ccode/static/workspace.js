@@ -150,7 +150,7 @@
           <div><div class="extension-eyebrow">${plugins ? 'CONNECTIONS' : 'CAPABILITIES'}</div><h1>${title}</h1><p>${plugins ? text('连接你的工具，让工作流更进一步。', 'Connect your tools. Bring more to your workflow.') : text('把专业流程，变成随时可用的能力。', 'Turn expert workflows into reusable capabilities.')}</p></div>
           <div class="extension-header-actions">${plugins ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加插件', 'Add plugin')}</button>` : `<button class="wx-button" data-w-action="importSkills">${icon('upload')}${text('导入', 'Import')}</button><button class="wx-button primary" data-w-action="newSkill">${icon('plus')}${text('新建 Skill', 'New Skill')}</button>`}</div>
         </header>
-        <div class="extension-note">${icon(plugins ? 'puzzle' : 'sparkles')}<div><strong>${plugins ? text('你的工具，由你掌控', 'Your tools, your control') : text('先选 Skill，再开始扫描', 'Choose a Skill, then start a scan')}</strong><p>${plugins ? text('通过 MCP 连接本地或远程服务。在输入框中选择本次扫描可用的插件，不会自动安装任何软件。', 'Connect local or remote services over MCP. Select available plugins in the composer. Nothing is installed automatically.') : text('Skill 定义执行步骤；插件提供外部工具。选中的 Skill 会用于后续扫描，普通聊天不受影响。', 'Skills define scan steps; plugins provide external tools. Your selected Skill applies to subsequent scans, not ordinary chat.')}</p></div></div>
+        <div class="extension-note">${icon(plugins ? 'puzzle' : 'sparkles')}<div><strong>${plugins ? text('你的工具，由你掌控', 'Your tools, your control') : text('可复用的内置与自定义能力', 'Built-in & custom capabilities')}</strong><p>${plugins ? text('通过 MCP 连接本地或远程服务，内置办公全家桶 MCP 默认就绪。外部插件可在输入框中按需启用，不会自动安装任何软件。', 'Connect local or remote services over MCP; built-in Office Suite MCP is ready automatically. External plugins can be selected in the composer.') : text('内置办公全家桶 Skill 会在对话涉及 Word / Excel / PPT / PDF 时自动激活；扫描类 Skill 可在下方选择并用于任务执行。', 'Built-in Office Suite Skills activate automatically for Word, Excel, PPT & PDF tasks; scan Skills can be selected below for targeted workflows.')}</p></div></div>
         <div class="extension-toolbar"><div class="extension-tabs" role="group" aria-label="${text('筛选', 'Filter')}">
           <button type="button" class="is-active" data-w-filter="all">${text('全部', 'All')}</button>
           <button type="button" data-w-filter="${plugins ? 'enabled' : 'builtin'}">${plugins ? text('已启用', 'Enabled') : text('内置', 'Built-in')}</button>
@@ -204,23 +204,41 @@
     const name = esc(server.name);
     const selected = state.selected.includes(server.name);
     const busy = state.busy.has(server.name);
-    const detail = server.url || [server.command, ...(server.args || [])].join(' ');
+    const isBuiltin = Boolean(server.builtin || String(server.url || '').startsWith('builtin://'));
+    const detail = isBuiltin
+      ? (server.name === 'office-suite'
+        ? text('内置办公全家桶 · Word / Excel / PPT / PDF 生成与修改', 'Built-in Office Suite · Word / Excel / PPT / PDF tools')
+        : String(server.url || text('内置 MCP 服务', 'Built-in MCP server')))
+      : (server.url || [server.command, ...(server.args || [])].join(' '));
+    const badge = isBuiltin ? text('内置', 'BUILT-IN') : (server.url ? 'HTTP' : 'STDIO');
+    const markIcon = isBuiltin ? icon('sparkles') : icon(server.url ? 'globe' : 'terminal');
     const status = !server.enabled ? text('已停用', 'Disabled') : server.connected ? text('已连接', 'Connected') : server.error ? text('连接失败', 'Connection failed') : text('连接中', 'Connecting');
     return `<article class="extension-card plugin-card ${selected ? 'is-selected' : ''}">
-      <div class="extension-card-top"><span class="extension-mark">${icon(server.url ? 'globe' : 'terminal')}</span><span class="extension-tag">${server.url ? 'HTTP' : 'STDIO'}</span><button class="extension-switch ${server.enabled ? 'is-on' : ''}" role="switch" aria-checked="${!!server.enabled}" aria-label="${text('启用插件', 'Enable plugin')} ${name}" data-w-action="togglePlugin" data-name="${name}" ${busy ? 'disabled' : ''}><span></span></button></div>
+      <div class="extension-card-top"><span class="extension-mark">${markIcon}</span><span class="extension-tag">${badge}</span><button class="extension-switch ${server.enabled ? 'is-on' : ''}" role="switch" aria-checked="${!!server.enabled}" aria-label="${text('启用插件', 'Enable plugin')} ${name}" data-w-action="togglePlugin" data-name="${name}" ${busy ? 'disabled' : ''}><span></span></button></div>
       <h2>${name}</h2><p class="plugin-endpoint" title="${esc(detail)}">${esc(detail)}</p>
-      <div class="plugin-status ${!server.enabled ? 'off' : server.connected ? 'connected' : 'failed'}"><span></span>${busy ? text('正在处理…', 'Working…') : status}${server.connected ? ` <span class="plugin-tool-count">· ${server.tool_count} ${text('个工具', 'tools')}</span>` : ''}</div>
+      <div class="plugin-status ${!server.enabled ? 'off' : server.connected ? 'connected' : 'failed'}"><span></span>${busy ? text('正在处理…', 'Working…') : status}${server.connected ? `<span class="plugin-tool-count">· ${server.tool_count} ${text('个工具', 'tools')}</span>` : ''}</div>
       ${server.enabled && server.error ? `<div class="plugin-error">${esc(server.error)}</div>` : ''}
-      <div class="extension-card-bottom"><label class="plugin-use"><input type="checkbox" data-plugin-use="${name}" ${selected ? 'checked' : ''} ${!server.connected || busy ? 'disabled' : ''}>${text('下次扫描使用', 'Use in next scan')}</label><div class="plugin-actions"><button class="wx-text-button" data-w-action="reconnectPlugin" data-name="${name}" ${!server.enabled || busy ? 'disabled' : ''}>${text('重连', 'Reconnect')}</button><button class="wx-icon-button" data-w-action="editPlugin" data-name="${name}" title="${text('配置', 'Configure')}" aria-label="${text('配置', 'Configure')} ${name}" ${busy ? 'disabled' : ''}>${icon('settings')}</button></div></div></article>`;
+      <div class="extension-card-bottom">${isBuiltin ? `<span class="plugin-builtin-note">${text('对话中自动可用', 'Auto-active in chat')}</span>` : `<label class="plugin-use"><input type="checkbox" data-plugin-use="${name}" ${selected ? 'checked' : ''} ${!server.connected || busy ? 'disabled' : ''}>${text('下次扫描使用', 'Use in next scan')}</label>`}<div class="plugin-actions"><button class="wx-text-button" data-w-action="reconnectPlugin" data-name="${name}" ${!server.enabled || busy ? 'disabled' : ''}>${text('重连', 'Reconnect')}</button>${isBuiltin ? '' : `<button class="wx-icon-button" data-w-action="editPlugin" data-name="${name}" title="${text('配置', 'Configure')}" aria-label="${text('配置', 'Configure')} ${name}" ${busy ? 'disabled' : ''}>${icon('settings')}</button>`}</div></div></article>`;
+  }
+
+  function skillCategoryLabel(skill) {
+    const raw = String(skill.category || skill.tags?.[0] || '').toLowerCase();
+    if (lang !== 'zh') return raw || '';
+    const map = { office: '办公', recon: '信息收集', audit: '安全审计', attack: '深度扫描', ctf: 'CTF', fast: '快速', thorough: '全面', api: 'API', bounty: 'SRC', pdf: 'PDF', report: '报告' };
+    return map[raw] || raw;
   }
 
   function skillCard(skill) {
     const active = selectedSkill() === skill.id;
     const custom = skill.source === 'user';
+    const cat = skillCategoryLabel(skill);
+    const mark = skill.icon && !/^[\w-]+$/.test(String(skill.icon))
+      ? `<span class="extension-mark-emoji" aria-hidden="true">${esc(skill.icon)}</span>`
+      : icon('sparkles');
     return `<article class="extension-card skill-card ${active ? 'is-selected' : ''}" data-skill-card="${esc(skill.id)}">
-      <div class="extension-card-top"><span class="extension-mark">${icon('sparkles')}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}</div>
-      <h2>${esc(skill.name)}</h2><p class="skill-description">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
-      <div class="skill-meta"><span>${skill.step_count} ${text('个步骤', 'steps')}</span>${skill.estimated_minutes ? `<span>·</span><span>~${skill.estimated_minutes} min</span>` : ''}${skill.tags?.length ? `<span class="skill-category">${esc(skill.tags[0])}</span>` : ''}</div>
+      <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}</div>
+      <h2>${esc(skill.name)}</h2><p class="skill-description" title="${esc(skill.description || '')}">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
+      <div class="skill-meta"><span>${skill.step_count} ${text('个步骤', 'steps')}</span>${skill.estimated_minutes ? `<span>·</span><span>~${skill.estimated_minutes} min</span>` : ''}${cat ? `<span class="skill-category">${esc(cat)}</span>` : ''}</div>
       <div class="extension-card-bottom"><button class="wx-text-button" data-w-action="skillDetails" data-id="${esc(skill.id)}">${text('查看步骤', 'View steps')}${icon('arrow')}</button><button class="wx-button ${active ? 'selected-button' : ''}" data-w-action="selectSkill" data-id="${esc(skill.id)}">${active ? icon('check') + text('已选择', 'Selected') : text('使用 Skill', 'Use Skill')}</button></div></article>`;
   }
 
@@ -353,7 +371,14 @@
 
   async function skillDetails(id) {
     const {skill} = await api(`/api/skills/${encodeURIComponent(id)}`);
-    openDialog(skill.name, `<p class="dialog-description">${esc(skill.description)}</p><div class="skill-detail-meta"><span class="extension-tag">${skill.source === 'user' ? text('自定义', 'Custom') : text('内置 · 只读', 'Built-in · Read-only')}</span><span>${skill.steps.length} ${text('个步骤', 'steps')}</span><span>${text('最多', 'Up to')} ${skill.max_steps} ${text('步', 'steps')}</span></div><ol class="skill-step-list">${skill.steps.map(step => `<li><span class="step-connector"></span><div><strong>${esc(step.tool)}</strong>${step.optional ? `<span class="extension-tag">${text('可选', 'Optional')}</span>` : ''}<code>${esc(step.method || 'GET')} ${esc(step.path || '/')}</code>${step.reason || step.message ? `<p>${esc(step.reason || step.message)}</p>` : ''}</div></li>`).join('')}</ol>${skill.prompt ? `<div class="skill-detail-prompt"><strong>${text('附加说明', 'Additional guidance')}</strong><p>${esc(skill.prompt)}</p></div>` : ''}`, `<button class="wx-text-button" id="exportSkillBtn">${text('导出 JSON', 'Export JSON')}</button>${skill.source === 'user' ? `<button class="wx-text-button" id="editSkillBtn">${text('编辑', 'Edit')}</button><button class="wx-text-button danger-text" data-w-action="removeSkill" data-id="${esc(id)}">${text('删除', 'Delete')}</button>` : ''}<span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="pickSkill" data-id="${esc(id)}">${text('使用此 Skill', 'Use this Skill')}</button>`);
+    openDialog(skill.name, `<p class="dialog-description">${esc(skill.description)}</p><div class="skill-detail-meta"><span class="extension-tag">${skill.source === 'user' ? text('自定义', 'Custom') : text('内置 · 只读', 'Built-in · Read-only')}</span><span>${skill.steps.length} ${text('个步骤', 'steps')}</span><span>${text('最多', 'Up to')} ${skill.max_steps} ${text('步', 'steps')}</span></div><ol class="skill-step-list">${skill.steps.map(step => {
+      const toolName = String(step.tool || '');
+      const nonHttpTool = /^(?:office_|note$|project_|terminal_|read_|write_|edit_|grep_|list_|search_)/.test(toolName);
+      const isDefaultGetRoot = (!step.method || step.method === 'GET') && (!step.path || step.path === '/');
+      const hasHttp = Boolean((step.method || step.path) && !(nonHttpTool && isDefaultGetRoot));
+      const codeHtml = hasHttp ? `<code>${esc(step.method || 'GET')} ${esc(step.path || '/')}</code>` : '';
+      return `<li><div><strong>${esc(step.tool)}</strong>${step.optional ? `<span class="extension-tag">${text('可选', 'Optional')}</span>` : ''}${codeHtml}${step.reason || step.message ? `<p>${esc(step.reason || step.message)}</p>` : ''}</div></li>`;
+    }).join('')}</ol>${skill.prompt ? `<div class="skill-detail-prompt"><strong>${text('附加说明', 'Additional guidance')}</strong><p>${esc(skill.prompt)}</p></div>` : ''}`, `<button class="wx-text-button" id="exportSkillBtn">${text('导出 JSON', 'Export JSON')}</button>${skill.source === 'user' ? `<button class="wx-text-button" id="editSkillBtn">${text('编辑', 'Edit')}</button><button class="wx-text-button danger-text" data-w-action="removeSkill" data-id="${esc(id)}">${text('删除', 'Delete')}</button>` : ''}<span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="pickSkill" data-id="${esc(id)}">${text('使用此 Skill', 'Use this Skill')}</button>`);
     $('exportSkillBtn').onclick = () => {
       const content = JSON.stringify({skills: [skill]}, null, 2);
       if (typeof window.ccodeExportFile === 'function') {

@@ -276,3 +276,32 @@ def test_account_proxy_modes_and_env_injection(tmp_path, monkeypatch):
     assert r_post.json()["effective"] == "http://127.0.0.1:7897"
     r_bad = client.post("/api/accounts/proxy", json={"mode": "custom", "url": "not-a-proxy"})
     assert r_bad.status_code == 400
+
+
+def test_login_succeeds_with_warning_when_eligibility_fails_after_oauth(monkeypatch):
+    agy._verified_at.clear()
+    agy._identities.clear()
+    monkeypatch.setattr(
+        agy,
+        "command_with_stderr",
+        AsyncMock(return_value=(1, "", "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")),
+    )
+    monkeypatch.setattr(
+        agy,
+        "command",
+        AsyncMock(return_value=(0, "Signed in as semcius8@gmail.com (Google OAuth).")),
+    )
+    res = asyncio.run(agy.login())
+    assert res["ok"] is True
+    assert res["email"] == "semcius8@gmail.com"
+    assert "地区" in res["warning"]
+
+
+def test_parse_status_email_and_usage_meta():
+    assert agy.parse_status_email("Signed in as alice.dev@gmail.com (Google OAuth).") == "alice.dev@gmail.com"
+    meta = agy.parse_usage_meta({
+        "account": {"email": "alice.dev@gmail.com", "planName": "Google AI Ultra"},
+        "groups": [{"displayName": "Gemini", "windows": [{"period": "5h", "remaining_fraction": 0.8}]}],
+    })
+    assert meta == {"email": "alice.dev@gmail.com", "plan": "Google AI Ultra"}
+

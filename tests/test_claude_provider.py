@@ -165,7 +165,8 @@ def test_slot_isolation_and_endpoints(tmp_path, monkeypatch):
     claude_cards = [a for a in r_q.json()["accounts"] if a["provider"] == "claude"]
     assert len(claude_cards) == 1
     assert claude_cards[0]["plan"] == "Claude Max"
-    assert claude_cards[0]["label"] == "Claude · alice@example.com"
+    assert claude_cards[0]["label"] == "Claude · #1"
+    assert claude_cards[0]["email"] == "alice@example.com"
     assert len(claude_cards[0]["windows"]) == 2
 
     # Logout clears slot 1

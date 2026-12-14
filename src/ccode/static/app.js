@@ -4091,17 +4091,23 @@ function renderMcpServers(servers) {
     return;
   }
   el.innerHTML = servers.map(s => {
+    const isBuiltin = Boolean(s.builtin || String(s.url || '').startsWith('builtin://'));
     const state = !s.enabled ? 'off' : s.connected ? 'ok' : (s.error ? 'err' : 'off');
     const label = !s.enabled ? (lang === 'zh' ? '已停用' : 'Disabled') : s.connected
       ? t('mcp_connected') + ' · ' + s.tool_count + ' ' + t('mcp_tools')
       : (s.error || t('mcp_failed'));
-    const detail = s.transport === 'http' ? s.url : [s.command].concat(s.args || []).join(' ');
+    const detail = isBuiltin
+      ? (s.name === 'office-suite' ? (lang === 'zh' ? '内置办公全家桶 MCP · Word / Excel / PPT / PDF' : 'Built-in Office Suite MCP') : String(s.url || ''))
+      : (s.transport === 'http' ? s.url : [s.command].concat(s.args || []).join(' '));
+    const rightCtrl = isBuiltin
+      ? '<span class="extension-tag">' + (lang === 'zh' ? '内置' : 'Built-in') + '</span>'
+      : '<button class="mcp-del" type="button" data-mcp-del="' + esc(s.name) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&times;</button>';
     return '<div class="mcp-row is-' + state + '" data-mcp="' + esc(s.name) + '">' +
       '<span class="mcp-dot"></span>' +
       '<span class="mcp-body"><span class="mcp-name">' + esc(s.name) + '</span>' +
       '<span class="mcp-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
       '<span class="mcp-state">' + esc(label) + '</span></span>' +
-      '<button class="mcp-del" type="button" data-mcp-del="' + esc(s.name) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&times;</button>' +
+      rightCtrl +
     '</div>';
   }).join('');
   el.querySelectorAll('[data-mcp-del]').forEach(btn => {

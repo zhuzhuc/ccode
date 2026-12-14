@@ -57,17 +57,30 @@ window.renderAccountQuota = function () {
     (r.reset ? codexText(' · 重置于 ',' · Resets ') + r.reset : '')).join('\n');
 };
 
+function agySignedInText(data) {
+  const parts = [codexText('Antigravity 已登录', 'Signed in to Antigravity')];
+  if (data?.plan && data.plan !== 'Google') parts.push(data.plan);
+  if (data?.email) parts.push(data.email);
+  return parts.join(' · ');
+}
+
 function renderAgyLimits() {
   $('agyQuota').replaceChildren(...(agyData?.limits || []).map(row => {
     const line = document.createElement('div');
+    const left = document.createElement('span');
     const value = document.createElement('strong');
     value.textContent = row.remaining + '%';
-    const label = compactQuotaLabel(String(row.label || '')) + codexText('剩余', ' remaining');
+    const baseLabel = compactQuotaLabel(String(row.label || '')) + codexText('剩余', ' remaining');
+    const reset = row.resetsAt
+      ? new Date(row.resetsAt * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
+        { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '';
+    left.textContent = reset ? baseLabel + codexText(' · 刷新 ', ' · resets ') + reset : baseLabel;
     const bar = document.createElement('progress');
     bar.max = 100;
     bar.value = row.remaining;
-    bar.setAttribute('aria-label', label);
-    line.append(label, value, bar);
+    bar.setAttribute('aria-label', baseLabel);
+    line.append(left, value, bar);
     return line;
   }));
   window.ccodeRenderUsage?.();
@@ -81,7 +94,13 @@ async function refreshAgyUsage() {
   account.refreshing = false;
   if (account !== agyData || selectedProvider !== 'antigravity') return;
   account.pending = false;
-  account.limits = result.limits;
+  account.limits = result.limits || [];
+  if (result.email) account.email = result.email;
+  if (result.plan) account.plan = result.plan;
+  if (result.notice && !account.notice) account.notice = result.notice;
+  if (account.loggedIn && selectedModel && !account.error && !agyBusy && $('agyStatus')) {
+    $('agyStatus').textContent = agySignedInText(account);
+  }
   renderAgyLimits();
 }
 
@@ -94,7 +113,7 @@ function refreshAgyLabels() {
   $('agyHint').textContent = codexText('独立登录 · 自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。历史最多 16 条、24,000 字符，超出后使用早期消息摘录，仅限本地的内容不发送。','Separate sign-in. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
   if (!agyBusy) login.textContent = codexText('使用 Google 登录','Sign in with Google');
   if (agyData?.loggedIn && selectedModel && !agyData.error && !agyBusy)
-    $('agyStatus').textContent = codexText('Antigravity 已登录','Signed in to Antigravity');
+    $('agyStatus').textContent = agySignedInText(agyData);
 }
 
 async function loadAgyAccount(current) {
@@ -129,16 +148,20 @@ async function loadAgyAccount(current) {
     if (!current()) return;
     if (data.loggedIn && !data.models.length && selectedModel && !data.notice) throw Error('Empty catalog');
     rememberCatalog('antigravity',data);
-    if (data.loggedIn && agyData?.loggedIn) agyData.models = data.models;
-    else agyData = data;
+    if (data.loggedIn && agyData?.loggedIn) {
+      agyData.models = data.models;
+      if (data.email) agyData.email = data.email;
+      if (data.plan) agyData.plan = data.plan;
+      if (data.notice) agyData.notice = data.notice;
+    } else agyData = data;
     login.hidden = data.loggedIn;
     logout.hidden = !data.loggedIn;
     select.replaceChildren(...data.models.map(m => new Option(m.label,m.name)));
     selectedModel = select.value = data.models.find(m => m.name === (selectedModel || preferred))?.name || data.models[0]?.name || '';
     select.disabled = !selectedModel;
     status.textContent = !data.loggedIn ? codexText('尚未登录 Google','Signed out') :
-      selectedModel ? codexText('Antigravity 已登录','Signed in to Antigravity') :
-      data.notice ? codexText('已登录 · ','Signed in · ') + data.notice :
+      selectedModel ? agySignedInText(agyData) :
+      data.notice ? agySignedInText(agyData) + ' · ' + data.notice :
       codexText('已登录，未获取到模型，请刷新','Signed in. Refresh to retry loading models.');
     status.title = data.notice || '';
     if (data.loggedIn && !selectedModel && data.notice) {
@@ -176,7 +199,9 @@ async function agyAction(action) {
   agyBusy = action;
   loadModels();
   try {
-    await apiJson('/api/antigravity/' + action,{method:'POST'});
+    const res = await apiJson('/api/antigravity/' + action,{method:'POST'});
+    if (res?.warning) toast(res.warning, 'inf');
+    else if (action === 'login') toast(codexText('Google Antigravity 登录成功','Signed in to Antigravity'), 'ok');
   } catch (err) { toast(err.message,'err'); }
   finally {
     agyBusy = '';

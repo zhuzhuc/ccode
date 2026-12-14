@@ -1540,24 +1540,35 @@ body.theme-dark .fi-glyph[data-kind="doc"] { background: #4ade80; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.skill-description { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-height: 2.2em; }
+.skill-description { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; min-height: 3.3em; }
 .plugin-status {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
-  font-size: .7rem;
-  font-weight: 650;
+  font-size: .72rem;
+  font-weight: 600;
   color: var(--fg3);
+  line-height: 1.4;
 }
-.plugin-status span {
+.plugin-status > span:first-child {
   width: 7px; height: 7px;
   border-radius: 999px;
   background: var(--fg3);
   flex-shrink: 0;
 }
-.plugin-status.connected span { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
-.plugin-status.failed span { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
-.plugin-tool-count { color: var(--fg3); font-weight: 500; }
+.plugin-status.connected > span:first-child { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+.plugin-status.failed > span:first-child { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.plugin-tool-count {
+  width: auto !important;
+  height: auto !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--fg3);
+  font-weight: 500;
+  white-space: nowrap;
+}
 .plugin-error {
   font-size: .68rem;
   color: var(--red);

@@ -16,6 +16,7 @@ from ccode.account_profile import directory as profile_directory, profile
 
 router = APIRouter(prefix="/api/antigravity")
 _verified_at = {}
+_identities = {}
 _login = None
 _login_slot = None
 
@@ -97,21 +98,65 @@ async def command(*args, timeout=25):
         return child.returncode, output.decode("utf-8", "replace")
 
 
-def describe_failure(text):
+async def command_with_stderr(*args, timeout=25):
+    async with process(*args, stderr=True) as child:
+        try:
+            output, err = await asyncio.wait_for(child.communicate(), timeout)
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(504, "Antigravity 请求超时，请检查网络。") from exc
+        return child.returncode, output.decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace")
+
+
+def parse_status_email(text):
+    match = re.search(r"Signed in as\s+([^\s()]+@[^\s()]+)", text or "", flags=re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    match2 = re.search(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", text or "")
+    return match2.group(1).strip() if match2 else None
+
+
+def parse_usage_meta(value):
+    """Extract non-secret account email & subscription plan/tier from `agy usage --json`."""
+    meta = {}
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        for k, v in node.items():
+            kl = k.lower().replace("_", "")
+            if isinstance(v, str) and v.strip():
+                if not meta.get("email") and kl in ("email", "useremail", "accountemail") and "@" in v:
+                    meta["email"] = v.strip()
+                elif not meta.get("plan") and kl in ("plan", "planname", "tier", "usertier", "subscription", "subscriptiontier", "subscriptiontype", "membership"):
+                    meta["plan"] = v.strip()
+            elif isinstance(v, (dict, list)):
+                walk(v)
+
+    walk(value)
+    return meta
+
+
+def describe_failure(text, *, login=False):
     """Map a CLI error line to a short, user-facing explanation (no raw dumps)."""
     lowered = (text or "").lower()
     if "not eligible" in lowered or "eligibility" in lowered:
         if "location" in lowered or "region" in lowered or "country" in lowered:
-            return ("Google 拒绝了该账号的 Antigravity 资格：当前账号/所在地区暂不支持 Antigravity。"
-                    "这是 Google 服务端的限制，不是 ccode 故障；请换用符合条件的 Google 账号，或改用其他模型提供方。")
-        return "Google 判定当前账号暂无 Antigravity 使用资格，请换用符合条件的 Google 账号。"
-    if "unauthenticated" in lowered or "not signed in" in lowered or "login" in lowered:
+            return ("Google 账号已完成登录，但服务端判定当前地区/代理节点暂不支持 Antigravity。"
+                    "这是 Google 服务端的限制，不是 ccode 故障；请将代理节点切换至支持地区（如美国/日本/新加坡等）后点击刷新，或更换符合条件的 Google 账号。")
+        return "Google 账号已完成登录，但服务端判定当前账号暂无 Antigravity 使用资格，请更换符合条件的 Google 账号。"
+    if "unauthenticated" in lowered or "not signed in" in lowered or (not login and "login" in lowered):
         return "Antigravity 登录已失效，请退出后重新登录。"
-    if any(k in lowered for k in ("timeout", "timed out", "connection", "network", "proxy", "dial")):
-        return "无法连接 Antigravity 服务，请检查网络后刷新。"
+    if any(k in lowered for k in ("timeout", "timed out", "connection", "network", "proxy", "dial", "tls", "eof")):
+        return "无法连接 Google Antigravity 服务，请检查账号网络代理后重试。"
     line = next((l.strip() for l in reversed((text or "").splitlines()) if l.strip()), "")
     line = re.sub(r"^error:\s*", "", line, flags=re.IGNORECASE)
-    return ("Antigravity 模型列表获取失败：" + line[:160]) if line else "Antigravity 模型列表获取失败，请刷新重试。"
+    prefix = "Google 授权未完成：" if login else "Antigravity 模型列表获取失败："
+    fallback = "Google 授权未完成，请重新登录。" if login else "Antigravity 模型列表获取失败，请刷新重试。"
+    return (prefix + line[:160]) if line else fallback
 
 
 async def failure_reason(*args, timeout=25):
@@ -167,10 +212,38 @@ def parse_usage(value, group=""):
             for row in parse_usage(item, label)][:24]
 
 
+async def usage_details():
+    try:
+        code, text, err = await command_with_stderr("usage", "--json", timeout=12)
+        if code:
+            notice = describe_failure((err or "") + "\n" + (text or ""))
+            return {"limits": [], "notice": notice, **(_identities.get(profile.get()) or {})}
+        parsed = json.loads(text)
+        limits = parse_usage(parsed)
+        meta = parse_usage_meta(parsed)
+        slot = profile.get()
+        if meta:
+            merged = dict(_identities.get(slot) or {})
+            merged.update({k: v for k, v in meta.items() if v})
+            _identities[slot] = merged
+        return {"limits": limits, **(_identities.get(slot) or {})}
+    except (HTTPException, ValueError):
+        return {"limits": [], **(_identities.get(profile.get()) or {})}
+
+
 async def usage():
     try:
         code, text = await command("usage", "--json", timeout=12)
-        return [] if code else parse_usage(json.loads(text))
+        if code:
+            return []
+        parsed = json.loads(text)
+        meta = parse_usage_meta(parsed)
+        if meta:
+            slot = profile.get()
+            merged = dict(_identities.get(slot) or {})
+            merged.update({k: v for k, v in meta.items() if v})
+            _identities[slot] = merged
+        return parse_usage(parsed)
     except (HTTPException, ValueError):
         return []
 
@@ -181,26 +254,40 @@ async def status():
 
 
 async def signed_in(*, reuse=False):
-    verified = _verified_at.get(profile.get())
+    slot = profile.get()
+    verified = _verified_at.get(slot)
     if reuse and verified is not None and time.monotonic() - verified < 600:
         return True
-    code, _ = await command("login", "--status")
-    _verified_at[profile.get()] = time.monotonic() if code == 0 else None
+    code, out = await command("login", "--status")
+    _verified_at[slot] = time.monotonic() if code == 0 else None
+    if code == 0:
+        email = parse_status_email(out)
+        if email:
+            ident = dict(_identities.get(slot) or {})
+            ident["email"] = email
+            _identities[slot] = ident
+    else:
+        _identities.pop(slot, None)
     if code not in (0, 1):
         raise HTTPException(503, "无法检查 Antigravity 登录状态。")
     return code == 0
 
 
+def cached_identity():
+    return dict(_identities.get(profile.get()) or {})
+
+
 async def inspect_account(publish=None):
     if not await signed_in():
         return {"loggedIn": False, "models": [], "limits": []}
+    ident = cached_identity()
     if publish:
-        publish("identity", {"loggedIn": True})
+        publish("identity", {"loggedIn": True, **ident})
     code, output = await command("models")
     models = [] if code else parse_models(output)
     if models and prewarm_enabled:
         prepare_next(models[0]["name"])
-    result = {"loggedIn": True, "models": models, "limits": []}
+    result = {"loggedIn": True, "models": models, "limits": [], **ident}
     if code:
         result["notice"] = await failure_reason("models")
     return result
@@ -209,17 +296,25 @@ async def inspect_account(publish=None):
 @router.post("/login")
 async def login():
     global _login, _login_slot
-    _verified_at.pop(profile.get(), None)
+    slot = profile.get()
+    _verified_at.pop(slot, None)
+    _identities.pop(slot, None)
     await clear_prepared()
     if _login:
         raise HTTPException(409, "请在浏览器中完成 Google 登录。")
-    _login_slot = profile.get()
-    _login = asyncio.create_task(command("login", timeout=300))
+    _login_slot = slot
+    _login = asyncio.create_task(command_with_stderr("login", timeout=300))
     try:
-        code, _ = await _login
+        code, out, err = await _login
         if code:
-            raise HTTPException(401, "Google 授权未完成，请重新登录。")
-        return {"ok": True}
+            combined = (err or "") + "\n" + (out or "")
+            # `agy login` saves OAuth tokens before running its post-login eligibility check.
+            # If the user actually completed browser sign-in, don't report a false auth failure.
+            if await signed_in():
+                return {"ok": True, "warning": describe_failure(combined, login=False), **cached_identity()}
+            raise HTTPException(401, describe_failure(combined, login=True))
+        await signed_in()
+        return {"ok": True, **cached_identity()}
     except asyncio.CancelledError:
         raise HTTPException(409, "已取消 Google 登录。")
     finally:
@@ -239,6 +334,7 @@ async def cancel():
 @router.post("/logout")
 async def logout():
     _verified_at.pop(profile.get(), None)
+    _identities.pop(profile.get(), None)
     await clear_prepared()
     if _login:
         raise HTTPException(409, "请先取消登录。")
@@ -621,4 +717,10 @@ generate._ccode_native = True
 
 @router.get("/limits")
 async def limits():
-    return {"limits": await usage()}
+    info = await usage_details()
+    return {
+        "limits": info.get("limits") or [],
+        "email": info.get("email"),
+        "plan": info.get("plan"),
+        "notice": info.get("notice"),
+    }

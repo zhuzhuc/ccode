@@ -324,12 +324,14 @@ def turn_error(error):
     return HTTPException(502, "Codex 未完成回复，请检查当前模型与网络后重试。")
 
 
-async def inspect_account(publish=None):
+async def inspect_account(publish=None, *, include_email=False):
     async with session() as rpc:
         info = await account(rpc)
         if not info:
             return {"loggedIn": False, "models": []}
         result = {"loggedIn": True, "plan": info.get("planType")}
+        if include_email and info.get("email"):
+            result["email"] = info.get("email")
         if publish:
             publish("identity", dict(result))
         result["models"] = await verified_models(rpc, info)

@@ -2474,28 +2474,31 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
         tok = _prof_var.set(slot)
         try:
             home = base / _prof_dir("antigravity-account")
-            if slot != "1" and not (home.is_dir() and any(home.iterdir())):
-                return None
             if not (home.is_dir() and any(home.iterdir())):
                 return None
             logged = await asyncio.wait_for(antigravity.signed_in(reuse=not refresh), 8)
             if not logged:
                 return None
-            limits = await asyncio.wait_for(antigravity.usage(), 10)
+            info = await asyncio.wait_for(antigravity.usage_details(), 10)
+            ident = antigravity.cached_identity()
+            email = str(info.get("email") or ident.get("email") or "").strip() or None
+            plan = str(info.get("plan") or ident.get("plan") or "Google").strip()
             windows = [
                 {
                     "name": str(w.get("label") or "Antigravity"),
                     "remaining": float(w.get("remaining") or 0),
                     "resetsAt": w.get("resetsAt"),
                 }
-                for w in (limits or [])
+                for w in (info.get("limits") or [])
             ]
             return {
                 "provider": "antigravity",
                 "slot": slot,
                 "label": f"Antigravity · #{slot}",
-                "plan": "Google",
+                "email": email,
+                "plan": plan,
                 "loggedIn": True,
+                "notice": info.get("notice"),
                 "windows": windows,
                 "updatedAt": time.time(),
             }
@@ -2510,7 +2513,7 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
             home = base / _prof_dir("codex-account")
             if not (home / "auth.json").is_file():
                 return None
-            data = await asyncio.wait_for(codex_provider.inspect_account(), 10)
+            data = await asyncio.wait_for(codex_provider.inspect_account(include_email=True), 10)
             if not data or not data.get("loggedIn"):
                 return None
             windows = []
@@ -2527,13 +2530,15 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
                 else:
                     wname = "Codex"
                 rem = max(0.0, min(100.0, round(100.0 - float(w.get("used") or 0), 1)))
-                windows.append({"name": wname, "remaining": rem, "resetsAt": w.get("resetsAt")})
+                windows.append({"name": wname, "minutes": mins or None, "remaining": rem, "resetsAt": w.get("resetsAt")})
             plan_raw = str(data.get("plan") or "ChatGPT").strip()
-            plan = plan_raw.capitalize() if plan_raw.islower() else plan_raw
+            plan = f"ChatGPT {plan_raw.capitalize()}" if plan_raw.lower() in {"plus", "pro", "team", "enterprise", "free", "go"} else (plan_raw.capitalize() if plan_raw.islower() else plan_raw)
+            email = str(data.get("email") or "").strip() or None
             return {
                 "provider": "codex",
                 "slot": slot,
                 "label": f"Codex · #{slot}",
+                "email": email,
                 "plan": plan,
                 "loggedIn": True,
                 "blocked": bool(data.get("blocked")),
@@ -2557,20 +2562,23 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
             windows = [
                 {
                     "name": str(w.get("name") or w.get("label") or "Claude"),
+                    "key": w.get("key"),
+                    "minutes": w.get("minutes"),
                     "remaining": float(w.get("remaining") if w.get("remaining") is not None else max(0.0, 100.0 - float(w.get("used") or 0))),
                     "resetsAt": w.get("resetsAt"),
                 }
                 for w in (data.get("limits") or [])
             ]
-            email = str(data.get("email") or "").strip()
-            label = f"Claude · {email}" if email else f"Claude · #{slot}"
+            email = str(data.get("email") or "").strip() or None
             return {
                 "provider": "claude",
                 "slot": slot,
-                "label": label,
+                "label": f"Claude · #{slot}",
+                "email": email,
                 "plan": str(data.get("plan") or "Claude"),
                 "loggedIn": True,
                 "blocked": bool(data.get("blocked")),
+                "notice": data.get("notice"),
                 "windows": windows,
                 "updatedAt": time.time(),
             }

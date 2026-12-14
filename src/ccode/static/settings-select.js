@@ -1,4 +1,5 @@
-// Modern custom dropdown UI for <select> controls inside #settingsPanel.
+// Modern custom dropdown UI for <select> controls across the entire app
+// (Settings, Code Viewer, Terminal, MCP/Skill dialogs, Office & Artifact viewers).
 // Keeps every native <select> as the single source of truth so all existing
 // event listeners, i18n updates, dynamic option population, and settings search
 // keep working transparently.
@@ -76,14 +77,21 @@
     inst.close(restoreFocus);
   }
 
-  function enhanceSelect(select, panel) {
+  function isCompactSelect(select) {
+    if (select.classList.contains('cv-sb-theme') || select.classList.contains('wcc-select')) return true;
+    if (['cvSbThemeSelect', 'termShell', 'termPolicy'].includes(select.id)) return true;
+    return Boolean(select.closest('.cv-statusbar, .term-bar, .term-hdr, .office-bar, .office-viewer, .artifact-preview-head, .usage-widget, .wcc-toolbar'));
+  }
+
+  function enhanceSelect(select) {
     if (!(select instanceof HTMLSelectElement)) return;
     if (instances.has(select)) return;
     if (SKIP_IDS.has(select.id) || select.hasAttribute('data-native-select')) return;
-    if (!panel.contains(select)) return;
+    if (!select.isConnected) return;
 
     const idNum = ++uid;
     const isProvider = select.id === 'providerSelect';
+    const isCompact = !isProvider && isCompactSelect(select);
     const menuId = `cselMenu-${select.id || idNum}`;
 
     select.classList.add('csel-native');
@@ -92,7 +100,7 @@
 
     const trigger = document.createElement('button');
     trigger.type = 'button';
-    trigger.className = 'csel-trigger' + (isProvider ? ' is-provider' : '');
+    trigger.className = 'csel-trigger' + (isProvider ? ' is-provider' : '') + (isCompact ? ' is-compact' : '');
     if (select.id) trigger.dataset.for = select.id;
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
@@ -110,7 +118,7 @@
 
     const menu = document.createElement('div');
     menu.id = menuId;
-    menu.className = 'csel-menu' + (isProvider ? ' is-provider' : '');
+    menu.className = 'csel-menu' + (isProvider ? ' is-provider' : '') + (isCompact ? ' is-compact' : '');
     menu.setAttribute('role', 'listbox');
     menu.hidden = true;
 
@@ -128,7 +136,7 @@
     const list = document.createElement('div');
     list.className = 'csel-list';
     menu.append(searchWrap, list);
-    panel.append(menu);
+    document.body.append(menu);
 
     let isOpen = false;
     let activeIndex = -1;
@@ -148,7 +156,7 @@
         menu.setAttribute('aria-label', ariaLabel);
         trigger.removeAttribute('aria-labelledby');
       } else if (select.id) {
-        const lbl = panel.querySelector(`label[for="${CSS.escape(select.id)}"]`);
+        const lbl = document.querySelector(`label[for="${CSS.escape(select.id)}"]`);
         if (lbl) {
           if (!lbl.id) lbl.id = `cselLbl-${select.id}`;
           trigger.setAttribute('aria-labelledby', lbl.id);
@@ -174,7 +182,7 @@
       trigger.hidden = select.hidden || select.style.display === 'none';
       trigger.disabled = select.disabled || select.options.length === 0;
       trigger.classList.toggle('is-placeholder', !val && select.options.length > 1 && select.selectedIndex === 0);
-      trigger.title = label;
+      trigger.title = select.title || label;
 
       triggerContent.replaceChildren();
       if (isProvider && PROVIDER_META[val]) {
@@ -195,15 +203,22 @@
       }
     }
 
+    function ensureMenuHost() {
+      // Mount inside an open <dialog> so the menu renders inside its top layer above ::backdrop.
+      const host = select.closest('dialog[open]') || document.body;
+      if (menu.parentElement !== host) host.append(menu);
+    }
+
     function positionMenu() {
       if (!isOpen) return;
-      const panelRect = panel.getBoundingClientRect();
+      ensureMenuHost();
       const trigRect = trigger.getBoundingClientRect();
       if (!trigRect.width || !trigRect.height) {
         closeActive(false);
         return;
       }
-      const bodyEl = panel.querySelector('.settings-body');
+      const panel = select.closest(`#${PANEL_ID}`);
+      const bodyEl = panel?.querySelector('.settings-body');
       if (bodyEl) {
         const bodyRect = bodyEl.getBoundingClientRect();
         if (trigRect.bottom < bodyRect.top + 4 || trigRect.top > bodyRect.bottom - 4) {
@@ -212,38 +227,39 @@
         }
       }
 
-      const hdr = panel.querySelector('.settings-hdr');
-      const hdrH = hdr ? hdr.getBoundingClientRect().height : 60;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
       const gap = 6;
-      const edgePad = 12;
-      const width = Math.max(trigRect.width, 180);
-      const maxLeft = Math.max(edgePad, panelRect.width - width - edgePad);
-      const left = Math.min(Math.max(edgePad, trigRect.left - panelRect.left), maxLeft);
+      const edgePad = 10;
+      const minW = isCompact ? 176 : 196;
+      const width = Math.min(Math.max(trigRect.width, minW), vw - edgePad * 2);
+      const maxLeft = Math.max(edgePad, vw - width - edgePad);
+      const left = Math.min(Math.max(edgePad, trigRect.left), maxLeft);
 
-      const spaceBelow = panelRect.bottom - trigRect.bottom - gap - edgePad;
-      const spaceAbove = trigRect.top - (panelRect.top + hdrH) - gap - edgePad;
+      const spaceBelow = vh - trigRect.bottom - gap - edgePad;
+      const spaceAbove = trigRect.top - gap - edgePad;
 
-      menu.style.left = `${left}px`;
-      menu.style.width = `${width}px`;
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.width = `${Math.round(width)}px`;
 
-      // Measure natural height
       const prevMaxH = list.style.maxHeight;
       list.style.maxHeight = 'none';
       const searchH = searchWrap.hidden ? 0 : searchWrap.offsetHeight + 6;
       const naturalListH = list.scrollHeight;
       list.style.maxHeight = prevMaxH;
 
-      const desiredTotal = Math.min(naturalListH + searchH + 14, 340);
+      const capH = isCompact ? 300 : 340;
+      const desiredTotal = Math.min(naturalListH + searchH + 14, capH);
       const openUp = spaceBelow < Math.min(desiredTotal, 220) && spaceAbove > spaceBelow;
-      const avail = Math.max(110, Math.min(340, openUp ? spaceAbove : spaceBelow));
+      const avail = Math.max(110, Math.min(capH, openUp ? spaceAbove : spaceBelow));
 
       menu.classList.toggle('is-up', openUp);
       if (openUp) {
         menu.style.top = 'auto';
-        menu.style.bottom = `${panelRect.bottom - trigRect.top + gap}px`;
+        menu.style.bottom = `${Math.round(vh - trigRect.top + gap)}px`;
       } else {
         menu.style.bottom = 'auto';
-        menu.style.top = `${trigRect.bottom - panelRect.top + gap}px`;
+        menu.style.top = `${Math.round(trigRect.bottom + gap)}px`;
       }
       list.style.maxHeight = `${Math.max(84, avail - searchH - 14)}px`;
     }
@@ -581,39 +597,70 @@
 
   function init() {
     const panel = document.getElementById(PANEL_ID);
-    if (!panel) return;
+    let scanQueued = false;
 
     function scan() {
-      panel.querySelectorAll('select').forEach(sel => enhanceSelect(sel, panel));
-      // Clean up instances whose selects were removed (e.g. personalize.js re-render)
+      scanQueued = false;
+      document.querySelectorAll('select').forEach(sel => enhanceSelect(sel));
       for (const [sel, inst] of instances.entries()) {
         if (!sel.isConnected) inst.destroy();
       }
     }
 
+    function scheduleScan() {
+      if (scanQueued) return;
+      scanQueued = true;
+      queueMicrotask(scan);
+    }
+
     scan();
 
-    // Watch for dynamically added/removed selects (e.g. Appearance / Desktop options)
-    // and panel close or section switch.
+    // Watch the whole document for dynamically added/removed selects (Code Viewer,
+    // MCP/Skill dialogs, Appearance, Windows Desktop, Office/Artifact viewers).
     new MutationObserver((records) => {
       let needsScan = false;
       for (const rec of records) {
-        if (rec.target === panel && rec.attributeName === 'class') {
-          if (!panel.classList.contains('open')) closeActive(false);
-        } else if (rec.type === 'childList') {
-          needsScan = true;
+        if (rec.type === 'childList') {
+          for (const node of rec.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            if (node.tagName === 'SELECT' || node.querySelector?.('select')) {
+              needsScan = true;
+              break;
+            }
+          }
+          if (!needsScan) {
+            for (const node of rec.removedNodes) {
+              if (node.nodeType !== 1) continue;
+              if (node.tagName === 'SELECT' || node.querySelector?.('select')) {
+                needsScan = true;
+                break;
+              }
+            }
+          }
         }
+        if (needsScan) break;
       }
-      if (needsScan) scan();
-    }).observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      if (needsScan) scheduleScan();
+    }).observe(document.body, { childList: true, subtree: true });
 
-    // Delegate label[for] clicks to open/focus the custom trigger
-    panel.addEventListener('click', (e) => {
-      const label = e.target.closest('label[for]');
+    if (panel) {
+      new MutationObserver(() => {
+        if (!panel.classList.contains('open')) closeActive(false);
+      }).observe(panel, { attributes: true, attributeFilter: ['class'] });
+      panel.querySelectorAll('[data-settings-section]').forEach(btn => {
+        btn.addEventListener('click', () => closeActive(false));
+      });
+    }
+
+    // Delegate label[for] and wrapping <label> clicks to open/focus the custom trigger
+    document.addEventListener('click', (e) => {
+      const label = e.target.closest?.('label');
       if (!label) return;
+      if (e.target.closest?.('.csel-trigger, .csel-menu')) return;
+      let sel = null;
       const targetId = label.getAttribute('for');
-      if (!targetId) return;
-      const sel = document.getElementById(targetId);
+      if (targetId) sel = document.getElementById(targetId);
+      else sel = label.querySelector('select.csel-native');
       if (sel && sel._ccodeTrigger && !sel._ccodeTrigger.disabled && !sel._ccodeTrigger.hidden) {
         e.preventDefault();
         sel._ccodeTrigger.focus();
@@ -621,7 +668,7 @@
       }
     });
 
-    // Close active dropdown when clicking outside or switching settings nav tab
+    // Close active dropdown when clicking outside
     document.addEventListener('pointerdown', (e) => {
       if (!activeInstance) return;
       if (activeInstance.menu.contains(e.target) || activeInstance.trigger.contains(e.target)) return;
@@ -630,18 +677,16 @@
       closeActive(false);
     }, true);
 
-    const bodyEl = panel.querySelector('.settings-body');
-    bodyEl?.addEventListener('scroll', () => {
-      if (activeInstance) activeInstance.positionMenu();
-    }, { passive: true });
+    // Reposition on scroll inside containers (ignoring scroll inside the dropdown list itself)
+    document.addEventListener('scroll', (e) => {
+      if (!activeInstance) return;
+      if (activeInstance.menu.contains(e.target)) return;
+      activeInstance.positionMenu();
+    }, { capture: true, passive: true });
 
     window.addEventListener('resize', () => {
       if (activeInstance) activeInstance.positionMenu();
     }, { passive: true });
-
-    panel.querySelectorAll('[data-settings-section]').forEach(btn => {
-      btn.addEventListener('click', () => closeActive(false));
-    });
 
     window.ccodeSyncSettingsSelects = () => {
       scan();

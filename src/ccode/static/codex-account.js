@@ -148,7 +148,7 @@ function refreshCodexLabels() {
     'Sign in separately for ccode. External Codex credentials are not used. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
   if (codexSigningIn) login.textContent = codexText('取消登录','Cancel sign-in');
   if (codexAccountData?.loggedIn && !codexSigningIn) {
-    $('codexStatus').textContent = ['ChatGPT',codexAccountData.plan,codexText('已登录','Signed in')].filter(Boolean).join(' · ');
+    $('codexStatus').textContent = ['ChatGPT',codexAccountData.plan,codexAccountData.email,codexText('已登录','Signed in')].filter(Boolean).join(' · ');
     codexQuotaView($('codexQuota'));
   }
 }
@@ -194,7 +194,7 @@ async function loadCodexAccount(current) {
     selectedModel = select.value = best?.name || '';
     select.disabled = !selectedModel;
     status.textContent = data.loggedIn
-      ? ['ChatGPT',data.plan,codexText('已登录','Signed in')].filter(Boolean).join(' · ')
+      ? ['ChatGPT',data.plan,data.email,codexText('已登录','Signed in')].filter(Boolean).join(' · ')
       : codexText('请先登录 ChatGPT','Sign in to ChatGPT');
     if (data.loggedIn) codexQuotaView($('codexQuota'));
     if (!best) select.replaceChildren(new Option(data.loggedIn ? codexText('没有可用模型','No models available') : codexText('请先登录','Sign in first'), ''));

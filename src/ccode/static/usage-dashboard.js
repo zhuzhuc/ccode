@@ -49,13 +49,53 @@
     const ts = Number(resetsAt || 0);
     if (!ts) return '';
     const diffSec = Math.max(0, Math.round(ts - Date.now() / 1000));
-    if (diffSec <= 0) return isZh() ? '即将重置' : 'Resetting';
+    if (diffSec <= 0) return isZh() ? '即将刷新' : 'Resetting';
     const d = Math.floor(diffSec / 86400);
     const h = Math.floor((diffSec % 86400) / 3600);
     const m = Math.floor((diffSec % 3600) / 60);
     if (d > 0) return `${d}d ${h}h`;
     if (h > 0) return `${h}h ${m}m`;
     return `${Math.max(1, m)}m`;
+  }
+
+  function fmtResetDetail(resetsAt) {
+    const ts = Number(resetsAt || 0);
+    if (!ts) return '';
+    const zh = isZh();
+    const date = new Date(ts * 1000);
+    const sameDay = date.toDateString() === new Date().toDateString();
+    const clock = date.toLocaleString(zh ? 'zh-CN' : 'en-US', sameDay
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const cd = fmtCountdown(ts);
+    return zh ? `${clock} 刷新 · ${cd}` : `Resets ${clock} · ${cd}`;
+  }
+
+  function formatWindowTitle(w) {
+    const zh = isZh();
+    const raw = String(w?.name || '').trim();
+    const key = String(w?.key || '').trim();
+    const mins = Number(w?.minutes || 0);
+    if (key === 'five_hour' || mins === 300 || /^(?:session\s*\(5h\)|5h|5\s*hours?|five[ -]hour|5小时)$/i.test(raw)) {
+      return zh ? '5小时额度' : '5-Hour Limit';
+    }
+    if (key === 'seven_day' || (mins === 10080 && !key) || /^(?:weekly|7d|7\s*days?|本周|每周)$/i.test(raw)) {
+      return zh ? '周额度' : 'Weekly Limit';
+    }
+    if (key === 'seven_day_sonnet' || /weekly.*sonnet|本周\s*sonnet/i.test(raw)) {
+      return zh ? 'Sonnet 周额度' : 'Weekly (Sonnet)';
+    }
+    if (key === 'seven_day_opus' || /weekly.*opus|本周\s*opus/i.test(raw)) {
+      return zh ? 'Opus 周额度' : 'Weekly (Opus)';
+    }
+    if (/^daily/i.test(raw)) return zh ? '日额度' : 'Daily Limit';
+    if (zh) {
+      return raw
+        .replace(/\bSession\s*\(5h\)\b/gi, '5小时额度')
+        .replace(/\bWeekly\b/gi, '周额度')
+        .replace(/\bDaily\b/gi, '日额度');
+    }
+    return raw || 'Quota';
   }
 
   function fmtUpdatedAgo(ts) {
@@ -72,12 +112,15 @@
   function seedQuotasFromMemory() {
     const accounts = [];
     if (typeof agyData !== 'undefined' && agyData?.loggedIn) {
+      const slot = typeof accountSlot === 'function' ? accountSlot('antigravity') : '1';
       accounts.push({
         provider: 'antigravity',
-        slot: typeof accountSlot === 'function' ? accountSlot('antigravity') : '1',
-        label: `Antigravity · #${typeof accountSlot === 'function' ? accountSlot('antigravity') : '1'}`,
-        plan: 'Google',
+        slot,
+        label: `Antigravity · #${slot}`,
+        email: agyData.email || null,
+        plan: agyData.plan || 'Google',
         loggedIn: true,
+        notice: agyData.notice || null,
         windows: (agyData.limits || []).map(w => ({
           name: String(w.label || 'Antigravity'),
           remaining: Number(w.remaining ?? 0),
@@ -88,11 +131,16 @@
     }
     if (typeof codexAccountData !== 'undefined' && codexAccountData?.loggedIn) {
       const slot = typeof accountSlot === 'function' ? accountSlot('codex') : '1';
+      const rawPlan = codexAccountData.plan ? String(codexAccountData.plan) : 'ChatGPT';
+      const plan = /^(plus|pro|team|enterprise|free|go)$/i.test(rawPlan)
+        ? 'ChatGPT ' + rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1).toLowerCase()
+        : rawPlan;
       accounts.push({
         provider: 'codex',
         slot,
         label: `Codex · #${slot}`,
-        plan: codexAccountData.plan ? String(codexAccountData.plan) : 'ChatGPT',
+        email: codexAccountData.email || null,
+        plan,
         loggedIn: true,
         blocked: Boolean(codexAccountData.blocked),
         windows: (codexAccountData.limits || []).map(w => {
@@ -100,6 +148,7 @@
           const name = mins === 10080 ? 'Weekly' : mins === 300 ? 'Session (5h)' : mins >= 60 ? `${Math.round(mins / 60)}h` : 'Codex';
           return {
             name,
+            minutes: mins || null,
             remaining: Math.max(0, Math.min(100, Math.round((100 - Number(w.used || 0)) * 10) / 10)),
             resetsAt: w.resetsAt || null,
           };
@@ -112,12 +161,16 @@
       accounts.push({
         provider: 'claude',
         slot,
-        label: claudeAccountData.email ? `Claude · ${claudeAccountData.email}` : `Claude · #${slot}`,
+        label: `Claude · #${slot}`,
+        email: claudeAccountData.email || null,
         plan: claudeAccountData.plan ? String(claudeAccountData.plan) : 'Claude',
         loggedIn: true,
         blocked: Boolean(claudeAccountData.blocked),
+        notice: claudeAccountData.notice || null,
         windows: (claudeAccountData.limits || []).map(w => ({
           name: String(w.name || w.label || 'Claude'),
+          key: w.key || null,
+          minutes: w.minutes || null,
           remaining: Number.isFinite(Number(w.remaining))
             ? Number(w.remaining)
             : Math.max(0, Math.min(100, Math.round((100 - Number(w.used || 0)) * 10) / 10)),
@@ -261,27 +314,33 @@
             const pct = Math.max(0, Math.min(100, Number(w.remaining ?? 0)));
             const pctText = Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
             const tone = pct >= 50 ? 'is-good' : pct >= 20 ? 'is-warn' : 'is-low';
-            const reset = fmtCountdown(w.resetsAt);
+            const title = formatWindowTitle(w);
+            const resetDetail = fmtResetDetail(w.resetsAt);
             return (
               `<div class="qd-win-tile">` +
                 `<div class="qd-win-top">` +
-                  `<span class="qd-win-name" title="${esc(w.name)}">${esc(w.name)}</span>` +
-                  `<span class="qd-win-right">` +
-                    (reset ? `<span class="qd-win-reset">${esc(reset)}</span>` : '') +
-                    `<strong class="qd-win-pct ${tone}">${esc(pctText)}</strong>` +
-                  `</span>` +
+                  `<span class="qd-win-name" title="${esc(title)}">${esc(title)}</span>` +
+                  `<strong class="qd-win-pct ${tone}">${esc(pctText)}</strong>` +
                 `</div>` +
                 `<div class="qd-win-track"><div class="qd-win-bar ${tone}" style="width:${pct}%"></div></div>` +
+                (resetDetail ? `<div class="qd-win-sub">${esc(resetDetail)}</div>` : '') +
               `</div>`
             );
           }).join('')
-        : `<div class="qd-win-empty">${zh ? '该账号暂无公开额度窗口数据' : 'No quota windows reported yet'}</div>`;
+        : `<div class="qd-win-empty">${esc(acct.notice || (zh ? '该账号暂无公开额度窗口数据' : 'No quota windows reported yet'))}</div>`;
+
+      const emailHtml = acct.email
+        ? `<span class="qd-acct-email" title="${esc(acct.email)}">${esc(acct.email)}</span>`
+        : '';
 
       return (
         `<div class="qd-acct-card">` +
           `<div class="qd-acct-head">` +
             `<span class="qd-acct-ico ${badgeCls}" aria-hidden="true">${iconSvg}</span>` +
-            `<span class="qd-acct-name">${esc(acct.label)}</span>` +
+            `<div class="qd-acct-id">` +
+              `<span class="qd-acct-name">${esc(acct.label)}</span>` +
+              emailHtml +
+            `</div>` +
             `<span class="qd-acct-plan ${badgeCls}">${esc(acct.plan || (acct.provider === 'codex' ? 'ChatGPT' : acct.provider === 'claude' ? 'Claude' : 'Google'))}</span>` +
           `</div>` +
           `<div class="qd-win-grid">${tilesHtml}</div>` +
