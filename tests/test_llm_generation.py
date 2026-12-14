@@ -287,8 +287,35 @@ def test_reasoning_models_automatically_raise_output_token_budget():
     assert pro_high._completion_limit('text')['max_tokens'] == 32768
     flash_med = llm.OpenAICompatProvider('deepseek-flash', 'https://api.deepseek.com/v1', provider_id='deepseek', reasoning_effort='medium')
     assert flash_med._completion_limit('text')['max_tokens'] == 16384
-    plain = llm.OpenAICompatProvider('gpt-4o-mini', 'https://api.openai.com/v1', provider_id='openai', reasoning_effort='medium')
-    assert plain._completion_limit('text')['max_completion_tokens'] == 4096
+    glm_custom = llm.OpenAICompatProvider('glm-5.3', 'https://token.sensenova.cn/v1', provider_id='custom', reasoning_effort='medium')
+    assert glm_custom._completion_limit('text')['max_tokens'] == 16384
+    cloud_plain = llm.OpenAICompatProvider('gpt-4o-mini', 'https://api.openai.com/v1', provider_id='openai', reasoning_effort='medium')
+    assert cloud_plain._completion_limit('text')['max_completion_tokens'] == 16384
+    ollama_plain = llm.OllamaProvider('fixture', 'http://127.0.0.1:11434', provider_id='ollama', reasoning_effort='medium')
+    assert ollama_plain._effective_output_budget('text') == 4096
+    explicit = llm.OpenAICompatProvider('glm-5.3', 'https://token.sensenova.cn/v1', provider_id='custom', max_tokens=65536)
+    assert explicit._completion_limit('text')['max_tokens'] == 65536
+
+
+def test_stream_chat_tools_clamps_max_tokens_when_upstream_rejects_high_limit(monkeypatch):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload.get('max_tokens'))
+        if payload.get('max_tokens', 0) > 8192:
+            return httpx.Response(400, json={'error': {'message': 'max_tokens exceeds maximum allowed value of 8192'}}, request=request)
+        sse = 'data: ' + json.dumps({'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}) + '\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, content=sse.encode(), headers={'content-type': 'text/event-stream'}, request=request)
+
+    monkeypatch.setattr(llm, 'make_client', lambda *a, **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    client = llm.OpenAICompatProvider('glm-5.3', 'https://token.sensenova.cn/v1', provider_id='custom', max_tokens=65536)
+
+    async def run():
+        return ''.join([c.get('delta', '') async for c in client.stream_chat_tools([{'role': 'user', 'content': 'hi'}], [])])
+
+    assert asyncio.run(run()) == 'ok'
+    assert seen == [65536, 8192]
 
 
 def test_custom_provider_normalizes_url_parses_flexible_models_and_reports_http_errors(monkeypatch):

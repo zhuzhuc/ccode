@@ -118,9 +118,10 @@ async function uploadOne(file) {
     if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
     if (pendingEl.parentNode) pendingEl.remove();
     addFileToList(d);
+    persistThreadSnapshot();
     addChat('user', d.filename);
     const fileHint = window.ccodeOffice?.supports(d)
-      ? (lang === 'zh' ? '点击附件旁的「预览」可在本机阅读。发送消息会将文档前 24,000 个字符交给所选模型。' : 'Preview locally. Sending a message shares up to 24,000 characters with the selected model.')
+      ? (lang === 'zh' ? '已自动关联当前对话，直接提问即可读取文档内容（默认最高提取 96,000 字符）；也可点击附件旁的「预览」分页面查看。' : 'Attached to this chat. Ask directly to read the document (up to 96,000 chars), or click Preview.')
       : fileKind(d) === 'image' ? (lang === 'zh' ? '可分析图像元数据或提取 LSB。' : 'Image metadata and LSB extraction are available.') : (lang === 'zh' ? '可分析文件内容或提取字符串。' : 'Content analysis and string extraction are available.');
     addChat('agent', (lang === 'zh' ? '收到 **' : 'Received **') + d.filename + '** (' + d.file_type + ', ' + fmtSize(d.size) + ')。' + fileHint);
     // Codex-parity: an upload is a first-class Outputs card, like a tool result.

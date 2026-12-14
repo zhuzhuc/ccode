@@ -2135,3 +2135,555 @@ body .app .composer-main textarea#userInput::placeholder {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ─── File Tree Quick-Edit Action & Dirty Indicator ─── */
+body .app .code-viewer .cvt-edit-btn {
+  display: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid var(--h-line);
+  background: var(--canvas);
+  color: var(--secondary);
+  cursor: pointer;
+  place-items: center;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+body .app .code-viewer .cvt-node:hover .cvt-edit-btn,
+body .app .code-viewer .cvt-node:focus-within .cvt-edit-btn {
+  display: inline-grid;
+}
+body .app .code-viewer .cvt-edit-btn:hover {
+  border-color: var(--win-accent-border);
+  background: var(--win-accent-soft);
+  color: var(--win-accent);
+}
+body .app .code-viewer .cvt-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warning);
+  flex: none;
+  margin-left: auto;
+}
+
+/* ─── Code Viewer IDE-Grade Inline Editor Stage (.cv-edit-*) ─── */
+body .app .code-viewer .cv-code-scroll.is-editing {
+  padding: 0 !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column;
+}
+body .app .code-viewer .cv-edit-stage {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: var(--syn-bg);
+  color: var(--syn-ink);
+}
+body .app .code-viewer .cv-edit-stage[hidden] {
+  display: none !important;
+}
+body .app .code-viewer .cv-edit-gutter {
+  flex: none;
+  width: 54px;
+  padding: 12px 10px 28px 0;
+  overflow: hidden;
+  text-align: right;
+  user-select: none;
+  background: color-mix(in srgb, var(--syn-ink) 3%, var(--syn-bg));
+  border-right: 1px solid color-mix(in srgb, var(--syn-ink) 9%, transparent);
+  font: 11.5px/20.625px var(--win-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--syn-ln);
+}
+body .app .code-viewer .cv-edit-stage.is-wrap .cv-edit-gutter {
+  display: none;
+}
+body .app .code-viewer .cv-eg-ln {
+  display: block;
+  height: 20.625px;
+  line-height: 20.625px;
+  padding-right: 2px;
+  opacity: 0.72;
+}
+body .app .code-viewer .cv-eg-ln.is-active {
+  color: var(--link);
+  opacity: 1;
+  font-weight: 600;
+}
+body .app .code-viewer .cv-editor {
+  flex: 1 1 0%;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  resize: none;
+  padding: 12px 16px 28px 14px;
+  background: transparent !important;
+  color: var(--syn-ink) !important;
+  caret-color: var(--link);
+  font: 12.5px/20.625px var(--win-mono) !important;
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+  box-sizing: border-box;
+}
+body .app .code-viewer .cv-editor:focus,
+body .app .code-viewer .cv-editor:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+body .app .code-viewer .cv-edit-stage.is-wrap .cv-editor {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body .app .code-viewer .cv-pill-btn.is-save.is-dirty {
+  background: var(--success) !important;
+  border-color: var(--success) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+body .app .code-viewer .cv-pill-btn.is-discard {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  color: var(--danger);
+}
+body .app .code-viewer .cv-pill-btn.is-discard:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+body .app .code-viewer .cv-sb-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  background: color-mix(in srgb, var(--link) 11%, transparent);
+  color: var(--link);
+}
+body .app .code-viewer .cv-sb-state.is-dirty {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+body .app .code-viewer .cv-sb-state.is-saved {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+}
+body .app .code-viewer .cv-sb-state[hidden] {
+  display: none !important;
+}
+
+/* ─── Model Switch Notification (Toast, Composer Pulse, Chat Divider) ─── */
+.toasts {
+  z-index: 160 !important;
+}
+.toast.model-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 14px 9px 10px;
+  border-radius: 12px !important;
+  background: var(--canvas) !important;
+  border: 1px solid color-mix(in srgb, var(--link) 32%, var(--h-line)) !important;
+  color: var(--ink) !important;
+  box-shadow:
+    0 12px 30px -6px rgba(15, 23, 42, 0.16),
+    0 3px 8px -2px rgba(15, 23, 42, 0.08) !important;
+}
+body.theme-dark .toast.model-switch {
+  background: color-mix(in srgb, var(--ink) 6%, var(--canvas)) !important;
+  border-color: color-mix(in srgb, var(--link) 38%, rgba(255, 255, 255, 0.12)) !important;
+  box-shadow:
+    0 16px 38px -6px rgba(0, 0, 0, 0.62),
+    0 4px 12px -2px rgba(0, 0, 0, 0.36) !important;
+}
+.toast.model-switch .toast-ms-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex: none;
+  background: color-mix(in srgb, var(--link) 14%, var(--canvas));
+  color: var(--link);
+}
+.toast.model-switch .toast-msg {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.toast.model-switch .toast-ms-k {
+  font-weight: 600;
+  color: var(--ink);
+}
+.toast.model-switch .toast-ms-v {
+  font-weight: 500;
+  color: var(--link);
+}
+
+@keyframes ccodeModelSwitchPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--link) 42%, transparent);
+    border-color: var(--link);
+    background: color-mix(in srgb, var(--link) 14%, var(--field));
+  }
+  70% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--link) 0%, transparent);
+    border-color: color-mix(in srgb, var(--link) 55%, var(--h-line));
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+body .app .composer-foot .cp-model.is-switched {
+  animation: ccodeModelSwitchPulse 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body .app .chat-model-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 10px auto 12px;
+  padding: 4px 12px;
+  width: fit-content;
+  max-width: min(92%, 520px);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--link) 8%, var(--canvas));
+  border: 1px solid color-mix(in srgb, var(--link) 20%, transparent);
+  color: var(--secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+body .app .chat-model-switch .cms-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--link);
+  flex: none;
+}
+body .app .chat-model-switch .cms-ico svg {
+  width: 12px;
+  height: 12px;
+}
+body .app .chat-model-switch .cms-model {
+  color: var(--ink);
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── Export Saved Location Toast (.toast.export-saved) ─── */
+.toast.export-saved {
+  pointer-events: auto !important;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 11px 12px 11px 11px;
+  border-radius: 13px !important;
+  background: var(--canvas) !important;
+  border: 1px solid color-mix(in srgb, var(--success) 38%, var(--h-line)) !important;
+  color: var(--ink) !important;
+  box-shadow:
+    0 14px 34px -6px rgba(15, 23, 42, 0.18),
+    0 4px 10px -2px rgba(15, 23, 42, 0.08) !important;
+}
+body.theme-dark .toast.export-saved {
+  background: color-mix(in srgb, var(--ink) 6%, var(--canvas)) !important;
+  border-color: color-mix(in srgb, var(--success) 42%, rgba(255, 255, 255, 0.12)) !important;
+  box-shadow:
+    0 18px 42px -6px rgba(0, 0, 0, 0.64),
+    0 4px 12px -2px rgba(0, 0, 0, 0.36) !important;
+}
+.toast.export-saved .toast-ex-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  flex: none;
+  margin-top: 1px;
+  background: color-mix(in srgb, var(--success) 15%, var(--canvas));
+  color: var(--success);
+}
+.toast.export-saved .toast-ex-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.toast.export-saved .toast-ex-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.toast.export-saved .toast-ex-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast.export-saved .toast-ex-close {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 15px;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+}
+.toast.export-saved .toast-ex-close:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+.toast.export-saved .toast-ex-path {
+  font: 11.5px/1.45 var(--win-mono);
+  color: var(--secondary);
+  word-break: break-all;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 4.5%, var(--canvas));
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.toast.export-saved .toast-ex-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.toast.export-saved .toast-ex-actions:empty {
+  display: none;
+}
+.toast.export-saved .toast-ex-btn {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--h-line);
+  background: var(--field);
+  color: var(--ink);
+  font: 540 11.5px/1 var(--win-font);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.toast.export-saved .toast-ex-btn:hover {
+  border-color: var(--win-border-strong);
+  background: var(--h-soft);
+}
+.toast.export-saved .toast-ex-btn.is-primary {
+  border-color: color-mix(in srgb, var(--link) 40%, transparent);
+  background: color-mix(in srgb, var(--link) 12%, var(--canvas));
+  color: var(--link);
+  font-weight: 600;
+}
+.toast.export-saved .toast-ex-btn.is-primary:hover {
+  background: var(--link);
+  border-color: var(--link);
+  color: #ffffff;
+}
+
+/* ─── Inline Message Edit: Secondary Branch Button (.msg-edit-branch) ─── */
+body .app .msg.u .msg-edit-bar {
+  flex-wrap: wrap;
+}
+body .app .msg.u .msg-edit-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--h-line);
+  background: var(--h-soft);
+  color: var(--ink);
+  font: 520 12px/1 var(--win-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+body .app .msg.u .msg-edit-branch:hover {
+  border-color: var(--win-accent-border);
+  background: var(--win-accent-soft);
+  color: var(--win-accent);
+}
+
+/* ─── Sidebar: Clear visual separation between Project Folders & Other Chats ─── */
+body .app .thread-list.has-proj-groups,
+body .app .thread-list:has(.thread-proj-group) {
+  padding-left: 2px;
+  padding-right: 2px;
+  gap: 2px;
+}
+body .app .thread-list.has-proj-groups::before,
+body .app .thread-list:has(.thread-proj-group)::before {
+  display: none !important;
+}
+
+body .app .thread-sec-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  margin: 4px 0 6px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--h-muted);
+  user-select: none;
+  letter-spacing: 0.01em;
+}
+body .app .thread-sec-label.is-folders {
+  margin-top: 2px;
+}
+body .app .thread-sec-label .tsl-ico {
+  flex: none;
+  opacity: 0.78;
+}
+body .app .thread-sec-label .tsl-text {
+  flex: none;
+  white-space: nowrap;
+}
+body .app .thread-sec-label .tsl-rule {
+  flex: 1;
+  min-width: 12px;
+  height: 1px;
+  background: color-mix(in srgb, var(--h-ink) 12%, transparent);
+}
+body.theme-dark .app .thread-sec-label .tsl-rule {
+  background: rgba(255, 255, 255, 0.11);
+}
+body .app .thread-sec-label .tsl-count {
+  flex: none;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-muted);
+  opacity: 0.85;
+}
+
+body .app .thread-proj-group {
+  margin: 0 0 8px;
+  padding: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--h-ink) 3%, transparent);
+  border: 1px solid color-mix(in srgb, var(--h-ink) 9%, transparent);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+body.theme-dark .app .thread-proj-group {
+  background: rgba(255, 255, 255, 0.032);
+  border-color: rgba(255, 255, 255, 0.085);
+}
+body .app .thread-proj-group:last-of-type {
+  margin-bottom: 4px;
+}
+
+body .app .thread-proj-hdr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+body .app .thread-proj-hdr:hover {
+  background: color-mix(in srgb, var(--h-ink) 6%, transparent);
+}
+body .app .thread-proj-hdr:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+body .app .thread-proj-hdr:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--win-accent, var(--h-accent)) 65%, transparent);
+  outline-offset: -1px;
+}
+body .app .thread-proj-hdr .tp-caret {
+  flex: none;
+  color: var(--h-muted);
+  transition: transform 0.14s ease;
+}
+body .app .thread-proj-hdr .tp-folder-ico {
+  flex: none;
+  color: var(--win-accent, var(--h-accent));
+  opacity: 0.92;
+}
+body .app .thread-proj-hdr .tp-count {
+  flex: none;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-muted);
+  background: color-mix(in srgb, var(--h-ink) 7%, transparent);
+  opacity: 1;
+}
+body.theme-dark .app .thread-proj-hdr .tp-count {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(230, 232, 238, 0.72);
+}
+
+body .app .thread-proj-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 2px 12px;
+  padding-left: 8px;
+  border-left: 1.5px solid color-mix(in srgb, var(--win-accent, var(--h-accent)) 34%, var(--h-line));
+}
+body.theme-dark .app .thread-proj-items {
+  border-left-color: color-mix(in srgb, var(--win-accent, var(--h-accent)) 42%, rgba(255, 255, 255, 0.14));
+}
+body .app .thread-proj-group .thread-item {
+  padding: 6px 8px;
+}
+
+body .app .thread-loose-sec {
+  margin-top: 8px;
+}
+body .app .thread-sec-label.is-loose {
+  margin: 4px 0 6px;
+}
+body .app .thread-loose-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+body .app .thread-loose-items .thread-item {
+  padding: 7px 9px;
+}

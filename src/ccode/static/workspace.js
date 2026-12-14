@@ -355,7 +355,12 @@
     const {skill} = await api(`/api/skills/${encodeURIComponent(id)}`);
     openDialog(skill.name, `<p class="dialog-description">${esc(skill.description)}</p><div class="skill-detail-meta"><span class="extension-tag">${skill.source === 'user' ? text('自定义', 'Custom') : text('内置 · 只读', 'Built-in · Read-only')}</span><span>${skill.steps.length} ${text('个步骤', 'steps')}</span><span>${text('最多', 'Up to')} ${skill.max_steps} ${text('步', 'steps')}</span></div><ol class="skill-step-list">${skill.steps.map(step => `<li><span class="step-connector"></span><div><strong>${esc(step.tool)}</strong>${step.optional ? `<span class="extension-tag">${text('可选', 'Optional')}</span>` : ''}<code>${esc(step.method || 'GET')} ${esc(step.path || '/')}</code>${step.reason || step.message ? `<p>${esc(step.reason || step.message)}</p>` : ''}</div></li>`).join('')}</ol>${skill.prompt ? `<div class="skill-detail-prompt"><strong>${text('附加说明', 'Additional guidance')}</strong><p>${esc(skill.prompt)}</p></div>` : ''}`, `<button class="wx-text-button" id="exportSkillBtn">${text('导出 JSON', 'Export JSON')}</button>${skill.source === 'user' ? `<button class="wx-text-button" id="editSkillBtn">${text('编辑', 'Edit')}</button><button class="wx-text-button danger-text" data-w-action="removeSkill" data-id="${esc(id)}">${text('删除', 'Delete')}</button>` : ''}<span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="pickSkill" data-id="${esc(id)}">${text('使用此 Skill', 'Use this Skill')}</button>`);
     $('exportSkillBtn').onclick = () => {
-      const blob = new Blob([JSON.stringify({skills: [skill]}, null, 2)], {type: 'application/json'});
+      const content = JSON.stringify({skills: [skill]}, null, 2);
+      if (typeof window.ccodeExportFile === 'function') {
+        window.ccodeExportFile({ filename: `${skill.id}.json`, content, mime: 'application/json;charset=utf-8' });
+        return;
+      }
+      const blob = new Blob([content], {type: 'application/json'});
       const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${skill.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     if ($('editSkillBtn')) $('editSkillBtn').onclick = () => skillEditor(skill);

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0-beta.2)'
+        description: 'Release tag (e.g. v0.1.0-beta.3)'
         required: true
-        default: 'v0.1.0-beta.2'
+        default: 'v0.1.0-beta.3'
 
 permissions:
   contents: write
@@ -186,11 +186,12 @@ jobs:
 
           ### 本次 Beta 主要更新
 
-          - **自定义 OpenAI 兼容接口与 DeepSeek 模型发现修复**：设置页新增「获取模型」按钮与实时可选模型下拉列表；输入自定义接口地址（如 `https://token.sensenova.cn/v1`、OpenRouter、硅基流动、One-API 等）或 API Key 时自动拉取模型，兼容多种 `/models` 返回格式与 `/v1/models` 回退，精确透出鉴权/404 原因；修复系统 SOCKS 代理或代理切换导致国内接口拉取失败的问题（自动安全回退直连）。
-          - **Antigravity / Codex 专属账号代理（自动同步 Clash / v2rayN）**：设置面板新增独立账号代理配置（自动同步本机 Clash Verge / Clash / v2rayN / 系统代理、自定义代理或直连），并保留 `NO_PROXY` 本地回环直连以保障 OAuth 登录回调。
-          - **Windows 启动速度深度优化**：原生客户端并行启动 Python 后端与 Edge WebView2，消除空闲回环端口的 ~900ms TCP SYN 空等并延迟后台预热，冷启动大幅提速。
-          - **Windows CLI 自动发现与打包增强**：支持自动发现 `%LOCALAPPDATA%\agy\bin\agy.exe` 与 OpenAI Codex 桌面端 `codex.exe`，`build_windows.ps1` 新增 `-BundleCli` 一键内置打包参数，并明确展示 Antigravity 账号/地区资格提示。
-          - **模型提供方精简**：移除独立的 `OpenAI` 选项（统一由 `Codex · ChatGPT` 提供），旧配置自动平滑迁移。
+          - **设置页下拉菜单全面升级**：将模型提供商及设置面板全部原生 \`<select>\` 升级为现代自定义弹出选择器，支持键盘方向键选择、状态勾选高亮与深浅双主题统一视觉。
+          - **文件树代码在线编辑与模型切换提示**：代码查看器支持文件树一键编辑与双击代码行进入编辑，具备同步行号栏、Tab / 自动缩进、\`Ctrl+S\` 保存不退出、页内查找与实时行列/未保存指示；切换模型时新增去重 Toast 提示、输入框徽章高亮脉冲及对话内联切换记录胶囊。
+          - **长对话输出预算提升与截断根因修复**：修复多轮对话中模型伪造工具输出文本循环导致触发长度截断的问题；云端/自定义接口默认输出预算提升至 16K–32K tokens（现代模型上下文提升至 140K），遇上游上限限制自动降档重试，并在设置页新增「最大输出与对话长度」可调选项。
+          - **PDF 上传解析优化与导出位置提示**：上传 PDF 后自动绑定当前会话附件（免全盘搜寻），提升提取预算并规范 Windows PowerShell 5.1 命令语法；所有导出操作现均保存至本机下载目录并弹出交互式路径提示，支持一键「打开所在文件夹」与「复制路径」。
+          - **编辑重发支持原位修改不分支**：编辑历史用户消息时提供「修改并发送」与「分支并发送」双选项，可在当前对话原位覆盖重发而不强制创建新分支。
+          - **侧边栏文件夹与普通对话视觉分隔**：项目文件夹采用独立圆角容器与内部专属引导线，配合「项目文件夹」/「其他对话」分组分隔提示，彻底避免普通对话与文件夹层级混淆。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

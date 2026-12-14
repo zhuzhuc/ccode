@@ -231,9 +231,14 @@
         actions.append(button);
       }
       action(t('导出外观','Export style'), () => {
+        const content = JSON.stringify(prefs, null, 2);
+        if (typeof window.ccodeExportFile === 'function') {
+          window.ccodeExportFile({ filename: 'ccode-style.json', content, mime: 'application/json;charset=utf-8' });
+          return;
+        }
         const a = document.createElement('a');
         a.download = 'ccode-style.json';
-        a.href = URL.createObjectURL(new Blob([JSON.stringify(prefs,null,2)],{type:'application/json'}));
+        a.href = URL.createObjectURL(new Blob([content],{type:'application/json'}));
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href),1000);
       });

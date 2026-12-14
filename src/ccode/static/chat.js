@@ -1095,7 +1095,38 @@ function confirmLocalApp(name, read, signal, host = $('chatMessages'), options =
   });
 }
 
+function autoAttachUploadedDocForMessage(msg) {
+  if (selectedFileId) return selectedFileId;
+  if (typeof uploadedFiles !== 'object' || !uploadedFiles) return null;
+  const text = String(msg || '').trim();
+  if (!text) return null;
+  if (/[A-Za-z]:\\|\/(?:Users|home|tmp)\/|桌面|desktop|下载目录|downloads|文件夹|目录下/i.test(text)) return null;
+  if (!/\b(pdf|docx?|xlsx?|pptx?|csv|tsv)\b|word|excel|ppt|附件|上传的(?:文件|文档|资料|pdf)|(?:这个|这份|整个|该)(?:pdf|文档|文件|表格|报告)/i.test(text)) return null;
+  const low = text.toLowerCase();
+  const wantExt = low.includes('pdf') ? /\.pdf$/i
+    : (low.includes('docx') || low.includes('word')) ? /\.docx$/i
+    : (low.includes('xlsx') || low.includes('xls') || low.includes('excel') || low.includes('表格')) ? /\.(xlsx?|csv|tsv)$/i
+    : (low.includes('pptx') || low.includes('ppt')) ? /\.pptx$/i
+    : null;
+  const all = Object.values(uploadedFiles).filter(f => f && window.ccodeOffice?.supports(f) && (!wantExt || wantExt.test(f.filename || '')));
+  if (!all.length) return null;
+  all.sort((a, b) => String(b.uploaded_at || '').localeCompare(String(a.uploaded_at || '')));
+  const recent = (typeof chatHistory !== 'undefined' && Array.isArray(chatHistory))
+    ? chatHistory.slice(-10).map(m => String(m?.text || '').toLowerCase()).join('\n')
+    : '';
+  const picked = all.find(f => (f.filename && (low.includes(f.filename.toLowerCase()) || recent.includes(f.filename.toLowerCase())))) || (all.length === 1 ? all[0] : all[0]);
+  if (picked?.file_id && typeof selectFile === 'function') {
+    selectFile(picked.file_id);
+    if (typeof toast === 'function') {
+      toast((lang === 'zh' ? '已自动关联上传附件：' : 'Attached uploaded file: ') + picked.filename, 'inf');
+    }
+    return picked.file_id;
+  }
+  return null;
+}
+
 async function dispatchMessage(msg) {
+  autoAttachUploadedDocForMessage(msg);
   if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) {
     return sendToLLM(msg, getModel(), false, {mode:'ask'});
   }
@@ -1226,7 +1257,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       body:JSON.stringify({message:msg, model, provider:selectedProvider,
         ollama_url:getBaseUrl(), api_key:['codex','antigravity'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
         mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : undefined,
-        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
+        deep_think:!!deepThink, reasoning_effort: String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     });

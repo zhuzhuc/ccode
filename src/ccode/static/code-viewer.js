@@ -256,18 +256,26 @@
               '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
               '<button type="button" class="cv-pill-btn is-accept" id="cvAcceptBtn" hidden title="接受此文件变更" aria-label="接受此文件变更">采用</button>' +
               '<button type="button" class="cv-pill-btn is-revert" id="cvRevertBtn" hidden title="撤销此文件变更" aria-label="撤销此文件变更">撤销</button>' +
-              '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="编辑文件" aria-label="编辑文件">编辑</button>' +
-              '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="保存 (' + modKey + 'S)" aria-label="保存">保存</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="' + (zh ? '编辑文件 (或双击代码行)' : 'Edit file (or double-click code)') + '" aria-label="编辑文件">' + (zh ? '编辑' : 'Edit') + '</button>' +
+              '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="' + (zh ? '保存' : 'Save') + ' (' + modKey + 'S)" aria-label="保存">' + (zh ? '保存' : 'Save') + '</button>' +
+              '<button type="button" class="cv-pill-btn is-discard" id="cvDiscardBtn" hidden title="' + (zh ? '放弃未保存的修改' : 'Discard unsaved changes') + '" aria-label="放弃修改">' + (zh ? '放弃' : 'Discard') + '</button>' +
               '<button type="button" class="cv-btn" id="cvCopyBtn" title="复制文件内容" aria-label="复制文件内容">' + copyIconSvg + '</button>' +
               '<button type="button" class="cv-btn" id="cvReloadBtn" title="刷新文件" aria-label="刷新文件"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
               '<button type="button" class="cv-btn" id="cvWrapBtn" title="自动换行" aria-label="自动换行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>' +
             '</div>' +
           '</div>' +
-          '<div class="cv-code-scroll" id="cvCodeScroll"><div class="cv-lines" id="cvLines"></div><textarea class="cv-editor" id="cvEditor" spellcheck="false" hidden></textarea></div>' +
+          '<div class="cv-code-scroll" id="cvCodeScroll">' +
+            '<div class="cv-lines" id="cvLines"></div>' +
+            '<div class="cv-edit-stage" id="cvEditStage" hidden>' +
+              '<div class="cv-edit-gutter" id="cvEditGutter" aria-hidden="true"></div>' +
+              '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+            '</div>' +
+          '</div>' +
           '<div class="cv-statusbar" id="cvStatusBar">' +
             '<span class="cv-sb-lang" id="cvSbLang">—</span>' +
             '<span class="cv-sb-lines" id="cvSbLines">0</span>' +
             '<button type="button" class="cv-sb-pos" id="cvSbPos" title="跳转到指定行">' + (lang === 'zh' ? '行 1' : 'Ln 1') + '</button>' +
+            '<span class="cv-sb-state" id="cvSbState" hidden></span>' +
             '<select class="cv-sb-theme" id="cvSbThemeSelect" title="' + (zh ? '切换代码高亮主题' : 'Code syntax theme') + '" aria-label="' + (zh ? '代码配色主题' : 'Code theme') + '"></select>' +
           '</div>' +
         '</div>' +
@@ -376,6 +384,18 @@
       }
     });
 
+    linesHost.addEventListener('dblclick', ev => {
+      if (diffMode || ev.target.closest('.cv-ln-add')) return;
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current || current.kind === 'image') return;
+      const row = ev.target.closest('.cv-line');
+      const ln = Number(row?.dataset.line || selStartLine || 1);
+      editMode = true;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab({ focusLine: ln });
+    });
+
     pane.querySelector('#cvMentionBtn')?.addEventListener('click', () => {
       const current = openTabs.find(t => t.path === activeTabPath);
       if (!current) return;
@@ -397,6 +417,14 @@
     const CHEV_SVG = '<svg class="cvt-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"/></svg>';
     const DIR_CLOSED_SVG = '<svg class="cvt-dir-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>';
     const DIR_OPEN_SVG = '<svg class="cvt-dir-ico is-open" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h9v3H5l-2 9V7Z"/><path d="M5 10h16l-2 9H3l2-9Z"/></svg>';
+    const TREE_EDIT_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+    const isImageName = name => IMAGE_EXTS.has(String(name || '').split('.').pop().toLowerCase());
+    const isTreePathDirty = relPath => {
+      const target = String(relPath || '').toLowerCase();
+      if (!target) return false;
+      return openTabs.some(t => t.dirty && normalizeTreeRelPath(t.path, treeRoot).toLowerCase() === target);
+    };
 
     function insertMentionFromTree(relPath) {
       const inp = document.getElementById('userInput');
@@ -448,8 +476,9 @@
         }
         const frag = document.createDocumentFragment();
         for (const item of list) {
+          const dirty = isTreePathDirty(item.path);
           const row = document.createElement('div');
-          row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '');
+          row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '') + (dirty ? ' is-dirty' : '');
           row.setAttribute('role', 'treeitem');
           row.dataset.treePath = item.path;
           row.style.setProperty('--depth', '0');
@@ -458,9 +487,12 @@
               changeFileIcon(item.name) +
               '<span class="cvt-label-wrap"><span class="cvt-name">' + escHtml(item.name) + '</span>' +
               (item.dir && item.dir !== '.' ? '<span class="cvt-sub">' + escHtml(item.dir) + '</span>' : '') + '</span>' +
+              (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
             '</button>' +
+            (isImageName(item.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
             '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
           row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(item.full_path || item.path));
+          row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(item.full_path || item.path, { edit: true }); });
           row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(item.path); });
           frag.appendChild(row);
         }
@@ -519,14 +551,19 @@
               }
             }
           } else {
+            const dirty = isTreePathDirty(entry.path);
+            if (dirty) row.classList.add('is-dirty');
             row.innerHTML =
               '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
                 '<span class="cvt-chev-spacer"></span>' +
                 changeFileIcon(entry.name) +
                 '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+                (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
               '</button>' +
+              (isImageName(entry.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
               '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
             row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path, {treeVersion}));
+            row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(entry.full_path || entry.path, {treeVersion, edit: true}); });
             row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
             frag.appendChild(row);
           }
@@ -649,35 +686,236 @@
       }, 85);
     });
 
+    let editorLineCount = 0;
+    let editorActiveLine = 1;
+    let editorSearchMatches = [];
+    let editorSearchIndex = -1;
+
+    function detectIndentUnit(text, fileName) {
+      const sample = String(text || '').split('\n').slice(0, 60);
+      let tabs = 0, sp2 = 0, sp4 = 0;
+      for (const line of sample) {
+        if (/^\t+/.test(line)) tabs++;
+        else if (/^ {4}\S/.test(line)) sp4++;
+        else if (/^ {2}\S/.test(line)) sp2++;
+      }
+      if (tabs > sp2 && tabs > sp4) return '\t';
+      if (sp4 > sp2) return '    ';
+      if (sp2 > 0) return '  ';
+      const ext = String(fileName || '').split('.').pop().toLowerCase();
+      return ['py', 'pyi', 'java', 'cs', 'rs', 'php', 'c', 'cpp', 'h', 'hpp'].includes(ext) ? '    ' : '  ';
+    }
+
+    function insertTextWithUndo(editor, text, start, end) {
+      editor.focus();
+      editor.setSelectionRange(start, end);
+      let ok = false;
+      try { ok = document.execCommand('insertText', false, text); } catch {}
+      if (!ok) {
+        editor.setRangeText(text, start, end, 'end');
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+
+    function renderEditorGutter(text, activeLine = 1) {
+      const gutter = pane.querySelector('#cvEditGutter');
+      if (!gutter) return;
+      const lines = String(text || '').split('\n').length;
+      if (lines !== editorLineCount) {
+        editorLineCount = lines;
+        const frag = document.createDocumentFragment();
+        for (let i = 1; i <= lines; i++) {
+          const span = document.createElement('span');
+          span.className = 'cv-eg-ln' + (i === activeLine ? ' is-active' : '');
+          span.textContent = String(i);
+          frag.appendChild(span);
+        }
+        gutter.replaceChildren(frag);
+        editorActiveLine = activeLine;
+        return;
+      }
+      if (activeLine !== editorActiveLine) {
+        gutter.children[editorActiveLine - 1]?.classList.remove('is-active');
+        gutter.children[activeLine - 1]?.classList.add('is-active');
+        editorActiveLine = activeLine;
+      }
+    }
+
+    function syncEditorMeta(current, { savedNotice = false } = {}) {
+      const editor = pane.querySelector('#cvEditor');
+      const sbPos = pane.querySelector('#cvSbPos');
+      const sbLines = pane.querySelector('#cvSbLines');
+      const sbState = pane.querySelector('#cvSbState');
+      const saveBtn = pane.querySelector('#cvSaveBtn');
+      const discardBtn = pane.querySelector('#cvDiscardBtn');
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      if (!editor || !current) return;
+      const val = editor.value;
+      const pos = Math.max(0, editor.selectionStart || 0);
+      const before = val.slice(0, pos);
+      const lastNl = before.lastIndexOf('\n');
+      const ln = before.split('\n').length;
+      const col = pos - lastNl;
+      const total = val.split('\n').length;
+      renderEditorGutter(val, ln);
+      if (sbLines) sbLines.textContent = zhLoc ? `${total} 行` : `${total} lines`;
+      if (sbPos) sbPos.textContent = zhLoc ? `行 ${ln}, 列 ${col}` : `Ln ${ln}, Col ${col}`;
+      if (sbState) {
+        sbState.hidden = false;
+        sbState.classList.toggle('is-dirty', !!current.dirty);
+        sbState.classList.toggle('is-saved', !current.dirty && savedNotice);
+        sbState.textContent = current.dirty
+          ? (zhLoc ? '未保存' : 'Modified')
+          : savedNotice
+            ? (zhLoc ? '已保存' : 'Saved')
+            : (zhLoc ? '编辑中' : 'Editing');
+      }
+      if (saveBtn) {
+        saveBtn.hidden = false;
+        saveBtn.disabled = !!current.saving;
+        saveBtn.classList.toggle('is-dirty', !!current.dirty);
+        saveBtn.textContent = current.saving
+          ? (zhLoc ? '保存中…' : 'Saving…')
+          : (zhLoc ? '保存' : 'Save');
+      }
+      if (discardBtn) discardBtn.hidden = !current.dirty;
+    }
+
+    function focusEditorLine(lineNum) {
+      const editor = pane.querySelector('#cvEditor');
+      const gutter = pane.querySelector('#cvEditGutter');
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!editor || !current) return;
+      const lines = editor.value.split('\n');
+      const targetLn = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
+      let offset = 0;
+      for (let i = 0; i < targetLn - 1; i++) offset += lines[i].length + 1;
+      editor.focus();
+      editor.setSelectionRange(offset, offset);
+      const lineH = parseFloat(getComputedStyle(editor).lineHeight) || 20.6;
+      const top = Math.max(0, Math.round((targetLn - 5) * lineH));
+      editor.scrollTop = top;
+      if (gutter) gutter.scrollTop = editor.scrollTop;
+      syncEditorMeta(current);
+    }
+
+    function discardActiveEdits() {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      const editor = pane.querySelector('#cvEditor');
+      if (!current || !current.dirty) return;
+      if (!confirmDiscard(current)) return;
+      delete current.draftContent;
+      current.dirty = false;
+      if (editor) editor.value = String(current.content || '');
+      const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+      if (activeTabEl) activeTabEl.hidden = true;
+      pane._renderTreeView?.();
+      syncEditorMeta(current);
+      if (typeof toast === 'function') toast(lang === 'zh' ? '已放弃未保存的修改' : 'Discarded unsaved changes', 'inf');
+    }
+
     async function saveActiveEditor() {
       const current = openTabs.find(t => t.path === activeTabPath);
       const editor = pane.querySelector('#cvEditor');
       if (!current || !editor || current.saving) return;
       current.saving = true;
+      syncEditorMeta(current);
       const nextContent = editor.value;
       try {
         const r = await fetch('/api/file-save', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({path: current.path, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
         });
-        if (!r.ok) throw new Error(await r.text());
+        if (!r.ok) {
+          let detail = '';
+          try {
+            const j = await r.json();
+            detail = j?.detail || '';
+          } catch {
+            detail = await r.text().catch(() => '');
+          }
+          throw new Error(detail || ('HTTP ' + r.status));
+        }
         current.content = nextContent;
         current._lines = null;
         current.dirty = current.draftContent != null && current.draftContent !== nextContent;
         if (!current.dirty) delete current.draftContent;
-        if (current.path === activeTabPath && !current.dirty && !pane.hidden) {
-          editMode = false;
-          renderActiveTab();
+        const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+        if (activeTabEl) activeTabEl.hidden = !current.dirty;
+        pane._renderTreeView?.();
+        if (current.path === activeTabPath && !pane.hidden) {
+          if (editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
+          else renderActiveTab();
         }
         if (typeof toast === 'function') toast(lang === 'zh' ? '已保存 ' + current.name : 'Saved ' + current.name, 'ok');
       } catch (err) {
         if (typeof toast === 'function') toast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err?.message || ''), 'err');
-      } finally { current.saving = false; }
+      } finally {
+        current.saving = false;
+        if (current.path === activeTabPath && editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
+      }
+    }
+
+    pane._saveActiveEditor = saveActiveEditor;
+    pane._isEditMode = () => editMode;
+    pane._focusEditorLine = focusEditorLine;
+    pane._syncEditorMeta = syncEditorMeta;
+
+    function highlightEditorMatch(match, focusEditor = false) {
+      const editor = pane.querySelector('#cvEditor');
+      const gutter = pane.querySelector('#cvEditGutter');
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!editor || !match) return;
+      const lineNum = editor.value.slice(0, match.start).split('\n').length;
+      const lineH = parseFloat(getComputedStyle(editor).lineHeight) || 20.6;
+      editor.scrollTop = Math.max(0, Math.round((lineNum - 5) * lineH));
+      if (gutter) gutter.scrollTop = editor.scrollTop;
+      if (focusEditor) {
+        editor.focus();
+        editor.setSelectionRange(match.start, match.end);
+        syncEditorMeta(current);
+      } else {
+        renderEditorGutter(editor.value, lineNum);
+      }
     }
 
     function applySearch(query) {
       const linesEl = pane.querySelector('#cvLines');
       const countEl = pane.querySelector('#cvSearchCount');
+      const editor = pane.querySelector('#cvEditor');
+      if (editMode && editor) {
+        editorSearchMatches = [];
+        editorSearchIndex = -1;
+        const q = String(query || '').trim();
+        if (q.startsWith(':')) {
+          const ln = parseInt(q.slice(1), 10);
+          if (ln > 0) {
+            focusEditorLine(ln);
+            if (countEl) countEl.textContent = 'L' + ln;
+            return;
+          }
+          if (countEl) countEl.textContent = '0/0';
+          return;
+        }
+        if (!q) {
+          if (countEl) countEl.textContent = '0/0';
+          return;
+        }
+        const hay = editor.value.toLowerCase();
+        const needle = q.toLowerCase();
+        let idx = 0;
+        while ((idx = hay.indexOf(needle, idx)) !== -1) {
+          editorSearchMatches.push({ start: idx, end: idx + needle.length });
+          idx += Math.max(1, needle.length);
+          if (editorSearchMatches.length >= 2000) break;
+        }
+        if (editorSearchMatches.length) {
+          editorSearchIndex = 0;
+          highlightEditorMatch(editorSearchMatches[0], false);
+        }
+        if (countEl) countEl.textContent = editorSearchMatches.length ? `${editorSearchIndex + 1}/${editorSearchMatches.length}` : '0/0';
+        return;
+      }
       if (!linesEl) return;
       linesEl.querySelectorAll('.cv-line.is-search-match, .cv-line.is-search-current').forEach(el => {
         el.classList.remove('is-search-match', 'is-search-current');
@@ -721,6 +959,13 @@
 
     function stepSearch(delta) {
       const countEl = pane.querySelector('#cvSearchCount');
+      if (editMode) {
+        if (!editorSearchMatches.length) return;
+        editorSearchIndex = (editorSearchIndex + delta + editorSearchMatches.length) % editorSearchMatches.length;
+        highlightEditorMatch(editorSearchMatches[editorSearchIndex], true);
+        if (countEl) countEl.textContent = `${editorSearchIndex + 1}/${editorSearchMatches.length}`;
+        return;
+      }
       if (!searchMatches.length) return;
       searchMatches[searchIndex]?.classList.remove('is-search-current');
       searchIndex = (searchIndex + delta + searchMatches.length) % searchMatches.length;
@@ -801,12 +1046,18 @@
       editMode = !editMode;
       diffMode = false;
       setInspectOpen(false);
-      renderActiveTab();
+      renderActiveTab(editMode && selStartLine > 0 ? { focusLine: selStartLine } : {});
     });
     pane.querySelector('#cvSaveBtn').addEventListener('click', saveActiveEditor);
+    pane.querySelector('#cvDiscardBtn').addEventListener('click', discardActiveEdits);
     pane.querySelector('#cvAcceptBtn').addEventListener('click', () => applyInlineReview('accept'));
     pane.querySelector('#cvRevertBtn').addEventListener('click', () => applyInlineReview('revert'));
-    pane.querySelector('#cvEditor').addEventListener('input', ev => {
+    const editorElRef = pane.querySelector('#cvEditor');
+    const gutterElRef = pane.querySelector('#cvEditGutter');
+    editorElRef.addEventListener('scroll', () => {
+      if (gutterElRef) gutterElRef.scrollTop = editorElRef.scrollTop;
+    }, { passive: true });
+    editorElRef.addEventListener('input', ev => {
       const current = openTabs.find(t => t.path === activeTabPath);
       if (!current) return;
       current.draftContent = ev.target.value;
@@ -815,12 +1066,94 @@
         current.dirty = dirty;
         const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
         if (activeTabEl) activeTabEl.hidden = !dirty;
+        pane._renderTreeView?.();
       }
+      syncEditorMeta(current);
     });
-    pane.querySelector('#cvEditor').addEventListener('keydown', ev => {
+    const updateCursorFromEditor = () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (current && editMode) syncEditorMeta(current);
+    };
+    editorElRef.addEventListener('click', updateCursorFromEditor);
+    editorElRef.addEventListener('keyup', updateCursorFromEditor);
+    editorElRef.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
         ev.preventDefault();
         saveActiveEditor();
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (searchOpen) {
+          toggleSearchBar(false);
+          editorElRef.focus();
+        } else {
+          editMode = false;
+          renderActiveTab();
+        }
+        return;
+      }
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        const current = openTabs.find(t => t.path === activeTabPath);
+        const unit = detectIndentUnit(editorElRef.value, current?.name);
+        const start = editorElRef.selectionStart;
+        const end = editorElRef.selectionEnd;
+        const val = editorElRef.value;
+        if (!ev.shiftKey && start === end) {
+          insertTextWithUndo(editorElRef, unit, start, end);
+          return;
+        }
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const block = val.slice(lineStart, end);
+        const lines = block.split('\n');
+        let nextBlock;
+        let firstDelta = 0;
+        let totalDelta = 0;
+        if (ev.shiftKey) {
+          nextBlock = lines.map((line, i) => {
+            let cut = 0;
+            if (line.startsWith(unit)) cut = unit.length;
+            else if (line.startsWith('\t')) cut = 1;
+            else {
+              const m = line.match(/^ +/);
+              if (m) cut = Math.min(m[0].length, unit.length);
+            }
+            if (i === 0) firstDelta = -cut;
+            totalDelta -= cut;
+            return line.slice(cut);
+          }).join('\n');
+        } else {
+          nextBlock = lines.map((line, i) => {
+            if (i === 0) firstDelta = unit.length;
+            totalDelta += unit.length;
+            return unit + line;
+          }).join('\n');
+        }
+        insertTextWithUndo(editorElRef, nextBlock, lineStart, end);
+        editorElRef.setSelectionRange(Math.max(lineStart, start + firstDelta), Math.max(lineStart, end + totalDelta));
+        updateCursorFromEditor();
+        return;
+      }
+      if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const start = editorElRef.selectionStart;
+        const end = editorElRef.selectionEnd;
+        const val = editorElRef.value;
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const currentLine = val.slice(lineStart, start);
+        const indentMatch = currentLine.match(/^[ \t]*/);
+        let indent = indentMatch ? indentMatch[0] : '';
+        const trimmed = currentLine.trimEnd();
+        if (/[{[:(]$/.test(trimmed)) {
+          const current = openTabs.find(t => t.path === activeTabPath);
+          indent += detectIndentUnit(val, current?.name);
+        }
+        if (indent) {
+          ev.preventDefault();
+          insertTextWithUndo(editorElRef, '\n' + indent, start, end);
+          updateCursorFromEditor();
+        }
       }
     });
     const resizerX = pane.querySelector('#cvResizerX');
@@ -872,7 +1205,7 @@
     pane.querySelector('#cvCopyBtn').addEventListener('click', () => {
       const current = openTabs.find(t => t.path === activeTabPath);
       if (current && typeof copyText === 'function') {
-        copyText(current.content || '');
+        copyText(editMode ? (pane.querySelector('#cvEditor')?.value ?? current.content ?? '') : (current.draftContent ?? current.content ?? ''));
         if (typeof toast === 'function') toast(lang === 'zh' ? '已复制文件内容' : 'Copied file contents', 'ok');
       }
     });
@@ -883,6 +1216,10 @@
       wrapLines = !wrapLines;
       ev.currentTarget.classList.toggle('is-on', wrapLines);
       pane.classList.toggle('no-wrap', !wrapLines);
+      const ed = pane.querySelector('#cvEditor');
+      const st = pane.querySelector('#cvEditStage');
+      if (ed) ed.wrap = wrapLines ? 'soft' : 'off';
+      if (st) st.classList.toggle('is-wrap', wrapLines);
     });
     return pane;
   }
@@ -1164,15 +1501,21 @@
     const runBtn = pane.querySelector('#cvRunBtn');
     const editBtn = pane.querySelector('#cvEditBtn');
     const saveBtn = pane.querySelector('#cvSaveBtn');
+    const discardBtn = pane.querySelector('#cvDiscardBtn');
     const copyBtn = pane.querySelector('#cvCopyBtn');
     const wrapBtn = pane.querySelector('#cvWrapBtn');
     const searchBtn = pane.querySelector('#cvSearchBtn');
     const searchBar = pane.querySelector('#cvSearchBar');
+    const editStage = pane.querySelector('#cvEditStage');
     const editorEl = pane.querySelector('#cvEditor');
     const linesEl = pane.querySelector('#cvLines');
     const scrollEl = pane.querySelector('#cvCodeScroll');
+    const sbState = pane.querySelector('#cvSbState');
     pane.classList.toggle('is-image-view', isImage);
-    if (scrollEl) scrollEl.classList.toggle('is-image-scroll', isImage);
+    if (scrollEl) {
+      scrollEl.classList.toggle('is-image-scroll', isImage);
+      scrollEl.classList.toggle('is-editing', !isImage && editMode);
+    }
     if (diffBtn) {
       diffBtn.hidden = isImage || !diffText;
       diffBtn.classList.toggle('is-on', !isImage && !!diffText && diffMode);
@@ -1187,9 +1530,13 @@
     if (editBtn) {
       editBtn.hidden = isImage;
       editBtn.classList.toggle('is-on', !isImage && editMode);
-      editBtn.textContent = editMode ? (zhLoc ? '预览' : 'View') : (zhLoc ? '编辑' : 'Edit');
+      editBtn.textContent = editMode ? (zhLoc ? '完成' : 'Done') : (zhLoc ? '编辑' : 'Edit');
     }
-    if (saveBtn) saveBtn.hidden = isImage || !editMode;
+    if (saveBtn) {
+      saveBtn.hidden = isImage || (!editMode && !current.dirty);
+      saveBtn.classList.toggle('is-dirty', !!current.dirty);
+    }
+    if (discardBtn) discardBtn.hidden = isImage || !current.dirty;
     if (copyBtn) copyBtn.hidden = isImage;
     if (wrapBtn) wrapBtn.hidden = isImage;
     if (searchBtn) searchBtn.hidden = isImage;
@@ -1197,9 +1544,19 @@
     if (sbThemeSel) sbThemeSel.hidden = isImage;
     if (isImage && searchBar) searchBar.hidden = true;
     if (isImage) editMode = false;
+    if (sbState) {
+      if (isImage || (!editMode && !current.dirty)) {
+        sbState.hidden = true;
+      } else {
+        sbState.hidden = false;
+        sbState.classList.toggle('is-dirty', !!current.dirty);
+        sbState.classList.remove('is-saved');
+        sbState.textContent = current.dirty ? (zhLoc ? '未保存' : 'Modified') : (zhLoc ? '编辑中' : 'Editing');
+      }
+    }
     refreshPendingReview(pane, current);
     if (isImage) {
-      if (editorEl) editorEl.hidden = true;
+      if (editStage) editStage.hidden = true;
       if (linesEl) linesEl.hidden = false;
       const updateImgMeta = (w, h) => {
         const parts = [];
@@ -1311,12 +1668,18 @@
     }
     if (sbLines) sbLines.textContent = zhLoc ? `${totalLines} 行` : `${totalLines} lines`;
     if (sbPos) sbPos.textContent = zhLoc ? '行 1' : 'Ln 1';
-    if (editorEl && linesEl) {
-      editorEl.hidden = !editMode;
+    if (editStage && editorEl && linesEl) {
+      editStage.hidden = !editMode;
       linesEl.hidden = editMode;
       if (editMode) {
         editorEl.value = String(current.draftContent ?? current.content ?? '');
-        requestAnimationFrame(() => editorEl.focus());
+        editorEl.wrap = wrapLines ? 'soft' : 'off';
+        editStage.classList.toggle('is-wrap', wrapLines);
+        pane._syncEditorMeta?.(current);
+        requestAnimationFrame(() => {
+          if (options.focusLine) pane._focusEditorLine?.(options.focusLine);
+          else editorEl.focus();
+        });
         return;
       }
     }
@@ -1405,6 +1768,14 @@
     if (existing && !options.forceReload) {
       activeTabPath = existing.path;
       rememberRecentFile(existing.path);
+      if (options.edit === true && existing.kind !== 'image') {
+        editMode = true;
+        diffMode = false;
+      } else if (options.edit === false) {
+        editMode = false;
+      } else {
+        editMode = !!existing.dirty;
+      }
       if (options.diff) existing.diff = options.diff;
       if (options.startLine) { existing.startLine = options.startLine; existing.endLine = options.endLine; }
       if (!options.silent || !document.getElementById('codeViewerPane')?.hidden) renderActiveTab(options);
@@ -1427,6 +1798,7 @@
       if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned};
       else openTabs.push(entry);
       activeTabPath = data.path;
+      editMode = options.edit === true && entry.kind !== 'image';
       rememberRecentFile(data.path);
       renderActiveTab(options);
     } catch {}
@@ -1450,11 +1822,16 @@
     };
   }
   document.addEventListener('keydown', ev => {
-    if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'f') {
-      const pane = document.getElementById('codeViewerPane');
-      if (pane && !pane.hidden && !pane.classList.contains('is-terminal-only') && !pane.classList.contains('is-image-view')) {
+    const pane = document.getElementById('codeViewerPane');
+    if (!pane || pane.hidden || pane.classList.contains('is-terminal-only') || pane.classList.contains('is-image-view')) return;
+    if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey) {
+      const k = ev.key.toLowerCase();
+      if (k === 'f') {
         ev.preventDefault();
         pane.querySelector('#cvSearchBtn')?.click();
+      } else if (k === 's' && pane._isEditMode?.()) {
+        ev.preventDefault();
+        pane._saveActiveEditor?.();
       }
     }
   });
@@ -1601,9 +1978,15 @@
 
   function selectProviderAndModel(prov, modelName) {
     const provSel = document.getElementById('providerSelect');
-    if (prov && prov !== selectedProvider && provSel) {
-      provSel.value = prov;
-      provSel.dispatchEvent(new Event('change', {bubbles: true}));
+    const provChanged = Boolean(prov && prov !== selectedProvider && provSel);
+    if (provChanged) {
+      if (modelName) window._ccodeSuppressSwitchNotice = true;
+      try {
+        provSel.value = prov;
+        provSel.dispatchEvent(new Event('change', {bubbles: true}));
+      } finally {
+        if (modelName) window._ccodeSuppressSwitchNotice = false;
+      }
     }
     if (modelName) {
       selectedModel = modelName;
@@ -1625,6 +2008,7 @@
       if (typeof saveSettings === 'function') saveSettings();
       if (typeof updateModelBadge === 'function') updateModelBadge();
       window.ccodePrewarmProvider?.(selectedProvider, modelName);
+      window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: modelName });
     }
   }
 
@@ -1735,6 +2119,7 @@
           localStorage.setItem('ccode.codex.effort', nextTier);
           updateModelBadge();
           renderModelPop();
+          window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: codexEffortLabel(nextTier) });
           return;
         }
         window.ccodeModelTier = nextTier;
@@ -1746,6 +2131,7 @@
         }
         if (typeof updateModelBadge === 'function') updateModelBadge();
         renderModelPop();
+        window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: nextTier });
       });
     });
     const applyCustom = () => {

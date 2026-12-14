@@ -242,8 +242,20 @@
     find('[data-sheet]').hidden = true;
     action.value = 'highlight';
     find('strong').textContent = file.filename;
-    find('a').href = endpoint()+'/raw';
-    find('a').download = file.filename;
+    const dlLink = find('a');
+    dlLink.href = endpoint()+'/raw';
+    dlLink.download = file.filename;
+    dlLink.onclick = async ev => {
+      if (typeof window.ccodeExportFile !== 'function') return;
+      ev.preventDefault();
+      try {
+        const r = await fetch(dlLink.href);
+        if (!r.ok) throw Error('HTTP ' + r.status);
+        await window.ccodeExportFile({ filename: file.filename, blob: await r.blob() });
+      } catch (err) {
+        toast('导出失败：' + (err?.message || ''), 'err');
+      }
+    };
     if (!dialog.open) dialog.showModal();
     const saved = scope(file.file_id);
     const related = find('[data-related] div');
@@ -292,7 +304,11 @@
       addFileToList(copy);
       restore(copy.file_id,{office_sheet:body.sheet});
       open(copy);
-      toast('已保存图表副本，可下载后在 Excel 查看。','ok');
+      if (typeof window.ccodeNotifyExportSaved === 'function') {
+        window.ccodeNotifyExportSaved({ filename: copy.filename, path: copy.saved_path || '', label: '已生成图表副本 ' + copy.filename });
+      } else {
+        toast('已保存图表副本，可下载后在 Excel 查看。','ok');
+      }
     } catch (error) { if (token === version) status.textContent = error.message; }
     finally { button.disabled = false; }
   };
@@ -310,7 +326,11 @@
       if (token !== version) { loadFiles(); return; }
       addFileToList(copy);
       open(copy, page);
-      toast('已替换 ' + copy.replacements + ' 处同一格式片段内的文字，原件已保留。','ok');
+      if (typeof window.ccodeNotifyExportSaved === 'function') {
+        window.ccodeNotifyExportSaved({ filename: copy.filename, path: copy.saved_path || '', label: '已替换 ' + copy.replacements + ' 处文字并生成副本' });
+      } else {
+        toast('已替换 ' + copy.replacements + ' 处同一格式片段内的文字，原件已保留。','ok');
+      }
     } catch(error) { if (token === version) status.textContent = error.message; }
     finally { button.disabled = false; }
   };
@@ -326,7 +346,11 @@
       if (token !== version) { loadFiles(); return; }
       addFileToList(copy);
       open(copy,target);
-      toast('已选择修改后的副本，原件已保留','ok');
+      if (typeof window.ccodeNotifyExportSaved === 'function') {
+        window.ccodeNotifyExportSaved({ filename: copy.filename, path: copy.saved_path || '', label: '已生成 PDF 修改副本 ' + copy.filename });
+      } else {
+        toast('已选择修改后的副本，原件已保留','ok');
+      }
     } catch(error) { if (token===version) status.textContent = error.message; }
     finally { find('[data-save]').disabled = false; }
   };

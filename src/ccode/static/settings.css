@@ -98,16 +98,16 @@ body.theme-dark #settingsPanel select {
   background:transparent; border-radius:0; font-size:13px;
 }
 #settingsPanel .row > span {color:var(--ink); font:inherit; flex:1}
-#settingsPanel .row > :is(select,.lang-switch,.theme-toggle,input[type=range]) {width:60%; flex:none; min-width:0}
+#settingsPanel .row > :is(select,.csel-trigger,.lang-switch,.theme-toggle,input[type=range]) {width:60%; flex:none; min-width:0}
 #settingsPanel .row :is(.lang-switch,.theme-toggle) {
   display:flex; padding:3px; gap:2px; background:var(--wash)!important; border:0; border-radius:9px;
 }
-#settingsPanel .row button {
+#settingsPanel .row button:not(.csel-trigger) {
   display:flex; align-items:center; justify-content:center; gap:5px; padding:0 4px;
   flex:1; height:30px; font:inherit; white-space:nowrap; border:0; border-radius:7px;
   background:transparent!important; color:var(--secondary)!important; box-shadow:none!important;
 }
-#settingsPanel .row button[aria-pressed=true] {color:var(--ink)!important; background:var(--canvas)!important; box-shadow:0 1px 4px #0002!important}
+#settingsPanel .row button:not(.csel-trigger)[aria-pressed=true] {color:var(--ink)!important; background:var(--canvas)!important; box-shadow:0 1px 4px #0002!important}
 #settingsPanel h5 {font-size:14px; margin:24px 0 4px; color:var(--ink)}
 #settingsPanel output {margin-left:10px; color:var(--secondary); font:12px ui-monospace,monospace}
 #settingsPanel input:is([type=color],[type=checkbox],[type=range]) {padding:0!important; margin:0; cursor:pointer; accent-color:var(--link); box-shadow:none!important; background:transparent!important; border:none!important}
@@ -126,14 +126,14 @@ body.theme-dark #settingsPanel select {
   #settingsPanel #buildInfo {display:none}
 }
 @media(max-width:520px) {
-  #settingsPanel .row:has(select,.theme-toggle,.lang-switch,input[type=range]) {flex-direction:column; align-items:stretch; gap:8px}
-  #settingsPanel .row > :is(select,.lang-switch,.theme-toggle,input[type=range]) {width:100%}
-  #settingsPanel .row button svg {display:none}
+  #settingsPanel .row:has(select,.csel-trigger,.theme-toggle,.lang-switch,input[type=range]) {flex-direction:column; align-items:stretch; gap:8px}
+  #settingsPanel .row > :is(select,.csel-trigger,.lang-switch,.theme-toggle,input[type=range]) {width:100%}
+  #settingsPanel .row button:not(.csel-trigger) svg {display:none}
   #settingsPanel .account-actions {grid-area:2/1/3/-1}
   #settingsPanel .win-set-row:has(.wcc-btn) {flex-wrap:wrap}
 }
 #settingsPanel [hidden], #settingsPanel .filtered-out {display:none!important}
-#settingsPanel .row > :is(select,.theme-toggle,.lang-switch,input) {margin:0!important}
+#settingsPanel .row > :is(select,.csel-trigger,.theme-toggle,.lang-switch,input) {margin:0!important}
 #settingsPanel .row > input[type=color] {width:44px!important; min-width:0!important; height:30px!important; flex:none!important}
 #settingsPanel .row > input[type=color]::-webkit-color-swatch {border-radius:6px; border:1px solid var(--edge)}
 #settingsPanel .row > input[type=checkbox] {width:18px!important; min-width:0!important; height:18px!important; flex:none!important}
@@ -692,4 +692,310 @@ body.theme-dark #settingsPanel .qd-win-pct.is-low { color: #f87171; }
   #settingsPanel .qd-kpi-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #settingsPanel .qd-kpi-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #settingsPanel .qd-win-grid { grid-template-columns: 1fr; }
+}
+
+/* ─── Settings Custom Select Dropdown (.csel-*) ─── */
+#settingsPanel select.csel-native {
+  display: none !important;
+}
+#settingsPanel .csel-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: left;
+  color: var(--ink);
+  background: var(--wash);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.16s ease;
+}
+#settingsPanel .csel-trigger[data-for="favoriteModels"] {
+  margin-top: 8px;
+}
+#settingsPanel .csel-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 7%, var(--canvas));
+  border-color: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+#settingsPanel .csel-trigger[aria-expanded="true"] {
+  background: var(--canvas);
+  border-color: var(--link);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 15%, transparent);
+  outline: none !important;
+}
+#settingsPanel .csel-trigger:focus-visible:not([aria-expanded="true"]) {
+  outline: none !important;
+  border-color: var(--link);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 18%, transparent);
+}
+#settingsPanel .csel-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+#settingsPanel .csel-trigger.is-placeholder .csel-trigger-text {
+  color: var(--secondary);
+}
+#settingsPanel .csel-trigger-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+#settingsPanel .csel-trigger-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink);
+}
+#settingsPanel .csel-chevron-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--secondary);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
+}
+#settingsPanel .csel-trigger[aria-expanded="true"] .csel-chevron-wrap {
+  transform: rotate(180deg);
+  color: var(--link);
+}
+#settingsPanel .csel-trigger.is-provider {
+  padding: 0 11px 0 9px;
+}
+#settingsPanel .csel-trigger .csel-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+#settingsPanel .csel-trigger .csel-ico svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Floating Popover Menu */
+#settingsPanel .csel-menu {
+  position: absolute;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  box-shadow:
+    0 14px 36px -6px rgba(15, 23, 42, 0.14),
+    0 4px 12px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 1px color-mix(in srgb, var(--ink) 3%, transparent);
+  opacity: 0;
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top center;
+  transition: opacity 0.15s cubic-bezier(0.22, 1, 0.36, 1), transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#settingsPanel .csel-menu.is-up {
+  transform: translateY(4px) scale(0.985);
+  transform-origin: bottom center;
+}
+#settingsPanel .csel-menu.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+body.theme-dark #settingsPanel .csel-menu {
+  background: color-mix(in srgb, var(--ink) 4%, var(--canvas));
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent);
+  box-shadow:
+    0 18px 44px -6px rgba(0, 0, 0, 0.62),
+    0 6px 16px -2px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Inline Search Bar (auto-enabled for long option lists) */
+#settingsPanel .csel-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+  padding: 0 9px;
+  gap: 7px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--wash);
+  border: 1px solid var(--edge);
+  color: var(--secondary);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+#settingsPanel .csel-search-wrap:focus-within {
+  border-color: var(--link);
+  background: var(--canvas);
+}
+#settingsPanel .csel-search-ico {
+  flex: none;
+  opacity: 0.78;
+}
+#settingsPanel input.csel-search {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100% !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--ink) !important;
+  font-size: 12.5px !important;
+  box-shadow: none !important;
+}
+#settingsPanel .csel-menu :is(button, input):focus-visible {
+  outline: none !important;
+}
+
+/* Scrollable Option List */
+#settingsPanel .csel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#settingsPanel .csel-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 35px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+#settingsPanel .csel-option.is-provider {
+  padding: 7px 10px;
+  gap: 10px;
+}
+#settingsPanel .csel-option:hover:not(:disabled),
+#settingsPanel .csel-option.is-active:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 6%, var(--canvas));
+}
+#settingsPanel .csel-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--link) 11%, var(--canvas));
+}
+#settingsPanel .csel-option[aria-selected="true"]:hover,
+#settingsPanel .csel-option[aria-selected="true"].is-active {
+  background: color-mix(in srgb, var(--link) 15%, var(--canvas));
+}
+#settingsPanel .csel-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#settingsPanel .csel-opt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+#settingsPanel .csel-opt-title {
+  min-width: 0;
+  flex: 1;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+#settingsPanel .csel-option[aria-selected="true"] .csel-opt-title {
+  font-weight: 600;
+  color: var(--link);
+}
+#settingsPanel .csel-opt-desc {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#settingsPanel .csel-check-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--link);
+}
+#settingsPanel .csel-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+/* Provider Icon Badges */
+#settingsPanel .csel-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+  background: color-mix(in srgb, var(--ink) 8%, var(--canvas));
+  color: var(--ink);
+}
+#settingsPanel .csel-ico.is-ollama {
+  color: #0f766e;
+  background: color-mix(in srgb, #14b8a6 14%, var(--canvas));
+}
+#settingsPanel .csel-ico.is-antigravity {
+  color: var(--link);
+  background: color-mix(in srgb, var(--link) 14%, var(--canvas));
+}
+#settingsPanel .csel-ico.is-codex {
+  color: #0e8a6b;
+  background: color-mix(in srgb, #10a37f 14%, var(--canvas));
+}
+#settingsPanel .csel-ico.is-deepseek {
+  color: #3655d6;
+  background: color-mix(in srgb, #4d6bfe 14%, var(--canvas));
+}
+#settingsPanel .csel-ico.is-custom {
+  color: #6d28d9;
+  background: color-mix(in srgb, #8b5cf6 14%, var(--canvas));
+}
+body.theme-dark #settingsPanel .csel-ico.is-ollama {
+  color: #2dd4bf;
+  background: color-mix(in srgb, #14b8a6 18%, var(--canvas));
+}
+body.theme-dark #settingsPanel .csel-ico.is-codex {
+  color: #34d399;
+  background: color-mix(in srgb, #10a37f 18%, var(--canvas));
+}
+body.theme-dark #settingsPanel .csel-ico.is-deepseek {
+  color: #60a5fa;
+  background: color-mix(in srgb, #4d6bfe 20%, var(--canvas));
+}
+body.theme-dark #settingsPanel .csel-ico.is-custom {
+  color: #a78bfa;
+  background: color-mix(in srgb, #8b5cf6 20%, var(--canvas));
 }

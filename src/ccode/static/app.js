@@ -503,6 +503,7 @@ function saveSettings() {
     custom_url: $('customBaseUrl').value,
     model_custom: $('modelCustom').value,
     model_select: $('modelSelect') ? $('modelSelect').value : '',
+    max_output_tokens: $('maxOutputTokens') ? $('maxOutputTokens').value : '0',
     target_url: $('targetUrl').value,
     max_steps: $('maxSteps').value,
     proxy_url: $('proxyUrl').value,
@@ -752,13 +753,38 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
     } catch {}
     const rank = new Map(order.map((path,i) => [path,i]));
     const sorted = [...groups].sort(([a],[b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
-    for (const [proj, items] of sorted) {
-      const label = proj.split(/[\\/]/).filter(Boolean).pop() || proj;
-      const isCollapsed = !!collapsed[proj];
-      html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
+    if (sorted.length) {
+      const folderSecTitle = lang === 'zh' ? '项目文件夹' : 'Project folders';
+      const folderSecTip = lang === 'zh' ? '按工作目录归类的文件夹对话（可拖动排序）' : 'Chats grouped by workspace folder (drag to reorder)';
+      html += '<div class="thread-sec-label is-folders" title="' + esc(folderSecTip) + '">'
+        + '<span class="tsl-text">' + folderSecTitle + '</span>'
+        + '<span class="tsl-rule" aria-hidden="true"></span>'
+        + '<span class="tsl-count">' + sorted.length + '</span>'
+        + '</div>';
+      for (const [proj, items] of sorted) {
+        const label = proj.split(/[\\/]/).filter(Boolean).pop() || proj;
+        const isCollapsed = !!collapsed[proj];
+        html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg class="tp-folder-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
+      }
+      if (loose.length) {
+        const looseTitle = lang === 'zh' ? '其他对话' : 'Other chats';
+        const looseTip = lang === 'zh' ? '未关联项目文件夹的独立对话' : 'Standalone chats not tied to a folder';
+        html += '<div class="thread-loose-sec">'
+          + '<div class="thread-sec-label is-loose" role="separator" title="' + esc(looseTip) + '">'
+          + '<svg class="tsl-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
+          + '<span class="tsl-text">' + looseTitle + '</span>'
+          + '<span class="tsl-rule" aria-hidden="true"></span>'
+          + '<span class="tsl-count">' + loose.length + '</span>'
+          + '</div>'
+          + '<div class="thread-loose-items">' + loose.map(threadRowHtml).join('') + '</div>'
+          + '</div>';
+      }
+    } else {
+      html += loose.map(threadRowHtml).join('');
     }
-    html += loose.map(threadRowHtml).join('');
   }
+  const hasProjGroups = Boolean(grouped && list.length && list.some(th => threadProjectPath(th)));
+  el.classList.toggle('has-proj-groups', hasProjGroups);
   if (threadListMarkup.get(el) === html) return;
   threadListMarkup.set(el, html);
   el.innerHTML = html;
@@ -780,7 +806,8 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
       hdr.addEventListener('keydown', e => {
         if (!e.altKey || !['ArrowUp','ArrowDown'].includes(e.key)) return;
         e.preventDefault();
-        move(group.dataset.proj, [...el.children].indexOf(group) + (e.key === 'ArrowUp' ? -1 : 1));
+        const groupsList = [...el.querySelectorAll('.thread-proj-group')];
+        move(group.dataset.proj, groupsList.indexOf(group) + (e.key === 'ArrowUp' ? -1 : 1));
       });
       hdr.addEventListener('dragstart', e => {
         e.dataTransfer.setData('application/x-ccode-project', group.dataset.proj);
@@ -794,7 +821,8 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
         if (!from) return;
         e.preventDefault();
         e.stopPropagation();
-        move(from,[...el.children].indexOf(group));
+        const groupsList = [...el.querySelectorAll('.thread-proj-group')];
+        move(from, groupsList.indexOf(group));
       });
       hdr.addEventListener('click', () => {
         const grp = hdr.closest('.thread-proj-group');
@@ -1105,6 +1133,12 @@ function clearChatHistory() {
   resetTerminalView();
 }
 
+function getMaxOutputTokens() {
+  const el = $('maxOutputTokens');
+  const n = el ? parseInt(el.value, 10) : 0;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('cyberfox_settings') || '{}');
@@ -1118,6 +1152,7 @@ function loadSettings() {
     if (s.custom_url) $('customBaseUrl').value = s.custom_url;
     if (s.model_custom) $('modelCustom').value = s.model_custom;
     if (s.model_select) { selectedModel = s.model_select; }
+    if (s.max_output_tokens != null && $('maxOutputTokens')) { $('maxOutputTokens').value = String(s.max_output_tokens); }
     if (s.target_url) { $('targetUrl').value = s.target_url; $('targetUrl').value = s.target_url; }
     if (s.max_steps) $('maxSteps').value = s.max_steps;
     if (s.proxy_url) $('proxyUrl').value = s.proxy_url;
@@ -1384,6 +1419,260 @@ function toast(msg, type) {
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, 4000);
 }
 
+const MODEL_SWITCH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3z"/></svg>';
+let _lastModelSwitchSig = '';
+let _lastModelSwitchAt = 0;
+let _lastChatSwitchKey = '';
+
+function providerDisplayName(prov) {
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  switch (prov) {
+    case 'ollama': return zh ? 'Ollama (本地)' : 'Ollama (Local)';
+    case 'antigravity': return 'Google Antigravity';
+    case 'codex': return 'Codex · ChatGPT';
+    case 'deepseek': return 'DeepSeek';
+    case 'custom': return zh ? '自定义' : 'Custom';
+    default: return String(prov || '');
+  }
+}
+
+function modelDisplayName(prov, model) {
+  const m = String(model || '').trim();
+  if (!m) return '';
+  if (prov === 'codex' && typeof codexModelLabel === 'function') return codexModelLabel(m);
+  if (prov === 'antigravity' && typeof agyLabel === 'function') return agyLabel(m);
+  return m;
+}
+
+window.ccodeNotifyModelSwitch = function (opts = {}) {
+  if (window._ccodeSuppressSwitchNotice) return;
+  const kind = opts.kind || 'model';
+  const prov = opts.provider || selectedProvider || '';
+  const rawModel = opts.model !== undefined ? String(opts.model || '').trim() : String(getModel?.() || '').trim();
+  const tier = String(opts.tier || '').trim();
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const provLabel = providerDisplayName(prov);
+  const modelLabel = modelDisplayName(prov, rawModel);
+  const sig = `${kind}|${prov}|${rawModel}|${tier}`;
+  const now = Date.now();
+  if (sig === _lastModelSwitchSig && now - _lastModelSwitchAt < 350) return;
+  _lastModelSwitchSig = sig;
+  _lastModelSwitchAt = now;
+
+  let prefix = '';
+  let detail = '';
+  if (kind === 'tier' && tier) {
+    prefix = zh ? '已切换推理强度' : 'Reasoning effort';
+    detail = modelLabel ? `${modelLabel} · ${tier}` : `${provLabel} · ${tier}`;
+  } else if (modelLabel) {
+    prefix = zh ? '已切换模型' : 'Switched model';
+    detail = `${provLabel} · ${modelLabel}`;
+  } else if (provLabel) {
+    prefix = zh ? '已切换提供商' : 'Switched provider';
+    detail = provLabel;
+  } else {
+    return;
+  }
+
+  const box = $('toastContainer');
+  if (box) {
+    box.querySelectorAll('.toast.model-switch').forEach(node => node.remove());
+    while (box.children.length >= 3) box.removeChild(box.firstChild);
+    const el = document.createElement('div');
+    el.className = 'toast model-switch';
+    el.setAttribute('role', 'status');
+    el.innerHTML =
+      '<span class="toast-ms-ico">' + MODEL_SWITCH_ICON + '</span>' +
+      '<span class="toast-msg"><span class="toast-ms-k">' + esc(prefix) + '</span><span class="toast-ms-v">' + esc(detail) + '</span></span>';
+    box.appendChild(el);
+    setTimeout(() => {
+      if (!el.isConnected) return;
+      el.style.opacity = '0';
+      el.style.transition = 'opacity .28s';
+      setTimeout(() => el.remove(), 300);
+    }, 3200);
+  }
+  const sr = $('srLiveStatus');
+  if (sr) sr.textContent = `${prefix}：${detail}`;
+
+  const chip = $('composerModel');
+  if (chip) {
+    chip.classList.remove('is-switched');
+    void chip.offsetWidth;
+    chip.classList.add('is-switched');
+    clearTimeout(chip._switchPulseTimer);
+    chip._switchPulseTimer = setTimeout(() => chip.classList.remove('is-switched'), 950);
+  }
+
+  const msgs = $('chatMessages');
+  const scrollBox = $('chatScroll');
+  const chatKey = `${prov}|${rawModel}`;
+  if (msgs && kind !== 'tier' && modelLabel && typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) && chatHistory.length > 0 && chatKey !== _lastChatSwitchKey) {
+    _lastChatSwitchKey = chatKey;
+    const nearBottom = !scrollBox || (scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight < 120);
+    const labelHtml =
+      '<span class="cms-ico" aria-hidden="true">' + MODEL_SWITCH_ICON + '</span>' +
+      '<span class="cms-text">' + esc(zh ? '已切换模型' : 'Model switched') + '</span>' +
+      '<span class="cms-sep" aria-hidden="true">·</span>' +
+      '<span class="cms-model">' + esc(provLabel + ' · ' + modelLabel) + '</span>';
+    const lastChild = msgs.lastElementChild;
+    if (lastChild && lastChild.classList.contains('chat-model-switch')) {
+      lastChild.innerHTML = labelHtml;
+    } else {
+      const divider = document.createElement('div');
+      divider.className = 'chat-model-switch';
+      divider.setAttribute('role', 'status');
+      divider.innerHTML = labelHtml;
+      msgs.appendChild(divider);
+    }
+    if (nearBottom && scrollBox) {
+      scrollBox.scrollTop = scrollBox.scrollHeight;
+    }
+  }
+};
+
+const EXPORT_SAVE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+
+window.ccodeNotifyExportSaved = function ({ filename = '', path = '', dir = '', label = '' } = {}) {
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const titleText = label || (zh ? `已导出 ${filename || '文件'}` : `Exported ${filename || 'file'}`);
+  const locationText = path || (dir ? `${dir}${dir.includes('\\') ? '\\' : '/'}${filename}` : (zh ? '系统「下载」文件夹' : 'System Downloads folder'));
+  const box = $('toastContainer');
+  if (!box) {
+    toast(`${titleText} · ${locationText}`, 'ok');
+    return;
+  }
+  box.querySelectorAll('.toast.export-saved').forEach(node => node.remove());
+  while (box.children.length >= 3) box.removeChild(box.firstChild);
+
+  const el = document.createElement('div');
+  el.className = 'toast export-saved';
+  el.setAttribute('role', 'status');
+  el.innerHTML =
+    '<span class="toast-ex-ico">' + EXPORT_SAVE_ICON + '</span>' +
+    '<div class="toast-ex-body">' +
+      '<div class="toast-ex-head">' +
+        '<span class="toast-ex-title">' + esc(titleText) + '</span>' +
+        '<button type="button" class="toast-ex-close" aria-label="' + (zh ? '关闭提示' : 'Close') + '">&times;</button>' +
+      '</div>' +
+      '<div class="toast-ex-path" title="' + esc(locationText) + '">' + esc((zh ? '保存位置：' : 'Saved to: ') + locationText) + '</div>' +
+      '<div class="toast-ex-actions">' +
+        (path ? '<button type="button" class="toast-ex-btn is-primary" data-ex-act="reveal">' + (zh ? '打开所在文件夹' : 'Open folder') + '</button>' : '') +
+        (path ? '<button type="button" class="toast-ex-btn" data-ex-act="copy">' + (zh ? '复制路径' : 'Copy path') + '</button>' : '') +
+      '</div>' +
+    '</div>';
+
+  let dismissed = false;
+  let timer = 0;
+  const dismiss = () => {
+    if (dismissed || !el.isConnected) return;
+    dismissed = true;
+    clearTimeout(timer);
+    el.style.opacity = '0';
+    el.style.transition = 'opacity .25s';
+    setTimeout(() => el.remove(), 260);
+  };
+  const armTimer = (ms = 8500) => {
+    clearTimeout(timer);
+    timer = setTimeout(dismiss, ms);
+  };
+  el.addEventListener('mouseenter', () => clearTimeout(timer));
+  el.addEventListener('mouseleave', () => armTimer(3500));
+  el.querySelector('.toast-ex-close')?.addEventListener('click', dismiss);
+  el.querySelector('[data-ex-act="reveal"]')?.addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/export/reveal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw Error(d.detail || ('HTTP ' + r.status));
+      }
+    } catch (err) {
+      toast((zh ? '打开文件夹失败：' : 'Could not open folder: ') + (err?.message || ''), 'err');
+    }
+  });
+  el.querySelector('[data-ex-act="copy"]')?.addEventListener('click', async () => {
+    if (typeof copyText === 'function') await copyText(path);
+    else try { await navigator.clipboard?.writeText(path); } catch {}
+    toast(zh ? '已复制导出路径' : 'Copied export path', 'ok');
+  });
+
+  box.appendChild(el);
+  const sr = $('srLiveStatus');
+  if (sr) sr.textContent = `${titleText}，${zh ? '保存位置：' : 'Saved to: '}${locationText}`;
+  armTimer(8500);
+};
+
+window.ccodeExportFile = async function ({
+  filename = 'export.txt',
+  content = null,
+  blob = null,
+  conversationId: cid = null,
+  exportFormat = null,
+  title = null,
+  label = '',
+  mime = 'text/plain;charset=utf-8',
+} = {}) {
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const body = { filename };
+  if (cid && exportFormat) {
+    body.conversation_id = cid;
+    body.export_format = exportFormat;
+    if (title) body.title = title;
+    body.lang = zh ? 'zh' : 'en';
+  } else if (blob instanceof Blob) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    body.content_base64 = btoa(bin);
+  } else if (content !== null) {
+    body.content = String(content);
+  }
+  try {
+    const r = await fetch('/api/export/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      const errData = await r.json().catch(() => ({}));
+      throw Error(errData.detail || ('HTTP ' + r.status));
+    }
+    const saved = await r.json();
+    window.ccodeNotifyExportSaved({
+      filename: saved.filename || filename,
+      path: saved.path || '',
+      dir: saved.dir || '',
+      label: label || (zh ? `已导出 ${saved.filename || filename}` : `Exported ${saved.filename || filename}`),
+    });
+    return saved;
+  } catch (err) {
+    // Fallback to browser download if local export API is unavailable
+    if (content !== null || blob instanceof Blob) {
+      const dlBlob = blob instanceof Blob ? blob : new Blob([String(content)], { type: mime });
+      const url = URL.createObjectURL(dlBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      window.ccodeNotifyExportSaved({
+        filename,
+        label: label || (zh ? `已导出 ${filename}` : `Exported ${filename}`),
+      });
+      return { ok: true, filename, fallback: true };
+    }
+    throw err;
+  }
+};
+
 function selectSettingsSection(section) {
   document.querySelectorAll('[data-settings-section]').forEach(button => {
     const active = button.dataset.settingsSection === section;
@@ -1517,7 +1806,8 @@ function openSettings(focusId) {
   requestAnimationFrame(() => {
     const panel = $('settingsPanel');
     if (!panel?.classList.contains('open') || panel.contains(document.activeElement)) return;
-    const el = (focusId === 'modelSelect' && $('modelPicker')) || $(focusId || 'settingsClose');
+    const rawTarget = $(focusId || 'settingsClose');
+    const el = (focusId === 'modelSelect' && $('modelPicker')) || rawTarget?._ccodeTrigger || rawTarget;
     (el?.getClientRects().length && !el.disabled ? el : $('settingsClose')).focus();
   });
 }
@@ -2750,9 +3040,15 @@ function setupEvents() {
     loadModels();
     saveSettings();
     updateModelBadge();
+    window.ccodeNotifyModelSwitch?.({ kind: 'provider', provider: selectedProvider, model: selectedModel });
   });
 
-  $('modelSelect').addEventListener('change', e => { selectedModel = e.target.value; saveSettings(); updateModelBadge(); });
+  $('modelSelect').addEventListener('change', e => {
+    selectedModel = e.target.value;
+    saveSettings();
+    updateModelBadge();
+    if (selectedModel) window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: selectedModel });
+  });
 
   // Auto-save all settings + persist API key securely to local DPAPI vault
   $('apiKey').addEventListener('input', () => {
@@ -2823,6 +3119,7 @@ function setupEvents() {
       saveSettings();
       updateModelBadge();
       updateConnectionStatus();
+      window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: chosen });
     });
   }
   $('targetUrl').addEventListener('input', saveSettings);
@@ -2831,6 +3128,16 @@ function setupEvents() {
   $('proxyUrl').addEventListener('input', saveSettings);
   $('playbookSelect').addEventListener('change', saveSettings);
   $('modelCustom').addEventListener('input', function() { selectedModel = this.value; saveSettings(); updateModelBadge(); });
+  $('modelCustom').addEventListener('change', function() {
+    const val = this.value.trim();
+    if (val) window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: val });
+  });
+  $('maxOutputTokens')?.addEventListener('change', () => {
+    saveSettings();
+    const sel = $('maxOutputTokens');
+    const txt = sel?.selectedOptions?.[0]?.textContent || '';
+    if (txt) toast((typeof lang === 'undefined' || lang === 'zh' ? '已更新输出长度：' : 'Output length: ') + txt, 'ok');
+  });
 
   $('startScanBtn').addEventListener('click', startFullScan);
   $('stopBtn').addEventListener('click', stopActiveTask);
@@ -2900,8 +3207,22 @@ function setupEvents() {
   });
 
   // Report modal export buttons
-  $('exportJsonBtn').addEventListener('click', function() { if (activeReportRunId) window.open('/api/runs/' + activeReportRunId + '/export/json'); });
-  $('exportMdBtn').addEventListener('click', function() { if (activeReportRunId) window.open('/api/runs/' + activeReportRunId + '/export/md'); });
+  $('exportJsonBtn').addEventListener('click', async function() {
+    if (!activeReportRunId) return;
+    try {
+      const r = await fetch('/api/runs/' + encodeURIComponent(activeReportRunId) + '/export/json');
+      if (!r.ok) throw Error('HTTP ' + r.status);
+      await window.ccodeExportFile({ filename: `report-${activeReportRunId}.json`, content: await r.text(), mime: 'application/json;charset=utf-8' });
+    } catch (err) { toast((lang === 'zh' ? '导出失败：' : 'Export failed: ') + (err?.message || ''), 'err'); }
+  });
+  $('exportMdBtn').addEventListener('click', async function() {
+    if (!activeReportRunId) return;
+    try {
+      const r = await fetch('/api/runs/' + encodeURIComponent(activeReportRunId) + '/export/md');
+      if (!r.ok) throw Error('HTTP ' + r.status);
+      await window.ccodeExportFile({ filename: `report-${activeReportRunId}.md`, content: await r.text(), mime: 'text/markdown;charset=utf-8' });
+    } catch (err) { toast((lang === 'zh' ? '导出失败：' : 'Export failed: ') + (err?.message || ''), 'err'); }
+  });
   if ($('reportOverlay')) $('reportOverlay').addEventListener('click', function(e) {
     const filter = e.target.closest('[data-sev]');
     if (!filter || !filter.closest('#reportStats, #reportFilters')) return;
@@ -3300,6 +3621,7 @@ function refreshModelFavorites(model) {
     const input = $(local ? 'modelSelect' : 'modelCustom');
     input.value = menu.value;
     input.dispatchEvent(new Event(local ? 'change' : 'input',{bubbles:true}));
+    if (!local) window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: menu.value });
   };
 }
 

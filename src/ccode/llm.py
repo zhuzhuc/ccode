@@ -210,7 +210,7 @@ def check_generation(data: dict[str, Any], kind: str | None = None, *, budget: i
         limit = budget if budget is not None else output_budget(kind)
         raise LlmTruncatedError(
             f'模型输出被长度限制截断（预算 {limit} tokens），本次生成未完成。'
-            f'未采用不完整的工具参数。请缩小单次任务，或调整 {setting}；'
+            f'未采用不完整的工具参数。可在「设置 → 模型 → 最大输出与对话长度」中调大上限，或调整 {setting}；'
             '如果仍然截断，请缩短上下文或检查模型自身上限。')
 
 
@@ -269,13 +269,14 @@ class LLMProvider(ABC):
     """Base class for LLM providers."""
 
     def __init__(self, model: str, base_url: str, api_key: str = "", provider_id: str = "",
-                 reasoning_effort: str = "medium"):
+                 reasoning_effort: str = "medium", max_tokens: int | None = None):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.provider_id = provider_id or self.__class__.__name__
         effort = str(reasoning_effort or "medium").strip().lower()
         self.reasoning_effort = effort if effort in {"low", "medium", "high"} else "medium"
+        self.max_tokens: int | None = int(max_tokens) if max_tokens and int(max_tokens) > 0 else None
         self._reasoning_sink = None
         self.usage = {
             "prompt_tokens": 0,
@@ -329,13 +330,17 @@ class LLMProvider(ABC):
     def _is_reasoning_model(self) -> bool:
         low_m = (self.model or "").lower()
         return any(k in low_m for k in (
-            "deepseek-v4", "deepseek-flash", "deepseek-reasoner", "deepseek-r1",
+            "deepseek-v3", "deepseek-v4", "deepseek-flash", "deepseek-reasoner", "deepseek-r1",
+            "glm-5", "glm-4.5", "glm-z", "kimi", "minimax", "doubao", "seed",
             "qwen3", "qwq", "o1", "o3", "o4", "gpt-5", "codex",
-            "claude-3.7", "claude-4", "gemini-2.5", "gemini-3",
+            "claude-3.7", "claude-4", "claude-sonnet", "claude-opus",
+            "gemini-2.5", "gemini-3", "gemini-4",
         ))
 
     def _effective_output_budget(self, kind: str | None = None) -> int:
         eff_kind = kind or _GENERATION_MODE.get()
+        if eff_kind in {'text', 'tool'} and getattr(self, 'max_tokens', None):
+            return max(256, min(131072, int(self.max_tokens)))
         suffix = eff_kind.upper() + '_MAX_TOKENS'
         if _cfg_env(suffix) is not None:
             return output_budget(eff_kind)
@@ -347,9 +352,31 @@ class LLMProvider(ABC):
             if self.provider_id != "ollama":
                 return 32768 if self.reasoning_effort == "high" else 16384
             return 16384 if self.reasoning_effort == "high" else 8192
+        if self.provider_id != "ollama":
+            # Cloud / custom OpenAI-compatible endpoints default to generous budgets (16K–32K)
+            # so long code analysis and multi-step answers do not truncate at 4096 tokens.
+            return 32768 if self.reasoning_effort == "high" else max(base, 16384)
         if self.reasoning_effort == "high":
-            return max(base, 16384 if self.provider_id != "ollama" else 8192)
+            return max(base, 8192)
         return base
+
+    @staticmethod
+    def _clamp_max_tokens_from_error(payload: dict[str, Any], raw_err: str) -> int | None:
+        key = 'max_completion_tokens' if 'max_completion_tokens' in payload else ('max_tokens' if 'max_tokens' in payload else None)
+        if not key:
+            return None
+        current = int(payload.get(key) or 0)
+        if current <= 4096:
+            return None
+        low = (raw_err or "").lower()
+        if not ("max_tokens" in low or "max_completion_tokens" in low):
+            return None
+        if not any(w in low for w in ("exceed", "maximum", "limit", "range", "invalid", "less than", "<=", "at most", "between", "upper", "too large", "supported")):
+            return None
+        nums = [int(n) for n in re.findall(r"\b(\d{3,6})\b", raw_err or "") if 1024 <= int(n) < current]
+        next_limit = max(nums) if nums else (16384 if current > 16384 else 8192 if current > 8192 else 4096)
+        payload[key] = next_limit
+        return next_limit
 
     def _completion_limit(self, kind: str | None = None) -> dict[str, int]:
         key = 'max_completion_tokens' if self.provider_id == 'openai' else 'max_tokens'
@@ -386,16 +413,21 @@ class LLMProvider(ABC):
                 payload["reasoning_effort"] = self.reasoning_effort
             headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            for retry_plain in (False, True):
+            for retry_attempt in range(3):
                 async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
                     if response.status_code >= 400:
                         raw_err = (await response.aread()).decode("utf-8", errors="ignore")
-                        if not retry_plain and self.provider_id == "ollama" and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
+                        if retry_attempt < 2 and self.provider_id == "ollama" and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
                             payload.pop("think", None)
                             continue
-                        if not retry_plain and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                        if retry_attempt < 2 and "reasoning_effort" in payload and response.status_code in {400, 422}:
                             payload.pop("reasoning_effort", None)
                             continue
+                        if retry_attempt < 2 and self.provider_id != "ollama" and response.status_code in {400, 422}:
+                            clamped = self._clamp_max_tokens_from_error(payload, raw_err)
+                            if clamped is not None:
+                                budget = clamped
+                                continue
                         try:
                             response.raise_for_status()
                         except httpx.HTTPStatusError as error:
@@ -773,17 +805,27 @@ class OpenAICompatProvider(LLMProvider):
             {"role": "system", "content": "You are ccode, a professional penetration testing and SRC vulnerability scanner assistant. Be direct, technical, and focused on security. Give a concise evidence summary and answer; do not expose internal reasoning."},
             {"role": "user", "content": prompt},
         ]
+        budget = self._effective_output_budget()
         payload = {
             "model": self.model,
             "messages": messages,
             "temperature": 0.7,
             **self._completion_limit(),
         }
-        response = await self._post_with_retry(
-            f"{self.base_url}/chat/completions", payload, headers=self._headers(),
-            timeout=TEXT_TIMEOUT)
+        try:
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=TEXT_TIMEOUT)
+        except LlmError as exc:
+            clamped = self._clamp_max_tokens_from_error(payload, str(exc))
+            if clamped is None:
+                raise
+            budget = clamped
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=TEXT_TIMEOUT)
         data = response.json()
-        check_generation(data)
+        check_generation(data, budget=budget)
         self._record_usage(data)
         return (data["choices"][0]["message"].get("content") or "").strip()
 
@@ -791,6 +833,7 @@ class OpenAICompatProvider(LLMProvider):
                          tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Native tool calling through OpenAI-compatible /chat/completions."""
         mode = "tool" if tools else "text"
+        budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -799,11 +842,20 @@ class OpenAICompatProvider(LLMProvider):
         }
         if tools:
             payload["tools"] = tools
-        response = await self._post_with_retry(
-            f"{self.base_url}/chat/completions", payload, headers=self._headers(),
-            timeout=TEXT_TIMEOUT)
+        try:
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=TEXT_TIMEOUT)
+        except LlmError as exc:
+            clamped = self._clamp_max_tokens_from_error(payload, str(exc))
+            if clamped is None:
+                raise
+            budget = clamped
+            response = await self._post_with_retry(
+                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                timeout=TEXT_TIMEOUT)
         data = response.json()
-        check_generation(data, mode, budget=self._effective_output_budget(mode))
+        check_generation(data, mode, budget=budget)
         self._record_usage(data)
         message = (data.get("choices") or [{}])[0].get("message") or {}
         out: dict[str, Any] = {
@@ -834,13 +886,18 @@ class OpenAICompatProvider(LLMProvider):
             payload["tools"] = tools
         endpoint = f"{self.base_url}/chat/completions"
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            for retry_plain in (False, True):
+            for retry_attempt in range(3):
                 async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
                     if response.status_code >= 400:
-                        await response.aread()
-                        if not retry_plain and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                        if retry_attempt < 2 and "reasoning_effort" in payload and response.status_code in {400, 422}:
                             payload.pop("reasoning_effort", None)
                             continue
+                        if retry_attempt < 2 and response.status_code in {400, 422}:
+                            clamped = self._clamp_max_tokens_from_error(payload, raw_err)
+                            if clamped is not None:
+                                budget = clamped
+                                continue
                         try:
                             response.raise_for_status()
                         except httpx.HTTPStatusError as error:

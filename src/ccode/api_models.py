@@ -41,6 +41,7 @@ class ChatRequest(BaseModel):
     deep_think: bool = False
     reasoning_effort: Literal["low", "medium", "high"] = "medium"
     codex_effort: str | None = Field(default=None, max_length=24)
+    max_output_tokens: int | None = Field(default=None, ge=0, le=131072)
     use_tools: bool = True
     mode: Literal["agent", "plan", "ask"] = "agent"
     target: str | None = None

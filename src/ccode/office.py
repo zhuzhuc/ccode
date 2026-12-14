@@ -169,10 +169,10 @@ def selected_sections(info, ext, page, sheet):
     yield title, data['rows']
 
 
-def extract(info, page=None, sheet=None):
+def extract(info, page=None, sheet=None, max_chars=24000):
     ext = validate(info)
     parts = []
-    remaining = 24000
+    remaining = max(1000, int(max_chars or 24000))
     readable = False
     for title, rows in selected_sections(info, ext, page, sheet):
         parts.append('[' + title + ']')
@@ -185,7 +185,7 @@ def extract(info, page=None, sheet=None):
             if remaining <= 0:
                 break
         if remaining <= 0:
-            parts.append('（仅提取前 24000 字符，后文未发送）')
+            parts.append(f'（仅提取前 {int(max_chars or 24000)} 字符，后文未发送）')
             break
     if not readable:
         raise HTTPException(422, '未提取到可读文字。扫描件可预览，需先做 OCR 才能进行文字问答。')
@@ -352,17 +352,18 @@ def replace_document_text(info, original: str, replacement: str):
     return output.getvalue(), matches
 
 
-def document_context(infos, page=None, sheet=None):
+def document_context(infos, page=None, sheet=None, max_chars=24000):
     """Share the context budget without allowing a long first file to hide the rest."""
     import json
 
     if not 1 <= len(infos) <= 5:
         raise HTTPException(400, '每次请选择 1 至 5 个文件。')
     documents = []
-    budget = 24000 // len(infos)
+    total_budget = max(2000, int(max_chars or 24000))
+    budget = total_budget // len(infos)
     for index, info in enumerate(infos):
         try:
-            text = extract(info, page if not index else None, sheet if not index else None)
+            text = extract(info, page if not index else None, sheet if not index else None, max_chars=budget)
         except HTTPException as exc:
             raise HTTPException(exc.status_code, f'{info.filename} · {exc.detail}') from exc
         if len(text) > budget:

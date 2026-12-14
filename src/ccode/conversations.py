@@ -494,6 +494,22 @@ class ConversationStore:
             visible = db.execute('SELECT count(*) FROM conversation_messages WHERE cid=? AND visible=1', (target,)).fetchone()[0]
             db.execute('UPDATE conversation_heads SET count=?,visible_count=?,revision=revision+1 WHERE id=?', (cut, visible, target))
 
+    def truncate(self, cid, cut):
+        """Rewind a conversation in place to its first `cut` messages without creating a branch."""
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            count, _, _ = self._head(db, cid)
+            if cut < 0 or cut > count:
+                raise ValueError('Invalid rewind point')
+            db.execute('DELETE FROM conversation_messages WHERE cid=? AND seq>?', (cid, cut))
+            if self._fts_ready:
+                db.execute('DELETE FROM conversation_fts WHERE cid=? AND seq>?', (cid, cut))
+            memory = db.execute('SELECT covers FROM memories WHERE id=?', (cid,)).fetchone()
+            if memory and memory[0] > cut:
+                db.execute('DELETE FROM memories WHERE id=?', (cid,))
+            visible = db.execute('SELECT count(*) FROM conversation_messages WHERE cid=? AND visible=1', (cid,)).fetchone()[0]
+            db.execute('UPDATE conversation_heads SET count=?,visible_count=?,revision=revision+1 WHERE id=?', (cut, visible, cid))
+
     def delete(self, cid):
         with self._connect() as db:
             for table, key in [('conversation_messages', 'cid'), ('conversation_heads', 'id'), ('conversations', 'id'), ('memories', 'id')]:
@@ -590,14 +606,15 @@ def model_context_budget(model: str | None = None, provider: str | None = None) 
     if not m:
         return 48000, 40
     if any(k in m for k in ("claude-3.5", "claude-3.7", "claude-4", "claude-sonnet", "claude-opus",
-                            "gemini-1.5", "gemini-2", "gemini-3", "gpt-4.1", "gpt-5", "o3", "o4",
-                            "deepseek-flash", "deepseek-v4", "qwen-long", "kimi")):
+                            "gemini-1.5", "gemini-2", "gemini-3", "gemini-4", "gpt-4.1", "gpt-5", "o3", "o4",
+                            "deepseek-v3", "deepseek-v4", "deepseek-flash", "glm-5", "glm-4.5", "glm-z",
+                            "qwen-long", "kimi", "minimax", "doubao", "seed")):
         return 140000, 80
     if any(k in m for k in ("gpt-4o", "deepseek", "qwen2.5", "qwen3", "glm-4", "llama-3.3", "mistral-large")):
         return 96000, 64
     if any(k in m for k in (":1.5b", ":3b", ":7b", ":8b", "phi", "gemma2:2b", "gemma3:4b", "tinyllama")):
         return 24000, 24
-    return 48000, 40
+    return (96000, 64) if prov != "ollama" else (48000, 40)
 
 
 def _compact_old_tool_output(content: str, limit: int = 1800) -> str:

@@ -767,7 +767,8 @@ async def upload_file(file: UploadFile = File(...)) -> dict[str, object]:
         "size": size,
         "file_type": file_type,
         "md5": md5_hash,
-        "sha256": sha256_hash
+        "sha256": sha256_hash,
+        "saved_path": str(file_path),
     }
 
 
@@ -1223,6 +1224,58 @@ async def account_bootstrap(provider: str):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+def _infer_uploaded_office_file_id(message: str, cid: str) -> str | None:
+    """When the user asks to read an uploaded PDF/Office doc without file_id attached,
+    auto-match the relevant recently uploaded document instead of letting the agent scan disk."""
+    if not files:
+        return None
+    msg = str(message or "").strip()
+    if not msg:
+        return None
+    # Skip if user explicitly gave a local filesystem path or asked to search a desktop/folder.
+    if re.search(r'[A-Za-z]:\\|/(?:Users|home|tmp|var|etc)/|桌面|desktop|下载目录|downloads|文件夹|目录下', msg, re.I):
+        return None
+    doc_ref = re.search(r'\b(pdf|docx?|xlsx?|pptx?|csv|tsv)\b|word|excel|ppt|附件|上传的(?:文件|文档|资料|pdf)|(?:这个|这份|整个|该)(?:pdf|文档|文件|表格|报告)', msg, re.I)
+    if not doc_ref:
+        return None
+    wanted_exts: set[str] | None = None
+    low = msg.lower()
+    if 'pdf' in low:
+        wanted_exts = {'.pdf'}
+    elif 'docx' in low or 'word' in low:
+        wanted_exts = {'.docx'}
+    elif 'xlsx' in low or 'xls' in low or 'excel' in low or '表格' in low:
+        wanted_exts = {'.xlsx', '.xls', '.csv', '.tsv'}
+    elif 'pptx' in low or 'ppt' in low:
+        wanted_exts = {'.pptx'}
+
+    candidates = [
+        info for info in files.values()
+        if office.kind(info) in office.FORMATS and info.file_path.exists()
+        and (wanted_exts is None or office.kind(info) in wanted_exts)
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda i: str(i.uploaded_at or ""), reverse=True)
+    # 1. Exact filename mention in message or recent conversation history
+    recent_text = msg.lower()
+    if cid in conversations:
+        recent_text += "\n" + "\n".join(str(m.get("content") or "").lower() for m in conversations[cid][-8:])
+    for info in candidates:
+        if info.filename.lower() in recent_text or Path(info.filename).stem.lower() in recent_text:
+            return info.id
+    # 2. Sole matching uploaded document or uploaded within the last 6 hours
+    if len(candidates) == 1:
+        return candidates[0].id
+    try:
+        latest_ts = datetime.fromisoformat(candidates[0].uploaded_at)
+        if (datetime.now() - latest_ts).total_seconds() <= 6 * 3600:
+            return candidates[0].id
+    except Exception:
+        pass
+    return None
+
+
 @app.post("/api/chat")
 async def chat(request: ChatRequest) -> dict[str, object]:
     cid = request.conversation_id or uuid.uuid4().hex[:12]
@@ -1231,6 +1284,10 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     if cid in _chat_tasks:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     request = request.model_copy(update={"conversation_id": cid})
+    if not request.file_id:
+        inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
+        if inferred_fid:
+            request = request.model_copy(update={"file_id": inferred_fid})
     office_attachment = bool(request.file_id and request.file_id in files and office.kind(files[request.file_id]) in office.FORMATS)
     if request.office_files:
         ids = [request.file_id, *request.office_files]
@@ -1327,7 +1384,10 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     try:
         if office_attachment:
             infos = [office_file(fid) for fid in [request.file_id, *request.office_files]]
-            request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet)
+            doc_budget = 32000 if request.provider == "ollama" else 96000
+            request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
+            names_label = "、".join(i.filename for i in infos[:3])
+            _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
         result = await _chat_turn(request)
         result["status"] = result.get("status", "completed")
         result["task_id"] = task_id
@@ -2172,6 +2232,124 @@ async def chat_document_export(conversation_id: str, extension: str, lang: str =
         'Cache-Control': 'no-store', 'Content-Disposition': f'attachment; filename="ccode-chat.{extension}"'})
 
 
+class ExportSaveRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content: str | None = None
+    content_base64: str | None = None
+    conversation_id: str | None = None
+    export_format: Literal['md', 'docx', 'pdf'] | None = None
+    title: str | None = None
+    lang: str = 'zh'
+
+
+class ExportRevealRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+def _default_export_dir() -> Path:
+    downloads = Path.home() / 'Downloads'
+    try:
+        downloads.mkdir(parents=True, exist_ok=True)
+        return downloads.resolve()
+    except OSError:
+        fallback = DATA_DIR / 'exports'
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback.resolve()
+
+
+def _safe_export_name(raw_name: str) -> str:
+    base = Path(str(raw_name or 'export.txt').replace('\\', '/')).name
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '-', base).strip(' .')
+    return (base or 'export.txt')[:160]
+
+
+def _unique_export_path(directory: Path, filename: str) -> Path:
+    clean = _safe_export_name(filename)
+    candidate = directory / clean
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    for idx in range(1, 500):
+        alt = directory / f'{stem} ({idx}){suffix}'
+        if not alt.exists():
+            return alt
+    return directory / f'{stem}-{uuid.uuid4().hex[:6]}{suffix}'
+
+
+@app.post('/api/export/save')
+async def save_export_file(body: ExportSaveRequest) -> dict[str, object]:
+    """Save an exported file directly to the local Downloads folder and return its exact path."""
+    import base64
+
+    raw_bytes: bytes | None = None
+    if body.conversation_id and body.export_format:
+        history = await asyncio.to_thread(
+            conversation_store.export_markdown, body.conversation_id, title=body.title, lang=body.lang
+        )
+        if not history['count']:
+            raise HTTPException(404, '没有已保存的对话内容。')
+        if body.export_format == 'md':
+            raw_bytes = str(history['markdown']).encode('utf-8')
+        else:
+            raw_bytes = await asyncio.to_thread(office.export_chat, history['markdown'], body.export_format)
+    elif body.content_base64 is not None:
+        try:
+            raw_bytes = base64.b64decode(body.content_base64, validate=True)
+        except Exception as exc:
+            raise HTTPException(400, '导出内容编码无效。') from exc
+    elif body.content is not None:
+        raw_bytes = body.content.encode('utf-8')
+    else:
+        raise HTTPException(400, '缺少要导出的文件内容。')
+
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, '导出文件过大。')
+
+    def _write_export() -> Path:
+        export_dir = _default_export_dir()
+        dest = _unique_export_path(export_dir, body.filename)
+        dest.write_bytes(raw_bytes)
+        return dest
+
+    dest = await asyncio.to_thread(_write_export)
+    return {
+        'ok': True,
+        'filename': dest.name,
+        'path': str(dest),
+        'dir': str(dest.parent),
+        'size': len(raw_bytes),
+    }
+
+
+@app.post('/api/export/reveal')
+async def reveal_export_file(body: ExportRevealRequest) -> dict[str, object]:
+    """Reveal an exported file in Windows Explorer / macOS Finder / Linux file manager."""
+    import subprocess
+    import sys
+
+    raw = (body.path or '').strip()
+    if not raw or '\0' in raw:
+        raise HTTPException(400, '无效路径')
+    target = Path(os.path.expanduser(raw)).resolve()
+    allowed_roots = [_default_export_dir(), (Path.home() / 'Desktop').resolve(), UPLOAD_DIR.resolve(), DATA_DIR.resolve()]
+    if not any(target.is_relative_to(r) for r in allowed_roots):
+        raise HTTPException(403, '仅允许打开导出目录或工作区中的文件')
+    if not target.exists():
+        raise HTTPException(404, '文件不存在或已被移动')
+
+    def _open_fm() -> None:
+        if sys.platform == 'win32':
+            subprocess.Popen(['explorer.exe', f'/select,{target}'])
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', str(target)])
+        else:
+            subprocess.Popen(['xdg-open', str(target.parent)])
+
+    await asyncio.to_thread(_open_fm)
+    return {'ok': True, 'path': str(target)}
+
+
 
 _ACCOUNTS_QUOTA_CACHE: dict[str, object] = {"at": 0.0, "data": None}
 
@@ -2328,6 +2506,32 @@ async def fork_chat(conversation_id: str, request: ForkRequest) -> dict[str, obj
             pass
     return {"conversation_id": new_id, "kept": len(kept), "source_total": len(source),
             "memory": memory_status(conversation_store, new_id, kept)}
+
+
+@app.post("/api/chat/{conversation_id}/rewind")
+async def rewind_chat(conversation_id: str, request: ForkRequest) -> dict[str, object]:
+    """Rewind a conversation in place just before a user message (edit & resend without branching)."""
+    if conversation_id in _chat_tasks:
+        raise HTTPException(status_code=409, detail="This conversation already has a running turn")
+    from ccode.conversations import StoredConversation
+    source = _conversation(conversation_id)
+    if isinstance(source, StoredConversation):
+        source.flush()
+    else:
+        conversation_store.save(conversation_id, source)
+    try:
+        cut = (conversation_store.user_cut(conversation_id, request.user_seq, request.user_text)
+               if request.user_seq else fork_cut(source, request.user_text, request.same_after, request.user_from_end))
+        if request.user_text and cut == len(source):
+            raise ValueError('未找到原始用户消息；请读取完整历史后再修改发送')
+        conversation_store.truncate(conversation_id, cut)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    kept = conversation_store.open_history(conversation_id)
+    conversations[conversation_id] = kept
+    await antigravity.invalidate_conversation(conversation_id)
+    return {"conversation_id": conversation_id, "kept": len(kept),
+            "memory": memory_status(conversation_store, conversation_id, kept)}
 
 
 @app.get("/api/chat/progress")

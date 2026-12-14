@@ -186,15 +186,27 @@
     container.replaceChildren(pre);
   }
 
-  function triggerDownload(item) {
+  async function triggerDownload(item) {
     const content = String(item.text || item.diff || '');
     const mime = MIME_BY_KIND[String(item.kind || '').toLowerCase()] || 'text/plain;charset=utf-8';
+    const filename = item.name || 'artifact.txt';
+    const isZh = typeof lang === 'undefined' || lang === 'zh';
+    if (typeof window.ccodeExportFile === 'function') {
+      await window.ccodeExportFile({
+        filename,
+        content,
+        mime,
+        label: isZh ? `已导出产物 ${filename}` : `Exported artifact ${filename}`,
+      });
+      return;
+    }
     const url = URL.createObjectURL(new Blob([content], { type: mime }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = item.name || 'artifact.txt';
+    link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.ccodeNotifyExportSaved?.({ filename });
   }
 
   function setArtifactSectionPreviewing(on) {
@@ -546,9 +558,20 @@
     const title = document.createElement('span');
     title.textContent = file.filename;
     const link = document.createElement('a');
-    link.textContent = lang === 'zh' ? '下载' : 'Download';
+    link.textContent = lang === 'zh' ? '导出下载' : 'Export';
     link.href = '/api/files/' + encodeURIComponent(file.file_id) + '/raw';
     link.download = file.filename;
+    link.addEventListener('click', async ev => {
+      if (typeof window.ccodeExportFile !== 'function') return;
+      ev.preventDefault();
+      try {
+        const r = await fetch(link.href);
+        if (!r.ok) throw Error('HTTP ' + r.status);
+        await window.ccodeExportFile({ filename: file.filename, blob: await r.blob() });
+      } catch (err) {
+        toast((lang === 'zh' ? '导出失败：' : 'Export failed: ') + (err?.message || ''), 'err');
+      }
+    });
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = '×';

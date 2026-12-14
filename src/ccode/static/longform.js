@@ -119,7 +119,7 @@
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'msg-u-btn msg-u-edit';
-        edit.title = isZh() ? '编辑并创建分支' : 'Edit and branch';
+        edit.title = isZh() ? '编辑并重发（可选择不分支或创建分支）' : 'Edit and resend (in place or branch)';
         edit.setAttribute('aria-label', edit.title);
         edit.innerHTML = ICON_EDIT;
         edit.addEventListener('click', ev => { ev.stopPropagation(); startEdit(el); });
@@ -174,9 +174,10 @@
     editor.innerHTML =
       '<textarea class="msg-edit-input" rows="2" spellcheck="false"></textarea>' +
       '<div class="msg-edit-bar">' +
-        '<span class="msg-edit-hint">' + ICON_BRANCH + '<span>' + (isZh() ? '将从这里创建新分支，原对话保留' : 'Creates a new branch here; the original is kept') + '</span></span>' +
+        '<span class="msg-edit-hint">' + ICON_EDIT + '<span>' + (isZh() ? '默认直接修改重发，不创建分支' : 'Resends in place without branching') + '</span></span>' +
         '<button type="button" class="msg-edit-cancel">' + (isZh() ? '取消' : 'Cancel') + '</button>' +
-        '<button type="button" class="msg-edit-send">' + (isZh() ? '分支并发送' : 'Branch & send') + ' <kbd>' + sendKbd + '</kbd></button>' +
+        '<button type="button" class="msg-edit-branch" title="' + (isZh() ? '保留原对话并从此处创建新分支' : 'Keep original thread and create a new branch') + '">' + ICON_BRANCH + '<span>' + (isZh() ? '分支并发送' : 'Branch') + '</span></button>' +
+        '<button type="button" class="msg-edit-send" title="' + (isZh() ? '直接修改当前对话并重新发送（不分支）' : 'Edit and resend in place without branching') + '">' + (isZh() ? '修改并发送' : 'Send') + ' <kbd>' + sendKbd + '</kbd></button>' +
       '</div>';
     const input = editor.querySelector('textarea');
     input.value = original;
@@ -184,10 +185,14 @@
     input.addEventListener('input', size);
     input.addEventListener('keydown', ev => {
       if (ev.key === 'Escape') { ev.preventDefault(); cancelEdit(el); }
-      else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submitEdit(el, input.value); }
+      else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        submitEdit(el, input.value, { branch: !!ev.shiftKey });
+      }
     });
     editor.querySelector('.msg-edit-cancel').addEventListener('click', () => cancelEdit(el));
-    editor.querySelector('.msg-edit-send').addEventListener('click', () => submitEdit(el, input.value));
+    editor.querySelector('.msg-edit-branch').addEventListener('click', () => submitEdit(el, input.value, { branch: true }));
+    editor.querySelector('.msg-edit-send').addEventListener('click', () => submitEdit(el, input.value, { branch: false }));
     el.appendChild(editor);
     requestAnimationFrame(() => { size(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); });
   }
@@ -197,12 +202,45 @@
     el.querySelector(':scope > .msg-edit')?.remove();
   }
 
-  function submitEdit(el, text) {
+  function submitEdit(el, text, { branch = false } = {}) {
     const k = userIndexOf(el);
     const clean = String(text || '').trim();
     if (!clean || k < 0) return;
     cancelEdit(el);
-    fork(k, clean);
+    if (branch) fork(k, clean);
+    else editInPlace(k, clean);
+  }
+
+  // ---- Edit & resend in place (no branch) -------------------------------------
+  async function editInPlace(k, newText) {
+    if (typeof blockThreadChange === 'function' && blockThreadChange()) return null;
+    const plan = forkPlan(chatHistory, k);
+    if (!plan) return null;
+    const cid = conversationId;
+    let memoryInfo = null;
+    if (cid) {
+      try {
+        const res = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/rewind', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({user_text: plan.original, same_after: plan.sameAfter, user_from_end: plan.userFromEnd, user_seq: plan.userSeq}),
+        });
+        memoryInfo = res?.memory || null;
+      } catch (err) {
+        toast((isZh() ? '无法原位修改，请重新载入历史后重试：' : 'Could not edit in place; reload history and retry: ') + (err?.message || ''), 'err');
+        return null;
+      }
+    }
+    const kept = plan.kept.map(m => ({...m}));
+    chatHistory = kept;
+    lastUserMsg = '';
+    if (kept.length) renderHistoryList(chatHistory);
+    else if (typeof drawGreeting === 'function') drawGreeting();
+    saveChatHistory();
+    renderThreadList();
+    setMemory(memoryInfo);
+    await submitMessage(newText);
+    decorate();
+    return currentThreadKey;
   }
 
   // ---- Fork --------------------------------------------------------------------
@@ -624,16 +662,26 @@
       toast(isZh() ? '暂无已保存的对话' : 'No saved conversation', 'inf');
       return;
     }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `ccode-${stamp}.${extension}`;
+    const label = isZh()
+      ? `已导出${extension === 'pdf' ? ' PDF ' : ' Word '}文档 ${filename}`
+      : `Exported ${extension.toUpperCase()} ${filename}`;
     try {
+      if (typeof window.ccodeExportFile === 'function') {
+        await window.ccodeExportFile({ filename, conversationId: cid, exportFormat: extension, label });
+        return;
+      }
       const response = await fetch('/api/chat/' + encodeURIComponent(cid) + '/export/' + extension +
         '?lang=' + (isZh() ? 'zh' : 'en'), {cache:'no-store'});
       if (!response.ok) throw Error((await response.json()).detail);
       const blob = await response.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'ccode-' + new Date().toISOString().replace(/[:.]/g,'-') + '.' + extension;
+      a.download = filename;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      window.ccodeNotifyExportSaved?.({ filename, label });
     } catch (error) {
       toast((isZh() ? '导出失败 · ' : 'Export failed · ') + error.message, 'err');
     }
@@ -674,11 +722,19 @@
       mdText = lines.join('\n');
     }
     const safeName = String(title).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 48) || 'ccode-chat';
+    const filename = `${safeName}.md`;
+    const label = isZh()
+      ? `已导出${fullHistory ? '已保存对话' : '当前可见记录'} ${filename}（${exportCount} 条）`
+      : `Exported ${fullHistory ? 'saved chat' : 'visible messages'} ${filename} (${exportCount} messages)`;
+    if (typeof window.ccodeExportFile === 'function') {
+      await window.ccodeExportFile({ filename, content: mdText, mime: 'text/markdown;charset=utf-8', label });
+      return;
+    }
     const url = URL.createObjectURL(new Blob([mdText], { type: 'text/markdown;charset=utf-8' }));
     const a = document.createElement('a');
-    a.href = url; a.download = `${safeName}.md`; a.click();
+    a.href = url; a.download = filename; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (typeof toast === 'function') toast(isZh() ? `已导出${fullHistory ? '已保存对话' : '当前可见记录'} ${safeName}.md（${exportCount} 条）` : `Exported ${fullHistory ? 'saved chat' : 'visible messages only'} ${safeName}.md (${exportCount} messages)`, 'ok');
+    if (typeof toast === 'function') toast(label, 'ok');
   }
 
   document.addEventListener('keydown', ev => {
@@ -718,7 +774,7 @@
     }
   }
 
-  g.CcodeLongform = { resetSearch, decorate, refresh, fork, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, get memory() { return memoryState; } };
+  g.CcodeLongform = { resetSearch, decorate, refresh, fork, editInPlace, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, get memory() { return memoryState; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

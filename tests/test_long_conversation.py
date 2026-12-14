@@ -475,3 +475,30 @@ def test_project_tree_endpoint_lists_folders_first_and_blocks_traversal(tmp_path
     with pytest.raises(HTTPException) as exc_info:
         _list_project_tree_dir(str(tmp_path), "../")
     assert exc_info.value.status_code == 400
+
+
+def test_rewind_chat_edits_in_place_without_branch(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    store = ConversationStore(tmp_path / 'rewind.sqlite3')
+    store.save('c-rewind', [
+        {'role': 'user', 'content': '第一轮问题'},
+        {'role': 'assistant', 'content': '第一轮回答'},
+        {'role': 'user', 'content': '第二轮旧问题'},
+        {'role': 'assistant', 'content': '第二轮旧回答'},
+    ])
+    store.save_memory('c-rewind', '已覆盖前 4 条', 4)
+    monkeypatch.setattr(web, 'conversation_store', store)
+    monkeypatch.setattr(web, 'conversations', {})
+
+    with TestClient(web.app) as client:
+        r = client.post('/api/chat/c-rewind/rewind', json={'user_text': '第二轮旧问题', 'same_after': 0, 'user_from_end': 1})
+        assert r.status_code == 200
+        body = r.json()
+        assert body['conversation_id'] == 'c-rewind'
+        assert body['kept'] == 2
+        remaining = store.load('c-rewind')
+        assert [m['content'] for m in remaining] == ['第一轮问题', '第一轮回答']
+        # Stale memory covering beyond cut was cleared
+        assert store.load_memory('c-rewind') is None

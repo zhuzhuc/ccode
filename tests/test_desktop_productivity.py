@@ -98,3 +98,41 @@ def test_documents_archive_restore_deduplicates_and_verifies(tmp_path, monkeypat
         assert restore(backup.content).json() == {'imported':1,'skipped':0}
         new_id = next(iter(web.files))
         assert fid != new_id and client.get('/api/files/'+new_id+'/raw').content == content
+
+
+def test_infer_uploaded_pdf_avoids_disk_search_and_respects_explicit_paths(tmp_path, monkeypatch):
+    from datetime import datetime
+    pdf_path = tmp_path / 'review.pdf'
+    pdf_path.write_bytes(b'%PDF-1.4\n')
+    rec = web.FileInfo(
+        id='pdf001', filename='review.pdf', size=pdf_path.stat().st_size,
+        uploaded_at=datetime.now().isoformat(), file_path=pdf_path, file_type='PDF document',
+    )
+    monkeypatch.setattr(web, 'files', {'pdf001': rec})
+    assert web._infer_uploaded_office_file_id('帮我读取整个pdf告诉我里面讲了什么', 'c1') == 'pdf001'
+    assert web._infer_uploaded_office_file_id('帮我找一下桌面上的 pdf 文件', 'c1') is None
+    assert web._infer_uploaded_office_file_id('读取 C:\\Users\\me\\a.pdf', 'c1') is None
+
+
+def test_document_context_supports_expanded_budget_for_full_pdf(tmp_path):
+    p = tmp_path / 'big.csv'
+    p.write_text('标题\n' + '内容' * 25000, encoding='utf8')
+    doc = json.loads(office.document_context([info(p)], max_chars=96000))
+    assert len(doc['document']) > 40000
+
+
+def test_export_save_writes_deduplicated_file_and_returns_exact_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, '_default_export_dir', lambda: tmp_path)
+    with TestClient(web.app) as client:
+        r1 = client.post('/api/export/save', json={'filename': 'notes.md', 'content': '# Hello'})
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1['filename'] == 'notes.md'
+        assert d1['dir'] == str(tmp_path)
+        assert (tmp_path / 'notes.md').read_text(encoding='utf-8') == '# Hello'
+
+        r2 = client.post('/api/export/save', json={'filename': 'notes.md', 'content': '# Second'})
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2['filename'] == 'notes (1).md'
+        assert (tmp_path / 'notes (1).md').read_text(encoding='utf-8') == '# Second'
