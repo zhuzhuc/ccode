@@ -35,6 +35,71 @@
   let treeFilterTimer = 0;
   let treeFilterSeq = 0;
 
+  let treeLocation = '', treeVersion = 0, treeConversation;
+  function changeTreeSource(location) {
+    treeVersion++;
+    treeConversation = conversationId;
+    treeLocation = location;
+    treeRoot = treeRootName = treeFilterQuery = '';
+    treeFilterResults = null;
+    clearTimeout(treeFilterTimer);
+    treeFilterSeq++;
+    expandedDirs.clear();
+    treeCache.clear();
+    const search = document.getElementById('cvtSearchInput');
+    if (search) search.value = '';
+    document.getElementById('cvtTree')?.replaceChildren();
+    const back = document.getElementById('cvtBackProject');
+    if (back) back.hidden = !location;
+  }
+
+  window.ccodeResetChatTree = () => {
+    if (treeConversation === conversationId) return;
+    if (treeLocation) closeViewer();
+    changeTreeSource('');
+  };
+
+  window.ccodeRevealChatEntry = async (location, name) => {
+    const pane = ensurePane();
+    if (!pane) return;
+    changeTreeSource(location);
+    const version = treeVersion;
+    try {
+      const entries = await pane._fetchTreeDir('');
+      if (version !== treeVersion) return;
+      const item = entries.find(e => e.name === name);
+      if (!item) throw Error(lang === 'zh' ? '未找到该条目，请重新查看目录。' : 'Entry not found. Refresh the directory.');
+      if (item.kind === 'dir') {
+        await pane._fetchTreeDir(item.path);
+        if (version !== treeVersion) return;
+        expandedDirs.add(item.path);
+      }
+      if (typeof closeRightbar === 'function') closeRightbar();
+      if (window.innerWidth <= 1100) document.querySelector('.app')?.classList.add('sidebar-hidden');
+      fileBrowserOpen = true;
+      pane.hidden = false;
+      pane.classList.add('has-tree');
+      pane.querySelector('#cvFileDrawer').hidden = false;
+      pane.querySelector('#cvFilesBtn').classList.add('is-on');
+      document.body.classList.add('code-viewer-open');
+      if (!openTabs.length) {
+        renderTerminalOnlyHeader(pane);
+        pane.querySelector('#cvLines').textContent = lang === 'zh' ? '单击文件预览内容' : 'Select a file to preview';
+      }
+      pane._renderTreeView();
+      const node = [...pane.querySelectorAll('[data-tree-path]')].find(el => el.dataset.treePath === item.path);
+      node?.classList.add('is-active');
+      node?.scrollIntoView({block:'nearest'});
+      if (item.kind === 'file') await openFile(item.full_path, {treeVersion:version});
+    } catch (error) {
+      if (version === treeVersion) {
+        toast(error.message, 'err');
+        changeTreeSource('');
+        if (!pane.hidden) pane._loadFileBrowser();
+      }
+    }
+  };
+
   function normalizeTreeRelPath(fullOrRel, rootPath) {
     const norm = s => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
     const p = norm(fullOrRel);
@@ -334,14 +399,17 @@
     }
 
     async function fetchTreeDir(subpath = '', { force = false } = {}) {
+      const version = treeVersion;
       const key = String(subpath || '');
       if (!force && treeCache.has(key)) return treeCache.get(key);
       const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
       const q = new URLSearchParams({ conversation_id: cid });
+      if (treeLocation) q.set('location', treeLocation);
       if (key) q.set('subpath', key);
       const r = await fetch('/api/project/tree?' + q.toString());
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
+      if (version !== treeVersion) throw Error('Stale tree');
       if (data.root && data.root !== treeRoot) {
         treeRoot = data.root;
         treeRootName = data.root_name || data.root.split(/[\\/]/).filter(Boolean).at(-1) || data.root;
@@ -445,7 +513,7 @@
                 '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
               '</button>' +
               '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
-            row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path));
+            row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path, {treeVersion}));
             row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
             frag.appendChild(row);
           }
@@ -474,6 +542,7 @@
 
     async function revealActiveInTree({ scroll = true } = {}) {
       if (!activeTabPath) return;
+      if (treeLocation && !activeTabPath.startsWith(treeRoot + (treeRoot.includes('\\') ? '\\' : '/'))) return;
       if (!treeCache.has('')) {
         try { await fetchTreeDir(''); } catch { return; }
       }
@@ -493,6 +562,14 @@
       }
     }
 
+    pane._fetchTreeDir = fetchTreeDir;
+    const back = document.createElement('button');
+    back.id = 'cvtBackProject';
+    back.type = 'button';
+    back.hidden = true;
+    back.textContent = zh ? '← 返回项目' : '← Project';
+    back.onclick = () => { changeTreeSource(''); loadFileBrowser(); };
+    pane.querySelector('.cvt-head').after(back);
     pane._loadFileBrowser = loadFileBrowser;
     pane._revealActiveInTree = revealActiveInTree;
     pane._renderTreeView = renderTreeView;
@@ -537,6 +614,11 @@
       clearTimeout(treeFilterTimer);
       if (!q) {
         treeFilterResults = null;
+        renderTreeView();
+        return;
+      }
+      if (treeLocation) {
+        treeFilterResults = [...treeCache.values()].flat().filter(e => e.kind === 'file' && e.name.toLowerCase().includes(q.toLowerCase()));
         renderTreeView();
         return;
       }
@@ -1172,8 +1254,13 @@
       const q = new URLSearchParams({path: rawPath});
       if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
       const r = await fetch('/api/file-view?' + q.toString());
-      if (!r.ok) return;
+      if (!r.ok) {
+        const error = await r.json().catch(() => ({}));
+        if (!options.silent) toast(error.detail || '无法预览文件', 'err');
+        return;
+      }
       const data = await r.json();
+      if (options.treeVersion != null && options.treeVersion !== treeVersion) return;
       const idx = openTabs.findIndex(t => t.path === data.path);
       const entry = {...data, _lines: null, diff: options.diff || '', startLine: options.startLine || null, endLine: options.endLine || null};
       if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;

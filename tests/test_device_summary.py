@@ -112,3 +112,23 @@ def test_account_directory_turn(tmp_path, monkeypatch):
         assert "示例.txt" in result["response"] and "子目录" in result["response"]
         assert all(word not in result["response"] for word in ("nested", "hidden", "not file contents"))
         assert not web.account_context(web.conversations[cid])
+
+
+def test_folder_links_are_shallow_and_scoped(tmp_path, monkeypatch):
+    import asyncio
+    import pytest
+    from ccode import web, device_summary
+    from fastapi import HTTPException
+    root = tmp_path / 'Desktop'
+    sub = root / 'C++算法'
+    sub.mkdir(parents=True)
+    (sub / 'example.cpp').write_text('int main() {}')
+    (sub / '.private').touch()
+    monkeypatch.setattr(web, 'user_folder', lambda _: root)
+    monkeypatch.setattr(device_summary, 'user_folder', lambda _: root)
+    assert device_summary.list_user_folder('Desktop').names == ['C++算法']
+    page = asyncio.run(web.get_project_tree(location='Desktop', subpath='C++算法'))
+    assert [entry['path'] for entry in page['entries']] == ['C++算法/example.cpp']
+    for location, path in [('Home', ''), ('Desktop', '..'), ('Desktop', '.private'), ('Desktop', ' ../')]:
+        with pytest.raises(HTTPException):
+            asyncio.run(web.get_project_tree(location=location, subpath=path))

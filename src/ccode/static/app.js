@@ -592,6 +592,7 @@ function warnThreadQuota() {
 // artifacts and force a scroll layout once per message (O(n²)). Render the
 // whole list first, then refresh the derived UI exactly once.
 function renderHistoryList(list, prependTo) {
+  window.ccodeResetChatTree?.();
   const box = $('chatMessages');
   const prepend = prependTo && box && box.children.length === prependTo.length;
   let batch = list || [];
@@ -1072,6 +1073,7 @@ function loadChatHistory() {
 function resetThreadState() {
   threadNavigation++;
   chatHistory = []; conversationId = null; currentThreadKey = null;
+  window.ccodeResetChatTree?.();
   lastUserMsg = '';
   clearSelectedFile();
   window.CcodeLongform?.resetSearch?.();

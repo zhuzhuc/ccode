@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, StrictBool
 from ccode.account_profile import ProfileMiddleware
 from ccode import antigravity, codex_provider, account_tools, office
 from ccode.device_summary import (
-    approved_target, format_device_summary, pci_summary, project_query, folder_question, list_user_folder,
+    approved_target, format_device_summary, pci_summary, project_query, folder_question, list_user_folder, user_folder,
     requests_device_summary, requests_pci, requests_saved_wifi, saved_wifi,
 )
 from ccode.chat_support import (
@@ -404,9 +404,12 @@ async def lifespan(_app: FastAPI):
         if raw_ppid and raw_ppid.isdigit():
             parent_pid = int(raw_ppid)
     watchdog = asyncio.create_task(_watch_parent_pid(parent_pid)) if parent_pid and parent_pid > 1 else None
+    codex_provider.prewarm_enabled = True
     try:
         yield
     finally:
+        codex_provider.prewarm_enabled = False
+        await codex_provider.clear_prepared(all_profiles=True)
         await antigravity.cancel()
         await codex_provider.cancel_login()
         startup.cancel()
@@ -1554,6 +1557,8 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
                 reason = "系统未完成该操作"
                 try:
                     result = operation()
+                    if command == "list_user_folder" and hasattr(result, "names"):
+                        step = dict(step, listed_names=result.names)
                     ok = not isinstance(result, dict) or result.get("ok", True)
                     return result
                 except (OSError, ValueError) as exc:
@@ -2075,7 +2080,7 @@ async def list_project_files(conversation_id: str = '', q: str = '', limit: int 
 _TREE_ALLOW_DOTFILES = {'.gitignore', '.env.example', '.editorconfig', '.prettierrc', '.eslintrc', '.dockerignore'}
 
 
-def _list_project_tree_dir(root_path: str, subpath: str = '') -> dict[str, object]:
+def _list_project_tree_dir(root_path: str, subpath: str = '', *, shallow=False) -> dict[str, object]:
     root = Path(root_path).resolve()
     if not root.is_dir():
         return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': []}
@@ -2091,6 +2096,9 @@ def _list_project_tree_dir(root_path: str, subpath: str = '') -> dict[str, objec
         raise HTTPException(400, str(exc)) from exc
     for entry in entries:
         name = entry.name
+        if shallow and (name.startswith('.') or name.lower() == 'desktop.ini' or entry.is_symlink()
+                        or not Path(entry.path).resolve().is_relative_to(root)):
+            continue
         is_dir = False
         try:
             is_dir = entry.is_dir(follow_symlinks=False)
@@ -2100,19 +2108,21 @@ def _list_project_tree_dir(root_path: str, subpath: str = '') -> dict[str, objec
             if name in _MENTION_SKIP_DIRS or name.startswith('.'):
                 continue
             rel = f'{clean_sub}/{name}' if clean_sub else name
-            has_children = False
-            try:
-                with os.scandir(entry.path) as sub_it:
-                    for sub in sub_it:
-                        sname = sub.name
-                        if sname in _MENTION_SKIP_DIRS:
-                            continue
-                        if sname.startswith('.') and sname not in _TREE_ALLOW_DOTFILES:
-                            continue
-                        has_children = True
-                        break
-            except OSError:
+            has_children = True
+            if not shallow:
                 has_children = False
+                try:
+                    with os.scandir(entry.path) as sub_it:
+                        for sub in sub_it:
+                            sname = sub.name
+                            if sname in _MENTION_SKIP_DIRS:
+                                continue
+                            if sname.startswith('.') and sname not in _TREE_ALLOW_DOTFILES:
+                                continue
+                            has_children = True
+                            break
+                except OSError:
+                    has_children = False
             dirs.append({
                 'name': name,
                 'path': rel,
@@ -2148,7 +2158,13 @@ def _list_project_tree_dir(root_path: str, subpath: str = '') -> dict[str, objec
 
 
 @app.get('/api/project/tree')
-async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str = ''):
+async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str = '', location: str = ''):
+    if location:
+        if location not in account_tools.FOLDERS or q or any(
+                part.startswith('.') or ':' in part or part != part.strip()
+                for part in subpath.replace('\\', '/').split('/')):
+            raise HTTPException(400, 'Invalid folder selection')
+        return await asyncio.to_thread(_list_project_tree_dir, str(user_folder(location)), subpath, shallow=True)
     root = resolve_project(conversation_id or 'default')
     if q and q.strip():
         matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), 60)

@@ -1017,6 +1017,7 @@ class HarnessTurn {
     if (directory) this.answerEl.replaceChildren();
     else this.renderAnswerText();
     if(directory) this.answerEl.appendChild(renderDirectory(directory));
+    else bindListedNames(this.answerEl, [...this.steps.values()]);
     addMessageTools(this.answerEl, 'agent', this.text, this.completedAt);
     const tools = this.answerEl.querySelector('.msg-tools');
     if (tools) {
@@ -1320,6 +1321,45 @@ function endTurn(force) {
   if (!force && activeRunId) return;
   harnessTurn?.finish(); harnessTurn = null; turnStartTs = null;
 }
+function bindListedNames(answer, steps) {
+  if (!answer?.querySelectorAll || !window.ccodeRevealChatEntry) return;
+  const roots = new Set(['Desktop','Documents','Downloads']);
+  const lists = steps.filter(s => s.tool === 'host_file_list' && s.command === 'list_user_folder' &&
+    roots.has(s.summary) && (s.ok || s.status === 'completed'));
+  const turn = answer.closest?.('.harness-turn');
+  if (turn && lists.length) turn._listedFolders = lists;
+  if (turn && !lists.length) {
+    // Limit follow-up references to earlier, rendered turns in this conversation.
+    let previous = turn.previousElementSibling;
+    for (let i = 0; previous && i < 20; i++, previous = previous.previousElementSibling) {
+      if (previous._listedFolders?.length) {
+        lists.push(...previous._listedFolders);
+        break;
+      }
+    }
+  }
+  if (!lists.length) return;
+  for (const code of answer.querySelectorAll('code')) {
+    if (code.closest('pre,button,a,[data-open-path]')) continue;
+    const name = code.textContent;
+    if (!name || name.startsWith('.') || /[\\/\r\n]/.test(name)) continue;
+    // Older turns stored the approved folder but no names. Verify on click.
+    const sources = [...new Set(lists.filter(s => Array.isArray(s.listed_names)
+      ? s.listed_names.includes(name) : !!code.closest('li')).map(s => s.summary))];
+    if (sources.length !== 1) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chat-entry-link';
+    button.title = (lang === 'zh' ? '在右侧文件树中打开 ' : 'Show in explorer ') + sources[0] + '/' + name;
+    button.onclick = e => {
+      e.stopPropagation();
+      window.ccodeRevealChatEntry(sources[0],name);
+    };
+    code.replaceWith(button);
+    button.append(code);
+  }
+}
+
 function renderSavedHarness(text, activity, directory) {
   activity ||= {};
   directory ||= directoryFromActivity(activity);
@@ -1795,6 +1835,10 @@ function highlightCodeLine(line, ext) {
       const timingRows = [];
       if (ev.completedAt) timingRows.push(['Finished', fmtTimestamp(ev.completedAt)]);
       if (ev.durationMs) timingRows.push(['Total duration', fmtTraceDur(ev.durationMs)]);
+      if (Number.isFinite(tel.preparation_ms)) {
+        timingRows.push([lang === 'zh' ? '发送至接收确认' : 'Send to acceptance', tel.preparation_ms + ' ms']);
+        timingRows.push([lang === 'zh' ? '接收确认至首字' : 'Acceptance to first text', tel.after_accept_ms + ' ms']);
+      }
       if (Number.isFinite(tel.first_text_ms)) timingRows.push(['First text', tel.first_text_ms + ' ms']);
       if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
       if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);

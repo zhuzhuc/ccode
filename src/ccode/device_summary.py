@@ -200,6 +200,14 @@ def user_folder(name):
     return Path.home() / name
 
 
+class FolderListing(str):
+    """Keep actual entry names separate from the Markdown sent to the chat."""
+    def __new__(cls, text, names=()):
+        value = super().__new__(cls, text)
+        value.names = names
+        return value
+
+
 def list_user_folder(name):
     import os
     label = {"Desktop": "桌面", "Downloads": "下载", "Documents": "文档"}[name]
@@ -219,4 +227,4 @@ def list_user_folder(name):
         lines.append("- `" + re.sub(r"[\x00-\x1f`<>]", "�", filename) + "`")
     if len(items) > 100:
         lines.append("\n仅显示前 100 项。")
-    return "\n".join(lines)
+    return FolderListing("\n".join(lines), [filename for _, filename in items[:100]])

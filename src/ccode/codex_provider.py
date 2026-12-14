@@ -1,5 +1,7 @@
 """Short-lived official Codex app-server sessions. Credentials stay in Codex."""
 import asyncio
+import time
+from contextvars import Context
 import json
 import os
 import shutil
@@ -154,6 +156,91 @@ async def session():
                 await proc.communicate()
 
 
+# Only an initialized, unused process may be handed off. Never pool a thread,
+# a prompt, or a process that has received a user message.
+prewarm_enabled = False
+_warming = {}
+_ready = {}
+_catalogs = {}
+
+
+async def _prepare(slot):
+    manager = session()
+    try:
+        rpc = await asyncio.wait_for(manager.__aenter__(), 15)
+    except Exception:
+        return  # Optional optimization. The normal start path reports errors.
+    pair = _ready[slot] = (manager, rpc)
+    try:
+        await asyncio.sleep(90)
+    finally:
+        if _ready.get(slot) is pair:
+            _ready.pop(slot)
+            await manager.__aexit__(None, None, None)
+
+
+def prepare_next():
+    slot = profile.get()
+    if not prewarm_enabled or slot in _warming or _login:
+        return
+    context = Context()
+    context.run(profile.set, slot)
+    task = context.run(asyncio.create_task, _prepare(slot))
+    _warming[slot] = task
+
+    def finished(done):
+        if _warming.get(slot) is done:
+            _warming.pop(slot)
+        if not done.cancelled():
+            done.exception()
+    context.run(task.add_done_callback, finished)
+
+
+async def clear_prepared(all_profiles=False):
+    slots = set(_catalogs) | set(_warming) if all_profiles else [profile.get()]
+    for slot in slots:
+        _catalogs.pop(slot, None)
+        task = _warming.get(slot)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@asynccontextmanager
+async def chat_session():
+    slot = profile.get()
+    pair = _ready.pop(slot, None)
+    if pair:
+        manager, rpc = pair
+        _warming.pop(slot).cancel()
+        if rpc.process.returncode is None:
+            try:
+                yield rpc
+            except (ValueError, ConnectionError) as exc:
+                raise HTTPException(502, "Codex 通信中断，请刷新后重试。") from exc
+            finally:
+                await manager.__aexit__(None, None, None)
+            return
+        await manager.__aexit__(None, None, None)
+    async with session() as rpc:
+        yield rpc
+
+
+async def verified_models(rpc, info, requested=None):
+    slot = profile.get()
+    identity = info.get("accountId") or info.get("email")
+    key = hash((identity, info.get("planType")))
+    cached = _catalogs.get(slot)
+    if (identity and requested and cached and cached[0] == key
+            and time.monotonic() - cached[1] < 60
+            and any(m["name"] == requested for m in cached[2])):
+        return cached[2]
+    models = await catalog(rpc)
+    if identity:
+        _catalogs[slot] = (key, time.monotonic(), models)
+    return models
+
+
 async def account(rpc):
     info = (await rpc.call("account/read", {"refreshToken": False})).get("account") or {}
     return info if info.get("type") == "chatgpt" else {}
@@ -220,9 +307,10 @@ async def inspect_account(publish=None):
         result = {"loggedIn": True, "plan": info.get("planType")}
         if publish:
             publish("identity", dict(result))
-        result["models"] = await catalog(rpc)
+        result["models"] = await verified_models(rpc, info)
         if publish:
             publish("models", dict(result))
+            prepare_next()
         try:
             limits = await asyncio.wait_for(rpc.call("account/rateLimits/read", {}), 5)
             result["limits"] = quota_windows(limits)
@@ -270,6 +358,9 @@ async def login():
     global _login, _login_slot
     if _login:
         raise HTTPException(409, "正在等待浏览器授权。")
+    await clear_prepared()
+    if _login:
+        raise HTTPException(409, "正在等待浏览器授权。")
     _login_slot = profile.get()
     _login = asyncio.create_task(bounded(authorize(), 300))
     try:
@@ -301,15 +392,17 @@ async def sign_out():
 async def logout():
     if _login:
         raise HTTPException(409, "请先取消当前登录。")
+    await clear_prepared()
     return await bounded(sign_out())
 
 
 async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None):
     from ccode.account_tools import instructions
-    async with session() as rpc:
-        if not await account(rpc):
+    async with chat_session() as rpc:
+        info = await account(rpc)
+        if not info:
             raise HTTPException(401, "请在模型设置中登录 ChatGPT。")
-        model = next((m for m in await catalog(rpc) if m["name"] == request.model), None)
+        model = next((m for m in await verified_models(rpc, info, request.model) if m["name"] == request.model), None)
         if not model:
             raise HTTPException(400, "当前账号不可用此模型，请刷新模型列表。")
         if progress:
@@ -382,4 +475,5 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                 reply = (messages[-1] if messages else final) or "".join(chunks)
                 if not reply.strip():
                     raise HTTPException(502, "Codex 返回了空回复，请重试或切换模型。")
+                prepare_next()
                 return reply, usage

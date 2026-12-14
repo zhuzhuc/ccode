@@ -238,3 +238,60 @@ def test_catalog_published_before_quota(rpc):
     data = asyncio.run(codex.inspect_account(observe))
     assert stages == ['identity','models']
     assert data['limits']
+
+
+def test_catalog_cache_is_short_lived_and_scoped(rpc, monkeypatch):
+    monkeypatch.setattr(codex, "_catalogs", {})
+    async def check():
+        info = await codex.account(rpc)
+        await codex.verified_models(rpc, info)
+        await codex.verified_models(rpc, info, "visible")
+        assert len([m for m, _ in rpc.calls if m == "model/list"]) == 1
+        await codex.verified_models(rpc, info, "missing")
+        await codex.verified_models(rpc, dict(info, email="other@example.org"), "visible")
+        token = codex.profile.set("2")
+        try:
+            await codex.verified_models(rpc, info, "visible")
+            key, stamp, models = codex._catalogs["2"]
+            codex._catalogs["2"] = (key, stamp-61, models)
+            await codex.verified_models(rpc, info, "visible")
+        finally:
+            codex.profile.reset(token)
+        assert len([m for m, _ in rpc.calls if m == "model/list"]) == 5
+    asyncio.run(check())
+
+
+def test_prepared_session_is_single_use(monkeypatch):
+    created = []
+    @asynccontextmanager
+    async def fresh():
+        server = FakeServer()
+        server.process = SimpleNamespace(returncode=None)
+        created.append(server)
+        async with server.open():
+            yield server
+    monkeypatch.setattr(codex, "session", fresh)
+    monkeypatch.setattr(codex, "prewarm_enabled", True)
+    async def check():
+        codex.prepare_next()
+        codex.prepare_next()
+        for _ in range(10):
+            if codex._ready:
+                break
+            await asyncio.sleep(0)
+        assert len(created) == 1 and not created[0].calls
+        token = codex.profile.set("2")
+        async with codex.chat_session() as other:
+            assert other is not created[0]
+        codex.profile.reset(token)
+        async with codex.chat_session() as first:
+            assert first is created[0]
+        assert first.closed
+        async with codex.chat_session() as second:
+            assert second is not first
+        codex.prepare_next()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        await codex.clear_prepared(all_profiles=True)
+        assert all(s.closed for s in created) and not codex._ready
+    asyncio.run(check())

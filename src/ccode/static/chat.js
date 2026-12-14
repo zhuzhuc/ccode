@@ -423,14 +423,14 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   const provider = selectedProvider;
   const pendingLabel = view.pending?.querySelector?.('.hp-shimmer');
   const started = performance.now();
-  let firstTextMs;
+  let firstTextMs, acceptedMs;
   const turnAccount = typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' ? codexAccountData : null;
   let waitTimer, updatePhase;
   if (pendingLabel) {
     let phase = provider === 'codex' ? 'starting' : 'connecting';
     const labels = lang === 'zh'
-      ? {starting:'启动 Codex', connecting:'连接模型', waiting:'等待首字', retrying:'连接中断，正在重试'}
-      : {starting:'Starting Codex', connecting:'Connecting to model', waiting:'Waiting for first token', retrying:'Reconnecting'};
+      ? {starting:'准备 Codex 会话', connecting:'连接模型', waiting:'等待首字', retrying:'连接中断，正在重试'}
+      : {starting:'Preparing Codex session', connecting:'Connecting to model', waiting:'Waiting for first token', retrying:'Reconnecting'};
     const tick = () => {
       const seconds = Math.floor((performance.now() - started) / 1000);
       pendingLabel.textContent = labels[phase] + ' · ' + seconds + 's' +
@@ -489,6 +489,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       else if (kind === 'delta') {
         if (event.readApproval) { void decideRead(event); return; }
         if (event.codexPhase) {
+          if (event.codexPhase === 'waiting' && acceptedMs == null)
+            acceptedMs = Math.round(performance.now() - started);
           if (view.pending?.hidden && event.codexPhase === 'retrying') toast(codexText('连接中断，正在重试','Reconnecting'), 'inf');
           else updatePhase?.(event.codexPhase);
           return;
@@ -512,7 +514,13 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
         if (!event.local_only && firstTextMs == null && event.response?.trim()) firstTextMs = Math.round(performance.now() - started);
-        if (firstTextMs != null) event.telemetry = {...event.telemetry, first_text_ms:firstTextMs};
+        if (firstTextMs != null) {
+          event.telemetry = {...event.telemetry, first_text_ms:firstTextMs};
+          if (acceptedMs != null && acceptedMs <= firstTextMs) {
+            event.telemetry.preparation_ms = acceptedMs;
+            event.telemetry.after_accept_ms = firstTextMs - acceptedMs;
+          }
+        }
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
