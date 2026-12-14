@@ -19,7 +19,8 @@ param(
     [switch]$BundlePython,
     [switch]$BundleCli,
     [switch]$Installer,
-    [switch]$SkipSmoke
+    [switch]$SkipSmoke,
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -322,8 +323,15 @@ if ($Installer) {
     $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     $issPath = Join-Path $WinDir "installer\ccode.iss"
     if ($iscc -and (Test-Path $issPath)) {
-        Write-Host "Building Inno Setup installer..."
-        & $iscc.Source $issPath
+        $resolvedVersion = $Version
+        if ([string]::IsNullOrWhiteSpace($resolvedVersion) -and $env:TAG) {
+            $resolvedVersion = ($env:TAG -replace '^v', '')
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedVersion)) {
+            $resolvedVersion = "0.1.0"
+        }
+        Write-Host "Building Inno Setup installer (version $resolvedVersion)..."
+        & $iscc.Source "/DMyAppVersion=$resolvedVersion" $issPath
         if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
     } else {
         Write-Warning "ISCC.exe (Inno Setup) not installed; use scripts\install_windows.ps1 for native zero-dependency Windows installation."

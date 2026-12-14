@@ -31,10 +31,20 @@ $StartMenuLink = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\c
 $DesktopLink = Join-Path ([Environment]::GetFolderPath("Desktop")) "ccode.lnk"
 $RegKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ccode"
 
+function Stop-InstalledApp($TargetDir) {
+    $prefix = $TargetDir.TrimEnd('\') + '\'
+    Get-Process ccode -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+    } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 350
+}
+
 if ($Uninstall) {
     Write-Host "Uninstalling ccode from $InstallDir ..."
-    Get-Process ccode -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 300
+    Stop-InstalledApp $InstallDir
     if (Test-Path $StartMenuLink) { Remove-Item -Force $StartMenuLink }
     if (Test-Path $DesktopLink) { Remove-Item -Force $DesktopLink }
     if (Test-Path $RegKey) { Remove-Item -Recurse -Force $RegKey }
@@ -52,8 +62,7 @@ if (!(Test-Path $ExeSrc)) {
 }
 
 Write-Host "[1/3] Installing ccode to $InstallDir ..."
-Get-Process ccode -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
+Stop-InstalledApp $InstallDir
 if (Test-Path $InstallDir) {
     Remove-Item -Recurse -Force $InstallDir
 }

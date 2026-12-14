@@ -36,15 +36,28 @@ function New-Shortcut($LinkPath, $TargetPath, $Arguments, $WorkDir, $IconPath, $
     $sc.Save()
 }
 
+function Stop-InstalledApp($TargetDir) {
+    $prefix = $TargetDir.TrimEnd('\') + '\'
+    Get-Process ccode -ErrorAction SilentlyContinue | Where-Object {
+        -not $_.Path -or $_.Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+    } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 350
+}
+
 if ($Uninstall) {
     Write-Host "正在卸载 $AppName..."
-    Get-Process ccode -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and $_.Path.StartsWith($InstallDir, [System.StringComparison]::OrdinalIgnoreCase)
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 300
+    Stop-InstalledApp $InstallDir
     if (Test-Path $DesktopLnk) { Remove-Item -Force $DesktopLnk -ErrorAction SilentlyContinue }
     if (Test-Path $StartMenuDir) { Remove-Item -Recurse -Force $StartMenuDir -ErrorAction SilentlyContinue }
     if (Test-Path $RegKey) { Remove-Item -Recurse -Force $RegKey -ErrorAction SilentlyContinue }
+    Remove-Item -Path "HKCU:\Software\Classes\Directory\shell\ccode" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path "HKCU:\Software\Classes\Directory\Background\shell\ccode" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ccode" -ErrorAction SilentlyContinue
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
     Write-Host "已完整卸载 $AppName（用户对话数据保留在 %LOCALAPPDATA%\ccode）。"
     exit 0
@@ -57,15 +70,14 @@ if (!(Test-Path $SourceExe)) {
 }
 
 Write-Host "正在安装 $AppName $AppVersion 到 $InstallDir..."
-Get-Process ccode -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -and $_.Path.StartsWith($InstallDir, [System.StringComparison]::OrdinalIgnoreCase)
-} | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
+Stop-InstalledApp $InstallDir
 
+if (Test-Path $InstallDir) {
+    Remove-Item -Recurse -Force $InstallDir
+}
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Get-ChildItem -Path $SourceDir -Force | ForEach-Object {
     $dest = Join-Path $InstallDir $_.Name
-    if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
     Copy-Item -Path $_.FullName -Destination $dest -Recurse -Force
 }
 

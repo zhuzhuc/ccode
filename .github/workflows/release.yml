@@ -100,6 +100,7 @@ jobs:
           }
           powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1 `
             -Configuration Release `
+            -Version ($env:TAG -replace '^v', '') `
             -BundlePython `
             -Zip `
             -Installer `
@@ -192,6 +193,7 @@ jobs:
           - **PDF 上传解析优化与导出位置提示**：上传 PDF 后自动绑定当前会话附件（免全盘搜寻），提升提取预算并规范 Windows PowerShell 5.1 命令语法；所有导出操作现均保存至本机下载目录并弹出交互式路径提示，支持一键「打开所在文件夹」与「复制路径」。
           - **编辑重发支持原位修改不分支**：编辑历史用户消息时提供「修改并发送」与「分支并发送」双选项，可在当前对话原位覆盖重发而不强制创建新分支。
           - **侧边栏文件夹与普通对话视觉分隔**：项目文件夹采用独立圆角容器与内部专属引导线，配合「项目文件夹」/「其他对话」分组分隔提示，彻底避免普通对话与文件夹层级混淆。
+          - **Windows 安装与卸载彻底清理修复**：修复旧版卸载后安装目录残留 \`__pycache__\` / 子进程锁定文件，以及覆盖安装弹出「Folder Exists」警告的问题；新版安装前自动关闭残留进程并清理旧程序目录，卸载时彻底清空安装目录与自启/右键菜单注册表项（用户对话数据保留在 \`%LOCALAPPDATA%\ccode\`），同时修正安装程序版本号显示。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
