@@ -340,10 +340,14 @@
     if (backdrop && !backdrop.hidden) return;
     miniRequestPending = true;
     try {
-      const ov = await api('/api/windows/overview');
+      // Lightweight CPU+MEM only: avoids enumerating desktop windows every 3s on macOS.
+      const ov = await api('/api/windows/overview?scope=telemetry');
       if (ov && ov.supported !== false) {
-        cachedOverview = ov;
         updateMiniTelemetryPill(ov);
+        if (cachedOverview && cachedOverview.system && ov.system) {
+          cachedOverview.system.cpu_percent = ov.system.cpu_percent;
+          if (ov.system.memory) cachedOverview.system.memory = ov.system.memory;
+        }
       }
     } catch (_) {} finally { miniRequestPending = false; }
   }
@@ -706,6 +710,11 @@
         );
         updateTabInk();
         if (id === 'processes' && !cachedNet) loadNetServices();
+        if (id === 'windows' && (!cachedOverview || !Array.isArray(cachedOverview.windows))) {
+          renderBody(true);
+          refreshData(false, Boolean(cachedOverview && cachedOverview.windows));
+          return;
+        }
         renderBody(true);
       });
       tabs.append(btn);
@@ -759,8 +768,21 @@
     loading = true;
     if (!silent) renderBody();
     const t0 = performance.now();
+    const scope = activeTab === 'windows' ? 'windows' : (activeTab === 'processes' ? 'processes' : 'overview');
     try {
-      cachedOverview = await api('/api/windows/overview');
+      const res = await api(`/api/windows/overview?scope=${encodeURIComponent(scope)}`);
+      if (res && res.supported !== false) {
+        cachedOverview = {
+          ...(cachedOverview || {}),
+          ...res,
+          system: { ...(cachedOverview?.system || {}), ...(res.system || {}) },
+          windows: Array.isArray(res.windows) ? res.windows : (cachedOverview?.windows || null),
+          processes: Array.isArray(res.processes) ? res.processes : (cachedOverview?.processes || []),
+          permissions: res.permissions || cachedOverview?.permissions || null,
+        };
+      } else {
+        cachedOverview = res;
+      }
       lastFetchMs = Math.max(1, Math.round(performance.now() - t0));
       lastUpdatedAt = new Date();
       pushTelemetrySample(cachedOverview);
@@ -1001,6 +1023,10 @@
     );
     body.append(kpi);
 
+    // macOS TCC permissions status bar (shows one-click System Settings links when missing)
+    const permBar = buildMacPermissionsBar();
+    if (permBar) body.append(permBar);
+
     // Drives
     if (Array.isArray(sys.drives) && sys.drives.length) {
       const sec = h('div', 'wcc-section');
@@ -1204,11 +1230,81 @@
     return [Boolean(w.active), Boolean(w.minimized), Boolean(w.maximized)].join(',');
   }
 
+  function buildMacPermissionsBar() {
+    if (!isMacPlatform) return null;
+    const perms = cachedOverview?.permissions;
+    if (!perms || !perms.supported || !Array.isArray(perms.items) || !perms.items.length) return null;
+    const bar = h('div', 'wcc-perm-bar' + (perms.all_granted ? ' is-all-ok' : ' is-needs-grant'));
+    const head = h('div', 'wcc-perm-head');
+    const signing = perms.signing || {};
+    const signNote = signing.bundled
+      ? (signing.adhoc
+        ? tx(' · 临时签名（重打包后需重新授权）', ' · Ad-hoc signed (re-prompts after rebuild)')
+        : (signing.authority ? tx(` · 稳定签名 (${signing.authority})`, ` · Signed (${signing.authority})`) : tx(' · 稳定签名', ' · Stable signature')))
+      : '';
+    head.append(
+      h('span', 'wcc-perm-title', perms.all_granted ? tx('macOS 系统权限已就绪', 'macOS permissions ready') : tx('macOS 系统权限引导', 'macOS system permissions')),
+      h('span', 'wcc-perm-sub', (perms.all_granted
+        ? tx('辅助功能与屏幕录制均已开启', 'Accessibility and Screen Recording granted')
+        : tx('开启后可获得完整窗口控制、窗口标题与精准截屏能力', 'Enable for full window control, titles, and window capture')) + signNote)
+    );
+    const itemsRow = h('div', 'wcc-perm-items');
+    perms.items.forEach((item) => {
+      const pill = h('div', 'wcc-perm-pill' + (item.granted ? ' is-ok' : ' is-missing'));
+      const dot = h('span', 'wcc-perm-dot', item.granted ? '✓' : '!');
+      const lbl = h('span', 'wcc-perm-lbl', isEn() ? (item.title_en || item.title) : item.title);
+      pill.title = isEn() ? (item.desc_en || item.desc) : item.desc;
+      pill.append(dot, lbl);
+      if (!item.granted) {
+        const goBtn = h('button', 'wcc-perm-go', tx('前往授权 →', 'Grant →'));
+        goBtn.type = 'button';
+        goBtn.addEventListener('click', async () => {
+          try {
+            await api('/api/windows/open-privacy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pane: item.pane || item.id }),
+            });
+            showToast(tx(`已打开「隐私与安全性 → ${item.title}」，勾选 ccode 后刷新即可`, `Opened Privacy → ${item.title_en || item.title}`), 'inf');
+          } catch (e) {
+            showToast(e.message, 'err');
+          }
+        });
+        pill.append(goBtn);
+      } else {
+        pill.append(h('span', 'wcc-perm-state', tx('已授权', 'Granted')));
+      }
+      itemsRow.append(pill);
+    });
+    const filesBtn = h('button', 'wcc-perm-files-link', tx('文件与文件夹权限 ↗', 'Files & Folders ↗'));
+    filesBtn.type = 'button';
+    filesBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/windows/open-privacy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pane: 'files' }),
+        });
+        showToast(tx('已打开「隐私与安全性 → 文件与文件夹」', 'Opened Privacy → Files and Folders'), 'inf');
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    });
+    itemsRow.append(filesBtn);
+    bar.append(head, itemsRow);
+    return bar;
+  }
+
   function renderWindowsTab(body) {
+    const permBar = buildMacPermissionsBar();
+    if (permBar && cachedOverview?.permissions && !cachedOverview.permissions.all_granted) {
+      body.append(permBar);
+    }
     const sec = h('div', 'wcc-section');
     const hdr = h('div', 'wcc-section-hdr');
-    const wins = cachedOverview.windows || [];
-    const titleEl = h('h3', '', `可见桌面窗口 (${wins.length})`);
+    const winsLoaded = Array.isArray(cachedOverview.windows);
+    const wins = winsLoaded ? cachedOverview.windows : [];
+    const titleEl = h('h3', '', winsLoaded ? `可见桌面窗口 (${wins.length})` : '可见桌面窗口');
     titleEl.dataset.wccWinTitle = '1';
     hdr.append(titleEl);
 
@@ -1228,6 +1324,10 @@
         (w) => !q || (w.title || '').toLowerCase().includes(q) || (w.process || '').toLowerCase().includes(q) || String(w.pid || '').includes(q)
       );
       titleEl.textContent = q ? `可见桌面窗口 (${filtered.length} / ${wins.length})` : `可见桌面窗口 (${wins.length})`;
+      if (!winsLoaded) {
+        list.append(h('div', 'wcc-empty', '正在读取桌面窗口列表…'));
+        return;
+      }
       if (!filtered.length) {
         list.append(h('div', 'wcc-empty', '没有匹配的桌面窗口'));
         return;
@@ -1597,7 +1697,9 @@
     );
     syncLiveControls();
     requestAnimationFrame(updateTabInk);
-    refreshData(false);
+    const hasWarmData = Boolean(cachedOverview && cachedOverview.system && cachedOverview.system.os);
+    if (hasWarmData) renderBody(false);
+    refreshData(false, hasWarmData);
     if (liveEnabled) startLiveMonitor();
   }
 

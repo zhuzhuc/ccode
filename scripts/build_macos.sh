@@ -31,7 +31,17 @@ if [[ -n "${CCODE_CODEX_BINARY:-}" ]]; then
   install -m 755 "$CCODE_CODEX_BINARY" "$tools/codex"
   "$tools/codex" --version
 fi
+# Prefer a stable signing identity so macOS TCC remembers folder/accessibility
+# grants across rebuilds instead of re-prompting on every ad-hoc cdhash change.
+SIGN_IDENTITY="${CCODE_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*[0-9A-F]*[[:space:]]*"\([^"]*ccode[^"]*\)".*/\1/Ip' | head -n 1 || true)"
+fi
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*[0-9A-F]*[[:space:]]*"\(\(Developer ID Application\|Apple Development\)[^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 # Xcode can skip signing when only the bundled web resources changed.
-codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$APP"
+codesign --force --sign "$SIGN_IDENTITY" --preserve-metadata=identifier,entitlements,flags "$APP"
 codesign --verify --deep --strict "$APP"
-echo "Built $APP (${CONFIGURATION:-Release})"
+echo "Built $APP (${CONFIGURATION:-Release}, sign=$SIGN_IDENTITY)"

@@ -322,5 +322,152 @@ def test_mentioned_project_file_line_range_extracts_exact_slice(tmp_path):
     assert "line_40 = 40" not in body
 
 
+def test_perf_scoped_telemetry_implicit_home_snapshot_and_code_first_token_streaming(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from ccode import chat_support, macos_tools, task_studio, web
+    from ccode.api_models import ChatRequest
+
+    # 1. Scoped telemetry endpoint must never invoke slow list_windows / list_processes.
+    monkeypatch.setattr(macos_tools, "list_windows", lambda *a, **k: pytest.fail("telemetry scope must not list windows"))
+    monkeypatch.setattr(macos_tools, "list_processes", lambda *a, **k: pytest.fail("telemetry scope must not list processes"))
+    with TestClient(web.app) as client:
+        r = client.get("/api/windows/overview?scope=telemetry")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["supported"] is True and body["scope"] == "telemetry"
+        assert body["system"]["memory"]["total_gb"] > 0
+        assert "windows" not in body and "processes" not in body
+
+    # 2. TaskStudio must skip snapshotting implicit Home directory and skip persisting streaming 'reasoning' events.
+    monkeypatch.setattr(task_studio, "snapshot", lambda *_: pytest.fail("implicit home dir must not be snapshotted"))
+    st = task_studio.TaskStudio(tmp_path / "perf.db")
+    tid = st.start(ChatRequest(message="解释快排", use_tools=True, model="fake"), Path.home())
+    assert st.get_meta(tid)["snapshot_enabled"] is False
+    st.event(tid, {"type": "reasoning", "output": "thinking..."})
+    with st.db() as db:
+        rows = db.execute("SELECT body FROM events WHERE task_id=?", (tid,)).fetchall()
+    assert len(rows) == 1  # only task_start, never reasoning
+
+    # 3. Code-block answers (```python ...) must stream incrementally from the first tokens instead of buffering whole reply.
+    class CodeStreamLlm:
+        async def stream_text(self, prompt):
+            yield "```python\n"
+            yield "print(1)\n"
+            yield "```"
+
+    monkeypatch.setattr(web, "create_llm", lambda **kw: CodeStreamLlm())
+    cid = "ttft-code-stream"
+    res = _run(web.chat(ChatRequest(
+        conversation_id=cid, message="写一段 python 打印 1", use_tools=False, model="fake", stream=True,
+    )))
+    deltas = chat_support._chat_progress[cid].get("deltas", [])
+    assert len(deltas) >= 2, f"Expected incremental streaming deltas, got: {deltas!r}"
+    assert "```python" in deltas[0]
+    assert "print(1)" in res["response"]
+
+
+def test_session_permission_grants_terminal_prefix_memory_and_macos_tcc(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from ccode import chat_support, macos_tools, web
+    from ccode.api_models import ChatRequest
+    from ccode.terminal import TerminalSession
+
+    # 1. Read permission: remember=True auto-approves subsequent reads in SAME conversation only, revocable cleanly.
+    web._read_session_grants.clear()
+    cid_a = "perm-grant-a"
+    cid_b = "perm-grant-b"
+    req_a = ChatRequest(conversation_id=cid_a, message="看看桌面", provider="codex", model="gpt-5.4", stream=True)
+    req_b = ChatRequest(conversation_id=cid_b, message="看看桌面", provider="codex", model="gpt-5.4", stream=True)
+
+    async def flow():
+        seen_events = []
+        orig_delta = web._progress_delta
+
+        def spy_delta(cid, payload):
+            seen_events.append((cid, payload))
+            orig_delta(cid, payload)
+            if isinstance(payload, dict) and payload.get("readApproval"):
+                asyncio.create_task(web.read_decision(web.ReadDecision(
+                    token=payload["readApproval"], allow=True, remember=(cid == cid_a),
+                )))
+
+        monkeypatch.setattr(web, "_progress_delta", spy_delta)
+        # First call prompts and remembers for cid_a
+        assert await web.approve_read(req_a, "Desktop") is True
+        assert any(isinstance(p, dict) and p.get("readApproval") for c, p in seen_events if c == cid_a)
+        seen_events.clear()
+        # Second call in cid_a auto-approves without prompting
+        assert await web.approve_read(req_a, "Desktop") is True
+        assert any(isinstance(p, dict) and p.get("readAutoApproved") for c, p in seen_events if c == cid_a)
+        assert not any(isinstance(p, dict) and p.get("readApproval") for c, p in seen_events if c == cid_a)
+        # Different conversation cid_b MUST still prompt (zero cross-chat leak)
+        seen_events.clear()
+        assert await web.approve_read(req_b, "Desktop") is True
+        assert any(isinstance(p, dict) and p.get("readApproval") for c, p in seen_events if c == cid_b)
+        # Revoking clears cid_a's grant
+        await web.revoke_read_grants(cid_a, web.RevokeReadGrantRequest())
+        assert cid_a not in web._read_session_grants
+
+        # session_all scope auto-approves different tools (Desktop -> Documents) in same conversation
+        cid_all = "perm-grant-all"
+        req_all = ChatRequest(conversation_id=cid_all, message="看看", provider="codex", model="gpt-5.4", stream=True)
+        seen_events.clear()
+
+        def spy_delta_all(cid, payload):
+            seen_events.append((cid, payload))
+            orig_delta(cid, payload)
+            if isinstance(payload, dict) and payload.get("readApproval"):
+                asyncio.create_task(web.read_decision(web.ReadDecision(
+                    token=payload["readApproval"], allow=True, remember=True, scope="session_all",
+                )))
+
+        monkeypatch.setattr(web, "_progress_delta", spy_delta_all)
+        assert await web.approve_read(req_all, "Desktop") is True
+        seen_events.clear()
+        assert await web.approve_read(req_all, "Documents") is True
+        assert any(isinstance(p, dict) and p.get("readAutoApproved") for c, p in seen_events if c == cid_all)
+        perms_resp = await web.chat_permissions(cid_all)
+        assert perms_resp["read_all"] is True
+        await web.revoke_read_grants(cid_all, web.RevokeReadGrantRequest())
+
+    _run(flow())
+
+    # 2. Terminal prefix memory & refined read-only inspection patterns:
+    term = TerminalSession(cwd=str(tmp_path), policy="safe", shell="sh")
+    assert term.classify("docker ps")[0] == "allow"
+    assert term.classify("kubectl get pods")[0] == "allow"
+    assert term.classify("terraform plan")[0] == "allow"
+    assert term.classify("docker rm -f c1")[0] == "approval"
+    assert term.classify("kubectl delete pod foo")[0] == "approval"
+    assert term.classify("terraform apply")[0] == "approval"
+    assert term.classify("pip install pytest")[0] == "approval"
+    pending = _run(term.run("pip install pytest"))
+    assert pending["status"] == "pending"
+    approved = term.approve(pending["approval_id"], True, remember=True)
+    assert approved["remembered_prefix"] == "pip install"
+    assert term.classify("pip install httpx")[0] == "allow"
+    assert term.classify("pip install httpx && rm -rf /tmp/foo")[0] == "approval"
+    assert term.classify("sudo pip install httpx")[0] == "approval"
+    assert term.classify("rm -rf /")[0] == "blocked"
+    assert term.revoke_session_grant("pip install") == []
+    assert term.classify("pip install httpx")[0] == "approval"
+
+    # 3. macOS TCC permission status & whitelisted open-privacy route.
+    perms = macos_tools.get_permissions_status()
+    assert perms["supported"] is True
+    assert "signing" in perms and isinstance(perms["signing"], dict)
+    assert {i["id"] for i in perms["items"]} == {"accessibility", "screen_recording"}
+    opened = []
+    monkeypatch.setattr(macos_tools, "_run_cmd", lambda args, **kw: (opened.append(args) or (0, "", "")))
+    with TestClient(web.app) as client:
+        rp = client.get("/api/windows/permissions")
+        assert rp.status_code == 200 and rp.json()["supported"] is True
+        ro = client.post("/api/windows/open-privacy", json={"pane": "accessibility"})
+        assert ro.status_code == 200 and ro.json()["ok"] is True
+        assert any("Privacy_Accessibility" in str(cmd) for cmd in opened)
+        rbad = client.post("/api/windows/open-privacy", json={"pane": "invalid"})
+        assert rbad.status_code == 422
+
+
 
 

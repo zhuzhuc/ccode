@@ -184,6 +184,7 @@ function setupTerminal() {
         });
         toast(t('term_policy_changed'), 'inf');
         pollTerminal(false);
+        globalThis.ccodeRefreshPermissions?.(typeof conversationId === 'string' ? conversationId : '');
       } catch (err) { toast(err.message, 'err'); await pollTerminal(false); }
     });
   }

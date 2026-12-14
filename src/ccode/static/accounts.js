@@ -44,7 +44,7 @@ window.renderAccountQuota = function () {
     if (row.percent <= 10) number.className = 'quota-low';
     const label = document.createElement('span');
     const short = compactQuotaLabel(row.label);
-    label.textContent = rows.length > 1 ? short : short + codexText('剩余',' remaining');
+    label.textContent = short;
     item.append(label, number);
     button.append(item);
   }
@@ -263,6 +263,30 @@ function pendingModelLabel(provider, preferred) {
   return codexText('上次使用 · ', 'Last used · ') + last.label + codexText('（核验中）', ' (checking)');
 }
 
+let _lastPrewarmKey = '';
+let _lastPrewarmAt = 0;
+window.ccodePrewarmProvider = function (provider, model) {
+  if (!['antigravity', 'codex'].includes(provider)) return;
+  if (provider === 'antigravity' && !model) return;
+  const effort = String(window.ccodeModelTier || '').toLowerCase();
+  const key = `${provider}:${model || ''}:${effort}:${typeof accountSlot === 'function' ? accountSlot(provider) : '1'}`;
+  const now = Date.now();
+  if (key === _lastPrewarmKey && now - _lastPrewarmAt < 25000) return;
+  _lastPrewarmKey = key;
+  _lastPrewarmAt = now;
+  const url = provider === 'antigravity' ? '/api/antigravity/prewarm' : '/api/codex/prewarm';
+  try {
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(typeof profileHeaders === 'function' ? profileHeaders(provider) : {}),
+      },
+      body: JSON.stringify({ model: model || '', effort }),
+    }).catch(() => {});
+  } catch {}
+};
+
 function showCatalog(provider, data, preferred, identityOnly=false) {
   const select = $('modelSelect');
   // An identity response alone does not establish model access.
@@ -275,7 +299,10 @@ function showCatalog(provider, data, preferred, identityOnly=false) {
   select.replaceChildren(...models.map(m => new Option(provider === 'codex' ? codexModelLabel(m.name) : m.label,m.name)));
   if (identityOnly) select.replaceChildren(new Option(pendingModelLabel(provider, preferred), ''));
   selectedModel = select.value = chosen?.name || '';
-  if (selectedModel) bootstraps.get(provider)?.markReady();
+  if (selectedModel) {
+    bootstraps.get(provider)?.markReady();
+    if (!identityOnly) window.ccodePrewarmProvider?.(provider, selectedModel);
+  }
   select.disabled = !selectedModel;
   updateModelBadge();
   window.ccodeSyncCodexPicker?.();

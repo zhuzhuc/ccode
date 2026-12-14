@@ -1067,11 +1067,11 @@
       btn.innerHTML = changeFileIcon(tab.name) + '<span class="cv-tab-name">' + escHtml(tab.name) + '</span><span class="cv-tab-dirty"' + (tab.dirty ? '' : ' hidden') + '>•</span>';
       const pin = document.createElement('button');
       pin.type = 'button';
-      pin.className = 'cv-tab-close';
+      pin.className = 'cv-tab-pin' + (tab.pinned ? ' is-pinned' : '');
       pin.textContent = tab.pinned ? '★' : '☆';
-      pin.title = lang === 'zh' ? '固定标签页' : 'Pin tab';
-      pin.setAttribute('aria-label',pin.title);
-      pin.setAttribute('aria-pressed',String(!!tab.pinned));
+      pin.title = lang === 'zh' ? (tab.pinned ? '取消固定标签页' : '固定标签页') : (tab.pinned ? 'Unpin tab' : 'Pin tab');
+      pin.setAttribute('aria-label', pin.title);
+      pin.setAttribute('aria-pressed', String(!!tab.pinned));
       pin.onclick = ev => {
         ev.stopPropagation();
         tab.pinned = !tab.pinned;
@@ -1114,43 +1114,188 @@
       return '<span class="cv-crumb">' + escHtml(part) + '</span><span class="cv-crumb-sep">›</span>';
     }).join('');
 
-    const ext = String(current.name || '').split('.').pop().toLowerCase();
+    const rawName = String(current.name || '');
+    const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : rawName.toLowerCase();
     const LANG_NAMES = {
-      py: 'Python', js: 'JavaScript', mjs: 'JavaScript', ts: 'TypeScript', tsx: 'TSX', jsx: 'JSX',
-      rs: 'Rust', swift: 'Swift', css: 'CSS', html: 'HTML', json: 'JSON', md: 'Markdown',
-      sh: 'Shell', zsh: 'Zsh', ps1: 'PowerShell', yml: 'YAML', yaml: 'YAML', toml: 'TOML',
-      sql: 'SQL', go: 'Go', java: 'Java', c: 'C', cpp: 'C++', h: 'Header', txt: 'Plain Text',
+      py: 'Python', pyi: 'Python', js: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+      ts: 'TypeScript', tsx: 'TSX', jsx: 'JSX', vue: 'Vue', svelte: 'Svelte',
+      rs: 'Rust', swift: 'Swift', css: 'CSS', scss: 'SCSS', less: 'Less',
+      html: 'HTML', htm: 'HTML', xml: 'XML', fxml: 'FXML', svg: 'SVG', plist: 'Plist',
+      json: 'JSON', jsonc: 'JSONC', md: 'Markdown', markdown: 'Markdown', mdx: 'MDX',
+      sh: 'Shell', bash: 'Bash', zsh: 'Zsh', command: 'Shell', ps1: 'PowerShell', bat: 'Batch', cmd: 'Batch',
+      yml: 'YAML', yaml: 'YAML', toml: 'TOML', ini: 'INI', cfg: 'Config', conf: 'Config',
+      properties: 'Properties', env: 'Env', gitignore: 'Git Ignore',
+      sql: 'SQL', go: 'Go', java: 'Java', kt: 'Kotlin', kts: 'Kotlin', scala: 'Scala',
+      c: 'C', cpp: 'C++', cc: 'C++', cxx: 'C++', h: 'Header', hpp: 'Header',
+      cs: 'C#', php: 'PHP', rb: 'Ruby', dart: 'Dart', txt: 'Plain Text', log: 'Log',
+      png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image',
+      webp: 'WebP Image', bmp: 'BMP Image', ico: 'ICO Image', avif: 'AVIF Image',
+    };
+    const isImage = current.kind === 'image';
+    const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+    const formatImgBytes = (bytes) => {
+      const n = Number(bytes || 0);
+      if (!n) return '';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
     };
     const totalLines = String(current.content || '').split('\n').length;
     const sbLang = pane.querySelector('#cvSbLang');
     const sbLines = pane.querySelector('#cvSbLines');
+    const sbPos = pane.querySelector('#cvSbPos');
     if (sbLang) sbLang.textContent = LANG_NAMES[ext] || (ext ? ext.toUpperCase() : 'Text');
-    if (sbLines) sbLines.textContent = lang === 'zh' ? `${totalLines} 行` : `${totalLines} lines`;
-    const diffText = current.diff || findSavedDiff(current.path);
+    const diffText = isImage ? '' : (current.diff || findSavedDiff(current.path));
     const diffBtn = pane.querySelector('#cvDiffBtn');
     const splitBtn = pane.querySelector('#cvSplitDiffBtn');
     const runBtn = pane.querySelector('#cvRunBtn');
     const editBtn = pane.querySelector('#cvEditBtn');
     const saveBtn = pane.querySelector('#cvSaveBtn');
+    const copyBtn = pane.querySelector('#cvCopyBtn');
+    const wrapBtn = pane.querySelector('#cvWrapBtn');
+    const searchBtn = pane.querySelector('#cvSearchBtn');
+    const searchBar = pane.querySelector('#cvSearchBar');
     const editorEl = pane.querySelector('#cvEditor');
     const linesEl = pane.querySelector('#cvLines');
+    const scrollEl = pane.querySelector('#cvCodeScroll');
+    pane.classList.toggle('is-image-view', isImage);
+    if (scrollEl) scrollEl.classList.toggle('is-image-scroll', isImage);
     if (diffBtn) {
-      diffBtn.hidden = !diffText;
-      diffBtn.classList.toggle('is-on', !!diffText && diffMode);
+      diffBtn.hidden = isImage || !diffText;
+      diffBtn.classList.toggle('is-on', !isImage && !!diffText && diffMode);
     }
     if (splitBtn) {
-      splitBtn.hidden = !(diffText && diffMode);
+      splitBtn.hidden = isImage || !(diffText && diffMode);
       splitBtn.classList.toggle('is-on', splitDiff);
     }
     if (runBtn) {
-      runBtn.hidden = !runCommandForFile(current);
+      runBtn.hidden = isImage || !runCommandForFile(current);
     }
     if (editBtn) {
-      editBtn.classList.toggle('is-on', editMode);
-      editBtn.textContent = editMode ? (lang === 'zh' ? '预览' : 'View') : (lang === 'zh' ? '编辑' : 'Edit');
+      editBtn.hidden = isImage;
+      editBtn.classList.toggle('is-on', !isImage && editMode);
+      editBtn.textContent = editMode ? (zhLoc ? '预览' : 'View') : (zhLoc ? '编辑' : 'Edit');
     }
-    if (saveBtn) saveBtn.hidden = !editMode;
+    if (saveBtn) saveBtn.hidden = isImage || !editMode;
+    if (copyBtn) copyBtn.hidden = isImage;
+    if (wrapBtn) wrapBtn.hidden = isImage;
+    if (searchBtn) searchBtn.hidden = isImage;
+    if (isImage && searchBar) searchBar.hidden = true;
+    if (isImage) editMode = false;
     refreshPendingReview(pane, current);
+    if (isImage) {
+      if (editorEl) editorEl.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const updateImgMeta = (w, h) => {
+        const parts = [];
+        if (w && h) parts.push(`${w} × ${h}`);
+        const sz = formatImgBytes(current.size);
+        if (sz) parts.push(sz);
+        const text = parts.join(' · ') || (zhLoc ? '图片' : 'Image');
+        if (sbLines) sbLines.textContent = text;
+        const badge = linesEl?.querySelector('.cv-img-meta');
+        if (badge) badge.textContent = text;
+      };
+      updateImgMeta(current.width, current.height);
+      const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+      if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+      const rawUrl = '/api/file-raw?' + qRaw.toString();
+      let imgBg = current._imgBg || 'checker';
+      let imgZoom = current._imgZoom || 0; // 0 = fit-to-pane
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-img-view';
+      wrap.dataset.bg = imgBg;
+      wrap.innerHTML =
+        '<div class="cv-img-bar">' +
+          '<div class="cv-img-seg" role="group" aria-label="' + (zhLoc ? '背景底色' : 'Backdrop') + '">' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'checker' ? ' is-on' : '') + '" data-bg="checker">' + (zhLoc ? '网格' : 'Grid') + '</button>' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'light' ? ' is-on' : '') + '" data-bg="light">' + (zhLoc ? '浅底' : 'Light') + '</button>' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'dark' ? ' is-on' : '') + '" data-bg="dark">' + (zhLoc ? '深底' : 'Dark') + '</button>' +
+          '</div>' +
+          '<span class="cv-img-meta"></span>' +
+          '<div class="cv-img-zoom">' +
+            '<button type="button" class="cv-img-zbtn" data-zoom="out" title="' + (zhLoc ? '缩小' : 'Zoom out') + '">−</button>' +
+            '<span class="cv-img-zval"></span>' +
+            '<button type="button" class="cv-img-zbtn" data-zoom="in" title="' + (zhLoc ? '放大' : 'Zoom in') + '">+</button>' +
+            '<button type="button" class="cv-img-zbtn is-pill" data-zoom="actual" title="' + (zhLoc ? '原始尺寸 100%' : 'Actual size') + '">1:1</button>' +
+            '<button type="button" class="cv-img-zbtn is-pill" data-zoom="fit" title="' + (zhLoc ? '适应窗口' : 'Fit to view') + '">' + (zhLoc ? '适应' : 'Fit') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-img-stage">' +
+          '<img class="cv-img-el" alt="' + escHtml(current.name) + '" draggable="false" />' +
+          '<div class="cv-img-err" hidden>' + (zhLoc ? '无法加载此图片预览' : 'Unable to load image preview') + '</div>' +
+        '</div>';
+
+      const imgEl = wrap.querySelector('.cv-img-el');
+      const errEl = wrap.querySelector('.cv-img-err');
+      const stageEl = wrap.querySelector('.cv-img-stage');
+      const zValEl = wrap.querySelector('.cv-img-zval');
+
+      const applyZoom = (nextZoom) => {
+        imgZoom = nextZoom === 0 ? 0 : Math.max(25, Math.min(400, Math.round(nextZoom)));
+        current._imgZoom = imgZoom;
+        const label = imgZoom === 0 ? (zhLoc ? '适应' : 'Fit') : `${imgZoom}%`;
+        if (zValEl) zValEl.textContent = label;
+        if (sbPos) sbPos.textContent = label;
+        wrap.classList.toggle('is-fit', imgZoom === 0);
+        if (imgZoom === 0) {
+          imgEl.style.width = '';
+          imgEl.style.maxWidth = '100%';
+          imgEl.style.maxHeight = '100%';
+        } else {
+          const natW = imgEl.naturalWidth || current.width || 0;
+          imgEl.style.maxWidth = 'none';
+          imgEl.style.maxHeight = 'none';
+          imgEl.style.width = natW ? `${Math.round(natW * imgZoom / 100)}px` : `${imgZoom}%`;
+        }
+      };
+
+      wrap.querySelectorAll('.cv-img-seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          imgBg = btn.dataset.bg || 'checker';
+          current._imgBg = imgBg;
+          wrap.dataset.bg = imgBg;
+          wrap.querySelectorAll('.cv-img-seg-btn').forEach(b => b.classList.toggle('is-on', b === btn));
+        });
+      });
+      wrap.querySelectorAll('.cv-img-zbtn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.zoom;
+          if (act === 'fit') applyZoom(0);
+          else if (act === 'actual') applyZoom(100);
+          else if (act === 'in') applyZoom((imgZoom || 100) + 25);
+          else if (act === 'out') applyZoom((imgZoom || 100) - 25);
+        });
+      });
+      imgEl.addEventListener('dblclick', () => applyZoom(imgZoom === 0 ? 100 : 0));
+      stageEl.addEventListener('wheel', ev => {
+        if (!ev.ctrlKey && !ev.metaKey) return;
+        ev.preventDefault();
+        applyZoom((imgZoom || 100) + (ev.deltaY < 0 ? 20 : -20));
+      }, { passive: false });
+      imgEl.addEventListener('load', () => {
+        errEl.hidden = true;
+        imgEl.hidden = false;
+        if (imgEl.naturalWidth && imgEl.naturalHeight) {
+          current.width = imgEl.naturalWidth;
+          current.height = imgEl.naturalHeight;
+          updateImgMeta(current.width, current.height);
+        }
+        applyZoom(imgZoom);
+      });
+      imgEl.addEventListener('error', () => {
+        imgEl.hidden = true;
+        errEl.hidden = false;
+      });
+      imgEl.src = rawUrl;
+      linesEl.replaceChildren(wrap);
+      updateImgMeta(current.width, current.height);
+      applyZoom(imgZoom);
+      return;
+    }
+    if (sbLines) sbLines.textContent = zhLoc ? `${totalLines} 行` : `${totalLines} lines`;
+    if (sbPos) sbPos.textContent = zhLoc ? '行 1' : 'Ln 1';
     if (editorEl && linesEl) {
       editorEl.hidden = !editMode;
       linesEl.hidden = editMode;
@@ -1262,7 +1407,7 @@
       const data = await r.json();
       if (options.treeVersion != null && options.treeVersion !== treeVersion) return;
       const idx = openTabs.findIndex(t => t.path === data.path);
-      const entry = {...data, _lines: null, diff: options.diff || '', startLine: options.startLine || null, endLine: options.endLine || null};
+      const entry = {...data, _lines: null, _loadedAt: Date.now(), diff: options.diff || '', startLine: options.startLine || null, endLine: options.endLine || null};
       if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;
       if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned};
       else openTabs.push(entry);
@@ -1292,7 +1437,7 @@
   document.addEventListener('keydown', ev => {
     if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'f') {
       const pane = document.getElementById('codeViewerPane');
-      if (pane && !pane.hidden && !pane.classList.contains('is-terminal-only')) {
+      if (pane && !pane.hidden && !pane.classList.contains('is-terminal-only') && !pane.classList.contains('is-image-view')) {
         ev.preventDefault();
         pane.querySelector('#cvSearchBtn')?.click();
       }
@@ -1453,6 +1598,7 @@
       }
       if (typeof saveSettings === 'function') saveSettings();
       if (typeof updateModelBadge === 'function') updateModelBadge();
+      window.ccodePrewarmProvider?.(selectedProvider, modelName);
     }
   }
 

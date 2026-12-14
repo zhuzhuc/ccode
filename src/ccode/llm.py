@@ -511,6 +511,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "prompt": prompt,
             "stream": False,
+            "keep_alive": "15m",
             # Ask Ollama to constrain decoding to JSON — removes most parse failures.
             "format": "json",
             "options": {"temperature": 0.1, "num_predict": output_budget("tool")},
@@ -534,6 +535,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "prompt": prompt,
             "stream": False,
+            "keep_alive": "15m",
             "options": {"temperature": 0.7, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()
@@ -566,6 +568,7 @@ class OllamaProvider(LLMProvider):
             "messages": messages,
             "tools": tools,
             "stream": False,
+            "keep_alive": "15m",
             "options": {"temperature": 0.1, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()
@@ -605,6 +608,7 @@ class OllamaProvider(LLMProvider):
             "messages": messages,
             "tools": tools,
             "stream": True,
+            "keep_alive": "15m",
             "options": {"temperature": 0.1, "num_predict": budget},
         }
         think_flag = self._ollama_think_param()

@@ -71,6 +71,7 @@ class TerminalApproveRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     id: int
     allow: bool = False
+    remember: bool = False
 
 
 class TerminalPolicyRequest(BaseModel):

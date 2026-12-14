@@ -136,7 +136,7 @@ async def status():
 
 async def signed_in(*, reuse=False):
     verified = _verified_at.get(profile.get())
-    if reuse and verified is not None and time.monotonic() - verified < 60:
+    if reuse and verified is not None and time.monotonic() - verified < 300:
         return True
     code, _ = await command("login", "--status")
     _verified_at[profile.get()] = time.monotonic() if code == 0 else None
@@ -151,13 +151,17 @@ async def inspect_account(publish=None):
     if publish:
         publish("identity", {"loggedIn": True})
     code, output = await command("models")
-    return {"loggedIn": True, "models": [] if code else parse_models(output), "limits": []}
+    models = [] if code else parse_models(output)
+    if models and prewarm_enabled:
+        prepare_next(models[0]["name"])
+    return {"loggedIn": True, "models": models, "limits": []}
 
 
 @router.post("/login")
 async def login():
     global _login, _login_slot
     _verified_at.pop(profile.get(), None)
+    await clear_prepared()
     if _login:
         raise HTTPException(409, "请在浏览器中完成 Google 登录。")
     _login_slot = profile.get()
@@ -186,6 +190,7 @@ async def cancel():
 @router.post("/logout")
 async def logout():
     _verified_at.pop(profile.get(), None)
+    await clear_prepared()
     if _login:
         raise HTTPException(409, "请先取消登录。")
     code, _ = await command("logout")
@@ -194,46 +199,375 @@ async def logout():
     return {"ok": True}
 
 
-async def generate(request, context, delta, *, activity=None):
+_EFFORTS = {"none", "low", "medium", "high", "xhigh", "max"}
+_MODEL_EFFORT_SUFFIX_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", re.IGNORECASE)
+_VALID_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._/-]{1,127}")
+
+prewarm_enabled = False
+_standby: dict[tuple[str, str, str], tuple["StreamSession", asyncio.Task]] = {}
+_convo_sessions: dict[tuple[str, str], "StreamSession"] = {}
+_CONVO_MAX_WARM = 3
+_WARM_IDLE_TTL = 300.0
+
+
+def _effective_effort(model: str, raw_effort: str = "") -> str:
+    # Models whose effort tier is baked into the slug (e.g. gemini-4-hydrogen-high)
+    # reject a mismatched --effort flag with status=ERROR.
+    if _MODEL_EFFORT_SUFFIX_RE.search(str(model or "")):
+        return ""
+    eff = str(raw_effort or "").strip().lower()
+    return eff if eff in _EFFORTS else ""
+
+
+def _build_prompt(request, context):
     from ccode.account_tools import instructions
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{1,127}", request.model):
-        raise HTTPException(400, "请刷新 Antigravity 模型列表。")
-    if not await signed_in(reuse=True):
-        raise HTTPException(401, "请先登录 Google Antigravity。")
     prompt = instructions(request) + "\n"
     if context:
         prompt += "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\n"
     prompt += "Current message:\n" + request.message
-    payload = {"event": "user", "message": {"content": [{"type": "text", "text": prompt}]}}
-    async with process("--input-format", "stream-json", "--output-format", "stream-json",
-                       "--model", request.model, "--mode", "plan", "--sandbox",
-                       "--disable-slash-commands", "--print-timeout", "5m", pipe=True) as child:
-        child.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
-        await child.stdin.drain()
+    return prompt
+
+
+def _cli_args_for_model(model: str, effort: str = ""):
+    args = [
+        "--input-format", "stream-json", "--output-format", "stream-json",
+        "--model", model, "--mode", "plan", "--sandbox",
+        "--disable-slash-commands", "--print-timeout", "5m",
+    ]
+    eff = _effective_effort(model, effort)
+    if eff:
+        args.extend(["--effort", eff])
+    return args
+
+
+def _cli_args(request):
+    return _cli_args_for_model(request.model, getattr(request, "reasoning_effort", "") or "")
+
+
+async def _run_stream_turn(child, text, delta, *, activity=None, progress=None, close_stdin=True, thought_key="agy-thought"):
+    payload = {"event": "user", "message": {"content": [{"type": "text", "text": text}]}}
+    child.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
+    await child.stdin.drain()
+    if close_stdin:
         child.stdin.close()
-        chunks = []
-        async for line in child.stdout:
-            try:
-                data = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            if data.get("event") == "init" and activity:
+    chunks = []
+    thought_chunks = []
+    last_thought_emit = 0.0
+    async for line in child.stdout:
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("event") == "init":
+            if progress:
+                progress("waiting")
+            if activity:
                 activity("Antigravity 已启动，正在处理本轮消息。")
-            step = data.get("step_update") or {}
-            if step.get("step_type") == "agent_response" and step.get("text_delta"):
-                chunks.append(step["text_delta"])
-                delta(step["text_delta"])
-            if data.get("event") == "result":
-                result = data.get("result") or {}
-                reply = result.get("response") or "".join(chunks)
-                if result.get("status") != "SUCCESS" or not reply.strip():
-                    break
-                stats = result.get("usage") or {}
-                return reply, {"prompt_tokens": stats.get("input_tokens"), "completion_tokens": stats.get("output_tokens"),
-                               "cached_tokens": stats.get("cache_read_tokens")}
+        step = data.get("step_update") or {}
+        step_type = str(step.get("step_type") or "").lower()
+        thought_delta = step.get("thought_delta") or step.get("thinking_delta") or (
+            step.get("text_delta") if any(k in step_type for k in ("thought", "thinking", "reason")) else ""
+        )
+        if thought_delta and isinstance(thought_delta, str) and activity:
+            thought_chunks.append(thought_delta)
+            now_ts = time.monotonic()
+            if now_ts - last_thought_emit >= 0.12 or len(thought_chunks) == 1:
+                last_thought_emit = now_ts
+                thought_text = "".join(thought_chunks).strip()
+                if thought_text:
+                    activity(thought_text[:6000], thought_key)
+        if step_type == "agent_response" and step.get("text_delta"):
+            chunks.append(step["text_delta"])
+            delta(step["text_delta"])
+        if data.get("event") == "result":
+            result = data.get("result") or {}
+            reply = result.get("response") or "".join(chunks)
+            if result.get("status") != "SUCCESS" or not reply.strip():
+                break
+            stats = result.get("usage") or {}
+            return reply, {"prompt_tokens": stats.get("input_tokens"), "completion_tokens": stats.get("output_tokens"),
+                           "cached_tokens": stats.get("cache_read_tokens")}
+    return None
+
+
+class StreamSession:
+    """Reuses one warm `agy --input-format stream-json` process across turns and CCODE_READ rounds."""
+    def __init__(self, child, *, tmpdir=None, signature=None):
+        self.child = child
+        self._tmpdir = tmpdir
+        self.signature = signature
+        self.alive = True
+        self.round = 0
+        self.history_len: int | None = None
+        self.last_used = time.monotonic()
+        self._reaper: asyncio.Task | None = None
+
+    async def send_turn(self, text, delta, *, activity=None, progress=None):
+        if not self.alive or getattr(self.child, "returncode", None) is not None:
+            self.alive = False
+            return None
+        self.round += 1
+        self.last_used = time.monotonic()
+        if progress:
+            progress("waiting" if self.round > 1 else "connecting")
+        key = "agy-thought" if self.round == 1 else f"agy-thought-{self.round}"
+        try:
+            res = await _run_stream_turn(
+                self.child, text, delta, activity=activity, progress=progress,
+                close_stdin=False, thought_key=key,
+            )
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.alive = False
+            return None
+        if res is None:
+            self.alive = False
+        else:
+            self.last_used = time.monotonic()
+        return res
+
+    async def close(self):
+        self.alive = False
+        if self._reaper and not self._reaper.done():
+            self._reaper.cancel()
+        self._reaper = None
+        child = self.child
+        try:
+            if child.stdin and not child.stdin.is_closing():
+                child.stdin.close()
+        except Exception:
+            pass
+        if getattr(child, "returncode", None) is None:
+            try:
+                child.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(child.wait(), 1.5)
+            except asyncio.TimeoutError:
+                try:
+                    child.kill()
+                    await child.communicate()
+                except Exception:
+                    pass
+        if self._tmpdir is not None:
+            try:
+                self._tmpdir.cleanup()
+            except Exception:
+                pass
+            self._tmpdir = None
+
+
+async def _spawn_persistent(model: str, effort: str = "", signature=None) -> StreamSession:
+    tmpdir = tempfile.TemporaryDirectory(prefix="ccode-agy-")
+    try:
+        child = await asyncio.create_subprocess_exec(
+            executable(), *_cli_args_for_model(model, effort),
+            cwd=tmpdir.name, env=environment(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+    except OSError as exc:
+        tmpdir.cleanup()
+        raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
+    return StreamSession(child, tmpdir=tmpdir, signature=signature)
+
+
+def prepare_next(model: str, effort: str = ""):
+    """Pre-spawn a standby `agy` process in the background so Turn 1 init drops from ~5.5s to ~1.1s."""
+    if not prewarm_enabled or _login or not model or not _VALID_MODEL_RE.fullmatch(model):
+        return
+    slot = profile.get()
+    eff = _effective_effort(model, effort)
+    key = (slot, model, eff)
+    existing = _standby.get(key)
+    if existing and existing[0].alive and getattr(existing[0].child, "returncode", None) is None:
+        return
+
+    async def _boot():
+        try:
+            # Cap standby pool to 2 processes across models/profiles.
+            while len(_standby) >= 2:
+                old_key = next(iter(_standby))
+                old_sess, old_task = _standby.pop(old_key)
+                if not old_task.done():
+                    old_task.cancel()
+                await old_sess.close()
+            sess = await _spawn_persistent(model, eff)
+        except Exception:
+            return
+        async def _expire():
+            try:
+                await asyncio.sleep(_WARM_IDLE_TTL)
+            except asyncio.CancelledError:
+                return
+            pair = _standby.get(key)
+            if pair and pair[0] is sess:
+                _standby.pop(key, None)
+                await sess.close()
+        reaper = asyncio.create_task(_expire())
+        _standby[key] = (sess, reaper)
+
+    try:
+        asyncio.get_running_loop().create_task(_boot())
+    except RuntimeError:
+        pass
+
+
+def _convo_signature(request):
+    return (
+        request.model,
+        _effective_effort(request.model, getattr(request, "reasoning_effort", "") or ""),
+        getattr(request, "mode", "ask"),
+        bool(getattr(request, "use_tools", False)),
+        str(getattr(request, "folder_path", "") or ""),
+    )
+
+
+async def acquire_conversation_session(request, cid: str, *, reset: bool = False, history_len: int | None = None) -> tuple[StreamSession, bool]:
+    """Acquire a warm conversation-bound `agy` session (0ms init on Turn 2+, ~1.1s on pre-spawned Turn 1)."""
+    if not _VALID_MODEL_RE.fullmatch(request.model):
+        raise HTTPException(400, "请刷新 Antigravity 模型列表。")
+    slot = profile.get()
+    ckey = (slot, cid)
+    sig = _convo_signature(request)
+
+    existing = _convo_sessions.get(ckey)
+    if existing is not None:
+        alive = existing.alive and getattr(existing.child, "returncode", None) is None
+        expired = (time.monotonic() - existing.last_used) > _WARM_IDLE_TTL
+        history_matches = (history_len is None) or (existing.history_len == history_len)
+        if alive and not expired and not reset and history_matches and existing.signature == sig and existing.round > 0:
+            if existing._reaper and not existing._reaper.done():
+                existing._reaper.cancel()
+                existing._reaper = None
+            existing.last_used = time.monotonic()
+            return existing, True
+        _convo_sessions.pop(ckey, None)
+        await existing.close()
+
+    if not await signed_in(reuse=True):
+        raise HTTPException(401, "请先登录 Google Antigravity。")
+
+    # Claim pre-spawned standby process if available.
+    skey = (slot, sig[0], sig[1])
+    sess = None
+    pair = _standby.pop(skey, None)
+    if pair is not None:
+        cand, reaper = pair
+        if not reaper.done():
+            reaper.cancel()
+        if cand.alive and getattr(cand.child, "returncode", None) is None:
+            cand.signature = sig
+            sess = cand
+        else:
+            await cand.close()
+    if sess is None:
+        sess = await _spawn_persistent(sig[0], sig[1], signature=sig)
+
+    # Evict oldest warm conversation session if over capacity.
+    while len(_convo_sessions) >= _CONVO_MAX_WARM:
+        oldest_key = min(_convo_sessions, key=lambda k: _convo_sessions[k].last_used)
+        old = _convo_sessions.pop(oldest_key)
+        await old.close()
+    _convo_sessions[ckey] = sess
+    if prewarm_enabled:
+        prepare_next(sig[0], sig[1])
+    return sess, False
+
+
+async def finish_conversation_session(cid: str, sess: StreamSession, *, keep: bool = True, history_len: int | None = None):
+    slot = profile.get()
+    ckey = (slot, cid)
+    if not keep or not sess.alive or getattr(sess.child, "returncode", None) is not None:
+        if _convo_sessions.get(ckey) is sess:
+            _convo_sessions.pop(ckey, None)
+        await sess.close()
+        return
+    if history_len is not None:
+        sess.history_len = history_len
+    sess.last_used = time.monotonic()
+    if sess._reaper and not sess._reaper.done():
+        sess._reaper.cancel()
+    async def _reap():
+        try:
+            await asyncio.sleep(_WARM_IDLE_TTL)
+        except asyncio.CancelledError:
+            return
+        if _convo_sessions.get(ckey) is sess:
+            _convo_sessions.pop(ckey, None)
+            await sess.close()
+    sess._reaper = asyncio.create_task(_reap())
+
+
+async def invalidate_conversation(cid: str):
+    if not cid:
+        return
+    for key in [k for k in list(_convo_sessions) if k[1] == cid]:
+        sess = _convo_sessions.pop(key, None)
+        if sess is not None:
+            await sess.close()
+
+
+async def clear_prepared(all_profiles: bool = False):
+    slot = profile.get()
+    for key in list(_standby):
+        if all_profiles or key[0] == slot:
+            sess, reaper = _standby.pop(key)
+            if not reaper.done():
+                reaper.cancel()
+            await sess.close()
+    for key in list(_convo_sessions):
+        if all_profiles or key[0] == slot:
+            sess = _convo_sessions.pop(key)
+            await sess.close()
+
+
+@router.post("/prewarm")
+async def prewarm_endpoint(body: dict | None = None):
+    data = body or {}
+    model = str(data.get("model") or "").strip()
+    effort = str(data.get("effort") or "").strip()
+    if model and _VALID_MODEL_RE.fullmatch(model) and prewarm_enabled:
+        prepare_next(model, effort)
+    return {"ok": True}
+
+
+@asynccontextmanager
+async def open_session(request):
+    if not _VALID_MODEL_RE.fullmatch(request.model):
+        raise HTTPException(400, "请刷新 Antigravity 模型列表。")
+    if not await signed_in(reuse=True):
+        raise HTTPException(401, "请先登录 Google Antigravity。")
+    async with process(*_cli_args(request), pipe=True) as child:
+        session = StreamSession(child)
+        try:
+            yield session
+        finally:
+            try:
+                if child.stdin and not child.stdin.is_closing():
+                    child.stdin.close()
+            except Exception:
+                pass
+
+
+async def generate(request, context, delta, *, activity=None, progress=None):
+    if not _VALID_MODEL_RE.fullmatch(request.model):
+        raise HTTPException(400, "请刷新 Antigravity 模型列表。")
+    if not await signed_in(reuse=True):
+        raise HTTPException(401, "请先登录 Google Antigravity。")
+    prompt = _build_prompt(request, context)
+    if progress:
+        progress("connecting")
+    async with process(*_cli_args(request), pipe=True) as child:
+        res = await _run_stream_turn(child, prompt, delta, activity=activity, progress=progress, close_stdin=True)
+        if res is not None:
+            return res
     raise HTTPException(502, "Antigravity 未完成回复，请检查登录、模型及可用额度。")
+
+
+generate._ccode_native = True
 
 
 @router.get("/limits")

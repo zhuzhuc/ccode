@@ -98,8 +98,8 @@ class Session:
         return self.pending.pop(0) if self.pending else await self.receive()
 
 
-EVENTS = {"account/rateLimits/updated", "error", "account/login/completed", "item/agentMessage/delta", "item/completed",
-          "turn/completed", "thread/tokenUsage/updated"}
+EVENTS = {"account/rateLimits/updated", "error", "account/login/completed", "item/agentMessage/delta",
+          "item/reasoning/summaryTextDelta", "item/completed", "turn/completed", "thread/tokenUsage/updated"}
 
 
 def private_environment():
@@ -162,6 +162,7 @@ prewarm_enabled = False
 _warming = {}
 _ready = {}
 _catalogs = {}
+_accounts = {}
 
 
 async def _prepare(slot):
@@ -172,7 +173,7 @@ async def _prepare(slot):
         return  # Optional optimization. The normal start path reports errors.
     pair = _ready[slot] = (manager, rpc)
     try:
-        await asyncio.sleep(90)
+        await asyncio.sleep(300)
     finally:
         if _ready.get(slot) is pair:
             _ready.pop(slot)
@@ -197,9 +198,10 @@ def prepare_next():
 
 
 async def clear_prepared(all_profiles=False):
-    slots = set(_catalogs) | set(_warming) if all_profiles else [profile.get()]
+    slots = set(_catalogs) | set(_warming) | set(_accounts) if all_profiles else [profile.get()]
     for slot in slots:
         _catalogs.pop(slot, None)
+        _accounts.pop(slot, None)
         task = _warming.get(slot)
         if task:
             task.cancel()
@@ -241,9 +243,19 @@ async def verified_models(rpc, info, requested=None):
     return models
 
 
-async def account(rpc):
+async def account(rpc, *, reuse=False):
+    slot = profile.get()
+    if reuse:
+        cached = _accounts.get(slot)
+        if cached and time.monotonic() - cached[1] < 300:
+            return cached[0]
     info = (await rpc.call("account/read", {"refreshToken": False})).get("account") or {}
-    return info if info.get("type") == "chatgpt" else {}
+    valid = info if info.get("type") == "chatgpt" else {}
+    if valid:
+        _accounts[slot] = (valid, time.monotonic())
+    else:
+        _accounts.pop(slot, None)
+    return valid
 
 
 async def catalog(rpc):
@@ -396,10 +408,17 @@ async def logout():
     return await bounded(sign_out())
 
 
+@router.post("/prewarm")
+async def prewarm_endpoint():
+    if prewarm_enabled:
+        prepare_next()
+    return {"ok": True}
+
+
 async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None):
     from ccode.account_tools import instructions
     async with chat_session() as rpc:
-        info = await account(rpc)
+        info = await account(rpc, reuse=prewarm_enabled)
         if not info:
             raise HTTPException(401, "请在模型设置中登录 ChatGPT。")
         model = next((m for m in await verified_models(rpc, info, request.model) if m["name"] == request.model), None)
@@ -422,11 +441,14 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         if activity and model["efforts"] and effort != "none":
             params["summary"] = "auto"
         turn = (await rpc.call("turn/start", params))["turn"]["id"]
+        prepare_next()
         if progress:
             progress("waiting")
         if activity:
             activity("Codex 已接收消息，正在生成回复。")
         chunks, final, usage = [], "", {}
+        reasoning_live: dict[str, list[str]] = {}
+        last_summary_emit = 0.0
         while True:
             try:
                 msg = await asyncio.wait_for(rpc.event(), 120)
@@ -449,6 +471,19 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                     raise turn_error(data.get("error"))
                 if progress:
                     progress("retrying")
+                continue
+            if name == "item/reasoning/summaryTextDelta" and activity:
+                piece = data.get("delta") or data.get("text") or ""
+                if isinstance(piece, str) and piece:
+                    rid = str(data.get("itemId") or data.get("item_id") or "turn")
+                    buf = reasoning_live.setdefault(rid, [])
+                    buf.append(piece)
+                    now_ts = time.monotonic()
+                    if now_ts - last_summary_emit >= 0.12 or len(buf) == 1:
+                        last_summary_emit = now_ts
+                        public = "".join(buf).strip()
+                        if public:
+                            activity(public[:6000], "summary-" + rid)
                 continue
             if name == "item/completed" and data["item"].get("type") == "reasoning":
                 summary = data["item"].get("summary") or []

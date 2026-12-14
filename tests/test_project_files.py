@@ -321,3 +321,40 @@ def test_streaming_line_range_read_over_1mb_symbol_outline_and_large_mention_car
     assert 'Large file index' in body
     assert 'final_hook' in body
     assert 'start_line' in body
+
+
+def test_file_view_and_raw_image_preview(tmp_path, monkeypatch):
+    import struct
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    # Minimal valid PNG header with width=320, height=180
+    png_bytes = (
+        b'\x89PNG\r\n\x1a\n'
+        + struct.pack('>I', 13) + b'IHDR'
+        + struct.pack('>IIBBBBB', 320, 180, 8, 6, 0, 0, 0)
+        + b'\x00\x00\x00\x00'
+    )
+    img_path = tmp_path / 'preview.png'
+    img_path.write_bytes(png_bytes)
+    bin_path = tmp_path / 'blob.bin'
+    bin_path.write_bytes(b'\x00\x01\x02\x03')
+
+    monkeypatch.setattr(web, 'resolve_project', lambda cid=None: str(tmp_path))
+    client = TestClient(web.app)
+
+    r_meta = client.get('/api/file-view', params={'path': str(img_path)})
+    assert r_meta.status_code == 200
+    meta = r_meta.json()
+    assert meta['kind'] == 'image'
+    assert meta['mime'] == 'image/png'
+    assert meta['width'] == 320 and meta['height'] == 180
+    assert meta['size'] == len(png_bytes)
+
+    r_raw = client.get('/api/file-raw', params={'path': str(img_path)})
+    assert r_raw.status_code == 200
+    assert r_raw.headers['content-type'].startswith('image/png')
+    assert r_raw.content == png_bytes
+
+    r_bin = client.get('/api/file-raw', params={'path': str(bin_path)})
+    assert r_bin.status_code == 415

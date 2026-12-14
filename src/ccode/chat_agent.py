@@ -567,7 +567,12 @@ with legal, authorized security research and CTFs!
         tail_prompt += _model_prompt_hint(request.provider, request.model)
         if request._resume_context:
             tail_prompt += '\n\n## Recovery checkpoint\n' + request._resume_context
-        memory = await refresh_memory(memory_store, conversation_id, conversation[:-1], client, model=request.model)
+        # On interactive streaming turns, use immediate extractive memory (<1ms) so long
+        # conversations never stall TTFT behind an extra synchronous summarization LLM call.
+        memory = await refresh_memory(
+            memory_store, conversation_id, conversation[:-1],
+            None if request.stream else client, model=request.model,
+        )
         tail_prompt += memory_prompt(memory)
 
         # Native tool callers already receive tool schemas out-of-band; avoid sending 5k-8k duplicate prose tokens.
@@ -610,6 +615,45 @@ with legal, authorized security research and CTFs!
                 if not _chat_steering.get(conversation_id):
                     return result
 
+        def _hold_stream_prefix(text: str, *, allow_tools: bool) -> bool:
+            """Hold only a tiny ambiguous prefix that could become a <think> or raw tool-JSON block.
+
+            Never suppress streaming for ordinary Markdown code blocks (```python, ```svg),
+            inline code (`foo`), HTML/SVG, or prose — those should hit the screen on token 1.
+            """
+            s = text.lstrip()
+            if not s:
+                return True
+            low = s.lower()
+            if low.startswith("<"):
+                # Only hold potential <think> or <tool_call> tags, never <svg> or normal HTML.
+                if low.startswith("<think>") or (len(low) < 7 and "<think>".startswith(low)):
+                    return True
+                if allow_tools and (low.startswith("<tool_call") or (len(low) < 10 and "<tool_call".startswith(low))):
+                    return True
+                return False
+            if s.startswith("{"):
+                # Could be a raw {"tool": ...} directive; confirm within ~24 chars.
+                compact = re.sub(r"\s+", "", s[:32])
+                if '{"tool"' in compact or '"tool":' in compact:
+                    return True
+                return len(compact) < 12 and '{"tool"'.startswith(compact)
+            if allow_tools and s.startswith("`"):
+                # Only hold ```json fences that might wrap a fallback tool call; stream ```python / `code` immediately.
+                if s.startswith("```"):
+                    first_line = s.split("\n", 1)[0].strip().lower()
+                    if "\n" not in s:
+                        return len(first_line) <= 7 and ("```json".startswith(first_line) or first_line == "```")
+                    if first_line in {"```", "```json"}:
+                        body = s.split("\n", 1)[1].lstrip()
+                        if not body:
+                            return True
+                        compact = re.sub(r"\s+", "", body[:32])
+                        return '{"tool"' in compact or '"tool":' in compact or (len(compact) < 12 and '{"tool"'.startswith(compact))
+                    return False
+                return len(s) < 3 and "```".startswith(s)
+            return False
+
         async def guided_native(messages, schemas):
             while True:
                 for message in take_steering():
@@ -651,15 +695,20 @@ with legal, authorized security research and CTFs!
                         if delta:
                             content_parts.append(delta)
                             joined = "".join(content_parts)
-                            if not buffered:
-                                if not emitted and joined.lstrip().startswith(("{", "`", "<")):
+                            if not emitted:
+                                if _hold_stream_prefix(joined, allow_tools=bool(schemas)):
                                     buffered = True
-                                elif '```json' in joined or '{"tool"' in joined or '"tool":' in joined:
+                                elif not tool_calls:
+                                    # Prefix is confirmed ordinary text/code — flush held prefix immediately!
+                                    buffered = False
+                                    _progress_delta(conversation_id, joined)
+                                    emitted = True
+                            else:
+                                if not buffered and ('```json' in joined or '{"tool"' in joined or '"tool":' in joined):
                                     # Stop streaming raw tool-call JSON into the user bubble.
                                     buffered = True
-                            if not buffered and not tool_calls:
-                                _progress_delta(conversation_id, delta)
-                                emitted = True
+                                if not buffered and not tool_calls:
+                                    _progress_delta(conversation_id, delta)
                     if _chat_steering.get(conversation_id):
                         _progress_reset(conversation_id)
                         continue
@@ -724,11 +773,15 @@ with legal, authorized security research and CTFs!
                             response += chunk
                             if not response.strip():
                                 continue
-                            if not emitted and response.lstrip().startswith(("{", "`", "<")):
-                                buffered = True
-                            if not buffered:
+                            if not emitted:
+                                if _hold_stream_prefix(response, allow_tools=False):
+                                    buffered = True
+                                else:
+                                    buffered = False
+                                    _progress_delta(conversation_id, response)
+                                    emitted = True
+                            elif not buffered:
                                 _progress_delta(conversation_id, chunk)
-                                emitted = True
                     finally:
                         if hasattr(client, "set_reasoning_sink"):
                             client.set_reasoning_sink(None)

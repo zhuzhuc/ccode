@@ -208,6 +208,7 @@ class HarnessTurn {
     this.finished = restored; this.text = ''; this.committed = false; this.lastPlan = ''; this.planCount = 0;
     this._raf = 0; this._trailingTimer = 0;
     this._userToggledActivity = false;
+    this._liveStatus = '';
     this._reasoningEl = null;
     this._reasoningChunks = [];
     this._thinkingStartTs = 0;
@@ -219,9 +220,9 @@ class HarnessTurn {
     this.root.setAttribute('aria-label', lang === 'zh' ? '助手回复' : 'Assistant response');
     const pendingText = this.mode === 'plan'
       ? (lang === 'zh' ? '正在分析并规划方案…' : 'Planning…')
-      : 'Thinking…';
+      : (lang === 'zh' ? '正在思考…' : 'Thinking…');
     this.root.innerHTML = '<div class="harness-pending" role="status"><span class="harness-orbit"></span><span class="hp-shimmer">' + pendingText + '</span></div>' +
-      '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-meta"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden>Working</div></details>' +
+      '<details class="harness-activity" hidden open><summary><span class="ha-orbit"></span><span class="ha-label"></span><span class="ha-meta"></span><span class="ha-duration"></span>' + harnessIcons.chevron + '</summary><ol class="harness-steps"></ol><div class="harness-live-foot" hidden></div></details>' +
       '<div class="harness-answer text" hidden></div>';
     this.pending = this.root.querySelector('.harness-pending');
     this.activity = this.root.querySelector('.harness-activity');
@@ -317,6 +318,33 @@ class HarnessTurn {
     this.updateHeading();
     if (!this.finished) scrollDown();
   }
+  _localizeLiveStatus(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    if (zh) return clean;
+    if (/Antigravity\s*已启动/.test(clean)) return 'Antigravity connected, processing…';
+    if (/已读取结果，正在等待模型分析/.test(clean)) return 'Result loaded, analyzing…';
+    if (/正在等待/.test(clean)) return 'Waiting for model response…';
+    return clean;
+  }
+  setLiveStatus(text) {
+    if (this.finished || this.text) return;
+    const clean = this._localizeLiveStatus(text);
+    if (!clean) return;
+    this._liveStatus = clean;
+    if (!this.steps.size) {
+      const shimmer = this.pending?.querySelector?.('.hp-shimmer');
+      if (shimmer) shimmer.textContent = clean;
+      if (this.pending) this.pending.hidden = false;
+    } else if (this.liveFoot) {
+      this.liveFoot.innerHTML = '<span class="hlf-dot" aria-hidden="true"></span><span class="hlf-text"></span>';
+      const tx = this.liveFoot.querySelector('.hlf-text');
+      if (tx) tx.textContent = clean;
+      this.liveFoot.hidden = false;
+    }
+    this.updateHeading();
+  }
   step(step) {
     if (!step || ['note', 'finish'].includes(step.tool)) return;
     if (step.type === 'verification') {
@@ -328,11 +356,20 @@ class HarnessTurn {
       return;
     }
     if (step.type === 'reasoning') {
-      if (step.id === 'activity' || String(step.id).startsWith('summary-')) {
-        const zh = typeof lang === 'undefined' || lang === 'zh';
-        this._activityLabel = step.id === 'activity' ? (zh ? '执行过程' : 'Activity') : (zh ? '思考摘要' : 'Thinking summary');
+      const text = step.output || step.content || step.summary || '';
+      if (step.id === 'activity') {
+        // Transient lifecycle heartbeat (e.g. "Antigravity connected"): render inline in pending/liveFoot
+        // instead of creating a duplicate collapsed "Activity" block below harness-activity.
+        this.setLiveStatus(text);
+        return;
       }
-      this.showReasoning(step.output || step.content || step.summary || '', { id: step.id || '', replace: Boolean(step.replace), durationMs: Number(step.duration_ms || 0) || 0 });
+      if (String(step.id || '').startsWith('summary-') || String(step.id || '').startsWith('agy-thought')) {
+        const zh = typeof lang === 'undefined' || lang === 'zh';
+        this._activityLabel = String(step.id || '').startsWith('summary-')
+          ? (zh ? '思考摘要' : 'Thinking summary')
+          : (zh ? '思考过程' : 'Thinking');
+      }
+      this.showReasoning(text, { id: step.id || '', replace: Boolean(step.replace), durationMs: Number(step.duration_ms || 0) || 0 });
       if (step.id) {
         const idx = this.events.findIndex(e => e.type === 'reasoning' && e.id === step.id);
         if (idx >= 0) this.events[idx] = {...step};
@@ -440,7 +477,22 @@ class HarnessTurn {
     item.querySelector('.hs-title').title = merged.summary || merged.tool;
     let command=item.querySelector('.hs-command');
     if(!command){command=document.createElement('div');command.className='hs-command';item.querySelector('.hs-output').prepend(command);}
-    command.textContent='$ ' + (merged.command || merged.summary || merged.tool);
+    const nonShellTools = new Set([
+      'project_file_read', 'project_file_search', 'project_file_write', 'project_file_patch', 'project_file_outline',
+      'host_file_read', 'host_file_list', 'host_folder_read', 'local_read', 'web_search', 'search_web', 'search_string',
+      'host_info', 'mac_system_info', 'win_system_info', 'mac_window_list', 'win_window_list',
+      'mac_window_control', 'win_window_control', 'mac_screenshot', 'win_screenshot',
+      'mac_network_services', 'win_network_services',
+    ]);
+    const isShellStep = merged.tool === 'terminal_run' || (!nonShellTools.has(merged.tool) && Boolean(merged.command));
+    command.classList?.toggle?.('is-meta', !isShellStep);
+    if (isShellStep) {
+      command.textContent = '$ ' + (merged.command || merged.summary || merged.tool);
+    } else {
+      const metaLabel = String(merged.path || merged.summary || merged.command || merged.tool || '').trim();
+      const dur = !running && !pending && merged.duration_ms != null ? ` · ${merged.duration_ms} ms` : '';
+      command.textContent = metaLabel + dur;
+    }
     item.querySelector('.hs-status').textContent = running ? (lang === 'zh' ? '运行中' : 'Running') : pending ? (lang === 'zh' ? '等待批准' : 'Needs approval') : merged.status === 'cancelled' ? (lang === 'zh' ? '已停止' : 'Stopped') : merged.status === 'denied' ? (lang === 'zh' ? '已拒绝' : 'Denied') : merged.ok ? (lang === 'zh' ? '完成' : 'Done') : (lang === 'zh' ? '失败' : 'Failed');
     const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
     if(!running && !pending && exit!=null && Number(exit)!==0) item.querySelector('.hs-status').textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
@@ -460,7 +512,10 @@ class HarnessTurn {
     const shownOut = truncated
       ? rawOut.slice(0, HS_OUTPUT_MAX_CHARS) + (lang === 'zh' ? `\n… [已截断至 ${HS_OUTPUT_MAX_CHARS} 字符，完整输出共 ${rawOut.length} 字符]` : `\n… [Truncated to ${HS_OUTPUT_MAX_CHARS} of ${rawOut.length} chars]`)
       : rawOut;
-    outBox.querySelector('pre').textContent = shownOut || (running ? (lang === 'zh' ? '命令正在执行…' : 'Command is running…') : '');
+    const preEl = outBox.querySelector('pre');
+    const preText = shownOut || (running ? (lang === 'zh' ? '命令正在执行…' : 'Command is running…') : '');
+    preEl.textContent = preText;
+    preEl.hidden = !preText;
     let fullBtn = outBox.querySelector('.hs-open-full');
     if (truncated && typeof openOutputViewer === 'function') {
       if (!fullBtn) {
@@ -479,26 +534,199 @@ class HarnessTurn {
       fullBtn.hidden = true;
     }
     const approvals = item.querySelector('.hs-approval');
-    approvals.hidden = !pending || this.finished || !merged.approval_id;
-    if (!approvals.hidden) item.querySelector('details').open = true;
-    if (!approvals.hidden && !approvals.children.length) {
-      for (const allow of [true, false]) {
-        const button = document.createElement('button'); button.type = 'button';
-        button.className = allow ? 'hs-allow' : 'hs-deny';
-        button.textContent = allow ? (lang === 'zh' ? '允许执行' : 'Allow') : (lang === 'zh' ? '拒绝' : 'Deny');
-        button.addEventListener('click', async () => {
-          approvals.querySelectorAll('button').forEach(b=>b.disabled=true);
-          try {
-            const result = await apiJson('/api/terminal/approve', {method:'POST',headers:{'Content-Type':'application/json'},
-              body:JSON.stringify({id:merged.approval_id,allow,session_id:this.cid})});
-            if (!result.ok && !result.result && allow) throw Error(result.output || 'Approval failed');
-            approvals.hidden = true;
-          } catch (error) {
-            approvals.querySelectorAll('button').forEach(b=>b.disabled=false);
-            toast(error.message,'err');
-          }
+    const isResolvedApproval = Boolean(approvals.classList?.contains?.('is-resolved'));
+    approvals.hidden = isResolvedApproval ? false : (!pending || this.finished || !merged.approval_id);
+    if (approvals.hidden && approvals._cleanupKey) { approvals._cleanupKey(); approvals._cleanupKey = null; }
+    if (!approvals.hidden && !isResolvedApproval) item.querySelector('details').open = true;
+    if (!approvals.hidden && !isResolvedApproval && !approvals.children.length) {
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      const cmdPreview = String(merged.command || merged.summary || '').trim();
+      const reasonPreview = String(merged.reason || '').trim();
+
+      const safeCmdPrefix = (cmd) => {
+        const s = String(cmd || '').trim();
+        if (!s || /[;|&`\n]|\$\(/.test(s)) return '';
+        const parts = s.split(/\s+/);
+        if (!parts.length) return '';
+        const first = parts[0].toLowerCase();
+        if (['sudo', 'su', 'eval', 'exec', 'iex', 'invoke-expression'].includes(first)) return '';
+        const twoWord = new Set([
+          'git', 'brew', 'apt', 'apt-get', 'yum', 'dnf', 'pacman', 'winget',
+          'choco', 'scoop', 'pip', 'pip3', 'npm', 'yarn', 'pnpm', 'docker',
+          'kubectl', 'terraform', 'launchctl', 'systemctl', 'service', 'defaults',
+          'reg', 'sc', 'netsh',
+        ]);
+        if (twoWord.has(first) && parts.length >= 2 && !parts[1].startsWith('-')) return first + ' ' + parts[1].toLowerCase();
+        return first;
+      };
+      const prefixKey = safeCmdPrefix(cmdPreview);
+
+      let deciding = false;
+      let dockHandle = null;
+      const renderApprovalReceipt = (allow) => {
+        approvals.classList.remove('is-dock-waiting');
+        if (allow) {
+          // Keep chat stream clean like Codex — step Activity & composer permission pill track execution/grants.
+          approvals.classList.remove('is-resolved', 'is-allowed', 'is-denied');
+          approvals.innerHTML = '';
+          approvals.hidden = true;
+          return;
+        }
+        approvals.classList.add('is-resolved', 'is-denied');
+        approvals.innerHTML = '';
+        const rec = document.createElement('div');
+        rec.className = 'hsa-receipt';
+        const mk = document.createElement('span');
+        mk.className = 'hsa-receipt-mark';
+        mk.textContent = '✕';
+        const tx = document.createElement('span');
+        tx.className = 'cc-receipt-text';
+        tx.textContent = zhLoc ? '已拒绝执行该命令' : 'Command denied';
+        rec.append(mk, tx);
+        approvals.appendChild(rec);
+      };
+
+      const submitDecision = async (allow, remember = false) => {
+        if (deciding || approvals.hidden) return;
+        deciding = true;
+        if (btnGroup) btnGroup.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        if (typeof document !== 'undefined') document.removeEventListener?.('keydown', onApprovalKey, true);
+        try {
+          const result = await apiJson('/api/terminal/approve', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({id: merged.approval_id, allow, remember: Boolean(allow && remember && prefixKey), session_id: this.cid}),
+          });
+          if (!result.ok && !result.result && allow) throw Error(result.output || 'Approval failed');
+          const remPrefix = result.remembered_prefix || (allow && remember ? prefixKey : '');
+          renderApprovalReceipt(allow, remPrefix);
+          if (allow && remember) globalThis.ccodeRefreshPermissions?.(this.cid);
+        } catch (error) {
+          deciding = false;
+          if (btnGroup) btnGroup.querySelectorAll('button').forEach(b => { b.disabled = false; });
+          if (typeof document !== 'undefined' && !dockHandle) document.addEventListener?.('keydown', onApprovalKey, true);
+          toast(error.message, 'err');
+        }
+      };
+
+      const onApprovalKey = (e) => {
+        if (deciding || approvals.hidden || this.finished) {
+          if (typeof document !== 'undefined') document.removeEventListener?.('keydown', onApprovalKey, true);
+          return;
+        }
+        const tag = String(e.target?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); submitDecision(false, false); }
+        else if (e.key === 'Enter' && e.shiftKey && prefixKey && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); submitDecision(true, true); }
+        else if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); submitDecision(true, false); }
+      };
+
+      let btnGroup = null;
+      const showDock = typeof globalThis !== 'undefined' ? globalThis.ccodeShowApprovalDock : null;
+      if (typeof showDock === 'function') {
+        const termIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+        dockHandle = showDock({
+          eyebrow: zhLoc ? '权限请求' : 'Permissions',
+          ariaLabel: zhLoc ? '确认执行终端命令' : 'Approve terminal command',
+          headlineParts: zhLoc
+            ? [{ text: '允许在终端执行 ' }, { target: cmdPreview || '该命令', icon: termIconSvg, mono: true }, { text: '？' }]
+            : [{ text: 'Allow running ' }, { target: cmdPreview || 'command', icon: termIconSvg, mono: true }, { text: ' in terminal?' }],
+          subtitle: (reasonPreview && reasonPreview !== cmdPreview)
+            ? reasonPreview
+            : (zhLoc ? '该命令属于安全模式受控操作，确认后将在当前终端执行。' : 'Controlled command under Safe mode; runs in this terminal once approved.'),
+          allowOnceLabel: zhLoc ? '允许一次' : 'Allow once',
+          rememberLabel: prefixKey ? (zhLoc ? `本会话允许 ${prefixKey}` : `Allow ${prefixKey} in chat`) : '',
+          rememberSub: zhLoc ? `当前对话内自动放行 ${prefixKey} 类单条命令，随时可撤销` : `Auto-allow "${prefixKey}" commands in this session`,
+          extraOption: {
+            label: zhLoc ? '本会话切换为信任模式' : 'Switch terminal to Trust mode',
+            sub: zhLoc ? '自动放行常规命令（仍严格拦截高危毁灭命令）' : 'Auto-run standard commands (denylist stays active)',
+            value: 'trust_terminal',
+          },
+          onDecide: async (allow, remember, reason, decisionScope) => {
+            if (reason === 'abort') return;
+            if (allow && decisionScope === 'trust_terminal') {
+              try {
+                await apiJson('/api/terminal/policy', {
+                  method: 'POST', headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({session_id: this.cid, policy: 'trust'}),
+                });
+                const sel = typeof document !== 'undefined' ? document.getElementById('termPolicy') : null;
+                if (sel) sel.value = 'trust';
+                globalThis.ccodeRefreshPermissions?.(this.cid);
+              } catch {}
+            }
+            void submitDecision(allow, remember && decisionScope !== 'trust_terminal');
+          },
         });
-        approvals.appendChild(button);
+      }
+
+      if (dockHandle) {
+        approvals.classList.add('is-dock-waiting');
+        approvals.innerHTML = '<div class="hsa-receipt"><span class="hsa-wait-dot"></span><span>' +
+          (zhLoc ? '等待下方权限确认…' : 'Waiting for approval below…') + '</span></div>';
+        approvals._cleanupKey = () => { dockHandle?.close?.(); dockHandle = null; };
+      } else {
+        const header = document.createElement('div');
+        header.className = 'hsa-head';
+        header.innerHTML =
+          '<span class="hsa-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>' +
+          '<span class="hsa-title">' + (zhLoc ? '需要确认执行命令' : 'Command approval required') + '</span>' +
+          '<span class="hsa-badge">' + (zhLoc ? '安全确认' : 'Safe mode') + '</span>';
+        approvals.appendChild(header);
+
+        if (cmdPreview) {
+          const codeBox = document.createElement('code');
+          codeBox.className = 'hsa-cmd';
+          codeBox.textContent = '$ ' + cmdPreview;
+          approvals.appendChild(codeBox);
+        }
+        if (reasonPreview && reasonPreview !== cmdPreview) {
+          const reasonEl = document.createElement('p');
+          reasonEl.className = 'hsa-reason';
+          reasonEl.textContent = reasonPreview;
+          approvals.appendChild(reasonEl);
+        }
+
+        const foot = document.createElement('div');
+        foot.className = 'hsa-foot';
+        const hint = document.createElement('span');
+        hint.className = 'hsa-hint';
+        hint.textContent = prefixKey
+          ? (zhLoc ? '按 Enter 允许一次 · ⇧Enter 本会话允许同类 · Esc 拒绝' : 'Enter once · ⇧Enter session · Esc deny')
+          : (zhLoc ? '按 Enter 允许执行 · Esc 拒绝' : 'Enter to allow · Esc to deny');
+        btnGroup = document.createElement('div');
+        btnGroup.className = 'hsa-actions';
+
+        const denyButton = document.createElement('button');
+        denyButton.type = 'button';
+        denyButton.className = 'hs-deny';
+        denyButton.title = zhLoc ? '拒绝 (Esc)' : 'Deny (Esc)';
+        denyButton.textContent = zhLoc ? '拒绝' : 'Deny';
+        denyButton.addEventListener('click', () => submitDecision(false, false));
+        btnGroup.appendChild(denyButton);
+
+        if (prefixKey) {
+          const remButton = document.createElement('button');
+          remButton.type = 'button';
+          remButton.className = 'hs-remember';
+          remButton.title = zhLoc ? `本会话内自动允许 ${prefixKey} 类命令 (⇧↵)` : `Auto-allow "${prefixKey}" in this session (⇧↵)`;
+          remButton.textContent = zhLoc ? `本会话允许 ${prefixKey}` : `Allow ${prefixKey}`;
+          remButton.addEventListener('click', () => submitDecision(true, true));
+          btnGroup.appendChild(remButton);
+        }
+
+        const allowButton = document.createElement('button');
+        allowButton.type = 'button';
+        allowButton.className = 'hs-allow';
+        allowButton.title = zhLoc ? '允许一次 (Enter)' : 'Allow once (Enter)';
+        allowButton.innerHTML = (zhLoc ? '允许' : 'Allow') + ' <span class="cc-enter-glyph" aria-hidden="true">↵</span>';
+        allowButton.addEventListener('click', () => submitDecision(true, false));
+        btnGroup.appendChild(allowButton);
+        foot.append(hint, btnGroup);
+        approvals.appendChild(foot);
+        approvals._cleanupKey = () => {
+          if (typeof document !== 'undefined') document.removeEventListener?.('keydown', onApprovalKey, true);
+        };
+        if (typeof document !== 'undefined') document.addEventListener?.('keydown', onApprovalKey, true);
       }
     }
     this.updateHeading();
@@ -692,6 +920,8 @@ class HarnessTurn {
     const wasEmpty = !this.text;
     this.text += text;
     if (wasEmpty) {
+      this._liveStatus = '';
+      if (this.liveFoot) this.liveFoot.hidden = true;
       this.pending.hidden = true;
       this.answerEl.hidden = false;
       this.answerEl.classList.add('is-streaming');
@@ -767,7 +997,7 @@ class HarnessTurn {
         label.textContent = zh ? '正在整理结果' : 'Working…';
         activityShimmer = true;
       } else {
-        label.textContent = 'Thinking…';
+        label.textContent = zh ? '正在思考…' : 'Thinking…';
         activityShimmer = true;
       }
       label.classList.toggle('is-shimmer', activityShimmer);
@@ -814,7 +1044,8 @@ class HarnessTurn {
       if (metaEl) metaEl.textContent = this._formatThinkingMeta(this._reasoningChunks.join('\n\n').length);
     }
     if (this.liveFoot) {
-      this.liveFoot.hidden = true;
+      const showLiveFoot = Boolean(this._liveStatus && !this.finished && !this.text && this.steps.size > 0 && !pending && !runningStep);
+      this.liveFoot.hidden = !showLiveFoot;
     }
   }
   finish(status, { skipFlush = false } = {}) {
@@ -829,6 +1060,7 @@ class HarnessTurn {
     }
     if (this.timer) clearInterval(this.timer);
     this.finished = true; this.elapsed ??= Date.now() - this.started;
+    this._liveStatus = '';
     this.pending.hidden = true;
     if (this.liveFoot) this.liveFoot.hidden = true;
     if (this._reasoningEl) {
@@ -1107,6 +1339,28 @@ class HarnessTurn {
       retryBtn.addEventListener('click', () => regenerateLast());
       actions.appendChild(retryBtn);
     }
+    const privacyPane = /文件与文件夹|Files?\s*(?:and|&)\s*Folders?|无法访问\s*(?:Desktop|Documents|Downloads|桌面|文稿|下载)/i.test(cleanMsg)
+      ? 'files'
+      : /辅助功能|Accessibility/i.test(cleanMsg)
+        ? 'accessibility'
+        : /屏幕录制|Screen\s*Recording/i.test(cleanMsg)
+          ? 'screen_recording'
+          : (/隐私与安全性|系统权限/i.test(cleanMsg) ? 'files' : '');
+    if (privacyPane && typeof document !== 'undefined' && document.documentElement?.classList?.contains?.('mac-client')) {
+      const permBtn = document.createElement('button');
+      permBtn.type = 'button';
+      permBtn.className = 'he-btn';
+      permBtn.textContent = zh ? '前往系统设置授权 →' : 'Open System Settings →';
+      permBtn.addEventListener('click', async () => {
+        try {
+          await fetch('/api/windows/open-privacy', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({pane: privacyPane}),
+          });
+        } catch {}
+      });
+      actions.appendChild(permBtn);
+    }
     if (isModelOrConnErr) {
       const setBtn = document.createElement('button');
       setBtn.type = 'button';
@@ -1126,22 +1380,35 @@ class HarnessTurn {
   }
 }
 function changeFileIcon(filename) {
-  const ext = String(filename || '').split('.').pop().toLowerCase();
-  if (ext === 'py') {
-    return '<span class="hc-icon ext-py" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path fill="#38bdf8" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#34d399" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg></span>';
+  const base = String(filename || '').split(/[\\/]/).pop() || '';
+  const lower = base.toLowerCase();
+  const hasDot = lower.includes('.');
+  const ext = hasDot ? lower.split('.').pop() : '';
+  if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return '<span class="hc-icon ext-ts" aria-hidden="true">DOC</span>';
+  if (lower === 'makefile' || lower === 'cmakelists.txt') return '<span class="hc-icon ext-sh" aria-hidden="true">MK</span>';
+  if (lower === '.gitignore' || lower === '.gitattributes' || lower === '.gitmodules') return '<span class="hc-icon ext-git" aria-hidden="true">GIT</span>';
+  if (lower === '.env' || lower.startsWith('.env.')) return '<span class="hc-icon ext-cfg" aria-hidden="true">ENV</span>';
+  if (ext === 'py' || ext === 'pyi') {
+    return '<span class="hc-icon ext-py" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path fill="#2563eb" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#16a34a" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg></span>';
   }
   if (ext === 'css' || ext === 'scss' || ext === 'less') return '<span class="hc-icon ext-css" aria-hidden="true">{ }</span>';
-  if (['cpp', 'cc', 'cxx', 'hpp'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">C++</span>';
-  if (['c', 'h'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">' + ext.toUpperCase() + '</span>';
+  if (['cpp', 'cc', 'cxx', 'hpp'].includes(ext)) return '<span class="hc-icon ext-cpp" aria-hidden="true">C++</span>';
+  if (['c', 'h'].includes(ext)) return '<span class="hc-icon ext-cpp" aria-hidden="true">' + ext.toUpperCase() + '</span>';
   if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return '<span class="hc-icon ext-js" aria-hidden="true">JS</span>';
   if (['ts', 'tsx'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">TS</span>';
-  if (['html', 'htm', 'xml', 'svg'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
-  if (['md', 'markdown'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">M↓</span>';
-  if (ext === 'json') return '<span class="hc-icon ext-js" aria-hidden="true">{}</span>';
-  if (ext === 'rs') return '<span class="hc-icon ext-html" aria-hidden="true">RS</span>';
-  if (ext === 'go') return '<span class="hc-icon ext-css" aria-hidden="true">GO</span>';
-  if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return '<span class="hc-icon ext-sh" aria-hidden="true">&gt;_</span>';
-  if (['toml', 'yaml', 'yml', 'ini', 'cfg', 'env'].includes(ext)) return '<span class="hc-icon ext-cfg" aria-hidden="true">' + ext.slice(0, 3).toUpperCase() + '</span>';
+  if (ext === 'java') return '<span class="hc-icon ext-java" aria-hidden="true">JV</span>';
+  if (['kt', 'kts'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">KT</span>';
+  if (ext === 'vue') return '<span class="hc-icon ext-sh" aria-hidden="true">VUE</span>';
+  if (['html', 'htm', 'xml', 'fxml', 'svg', 'svelte', 'plist'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
+  if (['md', 'markdown', 'mdx'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">M↓</span>';
+  if (ext === 'json' || ext === 'jsonc') return '<span class="hc-icon ext-json" aria-hidden="true">{}</span>';
+  if (ext === 'rs') return '<span class="hc-icon ext-rs" aria-hidden="true">RS</span>';
+  if (ext === 'go') return '<span class="hc-icon ext-go" aria-hidden="true">GO</span>';
+  if (ext === 'swift') return '<span class="hc-icon ext-swift" aria-hidden="true">SW</span>';
+  if (['sql', 'sqlite', 'sqlite3', 'db'].includes(ext)) return '<span class="hc-icon ext-sql" aria-hidden="true">SQL</span>';
+  if (['sh', 'bash', 'zsh', 'command', 'ps1', 'bat', 'cmd'].includes(ext)) return '<span class="hc-icon ext-sh" aria-hidden="true">&gt;_</span>';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif'].includes(ext)) return '<span class="hc-icon ext-img" aria-hidden="true">IMG</span>';
+  if (['toml', 'yaml', 'yml', 'ini', 'cfg', 'conf', 'properties', 'env', 'lock'].includes(ext)) return '<span class="hc-icon ext-cfg" aria-hidden="true">' + ext.slice(0, 3).toUpperCase() + '</span>';
   return '<span class="hc-icon ext-cfg" aria-hidden="true">' + (ext.slice(0, 3).toUpperCase() || 'FILE') + '</span>';
 }
 function countDiffLines(change) {
@@ -1420,42 +1687,180 @@ function directoryFromActivity(activity) {
 function highlightCodeLine(line, ext) {
   const raw = String(line ?? '');
   if (!raw) return ' ';
-  const cLike = ['c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'js', 'jsx', 'mjs', 'ts', 'tsx', 'java', 'go', 'rs'].includes(ext);
-  if (ext === 'css') {
-    const cssRe = /(\/\*[\s\S]*?\*\/)|(&quot;.*?&quot;|&#39;.*?&#39;)|(--[\w-]+|#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|s|ms|%)\b)|([a-z-]+)(?=\s*:)|(^[\s.#@][\w-]+)/g;
-    const escaped = escapeStepHtml(raw);
-    return escaped.replace(cssRe, (m, cmt, str, val, prop, sel) => {
-      if (cmt) return '<span class="tok-comment">' + cmt + '</span>';
-      if (str) return '<span class="tok-str">' + str + '</span>';
-      if (val) return '<span class="tok-val">' + val + '</span>';
-      if (prop) return '<span class="tok-prop">' + prop + '</span>';
-      if (sel) return '<span class="tok-sel">' + sel + '</span>';
-      return m;
+  const langExt = String(ext || '').toLowerCase();
+
+  const scan = (text, re, renderMatch) => {
+    let out = '';
+    let last = 0;
+    for (const m of text.matchAll(re)) {
+      const idx = m.index ?? 0;
+      if (idx > last) out += escapeStepHtml(text.slice(last, idx));
+      out += renderMatch(m);
+      last = idx + m[0].length;
+    }
+    if (last < text.length) out += escapeStepHtml(text.slice(last));
+    return out || ' ';
+  };
+
+  // Markdown (.md / .markdown / .mdx)
+  if (['md', 'markdown', 'mdx'].includes(langExt)) {
+    if (/^\s*#{1,6}\s+/.test(raw)) {
+      return '<span class="tok-heading">' + escapeStepHtml(raw) + '</span>';
+    }
+    if (/^\s*```/.test(raw)) {
+      return '<span class="tok-meta">' + escapeStepHtml(raw) + '</span>';
+    }
+    if (/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(raw) || /^\s*(?:[-*_]){3,}\s*$/.test(raw)) {
+      return '<span class="tok-punct">' + escapeStepHtml(raw) + '</span>';
+    }
+    const mdRe = /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(\[[^\]]+\]\([^)]+\))|(^\s*(?:>\s*|[-*+]\s+|\d+\.\s+))|(\|)/g;
+    return scan(raw, mdRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-code">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-bold">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-link">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-punct">' + tok + '</span>';
+      return tok;
     });
   }
-  if (cLike && /^\s*#\s*(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b/.test(raw)) {
-    const m = raw.match(/^(\s*#\s*\w+)([\s\S]*)$/);
-    return '<span class="tok-kw">' + escapeStepHtml(m[1]) + '</span><span class="tok-str">' + escapeStepHtml(m[2]) + '</span>';
+
+  // XML / HTML / FXML / SVG / Vue / Svelte / Plist
+  if (['html', 'htm', 'xml', 'fxml', 'svg', 'vue', 'svelte', 'plist'].includes(langExt)) {
+    const xmlRe = /(<!--[\s\S]*?-->)|(<\?[\s\S]*?\?>|<!DOCTYPE[^>]*>)|(<\/?[\w:.-]+)|(\/?>)|([\w:.-]+)(\s*=\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi;
+    return scan(raw, xmlRe, (m) => {
+      if (m[1]) return '<span class="tok-comment">' + escapeStepHtml(m[1]) + '</span>';
+      if (m[2]) return '<span class="tok-meta">' + escapeStepHtml(m[2]) + '</span>';
+      if (m[3]) return '<span class="tok-tag">' + escapeStepHtml(m[3]) + '</span>';
+      if (m[4]) return '<span class="tok-punct">' + escapeStepHtml(m[4]) + '</span>';
+      if (m[5]) {
+        return '<span class="tok-attr">' + escapeStepHtml(m[5]) + '</span>' +
+          '<span class="tok-punct">' + escapeStepHtml(m[6]) + '</span>' +
+          '<span class="tok-str">' + escapeStepHtml(m[7]) + '</span>';
+      }
+      return escapeStepHtml(m[0]);
+    });
   }
-  const tokenRe = cLike
-    ? /(\/\/.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(function|const|let|var|return|if|else|for|while|do|switch|case|default|break|continue|async|await|import|from|export|class|struct|enum|typedef|using|namespace|template|typename|public|private|protected|virtual|override|try|catch|throw|new|delete|sizeof|static|inline|extern|true|false|null|nullptr|undefined|int|long|short|char|float|double|bool|void|auto|unsigned|signed|size_t)\b|\b(\d+(?:\.\d+)?(?:[uUlLfF]+)?)\b/g
-    : /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(def|class|return|if|elif|else|for|while|break|continue|import|from|as|try|except|finally|raise|with|lambda|yield|pass|in|is|not|and|or|True|False|None|async|await)\b|\b(\d+(?:\.\d+)?)\b/g;
-  let out = '';
-  let last = 0;
-  for (const match of raw.matchAll(tokenRe)) {
-    const idx = match.index ?? 0;
-    if (idx > last) out += escapeStepHtml(raw.slice(last, idx));
-    const [, cmt, str, kw, num] = match;
-    const tok = escapeStepHtml(match[0]);
-    if (cmt) out += '<span class="tok-comment">' + tok + '</span>';
-    else if (str) out += '<span class="tok-str">' + tok + '</span>';
-    else if (kw) out += '<span class="tok-kw">' + tok + '</span>';
-    else if (num) out += '<span class="tok-val">' + tok + '</span>';
-    else out += tok;
-    last = idx + match[0].length;
+
+  // JSON / JSONC
+  if (['json', 'jsonc'].includes(langExt)) {
+    const jsonRe = /(\/\/.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g;
+    return scan(raw, jsonRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-attr">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-num">' + tok + '</span>';
+      return tok;
+    });
   }
-  if (last < raw.length) out += escapeStepHtml(raw.slice(last));
-  return out || ' ';
+
+  // YAML / TOML / Properties / INI / Env
+  if (['yml', 'yaml', 'toml', 'ini', 'cfg', 'conf', 'properties', 'env'].includes(langExt)) {
+    if (/^\s*[#;]/.test(raw)) return '<span class="tok-comment">' + escapeStepHtml(raw) + '</span>';
+    if (/^\s*\[[^\]]+\]\s*$/.test(raw)) return '<span class="tok-sel">' + escapeStepHtml(raw) + '</span>';
+    const kvRe = /(^\s*(?:-\s+)?[\w.-]+)(\s*[:=])|(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(true|false|null|yes|no|on|off)\b|\b(\d+(?:\.\d+)?)\b/gi;
+    return scan(raw, kvRe, (m) => {
+      if (m[1]) return '<span class="tok-attr">' + escapeStepHtml(m[1]) + '</span><span class="tok-punct">' + escapeStepHtml(m[2]) + '</span>';
+      const tok = escapeStepHtml(m[0]);
+      if (m[3]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[6]) return '<span class="tok-num">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  // CSS / SCSS / Less
+  if (['css', 'scss', 'less'].includes(langExt)) {
+    const cssRe = /(\/\*[\s\S]*?\*\/|\/\/.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(@[\w-]+)|(--[\w-]+|#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|s|ms|%)\b)|([a-z-]+)(?=\s*:)|(^[\s.#][\w-]+)/g;
+    return scan(raw, cssRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-meta">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-val">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-prop">' + tok + '</span>';
+      if (m[6]) return '<span class="tok-sel">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  // Shell / Command / PowerShell / Batch
+  if (['sh', 'bash', 'zsh', 'command', 'ps1', 'bat', 'cmd'].includes(langExt)) {
+    if (/^#!/.test(raw)) return '<span class="tok-meta">' + escapeStepHtml(raw) + '</span>';
+    const shRe = /(#.*$)|("(?:\\.|[^"\\])*"|'[^']*')|(\$\{[^}]+\}|\$[A-Za-z_][\w:]*)|(\s--?[\w-]+)|\b(if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|local|export|unset|return|exit|set|echo|printf|cd|pwd|source|sudo|env|exec)\b/g;
+    return scan(raw, shRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-attr">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-num">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-kw">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  // SQL
+  if (langExt === 'sql') {
+    const sqlRe = /(--.*$|\/\*[\s\S]*?\*\/)|('(?:''|[^'])*')|\b(SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|INDEX|VIEW|JOIN|LEFT|RIGHT|INNER|OUTER|ON|AS|AND|OR|NOT|NULL|IS|IN|LIKE|ORDER|BY|GROUP|HAVING|LIMIT|OFFSET|PRIMARY|KEY|FOREIGN|REFERENCES|UNIQUE|DEFAULT|CONSTRAINT|DISTINCT|CASE|WHEN|THEN|ELSE|END|BEGIN|COMMIT|ROLLBACK|IF|EXISTS)\b|\b(\d+(?:\.\d+)?)\b/gi;
+    return scan(raw, sqlRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-num">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  // Gitignore
+  if (langExt === 'gitignore') {
+    if (/^\s*#/.test(raw)) return '<span class="tok-comment">' + escapeStepHtml(raw) + '</span>';
+    if (/^\s*!/.test(raw)) return '<span class="tok-kw">' + escapeStepHtml(raw) + '</span>';
+    if (/\/\s*$/.test(raw)) return '<span class="tok-tag">' + escapeStepHtml(raw) + '</span>';
+    return escapeStepHtml(raw);
+  }
+
+  // C-like / Java / JS / TS / Go / Rust / Swift / Kotlin / C# / PHP / Dart
+  const cLike = ['c', 'cc', 'cpp', 'cxx', 'h', 'hpp', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'java', 'kt', 'kts', 'scala', 'go', 'rs', 'swift', 'cs', 'php', 'dart'].includes(langExt);
+  if (cLike) {
+    if (/^\s*#\s*(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b/.test(raw)) {
+      const m = raw.match(/^(\s*#\s*\w+)([\s\S]*)$/);
+      return '<span class="tok-meta">' + escapeStepHtml(m[1]) + '</span><span class="tok-str">' + escapeStepHtml(m[2]) + '</span>';
+    }
+    const cRe = /(\/\/.*$|\/\*[\s\S]*?\*\/)|(@[A-Za-z_]\w*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(package|import|from|export|default|function|fn|func|const|let|var|val|mut|return|if|else|for|while|do|switch|case|match|break|continue|async|await|class|interface|struct|enum|record|trait|impl|protocol|extends|implements|typedef|using|namespace|template|typename|public|private|protected|internal|pub|virtual|override|final|abstract|sealed|static|inline|extern|try|catch|finally|throw|throws|new|delete|sizeof|defer|go|chan|guard|true|false|null|nullptr|nil|undefined|this|super|self|Self|int|long|short|byte|char|float|double|boolean|bool|void|auto|unsigned|signed|size_t|string|number|any|unknown|never|i32|i64|u32|u64|usize|f32|f64)\b|\b([A-Z][A-Za-z0-9_]*)\b|\b([a-z_]\w*)(?=\s*\()|\b(\d+(?:_\d+)*(?:\.\d+)?(?:[uUlLfF]+)?|0x[0-9a-fA-F_]+)\b/g;
+    return scan(raw, cRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-meta">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-type">' + tok + '</span>';
+      if (m[6]) return '<span class="tok-fn">' + tok + '</span>';
+      if (m[7]) return '<span class="tok-num">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  // Python / Ruby
+  if (['py', 'pyi', 'rb'].includes(langExt)) {
+    const pyRe = /(#.*$)|(^\s*@[\w.]+)|([fFrRbBuU]{0,2}"(?:\\.|[^"\\])*"|[fFrRbBuU]{0,2}'(?:\\.|[^'\\])*')|\b(def|class|return|if|elif|else|for|while|break|continue|import|from|as|try|except|finally|raise|with|lambda|yield|pass|in|is|not|and|or|True|False|None|async|await|self|cls|assert|del|global|nonlocal|match|case|end|module|require)\b|\b([A-Z][A-Za-z0-9_]*)\b|\b([a-z_]\w*)(?=\s*\()|\b(\d+(?:_\d+)*(?:\.\d+)?)\b/g;
+    return scan(raw, pyRe, (m) => {
+      const tok = escapeStepHtml(m[0]);
+      if (m[1]) return '<span class="tok-comment">' + tok + '</span>';
+      if (m[2]) return '<span class="tok-meta">' + tok + '</span>';
+      if (m[3]) return '<span class="tok-str">' + tok + '</span>';
+      if (m[4]) return '<span class="tok-kw">' + tok + '</span>';
+      if (m[5]) return '<span class="tok-type">' + tok + '</span>';
+      if (m[6]) return '<span class="tok-fn">' + tok + '</span>';
+      if (m[7]) return '<span class="tok-num">' + tok + '</span>';
+      return tok;
+    });
+  }
+
+  return escapeStepHtml(raw);
 }
 
 (function setupHarnessTraceAndTelemetry() {

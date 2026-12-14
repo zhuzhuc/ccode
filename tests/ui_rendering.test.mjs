@@ -1331,3 +1331,334 @@ test('changing file while account loads cancels delayed send without clearing dr
  assert.equal(c.$().value,'草稿');
  assert.equal(c.boot.waitingForSend,false);
 });
+
+test('inline permission consent card supports Enter/Esc, ignores inputs, transforms into receipt, and aborts cleanly', async () => {
+  const keyListeners = new Set();
+  const makeEl = (tag = 'div') => {
+    const cls = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      _html: '',
+      style: {},
+      children: [],
+      parentNode: null,
+      attributes: {},
+      classList: {
+        add(...xs) { xs.forEach(x => cls.add(x)); el.className = [...cls].join(' '); },
+        remove(...xs) { xs.forEach(x => cls.delete(x)); el.className = [...cls].join(' '); },
+        toggle(x, on) { if (on) cls.add(x); else cls.delete(x); el.className = [...cls].join(' '); },
+        contains(x) { return cls.has(x); },
+      },
+      set innerHTML(v) { this._html = String(v); },
+      get innerHTML() { return this._html; },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      removeAttribute(k) { delete this.attributes[k]; },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentNode = this; this.children.push(n); } } },
+      replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+          this.parentNode = null;
+        }
+      },
+      scrollIntoView() {},
+      focus() {},
+    };
+    return el;
+  };
+  const doc = {
+    createElement: makeEl,
+    addEventListener(type, fn) { if (type === 'keydown') keyListeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'keydown') keyListeners.delete(fn); },
+  };
+  const fireKey = (ev) => { for (const fn of [...keyListeners]) fn(ev); };
+  const host = makeEl('div');
+  const ctx = vm.createContext({
+    console, queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval,
+    document: doc,
+    conversationId: 'c-perm', selectedProvider: 'codex', selectedFileId: null, lang: 'zh',
+    uploadPumping: false, activeRunId: null, termInputBusy: false, termApprovalsBusy: new Set(),
+    lastUserMsg: '', CCodeIntent: { classifyMessage: () => ({ action: 'chat', useTools: false }) },
+    $: (id) => id === 'chatMessages' ? host : { value: '', focus() {} },
+    autosizeComposer() {}, hideSlashMenu() {}, saveChatHistory() {}, updateComposerStatus() {},
+    beginTurn() {}, endTurn() {}, toast() {}, addChat() {}, runSlashText() { return false; },
+    openSettings() {}, t: s => s,
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext('getModel=()=>"gpt-5.4";', ctx);
+
+  // 1. Read permission card: Enter inside textarea is ignored; Enter outside approves & turns into 1-line receipt.
+  const p1 = ctx.confirmLocalApp('', { label: '桌面文件', localOnly: false, provider: 'codex', model: 'gpt-5.4' }, null, host);
+  assert.equal(host.children.length, 1);
+  const card1 = host.children[0];
+  assert.equal(card1.className, 'chat-consent');
+  assert.equal(card1.children[1].className, 'cc-meta-grid');
+  assert.equal(card1.children[1].children.length, 3); // Target, Scope, Share with
+  assert.equal(keyListeners.size, 1);
+
+  fireKey({ key: 'Enter', target: { tagName: 'TEXTAREA' }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(keyListeners.size, 1, 'Enter inside textarea must not resolve permission card');
+
+  fireKey({ key: 'Enter', target: { tagName: 'BODY' }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(await p1, true);
+  assert.equal(keyListeners.size, 0, 'Global key listener must be removed after decision');
+  assert.ok(card1.className.includes('is-resolved') && card1.className.includes('is-allowed'));
+  assert.equal(card1.children[0].className, 'cc-receipt');
+  assert.ok(card1.children[0].children[1].textContent.includes('桌面文件'));
+
+  // 2. Local app launch: Escape denies and turns into denied receipt.
+  const p2 = ctx.confirmLocalApp('计算器', null, null, host);
+  const card2 = host.children[1];
+  fireKey({ key: 'Escape', target: { tagName: 'DIV' }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(await p2, false);
+  assert.ok(card2.className.includes('is-resolved') && card2.className.includes('is-denied'));
+  assert.ok(card2.children[0].children[1].textContent.includes('计算器'));
+
+  // 3. AbortSignal removes card cleanly and cleans up listeners.
+  const ac = new AbortController();
+  const p3 = ctx.confirmLocalApp('', { label: '系统配置', localOnly: true }, ac.signal, host);
+  assert.equal(host.children.length, 3);
+  ac.abort();
+  assert.equal(await p3, false);
+  assert.equal(host.children.length, 2);
+  assert.equal(keyListeners.size, 0);
+
+  // 4. Shift+Enter remembers grant for current session (returnDetail) and shows Revoke button.
+  const p4 = ctx.confirmLocalApp(
+    '',
+    { label: '文档', localOnly: false, provider: 'codex', model: 'gpt-5.4', grantKey: 'share:Documents::codex' },
+    null,
+    host,
+    { returnDetail: true },
+  );
+  const card4 = host.children[2];
+  fireKey({ key: 'Enter', shiftKey: true, target: { tagName: 'BODY' }, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...(await p4) }, { allow: true, remember: true });
+  assert.ok(card4.className.includes('is-remembered'));
+  assert.equal(card4.children[0].children[2].className, 'cc-revoke-btn');
+
+  // 5. Unified styling rules exist in tokens.css for Codex permission dock, .chat-consent, .hs-approval, and .wcc-perm-bar.
+  const tokensCss = readFileSync(new URL('../src/ccode/static/tokens.css', import.meta.url), 'utf8');
+  for (const sel of ['.cc-dock-card', '.cc-pill-deny', '.cc-pill-split', '.cc-split-menu', '.thread-approval-pill', '.chat-consent', '.chat-consent.is-resolved', '.cc-btn-session', '.cc-revoke-btn', '.wcc-perm-bar', 'body .app .hs-approval', 'body .app .hs-approval.is-resolved']) {
+    assert.ok(tokensCss.includes(sel), `tokens.css should style ${sel}`);
+  }
+});
+
+test('Codex-style bottom composer approval dock mounts at #composerApprovalDock, toggles has-approval, and restores composer', async () => {
+  const keyListeners = new Set();
+  const makeEl = (tag = 'div') => {
+    const cls = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      _html: '',
+      hidden: false,
+      style: {},
+      children: [],
+      parentNode: null,
+      attributes: {},
+      classList: {
+        add(...xs) { xs.forEach(x => cls.add(x)); el.className = [...cls].join(' '); },
+        remove(...xs) { xs.forEach(x => cls.delete(x)); el.className = [...cls].join(' '); },
+        toggle(x, on) { if (on) cls.add(x); else cls.delete(x); el.className = [...cls].join(' '); },
+        contains(x) { return cls.has(x); },
+      },
+      set innerHTML(v) { this._html = String(v); },
+      get innerHTML() { return this._html; },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      removeAttribute(k) { delete this.attributes[k]; },
+      append(...nodes) { for (const n of nodes) { if (n && typeof n === 'object') { n.parentNode = this; this.children.push(n); } } },
+      appendChild(n) { this.append(n); return n; },
+      replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+          this.parentNode = null;
+        }
+      },
+      contains() { return false; },
+      focus() {},
+    };
+    return el;
+  };
+  const dock = makeEl('div');
+  dock.hidden = true;
+  const inputArea = makeEl('div');
+  const host = makeEl('div');
+  const doc = {
+    createElement: makeEl,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    getElementById: (id) => ({ composerApprovalDock: dock, inputArea }[id] || null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) { if (type === 'keydown') keyListeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'keydown') keyListeners.delete(fn); },
+  };
+  const ctx = vm.createContext({
+    console, queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval,
+    document: doc,
+    conversationId: 'c-dock', selectedProvider: 'codex', selectedFileId: null, lang: 'zh',
+    uploadPumping: false, activeRunId: null, termInputBusy: false, termApprovalsBusy: new Set(),
+    lastUserMsg: '', CCodeIntent: { classifyMessage: () => ({ action: 'chat', useTools: false }) },
+    $: (id) => id === 'chatMessages' ? host : { value: '', focus() {} },
+    autosizeComposer() {}, hideSlashMenu() {}, saveChatHistory() {}, updateComposerStatus() {},
+    beginTurn() {}, endTurn() {}, toast() {}, addChat() {}, runSlashText() { return false; },
+    openSettings() {}, t: s => s,
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext('getModel=()=>"gpt-5.4";', ctx);
+
+  const pending = ctx.confirmLocalApp(
+    '',
+    { label: 'MetaTrace', localOnly: false, provider: 'codex', model: 'gpt-5.4', grantKey: 'share:project:MetaTrace:codex' },
+    null,
+    host,
+    { returnDetail: true },
+  );
+  assert.equal(dock.hidden, false, 'Dock should become visible');
+  assert.equal(inputArea.classList.contains('has-approval'), true, 'Input area should hide composer while approval dock is open');
+  assert.equal(dock.children[0].className, 'cc-dock-card');
+  assert.equal(host.children.length, 0, 'Pending prompt should not clutter chat message stream');
+
+  // Press Shift+Enter to allow & remember for this session
+  for (const fn of [...keyListeners]) fn({ key: 'Enter', shiftKey: true, target: { tagName: 'BODY' }, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...(await pending) }, { allow: true, remember: true, scope: 'item' });
+  assert.equal(dock.hidden, true, 'Dock should close immediately after decision');
+  assert.equal(inputArea.classList.contains('has-approval'), false, 'Composer should be restored');
+  assert.equal(host.children.length, 0, 'Approved dock decision must not clutter chat stream with redundant gray receipt boxes');
+});
+
+test('transient activity heartbeats stay inside pending/live-foot without duplicating Activity blocks and non-shell steps omit $ prefix', () => {
+  const mkEl = (tag = 'div') => {
+    const cls = new Set();
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', innerHTML: '', hidden: false, open: false,
+      dataset: {}, children: [], style: {},
+      classList: {
+        add(...xs) { xs.forEach(x => cls.add(x)); },
+        remove(...xs) { xs.forEach(x => cls.delete(x)); },
+        toggle(x, f) { const on = f === undefined ? !cls.has(x) : Boolean(f); if (on) cls.add(x); else cls.delete(x); return on; },
+        contains(x) { return cls.has(x); },
+      },
+      setAttribute() {}, addEventListener() {}, remove() {}, insertAdjacentHTML() {},
+      append(...xs) { this.children.push(...xs); },
+      appendChild(x) { this.children.push(x); return x; },
+      prepend(x) { this.children.unshift(x); },
+      before() {},
+      querySelector(sel) {
+        if (sel === '.harness-pending') return this._pending || (this._pending = mkEl('div'));
+        if (sel === '.hp-shimmer') return this._shimmer || (this._shimmer = mkEl('span'));
+        if (sel === '.harness-activity') return this._act || (this._act = mkEl('details'));
+        if (sel === '.harness-live-foot') return this._liveFoot || (this._liveFoot = mkEl('div'));
+        if (sel === '.hlf-text') return this._hlfText || (this._hlfText = mkEl('span'));
+        if (sel === '.harness-answer') return this._ans || (this._ans = mkEl('div'));
+        if (sel === '.harness-steps') return this._steps || (this._steps = mkEl('ol'));
+        if (sel === '.ha-label') return this._haLabel || (this._haLabel = mkEl('span'));
+        if (sel === '.ha-meta') return this._haMeta || (this._haMeta = mkEl('span'));
+        if (sel === '.ha-duration') return this._haDur || (this._haDur = mkEl('span'));
+        if (sel === '.hs-icon') return this._hsIcon || (this._hsIcon = mkEl('span'));
+        if (sel === '.hs-title') return this._hsTitle || (this._hsTitle = mkEl('span'));
+        if (sel === '.hs-status') return this._hsStatus || (this._hsStatus = mkEl('span'));
+        if (sel === '.hs-reason') return this._hsReason || (this._hsReason = mkEl('p'));
+        if (sel === '.hs-output') return this._hsOutput || (this._hsOutput = mkEl('div'));
+        if (sel === '.hs-command') return this.children.find(c => c.className === 'hs-command') || null;
+        if (sel === 'pre') return this._pre || (this._pre = mkEl('pre'));
+        if (sel === '.hs-approval') return this._hsAppr || (this._hsAppr = mkEl('div'));
+        if (sel === 'details') return this._det || (this._det = mkEl('details'));
+        if (sel === 'summary') return this._sum || (this._sum = mkEl('summary'));
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+  const chatMessages = mkEl('div');
+  const ctx = vm.createContext({
+    console, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    document: { createElement: tag => mkEl(tag), hidden: false },
+    window: {}, $: id => id === 'chatMessages' ? chatMessages : null,
+    conversationId: 'c-act', lang: 'en', scrollDown() {}, chatNearBottom: () => true,
+    renderMd: s => s, fmtMsg: s => s, enhanceCodeBlocks() {}, formatTurnDuration: ms => `${Math.round(ms / 1000)}s`,
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const turn = vm.runInContext('new HarnessTurn({ mode: "agent" })', ctx);
+
+  // 1. Transient activity heartbeat before steps updates pending shimmer, never spawns a second Activity thinking box
+  turn.step({ type: 'reasoning', id: 'activity', output: 'Antigravity 已启动，正在处理本轮消息。', replace: true });
+  assert.equal(turn._reasoningEl, null, 'activity heartbeat must not spawn a duplicate harness-thinking details block');
+  assert.equal(turn.pending.querySelector('.hp-shimmer').textContent, 'Antigravity connected, processing…');
+
+  // 2. Non-shell project_file_read step omits "$ " prefix while terminal_run keeps "$ "
+  turn.step({ type: 'tool_result', call_id: 'r1', tool: 'project_file_read', summary: '需求.md', command: 'read_project_file 需求.md', ok: true, duration_ms: 4, output: '# 需求' });
+  const fileRow = turn.rows.get('r1');
+  const fileCmd = fileRow.querySelector('.hs-output').querySelector('.hs-command');
+  assert.equal(fileCmd.textContent, '需求.md · 4 ms');
+  assert.equal(fileCmd.classList.contains('is-meta'), true);
+
+  turn.step({ type: 'tool_result', call_id: 'c1', tool: 'terminal_run', summary: 'pytest -q', command: 'pytest -q', ok: true, output: 'ok' });
+  const termRow = turn.rows.get('c1');
+  const termCmd = termRow.querySelector('.hs-output').querySelector('.hs-command');
+  assert.equal(termCmd.textContent, '$ pytest -q');
+  assert.equal(termCmd.classList.contains('is-meta'), false);
+
+  // 3. Transient activity heartbeat after steps shows inside liveFoot and clears on first text delta
+  turn.step({ type: 'reasoning', id: 'activity', output: '已读取结果，正在等待模型分析…', replace: true });
+  assert.equal(turn._reasoningEl, null);
+  assert.equal(turn.liveFoot.hidden, false);
+  turn.delta('Here is the summary.');
+  assert.equal(turn.liveFoot.hidden, true);
+  turn.finish('completed');
+});
+
+test('Code Viewer highlights Markdown, XML, Java, JSON, Shell cleanly and file tree badges classify common project types', () => {
+  const ctx = vm.createContext({ console, document: undefined, window: {} });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const hl = (line, ext) => ctx.highlightCodeLine(line, ext);
+
+  // Markdown headings must highlight as tok-heading (never gray tok-comment!)
+  const mdHead = hl('## 2. 技术方案', 'md');
+  assert.ok(mdHead.includes('class="tok-heading"'), mdHead);
+  assert.ok(!mdHead.includes('tok-comment'), mdHead);
+
+  const mdInline = hl('1. **导入** `pom.xml` | 详情', 'md');
+  assert.ok(mdInline.includes('class="tok-bold"'), mdInline);
+  assert.ok(mdInline.includes('class="tok-code"'), mdInline);
+  assert.ok(mdInline.includes('class="tok-punct"'), mdInline);
+
+  // XML / FXML tags + attributes + strings
+  const xmlLine = hl('<dependency scope="test">', 'xml');
+  assert.ok(xmlLine.includes('class="tok-tag">&lt;dependency</span>'), xmlLine);
+  assert.ok(xmlLine.includes('class="tok-attr">scope</span>'), xmlLine);
+  assert.ok(xmlLine.includes('class="tok-str">&quot;test&quot;</span>'), xmlLine);
+
+  // Java annotations, keywords, types, methods
+  const javaAnno = hl('@Override public String formatValue(int count) {', 'java');
+  assert.ok(javaAnno.includes('class="tok-meta">@Override</span>'), javaAnno);
+  assert.ok(javaAnno.includes('class="tok-kw">public</span>'), javaAnno);
+  assert.ok(javaAnno.includes('class="tok-type">String</span>'), javaAnno);
+  assert.ok(javaAnno.includes('class="tok-fn">formatValue</span>'), javaAnno);
+
+  // JSON distinguishes keys (tok-attr) from string values (tok-str)
+  const jsonLine = hl('  "name": "MetaTrace", "count": 42', 'json');
+  assert.ok(jsonLine.includes('class="tok-attr">&quot;name&quot;</span>'), jsonLine);
+  assert.ok(jsonLine.includes('class="tok-str">&quot;MetaTrace&quot;</span>'), jsonLine);
+  assert.ok(jsonLine.includes('class="tok-num">42</span>'), jsonLine);
+
+  // Shell (.command) shebang + variables + keywords
+  assert.ok(hl('#!/bin/bash', 'command').includes('class="tok-meta"'));
+  const shLine = hl('export JAVA_HOME="$HOME/jdk"', 'command');
+  assert.ok(shLine.includes('class="tok-kw">export</span>'), shLine);
+  assert.ok(shLine.includes('class="tok-str"'), shLine);
+
+  // File tree badges cover Java, Shell .command, Git, Images, XML, Markdown, JSON
+  assert.ok(ctx.changeFileIcon('App.java').includes('ext-java'));
+  assert.ok(ctx.changeFileIcon('启动净迹.command').includes('ext-sh'));
+  assert.ok(ctx.changeFileIcon('.gitignore').includes('ext-git'));
+  assert.ok(ctx.changeFileIcon('home.png').includes('ext-img'));
+  assert.ok(ctx.changeFileIcon('pom.xml').includes('ext-html'));
+  assert.ok(ctx.changeFileIcon('需求.md').includes('ext-md'));
+  assert.ok(ctx.changeFileIcon('package.json').includes('ext-json'));
+});

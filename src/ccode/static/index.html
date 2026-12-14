@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261212-speed6">
-<link rel="stylesheet" href="/static/tokens.css?v=20261214-4">
+<link rel="stylesheet" href="/static/tokens.css?v=20261214-img1">
 <link rel="stylesheet" href="/static/settings.css?v=20261213-1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 </head>
@@ -250,6 +250,7 @@
       <div class="input-wrap">
         <div class="slash-menu" id="slashMenu" role="listbox" aria-label="斜杠命令" hidden></div>
         <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="引用项目文件" hidden></div>
+        <div class="cp-perm-pop" id="composerPermPop" role="dialog" aria-label="当前会话权限" hidden></div>
         <div class="target-pop" id="targetPop" hidden>
           <div class="tp-input-row">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
@@ -259,6 +260,7 @@
           <div class="tp-recent" id="tpRecent"></div>
           <button class="tp-more" id="tpMore" type="button" data-i18n="tp_more">扫描参数与代理设置 →</button>
         </div>
+        <div class="composer-approval-dock" id="composerApprovalDock" hidden></div>
         <div class="composer-main" id="composerMain" data-mode="agent">
           <div id="codexLimitNotice" role="status" hidden></div>
           <textarea aria-label="向 ccode 发送消息" id="userInput" data-i18n-placeholder="input_placeholder" placeholder="向 ccode 发送消息..." autocomplete="off" rows="1"></textarea>
@@ -273,6 +275,7 @@
             </button>
             <button class="cp-model" id="composerModel" type="button" title="模型配置">--</button>
             <button class="cp-mode" id="composerMode" type="button" data-mode="agent" title="切换对话模式 (Shift+Tab)：自动执行 / 规划模式 / 快速问答"><span class="cp-mode-dot" aria-hidden="true"></span><span id="composerModeLabel">自动</span></button>
+            <button class="cp-perm-pill" id="composerPermPill" type="button" title="管理当前会话已记住的权限" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <span class="cp-chip" id="composerStatus" hidden>Ready</span>
             <span class="cp-spacer"></span>
             <button class="cp-kbd" id="cpPaletteBtn" type="button" title="命令面板 ⌘K">
@@ -598,22 +601,22 @@
   <div class="tool-confirm">
     <div class="tool-confirm-hdr">
       <div>
-        <h3 id="toolConfirmTitle">Run tool</h3>
+        <h3 id="toolConfirmTitle">确认运行工具</h3>
         <div class="tool-confirm-sub" id="toolConfirmSub">--</div>
       </div>
-      <button class="tool-confirm-close" id="toolConfirmClose" type="button">&times;</button>
+      <button class="tool-confirm-close" id="toolConfirmClose" type="button" aria-label="关闭">&times;</button>
     </div>
     <div class="tool-confirm-body">
       <div class="tool-confirm-grid">
-        <div><span>Target</span><strong id="toolConfirmTarget">--</strong></div>
-        <div><span>Impact</span><strong id="toolConfirmImpact">--</strong></div>
-        <div><span>Proxy</span><strong id="toolConfirmProxy">--</strong></div>
+        <div><span>目标</span><strong id="toolConfirmTarget">--</strong></div>
+        <div><span>影响范围</span><strong id="toolConfirmImpact">--</strong></div>
+        <div><span>代理</span><strong id="toolConfirmProxy">--</strong></div>
       </div>
       <div class="tool-confirm-warn" id="toolConfirmWarn"></div>
     </div>
     <div class="tool-confirm-actions">
-      <button class="btn btn-s btn-sm" id="toolConfirmCancel" type="button">Cancel</button>
-      <button class="btn btn-p btn-sm" id="toolConfirmRun" type="button">Run</button>
+      <button class="btn btn-s btn-sm" id="toolConfirmCancel" type="button">取消</button>
+      <button class="btn btn-p btn-sm" id="toolConfirmRun" type="button">确认运行</button>
     </div>
   </div>
 </div>
@@ -642,16 +645,16 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
-<script src="/static/harness.js?v=20261214-4"></script>
-<script src="/static/code-viewer.js?v=20261214-4"></script>
-<script src="/static/chat.js?v=20261214-3"></script>
+<script src="/static/harness.js?v=20261214-color1"></script>
+<script src="/static/code-viewer.js?v=20261214-fast1"></script>
+<script src="/static/chat.js?v=20261214-fast1"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
-<script src="/static/terminal.js?v=20261212-perf2"></script>
+<script src="/static/terminal.js?v=20261214-perm4"></script>
 <script src="/static/files.js?v=20261212-1"></script>
 <script src="/static/history-rail.js?v=20261211-ux6"></script>
 <script src="/static/codex-account.js?v=20261214-1"></script>
-<script src="/static/accounts.js?v=20261214-1"></script>
-<script src="/static/app.js?v=20261214-4"></script>
+<script src="/static/accounts.js?v=20261214-fast1"></script>
+<script src="/static/app.js?v=20261214-perm4"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261211-ux7"></script>
 <script src="/static/artifacts.js?v=20261211-ux7"></script>
@@ -668,7 +671,7 @@
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
 <script src="/static/folders.js?v=20261212-local5"></script>
-<script src="/static/win-control.js?v=20261212-settings1"></script>
+<script src="/static/win-control.js?v=20261214-perm4"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
 <script src="/static/prompt-library.js?v=1"></script>
 <script src="/static/desktop-options.js?v=1"></script>

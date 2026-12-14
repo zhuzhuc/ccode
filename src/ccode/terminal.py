@@ -88,9 +88,9 @@ APPROVAL_PATTERNS: list[str] = [
     r"\b(?:nmap|masscan|sqlmap|nuclei|ffuf|gobuster|dirb|nikto|hydra|john|hashcat|metasploit|msfconsole)\b",
     r"\bcurl\b[^|]*\|\s*(?:ba|z|da)?sh\b",
     r"\bwget\b[^|]*\|\s*(?:ba|z|da)?sh\b",
-    r"\b(?:eval|exec)\s",
+    r"(^|[|;&]\s*)(?:eval|exec)\s",
     r"\bgit\s+push\b",
-    r"\b(?:docker|kubectl|terraform)\b",
+    r"\b(?:docker\s+(?!ps\b|images\b|info\b|version\b|logs\b|inspect\b|stats\b)|kubectl\s+(?!get\b|describe\b|logs\b|version\b|cluster-info\b)|terraform\s+(?!version\b|show\b|plan\b|validate\b))",
     r"\b(?:defaults\s+write|osascript)\b",
     # Windows high-impact commands
     r"\b(?:Remove-Item|ri|del|erase)\b",
@@ -333,6 +333,7 @@ class TerminalSession:
         self.pending: dict[int, TermEntry] = {}
         self._approval_results: dict[int, dict] = {}
         self._approval_waiters: dict[int, asyncio.Future] = {}
+        self.session_allowed_prefixes: set[str] = set()
         self.jobs: dict[str, Job] = {}
         self._seq = 0
         self._foreground_proc: asyncio.subprocess.Process | None = None
@@ -392,6 +393,32 @@ class TerminalSession:
                 continue
         return default
 
+    @staticmethod
+    def command_prefix_key(command: str) -> str | None:
+        """Extract a safe, single-command prefix for session-scoped approval memory.
+
+        Never remembers shell-chained commands (;, &&, ||, |, $(), ``) or privilege
+        escalation commands (sudo, su, eval, exec, iex).
+        """
+        cmd = (command or "").strip()
+        if not cmd or re.search(r"[;|&`\n]|\$\(", cmd):
+            return None
+        parts = cmd.split()
+        if not parts:
+            return None
+        first = parts[0].lower()
+        if first in {"sudo", "su", "eval", "exec", "iex", "invoke-expression"}:
+            return None
+        two_word = {
+            "git", "brew", "apt", "apt-get", "yum", "dnf", "pacman", "winget",
+            "choco", "scoop", "pip", "pip3", "npm", "yarn", "pnpm", "docker",
+            "kubectl", "terraform", "launchctl", "systemctl", "service", "defaults",
+            "reg", "sc", "netsh",
+        }
+        if first in two_word and len(parts) >= 2 and not parts[1].startswith("-"):
+            return f"{first} {parts[1].lower()}"
+        return first
+
     def classify(self, command: str) -> tuple[str, str]:
         """Return (verdict, reason): blocked | approval | allow."""
         cmd = command.strip()
@@ -403,6 +430,9 @@ class TerminalSession:
         if self.policy == "off":
             return "blocked", "terminal is disabled (policy: off)"
         if self.policy == "trust":
+            return "allow", ""
+        prefix = self.command_prefix_key(cmd)
+        if prefix and prefix in self.session_allowed_prefixes:
             return "allow", ""
         for pattern in APPROVAL_PATTERNS:
             if re.search(pattern, cmd, re.IGNORECASE):
@@ -886,6 +916,7 @@ class TerminalSession:
             "entries": entries,
             "recent": [e.brief(1200) for e in recent_map.values()],
             "pending": [e.brief() for e in self.pending.values()],
+            "session_allowed": sorted(self.session_allowed_prefixes),
             "jobs": [j.brief(40) for j in self.jobs.values()]
                     if len(self.jobs) < 20 else [j.brief(40) for j in list(self.jobs.values())[-20:]],
         }
@@ -908,7 +939,7 @@ class TerminalSession:
         if future and not future.done():
             future.set_result(result)
 
-    def approve(self, entry_id: int, allow: bool, source: str = "user") -> dict[str, Any]:
+    def approve(self, entry_id: int, allow: bool, source: str = "user", remember: bool = False) -> dict[str, Any]:
         """Resolve a pending approval. Execution happens on the next tick."""
         entry = self.pending.pop(entry_id, None)
         if not entry:
@@ -921,8 +952,21 @@ class TerminalSession:
             self._audit(entry)
             return {"ok": True, "output": f"command #{entry_id} denied", "entry": entry.brief(),
                     "id": entry_id}
+        remembered_prefix = None
+        if remember:
+            prefix = self.command_prefix_key(entry.command)
+            if prefix:
+                self.session_allowed_prefixes.add(prefix)
+                remembered_prefix = prefix
         return {"ok": True, "approved": True, "command": entry.command,
-                "entry_id": entry_id, "entry": entry}
+                "entry_id": entry_id, "entry": entry, "remembered_prefix": remembered_prefix}
+
+    def revoke_session_grant(self, prefix: str | None = None) -> list[str]:
+        if prefix:
+            self.session_allowed_prefixes.discard(prefix.strip().lower())
+        else:
+            self.session_allowed_prefixes.clear()
+        return sorted(self.session_allowed_prefixes)
 
     def cancel_current(self) -> dict[str, Any]:
         proc = self._foreground_proc
@@ -936,6 +980,7 @@ class TerminalSession:
         self.cwd = str(Path(os.getcwd()))
         self.history.clear()
         self.pending.clear()
+        self.session_allowed_prefixes.clear()
         self._persist_policy()
         return {"ok": True, "cwd": self.cwd}
 

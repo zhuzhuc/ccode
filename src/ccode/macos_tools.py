@@ -47,11 +47,15 @@ _APP_ALIASES: dict[str, tuple[str, str]] = {
 
 _CPU_LOCK = threading.Lock()
 _LAST_CPU_TICKS: tuple[int, int, int, int, float] | None = None
+_LAST_CPU_PERCENT: float = 0.0
 _NET_IO_LOCK = threading.Lock()
 _NET_IO_PREV: tuple[float, int, int] | None = None
 _IPV4_CACHE: tuple[float, str, list[str]] | None = None
 _OS_LABEL_CACHE: str | None = None
 _NET_SVC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_WINDOWS_LOCK = threading.Lock()
+_WINDOWS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_MACH_LIBC: ctypes.CDLL | None = None
 
 
 def _require_macos() -> None:
@@ -88,24 +92,47 @@ def _macos_label() -> str:
     return _OS_LABEL_CACHE
 
 
-# ---- Mach CPU ticks (zero-subprocess, sub-millisecond) ----
+# ---- Mach CPU / Memory / Uptime (zero-subprocess, sub-millisecond) ----
+
+def _get_mach_libc() -> ctypes.CDLL | None:
+    global _MACH_LIBC
+    if _MACH_LIBC is not None:
+        return _MACH_LIBC
+    if not IS_MACOS:
+        return None
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libc.mach_host_self.restype = ctypes.c_uint32
+        libc.host_statistics.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        libc.host_statistics.restype = ctypes.c_int
+        libc.host_statistics64.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        libc.host_statistics64.restype = ctypes.c_int
+        _MACH_LIBC = libc
+        return libc
+    except Exception:
+        return None
+
 
 def _read_mach_cpu_ticks() -> tuple[int, int, int, int] | None:
     """Return (user, system, idle, nice) cumulative CPU ticks via Mach host_statistics."""
+    libc = _get_mach_libc()
+    if libc is None:
+        return None
     try:
-        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-        libc.mach_host_self.restype = ctypes.c_uint
-        libc.host_statistics.argtypes = [
-            ctypes.c_uint,
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_uint),
-            ctypes.POINTER(ctypes.c_uint),
-        ]
-        libc.host_statistics.restype = ctypes.c_int
         HOST_CPU_LOAD_INFO = 3
         CPU_STATE_MAX = 4
-        info = (ctypes.c_uint * CPU_STATE_MAX)()
-        count = ctypes.c_uint(CPU_STATE_MAX)
+        info = (ctypes.c_uint32 * CPU_STATE_MAX)()
+        count = ctypes.c_uint32(CPU_STATE_MAX)
         kr = libc.host_statistics(libc.mach_host_self(), HOST_CPU_LOAD_INFO, info, ctypes.byref(count))
         if kr != 0:
             return None
@@ -115,16 +142,19 @@ def _read_mach_cpu_ticks() -> tuple[int, int, int, int] | None:
 
 
 def _sample_cpu_percent(interval: float = 0.06) -> float:
-    global _LAST_CPU_TICKS
+    global _LAST_CPU_TICKS, _LAST_CPU_PERCENT
     if not IS_MACOS:
         return 0.0
     now = time.monotonic()
     with _CPU_LOCK:
         prev = _LAST_CPU_TICKS
+        last_pct = _LAST_CPU_PERCENT
     cur = _read_mach_cpu_ticks()
     if cur is None:
         return 0.0
-    if prev is not None and 0.05 <= (now - prev[4]) <= 30.0:
+    if prev is not None and (now - prev[4]) < 0.05:
+        return last_pct
+    if prev is not None and (now - prev[4]) <= 30.0:
         du = cur[0] - prev[0]
         ds = cur[1] - prev[1]
         di = cur[2] - prev[2]
@@ -144,9 +174,32 @@ def _sample_cpu_percent(interval: float = 0.06) -> float:
             _LAST_CPU_TICKS = (cur2[0], cur2[1], cur2[2], cur2[3], time.monotonic())
     total = du + ds + di + dn
     if total <= 0:
-        return 0.0
+        return last_pct
     busy = max(0, du + ds + dn)
-    return round((busy / total) * 100.0, 1)
+    pct = round((busy / total) * 100.0, 1)
+    with _CPU_LOCK:
+        _LAST_CPU_PERCENT = pct
+    return pct
+
+
+def _read_mach_used_pages() -> int | None:
+    """Read Activity-Monitor-style used pages via Mach host_statistics64 (zero subprocess)."""
+    libc = _get_mach_libc()
+    if libc is None:
+        return None
+    try:
+        HOST_VM_INFO64 = 4
+        HOST_VM_INFO64_COUNT = 38
+        vm = (ctypes.c_uint32 * HOST_VM_INFO64_COUNT)()
+        count = ctypes.c_uint32(HOST_VM_INFO64_COUNT)
+        kr = libc.host_statistics64(libc.mach_host_self(), HOST_VM_INFO64, vm, ctypes.byref(count))
+        if kr != 0 or count.value < 33:
+            return None
+        # struct vm_statistics64 layout: [1]=active_count, [3]=wire_count, [32]=compressor_page_count
+        used_pages = int(vm[1]) + int(vm[3]) + int(vm[32])
+        return used_pages if used_pages > 0 else None
+    except Exception:
+        return None
 
 
 def _read_memory_info() -> dict[str, float]:
@@ -165,26 +218,29 @@ def _read_memory_info() -> dict[str, float]:
             total_bytes = int(out.strip())
 
     used_bytes = 0
-    rc_vm, vm_out, _ = _run_cmd(["/usr/bin/vm_stat"], timeout=3.0)
-    if rc_vm == 0 and vm_out:
-        m_ps = re.search(r"page size of (\d+) bytes", vm_out)
-        if m_ps:
-            page_size = int(m_ps.group(1))
-        stats: dict[str, int] = {}
-        for line in vm_out.splitlines():
-            if ":" not in line:
-                continue
-            key, val = line.split(":", 1)
-            digits = val.strip().rstrip(".")
-            if digits.isdigit():
-                stats[key.strip().lower()] = int(digits)
-        # Activity Monitor style "Memory Used": App (anonymous - purgeable) + Wired + Compressed
-        active = stats.get("pages active", 0)
-        wired = stats.get("pages wired down", 0)
-        compressed = stats.get("pages occupied by compressor", 0)
-        used_pages = active + wired + compressed
-        if used_pages > 0:
-            used_bytes = used_pages * page_size
+    mach_used_pages = _read_mach_used_pages()
+    if mach_used_pages is not None:
+        used_bytes = mach_used_pages * page_size
+    else:
+        rc_vm, vm_out, _ = _run_cmd(["/usr/bin/vm_stat"], timeout=3.0)
+        if rc_vm == 0 and vm_out:
+            m_ps = re.search(r"page size of (\d+) bytes", vm_out)
+            if m_ps:
+                page_size = int(m_ps.group(1))
+            stats: dict[str, int] = {}
+            for line in vm_out.splitlines():
+                if ":" not in line:
+                    continue
+                key, val = line.split(":", 1)
+                digits = val.strip().rstrip(".")
+                if digits.isdigit():
+                    stats[key.strip().lower()] = int(digits)
+            active = stats.get("pages active", 0)
+            wired = stats.get("pages wired down", 0)
+            compressed = stats.get("pages occupied by compressor", 0)
+            used_pages = active + wired + compressed
+            if used_pages > 0:
+                used_bytes = used_pages * page_size
 
     if total_bytes <= 0:
         return {"total_gb": 0.0, "used_gb": 0.0, "avail_gb": 0.0, "percent": 0.0}
@@ -198,12 +254,32 @@ def _read_memory_info() -> dict[str, float]:
 
 
 def _read_uptime_seconds() -> int:
+    libc = _get_mach_libc()
+    if libc is not None:
+        try:
+            class _Timeval(ctypes.Structure):
+                _fields_ = [("tv_sec", ctypes.c_long), ("tv_usec", ctypes.c_int)]
+            tv = _Timeval()
+            sz = ctypes.c_size_t(ctypes.sizeof(tv))
+            if libc.sysctlbyname(b"kern.boottime", ctypes.byref(tv), ctypes.byref(sz), None, 0) == 0 and tv.tv_sec > 0:
+                return max(0, int(time.time()) - int(tv.tv_sec))
+        except Exception:
+            pass
     rc, out, _ = _run_cmd(["/usr/sbin/sysctl", "-n", "kern.boottime"], timeout=3.0)
     if rc == 0:
         m = re.search(r"sec\s*=\s*(\d+)", out)
         if m:
             return max(0, int(time.time()) - int(m.group(1)))
     return 0
+
+
+def get_telemetry_light() -> dict[str, Any]:
+    """Sub-millisecond CPU + memory snapshot for topbar polling (zero subprocesses)."""
+    _require_macos()
+    return {
+        "cpu_percent": _sample_cpu_percent(),
+        "memory": _read_memory_info(),
+    }
 
 
 def _cached_host_ipv4() -> tuple[str, list[str]]:
@@ -426,121 +502,112 @@ def format_system_overview(info: dict[str, Any]) -> str:
 
 # ---- Desktop Windows & Running Apps ----
 
-def list_windows(query: str = "") -> list[dict[str, Any]]:
-    """Enumerate visible macOS desktop windows (gracefully falls back to visible apps)."""
+def list_windows(query: str = "", *, force_refresh: bool = False) -> list[dict[str, Any]]:
+    """Enumerate visible macOS desktop windows quickly via CoreGraphics + NSWorkspace (no slow System Events loop)."""
+    global _WINDOWS_CACHE
     _require_macos()
     q = (query or "").strip().lower()
-    # JXA script: reads frontmost + visible regular apps and their windows via System Events when permitted,
-    # falling back to visible app list without requiring Accessibility permission.
-    jxa = r"""
+    now = time.monotonic()
+    wins: list[dict[str, Any]] | None = None
+    if not force_refresh:
+        with _WINDOWS_LOCK:
+            cached = _WINDOWS_CACHE
+            if cached and (now - cached[0]) < 1.2:
+                wins = [dict(w) for w in cached[1]]
+    if wins is None:
+        # Pure CoreGraphics + NSWorkspace: ~120ms vs 2,100ms+ with System Events AppleScript IPC.
+        jxa = r"""
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 var ws = $.NSWorkspace.sharedWorkspace;
 var apps = ws.runningApplications;
 var frontApp = ws.frontmostApplication;
-var frontPid = frontApp ? frontApp.processIdentifier : -1;
-var out = [];
-var cgWindows = [];
-try {
-  var refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0);
-  cgWindows = (ObjC.deepUnwrap(ObjC.castRefToObject(refs)) || []).filter(function (w) {
-    return w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0 && w.kCGWindowBounds.Width > 0 && w.kCGWindowBounds.Height > 0;
-  });
-} catch (_) {}
-var se = null;
-try { se = Application('System Events'); } catch (e) {}
+var frontPid = frontApp ? Number(frontApp.processIdentifier) : -1;
+var appMap = {};
+var regularApps = [];
 for (var i = 0; i < apps.count; i++) {
   var app = apps.objectAtIndex(i);
   if (app.activationPolicy != 0) continue; // NSApplicationActivationPolicyRegular
   var pid = Number(app.processIdentifier);
-  var name = ObjC.unwrap(app.localizedName) || ObjC.unwrap(app.bundleIdentifier) || 'App';
-  var isActive = (pid === Number(frontPid));
-  var isHidden = Boolean(app.hidden);
-  var available = cgWindows.filter(function (w) { return w.kCGWindowOwnerPID === pid; });
-  var addedWindows = 0;
-  if (se) {
-    try {
-      var procs = se.applicationProcesses.whose({ unixId: pid });
-      if (procs.length > 0) {
-        var wins = procs[0].windows();
-        for (var j = 0; j < wins.length && j < 8; j++) {
-          var w = wins[j];
-          var title = '';
-          try { title = String(w.name() || ''); } catch (_) {}
-          var pos = [0, 0], sz = [0, 0];
-          try { pos = w.position(); } catch (_) {}
-          try { sz = w.size(); } catch (_) {}
-          if (sz[0] <= 0 && sz[1] <= 0 && !title) continue;
-          var matches = available.filter(function (candidate) {
-            var box = candidate.kCGWindowBounds;
-            return Math.abs(box.X - pos[0]) <= 1 && Math.abs(box.Y - pos[1]) <= 1 &&
-              Math.abs(box.Width - sz[0]) <= 1 && Math.abs(box.Height - sz[1]) <= 1 &&
-              (!title || !candidate.kCGWindowName || candidate.kCGWindowName === title);
-          });
-          var nativeWindow = matches.length === 1 ? matches[0] : null;
-          if (nativeWindow) available.splice(available.indexOf(nativeWindow), 1);
-          var minimized = isHidden;
-          try { minimized = minimized || Boolean(w.attributes.byName('AXMinimized').value()); } catch (_) {}
-          out.push({
-            hwnd: nativeWindow ? nativeWindow.kCGWindowNumber : pid * 1000 + j + 1,
-            window_id: nativeWindow ? nativeWindow.kCGWindowNumber : null,
-            legacy_hwnd: pid * 1000 + j + 1,
-            ax_title: title,
-            pid: pid,
-            process: name,
-            title: title || name,
-            x: Number(pos[0] || 0),
-            y: Number(pos[1] || 0),
-            width: Number(sz[0] || 0),
-            height: Number(sz[1] || 0),
-            active: isActive && j === 0,
-            minimized: minimized,
-            maximized: false
-          });
-          addedWindows++;
-        }
-      }
-    } catch (_) {}
-  }
-  if (addedWindows === 0) {
-    available.slice(0, 8).forEach(function (w, index) {
-      var box = w.kCGWindowBounds;
-      out.push({
-        hwnd: w.kCGWindowNumber, window_id: w.kCGWindowNumber,
-        pid: pid, process: name, title: w.kCGWindowName || name,
-        x: box.X, y: box.Y, width: box.Width, height: box.Height,
-        active: isActive && index === 0, minimized: isHidden, maximized: false
-      });
-      addedWindows++;
-    });
-  }
-  if (addedWindows === 0) {
-    out.push({
-      hwnd: pid * 1000,
-      pid: pid,
-      process: name,
-      title: name,
-      x: 0,
-      y: 0,
-      width: 0,
-      height: 0,
-      active: isActive,
-      minimized: isHidden,
-      maximized: false
-    });
-  }
+  var info = {
+    pid: pid,
+    name: ObjC.unwrap(app.localizedName) || ObjC.unwrap(app.bundleIdentifier) || 'App',
+    hidden: Boolean(app.hidden),
+    active: pid === frontPid
+  };
+  appMap[pid] = info;
+  regularApps.push(info);
+}
+var cgWindows = [];
+try {
+  var refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0);
+  cgWindows = ObjC.deepUnwrap(ObjC.castRefToObject(refs)) || [];
+} catch (_) {}
+var out = [];
+var seenPid = {};
+for (var j = 0; j < cgWindows.length; j++) {
+  var w = cgWindows[j];
+  if (w.kCGWindowLayer !== 0 || !(w.kCGWindowAlpha > 0)) continue;
+  var box = w.kCGWindowBounds || {};
+  if (!(box.Width > 0 && box.Height > 0)) continue;
+  var pid = Number(w.kCGWindowOwnerPID);
+  var info = appMap[pid];
+  if (!info) continue;
+  var idx = seenPid[pid] || 0;
+  if (idx >= 8) continue;
+  seenPid[pid] = idx + 1;
+  var rawName = w.kCGWindowName ? String(w.kCGWindowName) : '';
+  out.push({
+    hwnd: w.kCGWindowNumber,
+    window_id: w.kCGWindowNumber,
+    legacy_hwnd: pid * 1000 + idx + 1,
+    ax_title: rawName,
+    pid: pid,
+    process: info.name,
+    title: rawName || info.name,
+    x: Number(box.X || 0),
+    y: Number(box.Y || 0),
+    width: Number(box.Width || 0),
+    height: Number(box.Height || 0),
+    active: info.active && idx === 0,
+    minimized: info.hidden,
+    maximized: false
+  });
+}
+for (var k = 0; k < regularApps.length; k++) {
+  var a = regularApps[k];
+  if (seenPid[a.pid]) continue;
+  out.push({
+    hwnd: a.pid * 1000,
+    window_id: null,
+    legacy_hwnd: a.pid * 1000,
+    ax_title: '',
+    pid: a.pid,
+    process: a.name,
+    title: a.name,
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    active: a.active,
+    minimized: a.hidden,
+    maximized: false
+  });
 }
 JSON.stringify(out);
 """
-    rc, out, _ = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], timeout=5.0)
-    wins: list[dict[str, Any]] = []
-    if rc == 0 and out.strip():
-        try:
-            parsed = json.loads(out.strip())
-            if isinstance(parsed, list):
-                wins = parsed
-        except json.JSONDecodeError:
-            wins = []
+        rc, out, _ = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], timeout=4.0)
+        wins = []
+        if rc == 0 and out.strip():
+            try:
+                parsed = json.loads(out.strip())
+                if isinstance(parsed, list):
+                    wins = parsed
+            except json.JSONDecodeError:
+                wins = []
+        wins.sort(key=lambda w: (not w.get("active", False), str(w.get("process", "")).lower()))
+        with _WINDOWS_LOCK:
+            _WINDOWS_CACHE = (time.monotonic(), [dict(w) for w in wins])
     if q:
         wins = [
             w for w in wins
@@ -548,7 +615,6 @@ JSON.stringify(out);
             or q in str(w.get("process", "")).lower()
             or q in str(w.get("pid", ""))
         ]
-    wins.sort(key=lambda w: (not w.get("active", False), str(w.get("process", "")).lower()))
     return wins[:40]
 
 
@@ -592,6 +658,9 @@ def control_window(
 
     payload = json.dumps({"action": act, "window": target, "move": [x, y, width, height]})
     rc, _, err = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", _WINDOW_ACTION_JXA, "--", payload], timeout=5.0)
+    global _WINDOWS_CACHE
+    with _WINDOWS_LOCK:
+        _WINDOWS_CACHE = None
     if rc != 0:
         return {"ok": False, "error": err.strip() or "窗口操作失败，请检查 macOS 辅助功能权限。"}
     return {"ok": True, "action": act, "window": target}
@@ -1270,3 +1339,105 @@ class MacOSToolsMixin:
             return ToolResult(ok=True, output="\n".join(lines), metadata=res)
         except Exception as exc:
             return ToolResult(ok=False, output=f"查询网络与服务失败：{exc}")
+
+
+# ---- macOS TCC Permissions Status & System Settings Deep Links ----
+
+_PRIVACY_PANES: dict[str, str] = {
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "files": "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
+    "full_disk": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+}
+
+_TCC_AS_LIB: ctypes.CDLL | None = None
+_TCC_CG_LIB: ctypes.CDLL | None = None
+_SIGNING_STATUS_CACHE: dict[str, Any] | None = None
+
+
+def _read_bundle_signing_status() -> dict[str, Any]:
+    """Inspect whether the running macOS app bundle uses a stable certificate or ad-hoc signature (cached once)."""
+    global _SIGNING_STATUS_CACHE
+    if _SIGNING_STATUS_CACHE is not None:
+        return dict(_SIGNING_STATUS_CACHE)
+    info: dict[str, Any] = {"bundled": False, "adhoc": False, "authority": ""}
+    if not IS_MACOS:
+        _SIGNING_STATUS_CACHE = info
+        return dict(info)
+    # Locate enclosing .app bundle if running inside ccode.app
+    probe = Path(__file__).resolve()
+    app_bundle = next((p for p in probe.parents if p.suffix == ".app"), None)
+    if app_bundle is not None:
+        info["bundled"] = True
+        rc, _, err = _run_cmd(["/usr/bin/codesign", "-dv", "--verbose=2", str(app_bundle)], timeout=3.0)
+        if rc == 0 and err:
+            if "Signature=adhoc" in err:
+                info["adhoc"] = True
+            for line in err.splitlines():
+                if line.startswith("Authority="):
+                    info["authority"] = line.split("=", 1)[1].strip()
+                    break
+    _SIGNING_STATUS_CACHE = info
+    return dict(info)
+
+
+def get_permissions_status() -> dict[str, Any]:
+    """Check macOS Accessibility & Screen Recording TCC trust in-process (<0.2ms, zero popups)."""
+    global _TCC_AS_LIB, _TCC_CG_LIB
+    if not IS_MACOS:
+        return {"supported": False, "items": []}
+    ax_trusted = False
+    screen_trusted = False
+    try:
+        if _TCC_AS_LIB is None:
+            _TCC_AS_LIB = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            _TCC_AS_LIB.AXIsProcessTrusted.restype = ctypes.c_bool
+        ax_trusted = bool(_TCC_AS_LIB.AXIsProcessTrusted())
+    except Exception:
+        ax_trusted = False
+    try:
+        if _TCC_CG_LIB is None:
+            _TCC_CG_LIB = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            _TCC_CG_LIB.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        screen_trusted = bool(_TCC_CG_LIB.CGPreflightScreenCaptureAccess())
+    except Exception:
+        screen_trusted = False
+    items = [
+        {
+            "id": "accessibility",
+            "title": "辅助功能",
+            "title_en": "Accessibility",
+            "desc": "用于聚焦、最小化、最大化与关闭桌面窗口",
+            "desc_en": "Required to focus, resize, minimize or close desktop windows",
+            "granted": ax_trusted,
+            "pane": "accessibility",
+        },
+        {
+            "id": "screen_recording",
+            "title": "屏幕录制",
+            "title_en": "Screen Recording",
+            "desc": "用于截取窗口画面及读取其他应用的窗口标题",
+            "desc_en": "Required to capture app windows and read window titles",
+            "granted": screen_trusted,
+            "pane": "screen_recording",
+        },
+    ]
+    return {
+        "supported": True,
+        "all_granted": ax_trusted and screen_trusted,
+        "items": items,
+        "signing": _read_bundle_signing_status(),
+    }
+
+
+def open_privacy_settings(pane: str = "accessibility") -> dict[str, Any]:
+    """Open the requested macOS Privacy & Security System Settings pane (strict whitelist)."""
+    _require_macos()
+    key = (pane or "accessibility").strip().lower()
+    url = _PRIVACY_PANES.get(key)
+    if not url:
+        return {"ok": False, "error": f"不支持的权限设置页：{pane}"}
+    rc, _, err = _run_cmd(["/usr/bin/open", url], timeout=4.0)
+    if rc != 0:
+        return {"ok": False, "error": err.strip() or "无法打开 macOS 系统设置。"}
+    return {"ok": True, "pane": key, "url": url}

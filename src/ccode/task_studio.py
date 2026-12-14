@@ -279,9 +279,22 @@ class TaskStudio:
         return [json.loads(row[0]) for row in rows]
 
     def start(self, request, root):
-        resolved_root = str(Path(root).resolve())
-        # Account chat supports approved reads only. Never diff the implicit desktop cwd.
-        track_changes = request.use_tools and request.provider not in {"codex", "antigravity"}
+        resolved_path = Path(root).resolve()
+        resolved_root = str(resolved_path)
+        mode = str(getattr(request, 'mode', 'agent') or 'agent').strip().lower()
+        explicit_folder = bool(getattr(request, 'folder_path', None))
+        is_broad_implicit = (
+            not explicit_folder
+            and (resolved_path == Path.home().resolve() or resolved_path == resolved_path.parent)
+        )
+        # Account chat supports approved reads only. Never diff the implicit home/root directory
+        # or read-only modes (ask/plan) — scanning ~ takes 1+ second before the first LLM token.
+        track_changes = (
+            bool(request.use_tools)
+            and request.provider not in {"codex", "antigravity"}
+            and mode not in {"ask", "plan"}
+            and not is_broad_implicit
+        )
         before, skipped = snapshot(root) if track_changes else ({}, [])
         task = dict(id=uuid.uuid4().hex, conversation_id=request.conversation_id, title=request.message[:120],
                     provider=request.provider, model=request.model, root=resolved_root,
@@ -290,6 +303,8 @@ class TaskStudio:
                     goal=request.message, request={key: getattr(request, key, None) for key in
                         ('folder_path', 'file_id', 'use_tools', 'deep_think', 'target')})
         with self.db() as db:
+            if getattr(request, 'resume_task_id', None):
+                db.execute('BEGIN IMMEDIATE')
             overlap_rows = db.execute(
                 "SELECT id, body FROM tasks WHERE status='running' AND root=?",
                 (resolved_root,),
@@ -303,9 +318,7 @@ class TaskStudio:
                         'UPDATE tasks SET body=? WHERE id=?',
                         (json.dumps(other_meta, ensure_ascii=False), other_id),
                     )
-        if getattr(request, 'resume_task_id', None):
-            with self.db() as db:
-                db.execute('BEGIN IMMEDIATE')
+            if getattr(request, 'resume_task_id', None):
                 row = db.execute('SELECT body FROM tasks WHERE id=?', (request.resume_task_id,)).fetchone()
                 if not row:
                     raise ValueError('原任务不存在')
@@ -318,14 +331,15 @@ class TaskStudio:
                 parent['continued_by'] = task['id']
                 self._write_task(db, task)
                 db.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(parent, ensure_ascii=False), parent['id']))
-        else:
-            self.save(task)
-        self.event(task['id'], {'type': 'task_start', 'summary': '接收任务', 'status': 'running'})
+            else:
+                self._write_task(db, task)
+            entry = {'type': 'task_start', 'summary': '接收任务', 'status': 'running', 'timestamp': time.time()}
+            db.execute('INSERT INTO events VALUES (?, 1, ?)', (task['id'], json.dumps(entry, ensure_ascii=False)))
         return task['id']
 
     def event(self, tid, event):
         # Do not persist model reasoning; record actions, results and concise status only.
-        if event.get('type') == 'think':
+        if event.get('type') in {'think', 'reasoning'}:
             return
         entry = dict(event, timestamp=time.time())
         with self.db() as db:

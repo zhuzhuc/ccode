@@ -1030,6 +1030,7 @@ function loadThread(id) {
   const fromSearch = window.CCodeWorkspace?.closeThreadSearch();
   renderHistoryList(chatHistory);
   saveChatHistory();
+  globalThis.ccodeRefreshPermissions?.(conversationId);
   closeSidebar();
   if (fromSearch) $('userInput')?.focus({preventScroll: true});
 }
@@ -1068,6 +1069,7 @@ function loadChatHistory() {
     drawGreeting();
   }
   restoreComposerDraft();
+  globalThis.ccodeRefreshPermissions?.(conversationId);
 }
 
 function resetThreadState() {
@@ -1083,6 +1085,7 @@ function resetThreadState() {
   $("userInput").value = "";
   autosizeComposer();
   updateComposerStatus();
+  globalThis.ccodeRefreshPermissions?.(null);
   window.ccodeRestoreUsage?.();
 }
 

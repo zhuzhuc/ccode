@@ -31,7 +31,7 @@ function setChatMode(next, silent = false) {
   };
   const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity'].includes(selectedProvider);
   if (account) {
-    labels.agent = zh ? '自动 · 需确认' : 'Agent · Ask first';
+    labels.agent = zh ? '自动 · 需确认' : 'Agent · Ask';
     placeholders.agent = zh ? '发送消息，向模型分享本机信息前会询问…' : 'Chat or check device specs. App launches require approval…';
     placeholders.plan = zh ? '仅规划，不操作电脑…' : 'Plan without device access…';
   }
@@ -303,56 +303,795 @@ async function submitMessage(msg, options = {}) {
   }
 }
 
-function confirmLocalApp(name, read, signal, host = $('chatMessages')) {
-  if (!host || signal?.aborted) return Promise.resolve(false);
+const CC_HAND_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>';
+const CC_FOLDER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>';
+const CC_SHIELD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+const CC_APP_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 9h6v6"/><path d="M15 9l-6 6"/></svg>';
+const CC_TERM_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+const CC_CHEVRON_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+
+function setSidebarApprovalBadge(active) {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  document.querySelectorAll('.thread-approval-pill').forEach(el => el.remove());
+  document.querySelectorAll('.thread-item.needs-approval').forEach(el => el.classList.remove('needs-approval'));
+  if (!active) return;
+  const activeRow = document.querySelector('#pinnedList .thread-item.active, #threadList .thread-item.active');
+  if (!activeRow) return;
+  activeRow.classList.add('needs-approval');
+  const pill = document.createElement('span');
+  pill.className = 'thread-approval-pill';
+  pill.textContent = lang === 'zh' ? '待授权' : 'Needs approval';
+  activeRow.appendChild(pill);
+}
+
+let _activeApprovalDockAbort = null;
+
+function showComposerApprovalDock(config) {
+  const dock = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('composerApprovalDock')
+    : null;
+  const inputArea = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('inputArea')
+    : null;
+  if (!dock || !inputArea) return null;
+
+  if (typeof _activeApprovalDockAbort === 'function') {
+    _activeApprovalDockAbort();
+    _activeApprovalDockAbort = null;
+  }
+
+  const zh = lang === 'zh';
+  const totalSec = Number(config.timeoutSec || 0);
+  const canRemember = Boolean(config.rememberLabel);
+  const extraOpt = config.extraOption || null;
+  const hasMenu = Boolean(canRemember || extraOpt);
+
+  const card = document.createElement('section');
+  card.className = 'cc-dock-card';
+  card.tabIndex = -1;
+  card.setAttribute('role', 'region');
+  card.setAttribute('aria-live', 'polite');
+  card.setAttribute('aria-label', config.ariaLabel || (zh ? '权限请求' : 'Permissions'));
+
+  // Row 1: Eyebrow (Hand icon + "权限请求" / "Permissions" + quiet timer)
+  const eyebrow = document.createElement('div');
+  eyebrow.className = 'cc-dock-eyebrow';
+  const eyeLeft = document.createElement('span');
+  eyeLeft.className = 'cc-dock-eyebrow-left';
+  const eyeIcon = document.createElement('span');
+  eyeIcon.className = 'cc-dock-eyebrow-ico';
+  eyeIcon.setAttribute('aria-hidden', 'true');
+  eyeIcon.innerHTML = CC_HAND_SVG;
+  const eyeTxt = document.createElement('span');
+  eyeTxt.textContent = config.eyebrow || (zh ? '权限请求' : 'Permissions');
+  eyeLeft.append(eyeIcon, eyeTxt);
+  eyebrow.append(eyeLeft);
+
+  let timerEl = null;
+  if (totalSec > 0) {
+    timerEl = document.createElement('span');
+    timerEl.className = 'cc-dock-timer';
+    timerEl.textContent = `${totalSec}s`;
+    eyebrow.append(timerEl);
+  }
+
+  // Row 2: Natural headline sentence with inline blue target token
+  const headline = document.createElement('div');
+  headline.className = 'cc-dock-headline';
+  for (const part of (config.headlineParts || [])) {
+    if (part.target != null) {
+      const chip = document.createElement('span');
+      chip.className = 'cc-dock-target' + (part.mono ? ' is-mono' : '');
+      if (part.icon) {
+        const ic = document.createElement('span');
+        ic.className = 'cc-dock-target-ico';
+        ic.setAttribute('aria-hidden', 'true');
+        ic.innerHTML = part.icon;
+        chip.append(ic);
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = part.target;
+      chip.append(lbl);
+      headline.append(chip);
+    } else if (part.text) {
+      headline.append(document.createTextNode(part.text));
+    }
+  }
+
+  // Row 3: Quiet 1-line subtitle
+  const sub = document.createElement('p');
+  sub.className = 'cc-dock-sub';
+  sub.textContent = config.subtitle || '';
+
+  // Row 4: Bottom-right Codex pill buttons ("拒绝 Esc" + "允许一次 ↵ | ⌄")
+  const actions = document.createElement('div');
+  actions.className = 'cc-dock-actions';
+
+  let settled = false;
+  let menuOpen = false;
+  let remaining = totalSec;
+  let timeoutId = 0;
+  let tickId = 0;
+
+  const setMenuOpen = (open) => {
+    menuOpen = Boolean(open && splitMenu);
+    if (splitMenu) splitMenu.hidden = !menuOpen;
+    if (caretBtn) caretBtn.setAttribute('aria-expanded', menuOpen ? 'true' : 'false');
+  };
+
+  const cleanup = () => {
+    if (timeoutId) { clearTimeout(timeoutId); timeoutId = 0; }
+    if (tickId) { clearInterval(tickId); tickId = 0; }
+    config.signal?.removeEventListener('abort', onAbort);
+    document.removeEventListener?.('keydown', onGlobalKey, true);
+    document.removeEventListener?.('click', onDocClick, true);
+    dock.replaceChildren();
+    dock.hidden = true;
+    inputArea.classList.remove('has-approval');
+    setSidebarApprovalBadge(false);
+    if (_activeApprovalDockAbort === onAbort) _activeApprovalDockAbort = null;
+  };
+
+  const decide = (allow, remember = false, reason = 'user', decisionScope = 'once') => {
+    if (settled) return;
+    settled = true;
+    setMenuOpen(false);
+    cleanup();
+    config.onDecide?.(Boolean(allow), Boolean(allow && remember && (canRemember || decisionScope === 'session_all')), reason, decisionScope);
+  };
+
+  const onAbort = () => decide(false, false, 'abort', 'once');
+
+  const denyBtn = document.createElement('button');
+  denyBtn.type = 'button';
+  denyBtn.className = 'cc-pill-deny';
+  denyBtn.innerHTML = (zh ? '拒绝' : 'Deny') + ' <span class="cc-pill-hint">Esc</span>';
+  denyBtn.onclick = () => decide(false, false, 'user', 'once');
+
+  const splitWrap = document.createElement('div');
+  splitWrap.className = 'cc-pill-split-wrap';
+
+  const splitPill = document.createElement('div');
+  splitPill.className = 'cc-pill-split' + (hasMenu ? ' has-caret' : '');
+
+  const mainBtn = document.createElement('button');
+  mainBtn.type = 'button';
+  mainBtn.className = 'cc-pill-main';
+  mainBtn.innerHTML = (config.allowOnceLabel || (zh ? '允许一次' : 'Allow once')) + ' <span class="cc-pill-enter" aria-hidden="true">↵</span>';
+  mainBtn.onclick = () => decide(true, false, 'user', 'once');
+  splitPill.append(mainBtn);
+
+  let caretBtn = null;
+  let splitMenu = null;
+  if (hasMenu) {
+    caretBtn = document.createElement('button');
+    caretBtn.type = 'button';
+    caretBtn.className = 'cc-pill-caret';
+    caretBtn.setAttribute('aria-haspopup', 'menu');
+    caretBtn.setAttribute('aria-expanded', 'false');
+    caretBtn.setAttribute('aria-label', zh ? '更多授权选项' : 'More approval options');
+    caretBtn.innerHTML = CC_CHEVRON_SVG;
+    caretBtn.onclick = (e) => {
+      e.stopPropagation();
+      setMenuOpen(!menuOpen);
+    };
+    splitPill.append(caretBtn);
+
+    splitMenu = document.createElement('div');
+    splitMenu.className = 'cc-split-menu';
+    splitMenu.setAttribute('role', 'menu');
+    splitMenu.hidden = true;
+
+    const optOnce = document.createElement('button');
+    optOnce.type = 'button';
+    optOnce.className = 'cc-split-item';
+    optOnce.setAttribute('role', 'menuitem');
+    optOnce.innerHTML =
+      '<span class="cc-split-item-copy"><strong>' + (config.allowOnceLabel || (zh ? '允许一次' : 'Allow once')) + '</strong>' +
+      '<span>' + (zh ? '仅放行本次请求' : 'Allow this single request') + '</span></span>' +
+      '<span class="cc-split-item-key">↵</span>';
+    optOnce.onclick = () => decide(true, false, 'user', 'once');
+    splitMenu.append(optOnce);
+
+    if (canRemember) {
+      const optRem = document.createElement('button');
+      optRem.type = 'button';
+      optRem.className = 'cc-split-item';
+      optRem.setAttribute('role', 'menuitem');
+      const remTitle = document.createElement('strong');
+      remTitle.textContent = config.rememberLabel;
+      const remSub = document.createElement('span');
+      remSub.textContent = config.rememberSub || (zh ? '仅在当前对话内自动允许，随时可撤销' : 'Auto-allow in this chat · revocable anytime');
+      const remCopy = document.createElement('span');
+      remCopy.className = 'cc-split-item-copy';
+      remCopy.append(remTitle, remSub);
+      const remKey = document.createElement('span');
+      remKey.className = 'cc-split-item-key';
+      remKey.textContent = '⇧↵';
+      optRem.append(remCopy, remKey);
+      optRem.onclick = () => decide(true, true, 'user', 'item');
+      splitMenu.append(optRem);
+    }
+
+    if (extraOpt) {
+      const optExtra = document.createElement('button');
+      optExtra.type = 'button';
+      optExtra.className = 'cc-split-item is-extra';
+      optExtra.setAttribute('role', 'menuitem');
+      const exTitle = document.createElement('strong');
+      exTitle.textContent = extraOpt.label;
+      const exSub = document.createElement('span');
+      exSub.textContent = extraOpt.sub || '';
+      const exCopy = document.createElement('span');
+      exCopy.className = 'cc-split-item-copy';
+      exCopy.append(exTitle, exSub);
+      optExtra.append(exCopy);
+      optExtra.onclick = () => decide(true, true, 'user', extraOpt.value || 'session_all');
+      splitMenu.append(optExtra);
+    }
+
+    splitWrap.append(splitMenu);
+  }
+
+  splitWrap.append(splitPill);
+  actions.append(denyBtn, splitWrap);
+
+  const onDocClick = (e) => {
+    if (menuOpen && !splitWrap.contains(e.target)) setMenuOpen(false);
+  };
+  const onGlobalKey = (e) => {
+    if (settled) return;
+    const tag = String(e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (menuOpen) { setMenuOpen(false); return; }
+      decide(false, false, 'user', 'once');
+    } else if (e.key === 'Enter' && e.shiftKey && canRemember && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      decide(true, true, 'user', 'item');
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      decide(true, false, 'user', 'once');
+    }
+  };
+
+  if (totalSec > 0) {
+    timeoutId = setTimeout(() => decide(false, false, 'timeout', 'once'), totalSec * 1000);
+    tickId = setInterval(() => {
+      remaining = Math.max(0, remaining - 1);
+      if (timerEl) {
+        timerEl.textContent = `${remaining}s`;
+        timerEl.classList.toggle('is-urgent', remaining <= 15);
+      }
+    }, 1000);
+  }
+
+  document.addEventListener?.('keydown', onGlobalKey, true);
+  document.addEventListener?.('click', onDocClick, true);
+  config.signal?.addEventListener('abort', onAbort, { once: true });
+
+  card.append(eyebrow, headline);
+  if (sub.textContent) card.append(sub);
+  card.append(actions);
+
+  dock.replaceChildren(card);
+  dock.hidden = false;
+  inputArea.classList.add('has-approval');
+  setSidebarApprovalBadge(true);
+  _activeApprovalDockAbort = onAbort;
+  card.focus?.({ preventScroll: true });
+
+  return { close: onAbort, decide };
+}
+
+globalThis.ccodeShowApprovalDock = showComposerApprovalDock;
+
+// Live session permissions pill & popover right on the composer footer
+let _permPopBound = false;
+async function refreshComposerPermissions(cid = conversationId) {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+  const pill = document.getElementById('composerPermPill');
+  const pop = document.getElementById('composerPermPop');
+  if (!pill || !pop) return;
+  if (!_permPopBound) {
+    _permPopBound = true;
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = pop.hidden;
+      pop.hidden = !willOpen;
+      pill.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    document.addEventListener('click', (e) => {
+      if (!pop.hidden && !pop.contains(e.target) && e.target !== pill && !pill.contains(e.target)) {
+        pop.hidden = true;
+        pill.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+  if (!cid || typeof fetch !== 'function') {
+    pill.hidden = true;
+    pop.hidden = true;
+    return;
+  }
+  try {
+    const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/permissions');
+    if (!r.ok) return;
+    const data = await r.json();
+    const zh = lang === 'zh';
+    const readGrants = Array.isArray(data.read_grants) ? data.read_grants : [];
+    const termGrants = Array.isArray(data.terminal_grants) ? data.terminal_grants : [];
+    const readAll = Boolean(data.read_all);
+    const isTrust = data.terminal_policy === 'trust';
+    const total = (readAll ? 1 : 0) + readGrants.length + termGrants.length + (isTrust ? 1 : 0);
+    if (!total) {
+      pill.hidden = true;
+      pop.hidden = true;
+      return;
+    }
+    pill.innerHTML = CC_SHIELD_SVG + '<span>' + (zh ? `已授权 ${total}` : `${total} granted`) + '</span>';
+    pill.hidden = false;
+
+    pop.innerHTML = '';
+    const hdr = document.createElement('div');
+    hdr.className = 'cp-perm-pop-hdr';
+    const hTitle = document.createElement('strong');
+    hTitle.textContent = zh ? '当前对话已记住的权限' : 'Active chat permissions';
+    const clearAllBtn = document.createElement('button');
+    clearAllBtn.type = 'button';
+    clearAllBtn.className = 'cp-perm-clear';
+    clearAllBtn.textContent = zh ? '全部撤销' : 'Revoke all';
+    clearAllBtn.onclick = async () => {
+      await fetch('/api/chat/' + encodeURIComponent(cid) + '/read-grants/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      await fetch('/api/terminal/revoke-grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: cid }) });
+      if (isTrust) {
+        await fetch('/api/terminal/policy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: cid, policy: 'safe' }) });
+        if ($('termPolicy')) $('termPolicy').value = 'safe';
+      }
+      pop.hidden = true;
+      pill.setAttribute('aria-expanded', 'false');
+      await refreshComposerPermissions(cid);
+      toast(zh ? '已撤销本会话全部自动授权' : 'All session permissions revoked', 'inf');
+    };
+    hdr.append(hTitle, clearAllBtn);
+    pop.append(hdr);
+
+    const list = document.createElement('div');
+    list.className = 'cp-perm-list';
+    const addRow = (titleText, subText, onRevoke) => {
+      const row = document.createElement('div');
+      row.className = 'cp-perm-row';
+      const copy = document.createElement('div');
+      copy.className = 'cp-perm-row-copy';
+      const st = document.createElement('strong');
+      st.textContent = titleText;
+      const sb = document.createElement('span');
+      sb.textContent = subText;
+      copy.append(st, sb);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cc-revoke-btn';
+      btn.textContent = zh ? '撤销' : 'Revoke';
+      btn.onclick = async () => {
+        btn.disabled = true;
+        await onRevoke();
+        await refreshComposerPermissions(cid);
+      };
+      row.append(copy, btn);
+      list.append(row);
+    };
+
+    if (readAll) {
+      addRow(zh ? '全部本机读取' : 'All local reads', zh ? '桌面 / 文稿 / 下载 / 系统 / 项目列表' : 'Desktop, Documents, Downloads, System, Project', async () => {
+        await fetch('/api/chat/' + encodeURIComponent(cid) + '/read-grants/revoke', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_key: '*' }),
+        });
+      });
+    }
+    for (const item of readGrants) {
+      addRow(item.label || item.key, zh ? '本机读取授权' : 'Local read grant', async () => {
+        await fetch('/api/chat/' + encodeURIComponent(cid) + '/read-grants/revoke', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_key: item.key }),
+        });
+      });
+    }
+    if (isTrust) {
+      addRow(zh ? '终端信任模式' : 'Terminal trust mode', zh ? '自动放行常规命令（高危命令仍拦截）' : 'Auto-runs standard commands (denylist active)', async () => {
+        await fetch('/api/terminal/policy', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: cid, policy: 'safe' }),
+        });
+        if ($('termPolicy')) $('termPolicy').value = 'safe';
+      });
+    }
+    for (const pref of termGrants) {
+      addRow(zh ? `终端命令：${pref}` : `Terminal: ${pref}`, zh ? '本会话同类命令免询问' : 'Allowed in this session', async () => {
+        await fetch('/api/terminal/revoke-grant', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: cid, prefix: pref }),
+        });
+      });
+    }
+    pop.append(list);
+  } catch {}
+}
+globalThis.ccodeRefreshPermissions = refreshComposerPermissions;
+
+function renderConsentReceipt(host, { granted = true, expired = false, label = '', verb = '', remembered = false, autoApproved = false, grantKey = '', cid = '' } = {}) {
+  if (!host || typeof document === 'undefined') return null;
+  const zh = lang === 'zh';
+  const card = document.createElement('section');
+  card.className = 'chat-consent is-resolved ' +
+    (granted ? 'is-allowed' : (expired ? 'is-expired' : 'is-denied')) +
+    (remembered || autoApproved ? ' is-remembered' : '');
+  const receipt = document.createElement('div');
+  receipt.className = 'cc-receipt';
+  const iconSpan = document.createElement('span');
+  iconSpan.className = 'cc-receipt-mark';
+  iconSpan.textContent = granted ? '✓' : (expired ? '⏱' : '✕');
+  const txtSpan = document.createElement('span');
+  txtSpan.className = 'cc-receipt-text';
+  if (autoApproved) {
+    txtSpan.textContent = zh
+      ? `已按本会话授权自动读取「${label}」`
+      : `Auto-allowed in this session: "${label}"`;
+  } else if (remembered) {
+    txtSpan.textContent = zh
+      ? `已允许并在本会话记住${verb}「${label}」`
+      : `Allowed & remembered for this session: ${verb} "${label}"`;
+  } else if (expired) {
+    txtSpan.textContent = zh
+      ? `授权超时，已自动拒绝${verb}「${label}」`
+      : `Timed out · denied ${verb} "${label}"`;
+  } else {
+    txtSpan.textContent = granted
+      ? (zh ? `已允许本次${verb}「${label}」` : `Allowed once: ${verb} "${label}"`)
+      : (zh ? `已拒绝${verb}「${label}」` : `Denied ${verb} "${label}"`);
+  }
+  receipt.append(iconSpan, txtSpan);
+  if (granted && (remembered || autoApproved) && grantKey && cid) {
+    const revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'cc-revoke-btn';
+    revokeBtn.textContent = zh ? '撤销记住' : 'Revoke';
+    revokeBtn.onclick = async () => {
+      revokeBtn.disabled = true;
+      try {
+        await fetch('/api/chat/' + encodeURIComponent(cid) + '/read-grants/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ grant_key: grantKey }),
+        });
+        revokeBtn.textContent = zh ? '已撤销' : 'Revoked';
+        revokeBtn.classList.add('is-done');
+        toast(zh ? '已撤销本会话自动授权，下次将重新询问' : 'Session grant revoked', 'inf');
+      } catch {
+        revokeBtn.disabled = false;
+        toast(zh ? '撤销失败，请稍后重试' : 'Failed to revoke grant', 'err');
+      }
+    };
+    receipt.append(revokeBtn);
+  }
+  card.append(receipt);
+  host.append(card);
+  return card;
+}
+
+function confirmLocalApp(name, read, signal, host = $('chatMessages'), options = {}) {
+  const returnDetail = Boolean(options && options.returnDetail);
+  const emptyResult = returnDetail ? { allow: false, remember: false } : false;
+  if (!host || signal?.aborted) return Promise.resolve(emptyResult);
   const scope = [conversationId, selectedProvider, getModel(), queuedAttachment()];
   const zh = lang === 'zh';
+  const TOTAL_SEC = 90;
+  const canRemember = Boolean(read);
+  const grantKey = read?.grantKey || '';
+  const activeCid = conversationId || '';
+  const verb = !read ? (zh ? '打开' : 'open') : (zh ? '读取' : 'read');
+  const ICONS = {
+    app: CC_APP_SVG,
+    local: CC_SHIELD_SVG,
+    share: CC_FOLDER_SVG,
+  };
+
+  let badgeText = '';
+  let iconSvg = ICONS.share;
+  let headingText = '';
+  let descText = '';
+  let subjectLabel = '';
+  let headlineParts = [];
+  const metaChips = [];
+
+  if (!read) {
+    iconSvg = ICONS.app;
+    badgeText = zh ? '本机应用' : 'Local App';
+    subjectLabel = name;
+    headingText = zh ? `允许打开「${name}」？` : `Open "${name}"?`;
+    descText = zh ? '仅启动这一次，不会授予后续窗口控制或输入权限。' : 'Launches this app once without granting further control.';
+    headlineParts = zh
+      ? [{ text: '允许 ccode 打开本机应用 ' }, { target: name, icon: CC_APP_SVG }, { text: '？' }]
+      : [{ text: 'Allow ccode to open ' }, { target: name, icon: CC_APP_SVG }, { text: '?' }];
+    metaChips.push(
+      [zh ? '目标应用' : 'App', name],
+      [zh ? '权限范围' : 'Scope', zh ? '仅本次启动' : 'Single launch'],
+    );
+  } else if (read.localOnly) {
+    iconSvg = ICONS.local;
+    badgeText = zh ? '仅限本机' : 'Local Only';
+    subjectLabel = read.label;
+    headingText = zh ? `允许读取「${read.label}」？` : `Read "${read.label}"?`;
+    descText = zh ? '读取结果仅保存在当前本机对话中，不会发送给云端模型。' : 'Results stay in this local conversation and are not sent to any cloud model.';
+    headlineParts = zh
+      ? [{ text: '允许 ccode 读取本机 ' }, { target: read.label, icon: CC_SHIELD_SVG }, { text: '？' }]
+      : [{ text: 'Allow ccode to read ' }, { target: read.label, icon: CC_SHIELD_SVG }, { text: '?' }];
+    metaChips.push(
+      [zh ? '读取对象' : 'Target', read.label],
+      [zh ? '数据去向' : 'Destination', zh ? '仅留在本机' : 'Local chat only'],
+    );
+  } else {
+    iconSvg = ICONS.share;
+    badgeText = zh ? '本机读取授权' : 'Permissions';
+    subjectLabel = read.label;
+    const providerLabel = read.provider === 'codex' ? 'Codex' : read.provider === 'antigravity' ? 'Antigravity' : (read.provider || '模型');
+    const targetModel = [read.provider, read.model].filter(Boolean).join(' · ');
+    headingText = zh ? `允许读取「${read.label}」并发送给模型？` : `Read "${read.label}" and share with model?`;
+    descText = zh
+      ? `仅限本次对话使用（发送至 ${targetModel || providerLabel}）；目录只包含文件名列表，不会上传文件内容。`
+      : `Shared for this turn only (${targetModel || providerLabel}). Directories send names only, never file contents.`;
+    headlineParts = zh
+      ? [{ text: `允许 ${providerLabel} 读取 ` }, { target: read.label, icon: CC_FOLDER_SVG }, { text: '？' }]
+      : [{ text: `Allow ${providerLabel} to read ` }, { target: read.label, icon: CC_FOLDER_SVG }, { text: '?' }];
+    metaChips.push(
+      [zh ? '读取对象' : 'Target', read.label],
+      [zh ? '范围' : 'Scope', zh ? '仅本次 · 不含文件内容' : 'Once · Names only'],
+      ...(targetModel ? [[zh ? '发送至' : 'Share with', targetModel]] : []),
+    );
+  }
+
+  // Primary experience: Codex-style bottom composer permission dock!
+  const hasDock = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    && Boolean(document.getElementById('composerApprovalDock')) && Boolean(document.getElementById('inputArea'));
+  if (hasDock) {
+    return new Promise(resolve => {
+      showComposerApprovalDock({
+        eyebrow: zh ? '权限请求' : 'Permissions',
+        ariaLabel: headingText,
+        headlineParts,
+        subtitle: descText,
+        timeoutSec: TOTAL_SEC,
+        allowOnceLabel: zh ? '允许一次' : 'Allow once',
+        rememberLabel: canRemember ? (zh ? `本会话记住「${subjectLabel}」` : `Always allow "${subjectLabel}" in chat`) : '',
+        rememberSub: zh ? '当前对话内自动允许此项，随时可撤销' : 'Auto-allow this item in this chat · revocable anytime',
+        extraOption: canRemember ? {
+          label: zh ? '本会话允许全部本机读取' : 'Allow all local reads in chat',
+          sub: zh ? '当前对话内免重复询问桌面 / 文稿 / 系统 / 项目列表' : 'Skip repeat prompts for local reads in this chat',
+          value: 'session_all',
+        } : null,
+        signal,
+        onDecide: (allow, remember, reason, decisionScope) => {
+          const sameScope = scope[0] === conversationId && scope[1] === selectedProvider &&
+            scope[2] === getModel() && scope[3] === queuedAttachment();
+          const granted = Boolean(allow && sameScope);
+          const remembered = Boolean(granted && remember && canRemember);
+          const effScope = granted ? (decisionScope === 'session_all' ? 'session_all' : (remembered ? 'item' : 'once')) : 'once';
+          resolve(returnDetail ? { allow: granted, remember: remembered, scope: effScope } : granted);
+        },
+      });
+    });
+  }
+
   return new Promise(resolve => {
     const card = document.createElement('section');
     card.className = 'chat-consent';
-    card.setAttribute('role','group');
-    card.setAttribute('aria-live','polite');
+    card.tabIndex = -1;
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-live', 'polite');
+    card.setAttribute('aria-label', headingText);
+
+    const head = document.createElement('div');
+    head.className = 'cc-head';
+
+    const headLeft = document.createElement('div');
+    headLeft.className = 'cc-head-left';
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'cc-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.innerHTML = iconSvg;
+
     const title = document.createElement('strong');
-    const details = document.createElement('p');
-    if (!read) {
-      title.textContent = zh ? '允许打开「' + name + '」？' : 'Open ' + name + '?';
-      details.textContent = zh ? '仅启动一次，不授予后续操作权限。' : 'This launch only. No further control.';
-    } else if (read.localOnly) {
-      title.textContent = zh ? '允许读取「' + read.label + '」？' : 'Read ' + read.label + '?';
-      details.textContent = zh ? '结果保存在本机对话中，不发送给模型。' : 'Saved in local chat only. Not sent to the model.';
-    } else {
-      title.textContent = zh ? '允许读取并发送「' + read.label + '」？' : 'Read and share ' + read.label + '?';
-      const target = read.provider + ' · ' + read.model;
-      details.textContent = zh ? '仅本次发送给 ' + target + '。目录只发送名称，不含文件内容。' :
-        'Share once with ' + target + '. Directory names only, no file contents.';
+    title.className = 'cc-title';
+    title.textContent = headingText;
+
+    headLeft.append(iconWrap, title);
+
+    const topMeta = document.createElement('div');
+    topMeta.className = 'cc-top-row';
+    const badge = document.createElement('span');
+    badge.className = 'cc-badge';
+    badge.textContent = badgeText;
+    const countdown = document.createElement('span');
+    countdown.className = 'cc-timer';
+    countdown.textContent = `${TOTAL_SEC}s`;
+    topMeta.append(badge, countdown);
+
+    head.append(headLeft, topMeta);
+
+    const metaGrid = document.createElement('div');
+    metaGrid.className = 'cc-meta-grid';
+    for (const [k, v] of metaChips) {
+      const chip = document.createElement('div');
+      chip.className = 'cc-chip';
+      const kl = document.createElement('span');
+      kl.className = 'cc-chip-k';
+      kl.textContent = k;
+      const vl = document.createElement('span');
+      vl.className = 'cc-chip-v';
+      vl.textContent = v;
+      chip.append(kl, vl);
+      metaGrid.append(chip);
     }
-    details.textContent += zh ? ' 90 秒未选择将自动拒绝。' : ' Expires in 90 seconds.';
-    card.setAttribute('aria-label',title.textContent);
+
+    const details = document.createElement('p');
+    details.className = 'cc-desc';
+    details.textContent = descText;
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'cc-progress';
+    const progressFill = document.createElement('i');
+    progressFill.style.width = '100%';
+    progressTrack.append(progressFill);
+
+    const foot = document.createElement('div');
+    foot.className = 'cc-foot';
+    const kbdHint = document.createElement('span');
+    kbdHint.className = 'cc-kbd-hint';
+    kbdHint.textContent = canRemember
+      ? (zh ? '仅本次或本会话生效，随时可撤销' : 'Scoped to this turn or chat · revocable anytime')
+      : (zh ? '仅启动这一次，不授予持续控制权限' : 'Single launch only · no persistent control');
+
     const actions = document.createElement('div');
+    actions.className = 'cc-actions';
+
     let done = false;
-    const cancel = () => finish(false);
-    const timer = setTimeout(cancel, 90000);
-    function finish(allow) {
+    let remaining = TOTAL_SEC;
+    const finish = (allow, reason = 'user', remember = false) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      signal?.removeEventListener('abort',cancel);
-      card.remove();
-      resolve(allow && scope[0] === conversationId && scope[1] === selectedProvider &&
-        scope[2] === getModel() && scope[3] === queuedAttachment());
+      clearInterval(ticker);
+      signal?.removeEventListener('abort', onAbort);
+      if (typeof document !== 'undefined') document.removeEventListener?.('keydown', onGlobalKey, true);
+
+      const sameScope = scope[0] === conversationId && scope[1] === selectedProvider &&
+        scope[2] === getModel() && scope[3] === queuedAttachment();
+      const granted = Boolean(allow && sameScope);
+      const remembered = Boolean(granted && remember && canRemember);
+
+      if (reason === 'abort' || !sameScope) {
+        card.remove();
+      } else {
+        // Transform cleanly into a calm 1-line resolved receipt instead of vanishing abruptly.
+        card.className = 'chat-consent is-resolved ' +
+          (granted ? 'is-allowed' : (reason === 'timeout' ? 'is-expired' : 'is-denied')) +
+          (remembered ? ' is-remembered' : '');
+        card.removeAttribute?.('tabindex');
+        const mark = granted ? '✓' : (reason === 'timeout' ? '⏱' : '✕');
+        const verb = !read
+          ? (zh ? '打开' : 'open')
+          : (zh ? '读取' : 'read');
+        const receiptText = granted
+          ? remembered
+            ? (zh ? `已允许并在本会话记住${verb}「${subjectLabel}」` : `Allowed & remembered for this session: ${verb} "${subjectLabel}"`)
+            : (zh ? `已允许本次${verb}「${subjectLabel}」` : `Allowed once: ${verb} "${subjectLabel}"`)
+          : reason === 'timeout'
+            ? (zh ? `授权超时，已自动拒绝${verb}「${subjectLabel}」` : `Timed out · denied ${verb} "${subjectLabel}"`)
+            : (zh ? `已拒绝${verb}「${subjectLabel}」` : `Denied ${verb} "${subjectLabel}"`);
+        const receipt = document.createElement('div');
+        receipt.className = 'cc-receipt';
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'cc-receipt-mark';
+        iconSpan.textContent = mark;
+        const txtSpan = document.createElement('span');
+        txtSpan.className = 'cc-receipt-text';
+        txtSpan.textContent = receiptText;
+        receipt.append(iconSpan, txtSpan);
+        if (remembered && grantKey && activeCid) {
+          const revokeBtn = document.createElement('button');
+          revokeBtn.type = 'button';
+          revokeBtn.className = 'cc-revoke-btn';
+          revokeBtn.textContent = zh ? '撤销记住' : 'Revoke';
+          revokeBtn.onclick = async () => {
+            revokeBtn.disabled = true;
+            try {
+              await fetch('/api/chat/' + encodeURIComponent(activeCid) + '/read-grants/revoke', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ grant_key: grantKey }),
+              });
+              revokeBtn.textContent = zh ? '已撤销' : 'Revoked';
+              revokeBtn.classList.add('is-done');
+              toast(zh ? '已撤销本会话自动授权，下次将重新询问' : 'Session grant revoked', 'inf');
+            } catch {
+              revokeBtn.disabled = false;
+              toast(zh ? '撤销失败，请稍后重试' : 'Failed to revoke grant', 'err');
+            }
+          };
+          receipt.append(revokeBtn);
+        }
+        card.replaceChildren(receipt);
+      }
+      resolve(returnDetail ? { allow: granted, remember: remembered } : granted);
+    };
+
+    const onAbort = () => finish(false, 'abort');
+    const timer = setTimeout(() => finish(false, 'timeout'), TOTAL_SEC * 1000);
+    const ticker = setInterval(() => {
+      remaining = Math.max(0, remaining - 1);
+      countdown.textContent = `${remaining}s`;
+      countdown.classList.toggle('is-urgent', remaining <= 15);
+      progressFill.style.width = `${Math.max(0, (remaining / TOTAL_SEC) * 100).toFixed(1)}%`;
+    }, 1000);
+
+    const denyBtn = document.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'cc-btn cc-btn-deny';
+    denyBtn.title = zh ? '拒绝 (Esc)' : 'Deny (Esc)';
+    denyBtn.textContent = zh ? '拒绝' : 'Deny';
+    denyBtn.onclick = () => finish(false, 'user', false);
+
+    let sessionBtn = null;
+    if (canRemember) {
+      sessionBtn = document.createElement('button');
+      sessionBtn.type = 'button';
+      sessionBtn.className = 'cc-btn cc-btn-session';
+      sessionBtn.title = zh ? '本会话记住 (⇧↵)，切换新对话后自动失效' : 'Remember in this chat (⇧↵)';
+      sessionBtn.textContent = zh ? '本会话记住' : 'Always in chat';
+      sessionBtn.onclick = () => finish(true, 'user', true);
     }
-    for (const allow of [false,true]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = allow ? (zh ? '仅允许一次' : 'Allow once') : (zh ? '拒绝' : 'Deny');
-      button.onclick = () => finish(allow);
-      actions.append(button);
-    }
-    card.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
-    signal?.addEventListener('abort',cancel,{once:true});
-    card.append(title,details,actions);
+
+    const allowBtn = document.createElement('button');
+    allowBtn.type = 'button';
+    allowBtn.className = 'cc-btn cc-btn-allow';
+    allowBtn.title = zh ? '允许一次 (Enter)' : 'Allow once (Enter)';
+    allowBtn.innerHTML = (zh ? '允许' : 'Allow') + ' <span class="cc-enter-glyph" aria-hidden="true">↵</span>';
+    allowBtn.onclick = () => finish(true, 'user', false);
+
+    if (sessionBtn) actions.append(denyBtn, sessionBtn, allowBtn);
+    else actions.append(denyBtn, allowBtn);
+    foot.append(kbdHint, actions);
+
+    const onGlobalKey = e => {
+      if (done) return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false, 'user', false);
+      } else if (e.key === 'Enter' && e.shiftKey && canRemember && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true, 'user', true);
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true, 'user', false);
+      }
+    };
+    card.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false, 'user', false); }
+      else if (e.key === 'Enter' && e.shiftKey && canRemember && e.target === card) { e.preventDefault(); e.stopPropagation(); finish(true, 'user', true); }
+      else if (e.key === 'Enter' && !e.shiftKey && e.target === card) { e.preventDefault(); e.stopPropagation(); finish(true, 'user', false); }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('keydown', onGlobalKey, true);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    card.append(head, metaGrid, details, progressTrack, foot);
     host.append(card);
-    card.scrollIntoView({block:'nearest'});
+    card.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    card.focus?.({ preventScroll: true });
   });
 }
 
@@ -446,21 +1185,27 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     waitTimer = setInterval(tick, 1000);
   }
   const cid = ensureConversationId();
-  saveChatHistory();
+  queueMicrotask(() => { try { saveChatHistory(); } catch {} });
   let completed = false;
   const approvals = new AbortController();
   async function decideRead(event) {
     const visible = view.pending && !view.pending.hidden;
     if (visible) view.pending.hidden = true;
-    const allow = conversationId === cid && await confirmLocalApp(null, event, approvals.signal, view.root);
+    const decision = conversationId === cid
+      ? await confirmLocalApp(null, event, approvals.signal, view.root, { returnDetail: true })
+      : { allow: false, remember: false };
     if (visible && !approvals.signal.aborted) view.pending.hidden = false;
     if (approvals.signal.aborted) return;
     try {
+      const allow = Boolean(decision.allow && conversationId === cid);
+      const remember = Boolean(allow && decision.remember);
+      const scopeVal = allow ? (decision.scope || (remember ? 'item' : 'once')) : 'once';
       const response = await fetch('/api/chat/read-decision', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({token:event.readApproval, allow:allow && conversationId === cid})
+        body:JSON.stringify({token:event.readApproval, allow, remember, scope: scopeVal})
       });
       if (!response.ok) throw Error();
+      if (remember) void refreshComposerPermissions(cid);
     } catch {
       toast(lang === 'zh' ? '授权未送达或已过期' : 'Approval failed or expired', 'err');
     }
@@ -488,6 +1233,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       if (kind === 'step') view.step(event);
       else if (kind === 'delta') {
         if (event.readApproval) { void decideRead(event); return; }
+        if (event.readAutoApproved) {
+          void refreshComposerPermissions(cid);
+          return;
+        }
         if (event.codexPhase) {
           if (event.codexPhase === 'waiting' && acceptedMs == null)
             acceptedMs = Math.round(performance.now() - started);

@@ -26,6 +26,12 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>ccode 仅在你主动授权后读取桌面文件夹中的项目或文件列表。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>ccode 仅在你主动授权后读取文稿文件夹中的项目或文件列表。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>ccode 仅在你主动授权后读取下载文件夹中的文件列表。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key>
