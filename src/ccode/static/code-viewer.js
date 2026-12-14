@@ -59,6 +59,13 @@
     changeTreeSource('');
   };
 
+  window.ccodeProjectChanged = () => {
+    if (treeLocation) return;
+    changeTreeSource('');
+    const pane = document.getElementById('codeViewerPane');
+    if (pane && !pane.hidden && fileBrowserOpen) pane._loadFileBrowser?.();
+  };
+
   window.ccodeRevealChatEntry = async (location, name) => {
     const pane = ensurePane();
     if (!pane) return;

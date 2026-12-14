@@ -8,7 +8,7 @@
 <script>(function(){var p=new URLSearchParams(location.search);var c=p.get('client');if(c==='macos')document.documentElement.classList.add('mac-client');else if(c==='windows')document.documentElement.classList.add('win-client');if(p.has('token')){p.delete('token');var q=p.toString();try{history.replaceState(null,'',location.pathname+(q?'?'+q:'')+location.hash);}catch(_){}}})();</script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
 <link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/styles.css?v=20261214-fix3">
+<link rel="stylesheet" href="/static/styles.css?v=20261214-workspace4">
 <link rel="stylesheet" href="/static/workspace.css?v=20261214-fix2">
 <link rel="stylesheet" href="/static/harness.css?v=20261214-fix3">
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
@@ -18,10 +18,11 @@
 <link rel="stylesheet" href="/static/tokens.css?v=20261214-dock2">
 <link rel="stylesheet" href="/static/settings.css?v=20261214-fix2">
 <link rel="stylesheet" href="/static/office.css?v=2">
+<link rel="stylesheet" href="/static/console.css?v=1">
 </head>
 <body>
 <script src="/static/appearance.js?v=20261214-beta1"></script>
-<script src="/static/personalize.js?v=20261214-claude1"></script>
+<script src="/static/personalize.js?v=20261214-workspace4"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -145,6 +146,7 @@
       </button></div></div>
     <div class="workspace-subbar" id="workspaceSubbar">
       <div class="conversation-project" id="conversationProject" aria-label="项目、分支与工作目录" hidden></div>
+      <button id="leaveWorkspace" type="button" hidden>退出工作区</button>
       <div class="ws-session-tools" id="wsSessionTools" role="group" aria-label="会话快捷工具">
         <button class="ws-tool-pill" id="wsCodeBtn" type="button" title="打开 / 收起分屏代码与文件视图"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span>代码</span></button>
         <button class="ws-tool-pill" id="wsFindBtn" type="button" data-chat-only title="在当前对话中搜索 (Ctrl+Shift+F)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>搜索</span></button>
@@ -165,7 +167,7 @@
     <section class="terminal-drawer" id="terminalDrawer" hidden aria-label="终端">
       <div class="term-resizer" id="termResizer" title="拖动调整控制台高度" aria-hidden="true"></div>
       <div class="term-hdr">
-        <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <svg class="console-mark" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
         <span class="term-title" data-i18n="terminal">控制台</span>
         <label class="term-shell-wrap" id="termShellWrap" title="切换终端 Shell" hidden>
           <select id="termShell" aria-label="选择终端 Shell">
@@ -267,6 +269,7 @@
           <div class="composer-extensions">
             <button class="composer-ext cp-deep" id="composerDeep" type="button" aria-pressed="false" title="深度思考：让模型提供关键依据摘要与回答"><span class="cp-deep-glyph" aria-hidden="true"></span><span id="composerDeepLabel">深度思考</span></button>
             <button class="composer-ext" id="composerSkill" type="button" aria-haspopup="dialog"><span data-workspace-icon="sparkles"></span><span id="composerSkillLabel">自动 · AI 自主规划</span><span class="ext-chevron">⌄</span></button>
+            <button type="button" class="wx-icon-button" id="clearComposerSkill" hidden aria-label="取消 Skill 并恢复自动规划"><span data-workspace-icon="close"></span></button>
             <button class="composer-ext" id="composerPlugins" type="button" aria-haspopup="dialog"><span data-workspace-icon="puzzle"></span><span id="composerPluginLabel">插件</span><span class="ext-chevron">⌄</span></button>
           </div>
           <div class="composer-foot">
@@ -713,22 +716,22 @@
 <script src="/static/intent.js?v=20261117-ui3"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261211-ux7"></script>
-<script src="/static/harness.js?v=20261214-dock2"></script>
-<script src="/static/code-viewer.js?v=20261214-fix3"></script>
+<script src="/static/harness.js?v=20261214-workspace4"></script>
+<script src="/static/code-viewer.js?v=20261214-workspace4"></script>
 <script src="/static/chat.js?v=20261214-dock2"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
-<script src="/static/terminal.js?v=20261214-perm4"></script>
+<script src="/static/terminal.js?v=20261214-workspace4"></script>
 <script src="/static/files.js?v=20261214-pdf1"></script>
-<script src="/static/history-rail.js?v=20261211-ux6"></script>
+<script src="/static/history-rail.js?v=20261214-workspace4"></script>
 <script src="/static/codex-account.js?v=20261214-fix2"></script>
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261214-fix2"></script>
 <script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=20261214-home1"></script>
+<script src="/static/app.js?v=20261214-workspace4"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
-<script src="/static/longform.js?v=20261214-edit2"></script>
+<script src="/static/longform.js?v=20261214-workspace4"></script>
 <script src="/static/artifacts.js?v=20261214-art1"></script>
-<script src="/static/workspace.js?v=20261214-fix2"></script>
+<script src="/static/workspace.js?v=20261214-workspace4"></script>
   <!-- File drop overlay -->
   <div class="file-drop-overlay" id="fileDropOverlay">
     <div class="file-drop-hint">
@@ -740,10 +743,10 @@
     </div>
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
-<script src="/static/folders.js?v=20261212-local5"></script>
-<script src="/static/win-control.js?v=20261214-close1"></script>
+<script src="/static/folders.js?v=20261214-workspace4"></script>
+<script src="/static/win-control.js?v=20261214-workspace4"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
-<script src="/static/settings-select.js?v=20261214-fix3"></script>
+<script src="/static/settings-select.js?v=20261214-workspace4"></script>
 <script src="/static/prompt-library.js?v=1"></script>
 <script src="/static/desktop-options.js?v=1"></script>
 <script src="/static/office.js?v=20261214-exp1"></script>

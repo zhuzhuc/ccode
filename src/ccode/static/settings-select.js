@@ -620,6 +620,7 @@
     new MutationObserver((records) => {
       let needsScan = false;
       for (const rec of records) {
+        if (rec.target.closest?.('.harness-answer, #termLog, #termPtyScreen')) continue;
         if (rec.type === 'childList') {
           for (const node of rec.addedNodes) {
             if (node.nodeType !== 1) continue;

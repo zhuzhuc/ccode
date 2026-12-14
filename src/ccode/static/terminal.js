@@ -46,7 +46,8 @@ function updateTermCwd(directory, projectRoot) {
   termRawCwd = directory;
   const label = $('termCwd');
   if (!label) return;
-  label.textContent = shortCwd(directory);
+  const short = shortCwd(directory);
+  if (label.textContent !== short) label.textContent = short;
   label.title = projectRoot && directory ? '项目：' + projectRoot + '\n当前目录：' + directory : directory || '点击复制当前目录';
   label.dataset.directory = directory;
   for (const id of ['termOpenFinderBtn', 'termOpenMacTerminalBtn']) {
@@ -58,13 +59,9 @@ function updateTermCwd(directory, projectRoot) {
 function updateTermPromptSign() {
   const prompt = $('termPrompt');
   if (!prompt) return;
-  if (termPlatform === 'windows') {
-    prompt.textContent = termCurrentShell === 'cmd' ? 'CMD>' : 'PS>';
-  } else if (termCurrentShell === 'zsh') {
-    prompt.textContent = '%';
-  } else {
-    prompt.textContent = '$';
-  }
+  const sign = termPlatform === 'windows' ? (termCurrentShell === 'cmd' ? 'CMD>' : 'PS>')
+    : termCurrentShell === 'zsh' ? '%' : '$';
+  if (prompt.textContent !== sign) prompt.textContent = sign;
 }
 
 function resolveQuickChipCmd(chip) {
@@ -299,23 +296,25 @@ async function pollTerminal(reset) {
     }
     const log = $('termLog');
     const body = $('termBody');
-    const follow = reset || (body && body.scrollHeight - body.scrollTop - body.clientHeight < 48);
+    const newEntries = (d.entries || []).filter(e => reset || e.id > termLastId);
+    const changed = [];
+    for (const e of d.recent || []) {
+      if (!log || reset) break;
+      const row = log.querySelector('[data-term-id="' + e.id + '"]');
+      if (row && row.dataset.status !== e.status) changed.push([row, e]);
+    }
+    const follow = reset || ((newEntries.length || changed.length) && body &&
+      body.scrollHeight - body.scrollTop - body.clientHeight < 48);
     if (reset) {
       termLastId = 0;
       if (log) log.innerHTML = '';
     }
     if (log) {
-      (d.entries || []).forEach(e => {
-        if (e.id <= termLastId) return;
-        log.appendChild(renderTermEntry(e));
-      });
+      if (newEntries.length) log.append(...newEntries.map(renderTermEntry));
       // Rows first seen as "pending" change status later; re-render in place so
       // the panel never shows a stale 待确认 chip.
-      (d.recent || []).forEach(e => {
-        const row = log.querySelector('[data-term-id="' + e.id + '"]');
-        if (row && row.dataset.status !== e.status) row.replaceWith(renderTermEntry(e));
-      });
-      if (log.querySelector('.term-hint')) log.querySelector('.term-hint').remove();
+      for (const [row, entry] of changed) row.replaceWith(renderTermEntry(entry));
+      if (newEntries.length) log.querySelector('.term-hint')?.remove();
     }
     if (d.last_id) termLastId = Math.max(termLastId, d.last_id);
     if ($('termCancelBtn')) $('termCancelBtn').hidden = !d.running;

@@ -20,7 +20,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::WindowBuilder;
-use wry::{DragDropEvent, PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{DragDropEvent, PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot};
 use crate::shell_ext::{
@@ -405,6 +405,17 @@ fn classify_cli_target(path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     }
 }
 
+// WebView2 owns the native context menu. Auto also restores the OS media query.
+fn webview_theme(prefs: &WinPrefs) -> wry::Theme {
+    if prefs.follow_system_theme {
+        wry::Theme::Auto
+    } else if prefs.is_dark {
+        wry::Theme::Dark
+    } else {
+        wry::Theme::Light
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let check_startup_window = args.iter().any(|a| a == "--check-startup-window");
@@ -535,6 +546,7 @@ fn main() {
     }
 
     let webview = match WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_theme(webview_theme(&prefs))
         .with_additional_browser_args(&browser_args)
         .with_html(&boot_html)
         .with_initialization_script(&init_script)
@@ -1025,6 +1037,7 @@ fn main() {
                                 prefs.follow_system_theme = preference == "system";
                                 prefs.theme = preference;
                                 set_window_dark_mode(hwnd, dark);
+                                let _ = webview.set_theme(webview_theme(&prefs));
                                 save_prefs(server.data_dir(), &prefs);
                             }
                         }
@@ -1257,6 +1270,7 @@ fn main() {
                             "light"
                         }.to_owned();
                         set_window_dark_mode(hwnd, prefs.is_dark);
+                        let _ = webview.set_theme(webview_theme(&prefs));
                         let script = format!("window.ccodeApplyTheme?.({}, {});", js_str(&prefs.theme), prefs.is_dark);
                         let _ = webview.evaluate_script(&script);
                         save_prefs(server.data_dir(), &prefs);

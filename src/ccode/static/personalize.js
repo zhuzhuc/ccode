@@ -3,6 +3,15 @@
 (() => {
   const key = 'ccode_appearance_v1';
   const palettes = {
+    // Mode, canvas, accent, sidebar, controls, foreground, secondary.
+    'GitHub Light': ['light','#ffffff','#0969da','#f6f8fa','#ffffff','#1f2328','#59636e'],
+    'GitHub Dark': ['dark','#0d1117','#58a6ff','#010409','#161b22','#e6edf3','#9198a1'],
+    'GitHub Dimmed': ['dark','#22272e','#65adff','#1c2128','#2d333b','#d1d7e0','#adbac7'],
+    'GitHub Light Contrast': ['light','#ffffff','#0349b4','#f0f3f6','#ffffff','#0e1116','#424a53'],
+    'GitHub Dark Contrast': ['dark','#010409','#71b7ff','#0d1117','#161b22','#ffffff','#c9d1d9'],
+    Plum: ['dark','#201c29','#c6a5ff','#191620','#302a3b','#f2eafb','#b8aec7'],
+    Sage: ['light','#f8fbf8','#146747','#edf4ed','#ffffff','#172e25','#486052'],
+    Sand: ['light','#fffbf4','#9b491a','#f6efe3','#ffffff','#32281e','#695748'],
     Obsidian: ['dark', '#17191d', '#a4b3ff'],
     Midnight: ['dark', '#101827', '#60a5fa'],
     Graphite: ['dark', '#202124', '#d4d4d8'],
@@ -34,16 +43,17 @@
   document.head.append(style);
   function paint() {
     const dark = body.classList.contains('theme-dark');
-    const [mode,base,link] = palettes[prefs.preset] || [];
+    const [mode,base,link,chrome,field,foreground,muted] = palettes[prefs.preset] || [];
     const surface = mode === (dark ? 'dark' : 'light') ? base : null;
     const accent = prefs.accent || (surface && link);
     const ink = dark ? '#ffffff' : '#101827';
     const vars = {};
     if (surface) {
       vars.canvas = surface;
-      vars.chrome = 'color-mix(in srgb,' + surface + ' 95%,' + ink + ')';
-      vars.field = 'color-mix(in srgb,' + surface + ' 90%,' + ink + ')';
-      vars.ink = ink;
+      vars.chrome = chrome || 'color-mix(in srgb,' + surface + ' 95%,' + ink + ')';
+      vars.field = field || 'color-mix(in srgb,' + surface + ' 90%,' + ink + ')';
+      vars.ink = foreground || ink;
+      if (muted) vars.secondary = muted;
       if (prefs.preset === 'High Contrast') vars.secondary = ink;
     }
     if (accent) {
@@ -185,6 +195,30 @@
         row(label,el);
       }
       select('preset',t('配色方案','Palette'),['',...Object.keys(palettes)],[t('默认','Default')]);
+      const samples = document.createElement('div');
+      samples.className = 'palette-samples';
+      samples.setAttribute('role','group');
+      samples.setAttribute('aria-label',t('快速切换配色','Quick palettes'));
+      for (const [name,[mode,canvas,accent,chrome,,ink]] of Object.entries(palettes)) {
+        if (!chrome) continue;
+        const sample = document.createElement('button');
+        sample.type = 'button';
+        sample.dataset.palette = name;
+        sample.style.setProperty('--swatch',canvas);
+        sample.style.setProperty('--swatch-side',chrome);
+        sample.style.setProperty('--swatch-text',ink);
+        sample.style.setProperty('--swatch-accent',accent);
+        sample.textContent = name;
+        sample.onclick = () => {
+          const menu = document.getElementById('appearance-preset');
+          menu.value = name;
+          menu.dispatchEvent(new Event('change',{bubbles:true}));
+          box.querySelector('.palette-samples [aria-pressed=true]')?.focus({preventScroll:true});
+        };
+        samples.append(sample);
+      }
+      box.append(samples);
+      syncSwatches();
       select('font',t('对话字体','Font'),fonts,[t('默认','Default'),t('系统','System'),t('衬线','Serif'),t('等宽','Mono')]);
       const labels = en ? ['Accent','Canvas','Code background','Terminal background','Text size','Line height','Corner radius','Composer opacity'] :
         ['强调色','工作区背景','代码背景','终端背景','对话字号','行高','圆角','输入框不透明度'];
@@ -258,7 +292,15 @@
       window.ccodeDesktopOptions?.(box,group,row,value=>replace(validate(value)));
     }
     window.ccodeRefreshAppearance = render;
+    function syncSwatches() {
+      const mode = body.classList.contains('theme-dark') ? 'dark' : 'light';
+      for (const button of box.querySelectorAll('[data-palette]')) {
+        const name = button.dataset.palette;
+        button.setAttribute('aria-pressed',String(name === prefs.preset && palettes[name][0] === mode));
+      }
+    }
     new MutationObserver(() => {
+      syncSwatches();
       for (const [i,name] of colors.entries()) {
         if (prefs[name]) continue;
         const el = document.getElementById('appearance-'+name);

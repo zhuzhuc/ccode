@@ -68,6 +68,10 @@
     const skill = SKILL_META[selectedSkill()];
     $('composerSkillLabel').textContent = skill?.name || text('自动 · AI 自主规划', 'Auto · AI planning');
     $('composerSkill').classList.toggle('has-selection', !!skill);
+    const clear = $('clearComposerSkill');
+    clear.hidden = !skill;
+    clear.title = text('取消 Skill 并恢复自动规划', 'Clear Skill and return to AI planning');
+    clear.setAttribute('aria-label', clear.title);
     $('composerSkill').title = skill?.description || text('选择本次扫描使用的 Skill', 'Choose a Skill for your next scan');
     $('composerPluginLabel').textContent = text('插件', 'Plugins') + (state.selected.length ? ` · ${state.selected.length}` : '');
     $('composerPlugins').classList.toggle('has-selection', state.selected.length > 0);
@@ -76,7 +80,7 @@
   }
 
   function updateTitle() {
-    const thread = readThreads().find(item => item.id === currentThreadKey);
+    const thread = currentThreadKey && (threadTitles ?? indexThreadTitles(readThreads())).find(item => item.id === currentThreadKey);
     $('workspaceThreadTitle').textContent = thread?.title || text('新对话', 'New conversation');
   }
 
@@ -239,15 +243,14 @@
       <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}</div>
       <h2>${esc(skill.name)}</h2><p class="skill-description" title="${esc(skill.description || '')}">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
       <div class="skill-meta"><span>${skill.step_count} ${text('个步骤', 'steps')}</span>${skill.estimated_minutes ? `<span>·</span><span>~${skill.estimated_minutes} min</span>` : ''}${cat ? `<span class="skill-category">${esc(cat)}</span>` : ''}</div>
-      <div class="extension-card-bottom"><button class="wx-text-button" data-w-action="skillDetails" data-id="${esc(skill.id)}">${text('查看步骤', 'View steps')}${icon('arrow')}</button><button class="wx-button ${active ? 'selected-button' : ''}" data-w-action="selectSkill" data-id="${esc(skill.id)}">${active ? icon('check') + text('已选择', 'Selected') : text('使用 Skill', 'Use Skill')}</button></div></article>`;
+      <div class="extension-card-bottom"><button class="wx-text-button" data-w-action="skillDetails" data-id="${esc(skill.id)}">${text('查看步骤', 'View steps')}${icon('arrow')}</button><button class="wx-button ${active ? 'selected-button' : ''}" data-w-action="selectSkill" aria-pressed="${active}" data-id="${esc(skill.id)}">${active ? text('取消选择', 'Deselect') : text('使用 Skill', 'Use Skill')}</button></div></article>`;
   }
 
   function chooseSkill(id, notify = true) {
     if (id && !state.skills.some(skill => skill.id === id)) return;
+    delete $('playbookSelect').dataset.savedValue;
     $('playbookSelect').value = id;
     $('playbookSelect').dispatchEvent(new Event('change', {bubbles: true}));
-    saveSettings();
-    updateSelection();
     if (notify) toast(id ? text('已选择：', 'Selected: ') + (SKILL_META[id]?.name || id) : text('已切换为 AI 自主规划', 'Switched to AI planning'), 'ok');
   }
 
@@ -349,11 +352,11 @@
   }
 
   function openSkillPicker() {
-    openDialog(text('选择 Skill', 'Choose a Skill'), `<p class="dialog-description">${text('用于后续扫描；不会自动开始执行。', 'Applies to subsequent scans. Nothing runs automatically.')}</p><label class="extension-search picker-search">${icon('search')}<input type="search" id="skillPickerSearch" placeholder="${text('搜索 Skills…', 'Search Skills…')}" aria-label="${text('搜索 Skills', 'Search Skills')}"></label><div id="skillPickerList" class="workspace-picker-list"></div>`, `<button class="wx-text-button" data-w-action="manageSkills">${text('管理 Skills', 'Manage Skills')} ${icon('arrow')}</button><span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('完成', 'Done')}</button>`, 'skillPicker');
+    openDialog(text('选择 Skill', 'Choose a Skill'), `<p class="dialog-description">${text('默认自动规划。再次点击已选 Skill 即可取消。', 'AI planning is the default. Select the active Skill again to clear it.')}</p><label class="extension-search picker-search">${icon('search')}<input type="search" id="skillPickerSearch" placeholder="${text('搜索 Skills…', 'Search Skills…')}" aria-label="${text('搜索 Skills', 'Search Skills')}"></label><div id="skillPickerList" class="workspace-picker-list"></div>`, `<button class="wx-text-button" data-w-action="manageSkills">${text('管理 Skills', 'Manage Skills')} ${icon('arrow')}</button><span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('完成', 'Done')}</button>`, 'skillPicker');
     const render = () => {
       const query = $('skillPickerSearch').value.toLocaleLowerCase();
       const skills = state.skills.filter(skill => `${skill.name} ${skill.description} ${(skill.tags || []).join(' ')}`.toLocaleLowerCase().includes(query));
-      $('skillPickerList').innerHTML = (!query ? `<button class="workspace-picker-row ${!selectedSkill() ? 'is-selected' : ''}" data-w-action="pickSkill" data-id=""><span class="picker-icon">${icon('sparkles')}</span><span><strong>${text('AI 自主规划', 'AI planning')}</strong><small>${text('根据目标动态决定工具与步骤', 'Let AI decide the tools and steps')}</small></span>${!selectedSkill() ? icon('check') : ''}</button>` : '') + skills.map(skill => `<button class="workspace-picker-row ${selectedSkill() === skill.id ? 'is-selected' : ''}" data-w-action="pickSkill" data-id="${esc(skill.id)}"><span class="picker-icon">${icon('sparkles')}</span><span><strong>${esc(skill.name)}</strong><small>${esc(skill.description)}</small></span>${selectedSkill() === skill.id ? icon('check') : `<em>${skill.step_count} ${text('步', 'steps')}</em>`}</button>`).join('') + (!skills.length && query ? `<p class="picker-empty">${text('没有找到匹配的 Skill', 'No matching Skill')}</p>` : '');
+      $('skillPickerList').innerHTML = (!query ? `<button class="workspace-picker-row ${!selectedSkill() ? 'is-selected' : ''}" data-w-action="pickSkill" data-id=""><span class="picker-icon">${icon('sparkles')}</span><span><strong>${text('AI 自主规划', 'AI planning')}</strong><small>${text('根据目标动态决定工具与步骤', 'Let AI decide the tools and steps')}</small></span>${!selectedSkill() ? icon('check') : ''}</button>` : '') + skills.map(skill => `<button class="workspace-picker-row ${selectedSkill() === skill.id ? 'is-selected' : ''}" data-w-action="pickSkill" aria-pressed="${selectedSkill() === skill.id}" data-id="${esc(skill.id)}"><span class="picker-icon">${icon('sparkles')}</span><span><strong>${esc(skill.name)}</strong><small>${esc(skill.description)}</small></span>${selectedSkill() === skill.id ? `<em>${text('取消选择', 'Deselect')}</em>` : `<em>${skill.step_count} ${text('步', 'steps')}</em>`}</button>`).join('') + (!skills.length && query ? `<p class="picker-empty">${text('没有找到匹配的 Skill', 'No matching Skill')}</p>` : '');
     };
     $('skillPickerSearch').oninput = render;
     render();
@@ -378,7 +381,7 @@
       const hasHttp = Boolean((step.method || step.path) && !(nonHttpTool && isDefaultGetRoot));
       const codeHtml = hasHttp ? `<code>${esc(step.method || 'GET')} ${esc(step.path || '/')}</code>` : '';
       return `<li><div><strong>${esc(step.tool)}</strong>${step.optional ? `<span class="extension-tag">${text('可选', 'Optional')}</span>` : ''}${codeHtml}${step.reason || step.message ? `<p>${esc(step.reason || step.message)}</p>` : ''}</div></li>`;
-    }).join('')}</ol>${skill.prompt ? `<div class="skill-detail-prompt"><strong>${text('附加说明', 'Additional guidance')}</strong><p>${esc(skill.prompt)}</p></div>` : ''}`, `<button class="wx-text-button" id="exportSkillBtn">${text('导出 JSON', 'Export JSON')}</button>${skill.source === 'user' ? `<button class="wx-text-button" id="editSkillBtn">${text('编辑', 'Edit')}</button><button class="wx-text-button danger-text" data-w-action="removeSkill" data-id="${esc(id)}">${text('删除', 'Delete')}</button>` : ''}<span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="pickSkill" data-id="${esc(id)}">${text('使用此 Skill', 'Use this Skill')}</button>`);
+    }).join('')}</ol>${skill.prompt ? `<div class="skill-detail-prompt"><strong>${text('附加说明', 'Additional guidance')}</strong><p>${esc(skill.prompt)}</p></div>` : ''}`, `<button class="wx-text-button" id="exportSkillBtn">${text('导出 JSON', 'Export JSON')}</button>${skill.source === 'user' ? `<button class="wx-text-button" id="editSkillBtn">${text('编辑', 'Edit')}</button><button class="wx-text-button danger-text" data-w-action="removeSkill" data-id="${esc(id)}">${text('删除', 'Delete')}</button>` : ''}<span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="pickSkill" data-id="${esc(id)}">${selectedSkill() === id ? text('取消选择', 'Deselect') : text('使用此 Skill', 'Use this Skill')}</button>`);
     $('exportSkillBtn').onclick = () => {
       const content = JSON.stringify({skills: [skill]}, null, 2);
       if (typeof window.ccodeExportFile === 'function') {
@@ -468,6 +471,10 @@
     document.body.dataset.workspaceView = 'chat';
     fillIcons(); updateSelection(); updateTitle();
     $('composerSkill').onclick = openSkillPicker;
+    $('clearComposerSkill').onclick = () => {
+      chooseSkill('');
+      $('userInput').focus();
+    };
     $('composerPlugins').onclick = openPluginPicker;
     $('workspaceSettings').onclick = () => openSettings();
     const scheduleSearch = event => {
@@ -519,7 +526,7 @@
     fillLabels();
     state.skills = SKILLS_LIST || [];
     if (state.skills.length) updateSelection();
-    refresh();
+    // app.js already publishes skills and plugins during startup.
   });
 
   function fillLabels() {
@@ -574,8 +581,11 @@
         case 'togglePlugin': await mutatePlugin(name, 'toggle'); break;
         case 'reconnectPlugin': await mutatePlugin(name, 'reconnect'); break;
         case 'removePlugin': await removePlugin(name); break;
-        case 'selectSkill': chooseSkill(id); break;
-        case 'pickSkill': chooseSkill(id); closeDialog(); break;
+        case 'selectSkill':
+        case 'pickSkill':
+          chooseSkill(id === selectedSkill() ? '' : id);
+          if (action === 'pickSkill') closeDialog();
+          break;
         case 'autoSkill': chooseSkill(''); break;
         case 'manageSkills': closeDialog(); show('skills'); break;
         case 'managePlugins': closeDialog(); show('plugins'); break;

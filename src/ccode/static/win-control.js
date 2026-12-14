@@ -2381,6 +2381,8 @@
       let normRaf = 0;
       new MutationObserver((mutations) => {
         for (const m of mutations) {
+          // Generated text and terminal output never contain desktop shortcut UI.
+          if (m.target.closest?.('.harness-answer, #termLog, #termPtyScreen')) continue;
           for (const node of m.addedNodes) {
             if (node.nodeType === 1) pendingNodes.add(node);
           }

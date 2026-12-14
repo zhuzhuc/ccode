@@ -25,6 +25,17 @@
   const revisions = new Map();
   const bump = cid => revisions.set(cid, (revisions.get(cid) || 0) + 1).get(cid);
   const mutations = new Map();
+  const reads = new Map();
+  function currentProject(cid) {
+    const revision = revisions.get(cid) || 0;
+    const existing = reads.get(cid);
+    if (existing?.revision === revision) return existing.promise;
+    const promise = projectRequest(cid).finally(() => {
+      if (reads.get(cid)?.promise === promise) reads.delete(cid);
+    });
+    reads.set(cid, {revision, promise});
+    return promise;
+  }
   async function projectRequest(cid, path) {
     const options = path === undefined ? {} : {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -59,6 +70,8 @@
   }
 
   const contextBadge = document.getElementById('conversationProject');
+  const leave = document.getElementById('leaveWorkspace');
+  const english = () => typeof lang !== 'undefined' && lang === 'en';
   let contextEpoch = 0;
   let contextConversation;
   let contextPath;
@@ -73,8 +86,9 @@
       contextBadge.textContent = fallback || '';
       contextBadge.title = fallback || '';
     }
+    if (!fallback) return;
     try {
-      const data = await projectRequest(cid || 'new');
+      const data = await currentProject(cid || 'new');
       if (epoch !== contextEpoch || cid !== conversation()) return;
       const project = data.isolation?.source || data.root;
       const name = project.split(/[\\/]/).filter(Boolean).at(-1) || project;
@@ -246,7 +260,14 @@
     cache(cid, selectedPath === null ? null : (data.folder_path || data.root || selectedPath));
     refreshBadge();
     if (cid === conversation()) {
-      dialog.close();
+      if (dialog.open) dialog.close();
+      window.ccodeProjectChanged?.();
+      if (!selectedPath) {
+        invalidatePreview();
+        path.value = tree.textContent = preview.textContent = status.textContent = '';
+        if (typeof updateTermCwd === 'function') updateTermCwd(data.root, null);
+        toast(english() ? 'Left workspace. Conversation retained.' : '已退出工作区，对话已保留', 'ok');
+      }
       if (selectedPath) toast('已选择项目；后续读取、编写文件和运行命令将在此工作区进行', 'ok');
     }
   }
@@ -259,12 +280,24 @@
     finally { attach.disabled = !current || current.cid !== conversation(); }
   });
   attach.disabled = true;
-  const remove = button('移除文件夹', async () => {
+  async function leaveWorkspace() {
+    if (remove.disabled || !cached(conversation())) return;
+    if (isChatBusy()) { toast(busyMessage(), 'inf'); return; }
+    const cid = conversation();
     remove.disabled = true;
+    if (leave) leave.disabled = true;
     try { await selectProject(null); }
-    catch (error) { status.textContent = error.message; }
-    finally { remove.disabled = false; }
-  });
+    catch (error) {
+      if (cid !== conversation()) return;
+      if (dialog.open) status.textContent = error.message;
+      else toast(error.message, 'err');
+    } finally {
+      remove.disabled = false;
+      if (leave) leave.disabled = false;
+    }
+  }
+  const remove = button('退出工作区', leaveWorkspace);
+  leave?.addEventListener('click', leaveWorkspace);
   const header = node('div'); header.className = 'folder-header';
   header.append(node('h2', '读取整个文件夹'), button('关闭', () => dialog.close()));
   let mergePreview = null;
@@ -363,6 +396,12 @@
   function refreshBadge() {
     const value = cached(conversation());
     badge.hidden = !value;
+    remove.hidden = !value;
+    if (leave) {
+      leave.hidden = !value;
+      leave.textContent = remove.textContent = english() ? 'Leave workspace' : '退出工作区';
+      leave.title = english() ? 'Detach this folder without deleting files' : '解除当前对话的目录绑定，保留文件和对话';
+    }
     if (value) {
       const folderName = value.split(/[\\/]/).filter(Boolean).pop() || value;
       badge.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>' + folderName.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</span>';
@@ -377,7 +416,7 @@
   async function restoreProject(cid) {
     const revision = revisions.get(cid) || 0;
     try {
-      const data = await projectRequest(cid);
+      const data = await currentProject(cid);
       if ((revisions.get(cid) || 0) !== revision) return;
       // root is the effective terminal cwd; only folder_path denotes a selection.
       const root = data.folder_path;
@@ -403,6 +442,9 @@
     refreshBadge();
   }
   window.ccodeFolderPath = () => cached(conversation());
+  window.ccodeSyncProject = () => {
+    if (conversation() !== observedConversation) refresh();
+  };
   window.ccodeRememberProject = (selectedPath, cid) => { bump(cid); cache(cid, selectedPath); refreshBadge(); };
   window.ccodeAttachFolder = async value => {
     if (isChatBusy()) { toast(busyMessage(), 'inf'); return; }

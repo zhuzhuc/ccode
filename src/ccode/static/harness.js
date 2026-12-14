@@ -781,6 +781,20 @@ class HarnessTurn {
       this._liveCodeNode = null;
     }
     const tail = text.slice(this.stableText.length);
+    // Keep an unfinished plain paragraph in place. Markdown syntax, structural
+    // changes and the final pass always go through the full renderer.
+    const paragraph = this.answerEl.lastChild;
+    if (!this.finished && paragraph?.tagName === 'P' &&
+        paragraph.previousSibling === this.stableNode && paragraph.childNodes.length === 1 &&
+        paragraph.firstChild.nodeType === 3 && paragraph.firstChild.length >= 8) {
+      const node = paragraph.firstChild;
+      const delta = tail.slice(node.length);
+      if (delta && /^[\p{L}\p{N} ，。！？、；：（）“”‘’…]+$/u.test(delta) &&
+          tail.startsWith(node.data) && !/[\n\r@:/\\]/.test(node.data)) {
+        node.appendData(delta);
+        return;
+      }
+    }
     // A live fence grows only through delta(). Recheck the unfinished line
     // for a closing fence split between chunks before appending plain text.
     if (!this.finished && this._liveCodeNode && this._liveCodePre?.parentNode === this.answerEl &&
@@ -903,7 +917,8 @@ class HarnessTurn {
   _flushStreamRender() {
     const now = Date.now();
     const len = this.text.length;
-    const interval = len > 40000 ? 160 : len > 16000 ? 110 : len > 4000 ? 64 : 0;
+    const pending = len - (this.stableText?.length || 0);
+    const interval = this._liveCodeNode && pending > 4000 ? 32 : pending > 40000 ? 160 : pending > 16000 ? 110 : pending > 4000 ? 64 : 0;
     const remaining = interval - (now - (this.lastRenderAt || 0));
     if (remaining > 0) {
       if (!this._trailingTimer) {

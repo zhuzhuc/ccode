@@ -75,11 +75,13 @@
   const currentThread = all => (all || readThreads()).find(t => t.id === currentThreadKey) || null;
 
   // ---- Branch decoration ---------------------------------------------------
-  function decorate() {
+  function decorate(threads) {
     const box = document.getElementById('chatMessages');
     if (!box) return;
-    const all = readThreads();
+    const all = Array.isArray(threads) ? threads : readThreads();
     const cur = currentThread(all);
+    const indices = userIndices(chatHistory);
+    const hasBranches = all.some(thread => thread?.branch);
     box.querySelectorAll('.msg.u').forEach((el, k) => {
       // Auto-fold overly long user pastes (>520 chars or >9 lines) so they don't dominate the viewport.
       if (!el.dataset.longUserReady) {
@@ -137,7 +139,7 @@
         }
       }
       bar.querySelector('.branch-nav')?.remove();
-      const siblings = siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[userIndices(chatHistory)[k]]?.seq);
+      const siblings = hasBranches ? siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[indices[k]]?.seq) : [];
       el.classList.toggle('has-branches', siblings.length > 1);
       if (siblings.length < 2) return;
       const pos = Math.max(0, siblings.findIndex(t => t.id === currentThreadKey));
@@ -422,8 +424,8 @@
   }
 
   let refreshSeq = 0;
-  async function refresh() {
-    decorate();
+  async function refresh(threads) {
+    decorate(threads);
     const seq = ++refreshSeq;
     const cid = typeof conversationId === 'string' ? conversationId : null;
     if (!cid || !(chatHistory || []).length) { setMemory(null); return; }
@@ -775,6 +777,8 @@
   }
 
   g.CcodeLongform = { resetSearch, decorate, refresh, fork, editInPlace, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, get memory() { return memoryState; } };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => {
+    if (!refreshSeq && chatHistory.length) refresh();
+  });
   else setTimeout(refresh, 0);
 })();

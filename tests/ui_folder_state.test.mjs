@@ -21,10 +21,11 @@ function fixture(initialId = 'chat', initialCache = {}) {
   const body = new Element('body');
   const attach = new Element('button');
   const foot = new Element('div');
+  const leave = new Element('button');
   let tick;
   const context = vm.createContext({
     window: {}, conversationId: initialId, console, URLSearchParams,
-    document: {body, createElement: tag => new Element(tag), getElementById: id => ['attachBtn', 'composerModel'].includes(id) ? attach : null, querySelector: () => foot},
+    document: {body, createElement: tag => new Element(tag), getElementById: id => id === 'leaveWorkspace' ? leave : ['attachBtn', 'composerModel'].includes(id) ? attach : null, querySelector: () => foot},
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)},
     setInterval: callback => { tick = callback; },
     isChatBusy: () => false, busyMessage: () => '', toast() {},
@@ -33,7 +34,7 @@ function fixture(initialId = 'chat', initialCache = {}) {
   });
   vm.runInContext(readFileSync(new URL('../src/ccode/static/folders.js', import.meta.url), 'utf8'), context);
   const dialog = body.children[0];
-  return {context, calls, storage, dialog, badge: foot.beforeElement, tick: () => tick(),
+  return {context, calls, storage, dialog, leave, badge: foot.beforeElement, tick: () => tick(),
     actions: dialog.children.find(element => element.className === 'folder-actions').children};
 }
 
@@ -43,6 +44,30 @@ test('effective terminal cwd does not become an attached project', async () => {
   await flush();
   assert.equal(f.context.window.ccodeFolderPath(), null);
   assert.equal(f.badge.hidden, true);
+});
+
+test('leave workspace keeps the binding on failure and clears only this thread on success', async () => {
+  const f = fixture('chat', {ccode_folder_other: '/other'});
+  f.calls[0].reply({root: '/repo', folder_path: '/repo'});
+  await flush();
+  assert.equal(f.leave.hidden, false);
+  const first = f.leave.events.click();
+  await f.leave.events.click();
+  await flush();
+  assert.equal(f.calls.length, 2);
+  f.calls[1].reply({detail: 'busy'}, false);
+  await first;
+  assert.equal(f.context.window.ccodeFolderPath(), '/repo');
+  assert.equal(f.leave.disabled, false);
+  const retry = f.leave.events.click();
+  await flush();
+  assert.deepEqual(JSON.parse(f.calls[2].options.body), {conversation_id:'chat', folder_path:null});
+  f.calls[2].reply({root:'/default', folder_path:null});
+  await retry;
+  assert.equal(f.leave.hidden, true);
+  assert.equal(f.context.window.ccodeFolderPath(), null);
+  assert.equal(f.context.conversationId, 'chat');
+  assert.equal(f.storage.get('ccode_folder_other'), '/other');
 });
 
 test('legacy selection migration cannot overwrite a newer project selection', async () => {

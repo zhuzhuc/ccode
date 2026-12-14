@@ -334,7 +334,7 @@ const I = {
 
 function t(key) { return (I[lang] && I[lang][key]) || key; }
 
-function updateLang() {
+function updateLang(initial = false) {
   lang = localStorage.getItem('cyberfox_lang') || 'zh';
   // Update lang switch UI
   document.querySelectorAll('#langSwitch [data-lang]').forEach(button => {
@@ -363,9 +363,11 @@ function updateLang() {
   // Update AI-driven option
   var aiOpt = document.querySelector('#playbookSelect option[data-i18n="ai_driven"]');
   if (aiOpt) aiOpt.textContent = t('ai_driven');
-  renderThreadList();
-  renderChatRail();
-  if ($('chatMessages')?.querySelector('.project-start')) drawGreeting();
+  if (!initial) {
+    renderThreadList();
+    renderChatRail();
+    if ($('chatMessages')?.querySelector('.project-start')) drawGreeting();
+  }
   window.ccodeUpdateTelemetry?.();
   // Update status label
   var sl = document.getElementById('statusLabel');
@@ -592,7 +594,7 @@ function warnThreadQuota() {
 // Restoring a long thread used to re-render the history rail, re-scan
 // artifacts and force a scroll layout once per message (O(n²)). Render the
 // whole list first, then refresh the derived UI exactly once.
-function renderHistoryList(list, prependTo) {
+function renderHistoryList(list, prependTo, threads) {
   window.ccodeResetChatTree?.();
   const box = $('chatMessages');
   const prepend = prependTo && box && box.children.length === prependTo.length;
@@ -617,7 +619,7 @@ function renderHistoryList(list, prependTo) {
   }
   renderChatRail();
   if (!prependTo) { scrollDown(true); window.ccodeRestoreUsage?.(); }
-  window.CcodeLongform?.refresh();
+  window.CcodeLongform?.refresh(threads);
   window.CcodeHistoryPages?.refresh();
 }
 
@@ -915,6 +917,8 @@ function renderThreadList(saved) {
   const previousIndex = focusedRow && sidebar?.contains(focusedRow) ? visibleRows().indexOf(focusedRow) : -1;
   const query = ($('threadSearchInput')?.value || '').trim().toLocaleLowerCase();
   const threads = Array.isArray(saved) ? saved : readThreads();
+  threadTitles = indexThreadTitles(threads);
+  window.ccodeSyncProject?.();
   const matches = text => String(text ?? '').toLocaleLowerCase().includes(query);
   const list = query ? threads.filter(thread =>
     matches(thread.title) ||
@@ -1078,10 +1082,10 @@ function saveChatHistory() {
   window.CcodeHistoryPages?.refresh();
 }
 
-function loadChatHistory() {
+function loadChatHistory(threads = readThreads()) {
   // A saved thread owns both its conversation id and its messages. Never
   // combine a resume pointer with a different window's last chat cache.
-  const thread = readThreads().find(th => th.id === currentThreadKey);
+  const thread = threads.find(th => th.id === currentThreadKey);
   try {
     if (currentThreadKey && !thread) throw Error('Missing thread');
     const messages = thread ? thread.messages : JSON.parse(localStorage.getItem('cyberfox_chat') || '[]');
@@ -1090,14 +1094,16 @@ function loadChatHistory() {
     chatHistory = messages.map(m => ({type:m.type || m.t, text:m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
     selectedFileId = thread?.file_id || null;
     window.ccodeOffice?.restore(selectedFileId, thread?.office_scope);
-    renderHistoryList(chatHistory);
-    if (!thread) persistThreadSnapshot();
+    renderHistoryList(chatHistory, null, threads);
+    if (!thread && persistThreadSnapshot()) threads = null;
   } catch {
     chatHistory = []; currentThreadKey = null; conversationId = null; selectedFileId = null;
-    drawGreeting();
+    drawGreeting(threads);
+    renderChatRail();
   }
   restoreComposerDraft();
   globalThis.ccodeRefreshPermissions?.(conversationId);
+  return threads;
 }
 
 function resetThreadState() {
@@ -1307,7 +1313,7 @@ function setupToolControls() {
 // ---- Init ----
 addEventListener('DOMContentLoaded', () => {
   fetch('/api/version').then(r=>r.json()).then(v=>{if($('buildInfo'))$('buildInfo').textContent='Build '+v.build_id.slice(0,8);}).catch(()=>{});
-  updateLang();
+  updateLang(true);
   loadSettings();
   updateProviderUI();
   loadSavedCredentials();
@@ -1331,18 +1337,20 @@ addEventListener('DOMContentLoaded', () => {
   setupTerminal();
   setupLangSwitch();
   // Restore chat history or show greeting
-  loadChatHistory();
-  renderThreadList();
-  renderChatRail();
+  // Restore, populate recents and build the sidebar from a single storage read.
+  const startupThreads = loadChatHistory();
+  if (startupThreads) renderThreadList(startupThreads);
   $('userInput').focus();
   autosizeComposer();
   updateConnectionStatus();
-  loadRunHistory();
-  loadFiles();
-  loadMcpServers();
-  // Tools list must rebuild once the MCP tool list lands — buildToolList ran
-  // on init before this fetch resolved, so the MCP group would be missing.
-  loadMcpTools().then(function() { buildToolList('toolListRight'); });
+  const loadSecondaryPanels = () => {
+    loadRunHistory();
+    loadFiles();
+    loadMcpServers();
+    loadMcpTools().then(function() { buildToolList('toolListRight'); });
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(loadSecondaryPanels, {timeout: 450});
+  else setTimeout(loadSecondaryPanels, 0);
   // Send button disable when empty
   updateComposerStatus();
   window.addEventListener('pagehide', flushComposerDraft);
@@ -3415,7 +3423,7 @@ function desktopShortcuts() {
   };
 }
 
-function drawGreeting() {
+function drawGreeting(threads = readThreads()) {
   const msgs = $('chatMessages');
   if (!msgs) return;
   const zh = lang === 'zh';
@@ -3536,7 +3544,7 @@ function drawGreeting() {
     }
   }
 
-  const recent = readThreads().filter(th => th.id !== currentThreadKey && th.messages?.length);
+  const recent = threads.filter(th => th.id !== currentThreadKey && th.messages?.length);
   if (recent.length) {
     const row = document.createElement('div');
     row.className = 'home-recents';

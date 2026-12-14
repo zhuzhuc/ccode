@@ -4339,7 +4339,7 @@ body.theme-dark .term-dots i:nth-child(3) { background: #587a5c; }
   .terminal-drawer { height: 240px; margin: 0 8px 6px; }
   .term-cwd { max-width: 130px; }
   .term-jobs { display: none; }
-  .term-policy span { display: none; }
+  .term-policy > span[data-i18n="term_policy"] { display: none; }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════

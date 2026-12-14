@@ -1,0 +1,150 @@
+/* Workspace controls share the existing canvas, ink and accent tokens. */
+#leaveWorkspace {
+  flex: none;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--h-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#leaveWorkspace:hover { color: var(--ink); background: var(--h-soft); }
+#workspaceSubbar #conversationProject { flex: 0 1 auto; width: auto; margin-right: 0; }
+#leaveWorkspace:disabled { opacity: .6; cursor: wait; }
+body[data-workspace-view]:not([data-workspace-view="chat"]) #leaveWorkspace { display: none; }
+.workspace-subbar:has(#leaveWorkspace:not([hidden])) { overflow-x: auto; scrollbar-width: thin; }
+#settingsPanel .palette-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(148px,100%),1fr));
+  gap: 8px;
+  margin: 8px 0 18px;
+}
+#settingsPanel .palette-samples button {
+  position: relative;
+  min-height: 62px;
+  padding: 28px 8px 7px 12px;
+  background: linear-gradient(90deg,var(--swatch-side) 7px,var(--swatch) 7px);
+  color: var(--swatch-text);
+  border: 1px solid var(--win-border-strong);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.palette-samples button::before {
+  content: "";
+  position: absolute;
+  inset: 12px auto auto 13px;
+  width: 18px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--swatch-accent);
+  box-shadow: 23px 0 var(--swatch-text),46px 0 color-mix(in srgb,var(--swatch-text) 50%,var(--swatch));
+}
+.palette-samples button:is(:hover,[aria-pressed=true]) { outline: 2px solid var(--link); outline-offset: 1px; }
+.palette-samples button[aria-pressed=true]::after {
+  content: ""; position: absolute; right: 10px; top: 10px; width: 5px; height: 9px;
+  border: solid var(--swatch-accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+
+/* Keep PTY cell metrics and custom output colors intact. */
+#terminalDrawer {
+  margin: 0;
+  height: clamp(225px, 33vh, 360px);
+  container-type: inline-size;
+  background: var(--canvas);
+  border-top: 1px solid var(--h-line);
+  box-shadow: 0 -5px 18px #00000008;
+}
+#terminalDrawer .term-hdr {
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 12px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--h-line);
+  height: auto;
+  flex: none;
+}
+#terminalDrawer .console-mark, #terminalDrawer .term-sign { color: var(--link); flex: none; }
+#terminalDrawer .term-title::before { content: none; }
+#terminalDrawer .term-title { color: var(--ink); font-size: 13px; font-weight: 600; margin-right: 4px; }
+#terminalDrawer :is(.term-act,select,.term-qchip,.term-cwd) {
+  min-height: 26px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+}
+#terminalDrawer :is(select,.term-qchip) { background: var(--field); border-color: var(--h-line); color: var(--ink); }
+#terminalDrawer .term-cwd { min-width: 48px; max-width: 25%; flex: 1 1 110px; text-align: left; direction: rtl; }
+#terminalDrawer :is(.term-act,.term-cwd,.term-qchip):is(:hover,[aria-pressed=true]) {
+  color: var(--link); background: var(--win-accent-soft); border-color: var(--win-accent-border);
+}
+#terminalDrawer .term-quickbar { padding: 6px 12px; background: var(--canvas); scrollbar-width: thin; }
+#terminalDrawer #termBody { overscroll-behavior: contain; scrollbar-gutter: stable; }
+#terminalDrawer .term-entry {
+  border-inline-start: 2px solid var(--h-line);
+  padding: 4px 10px;
+  margin: 6px 0 12px;
+}
+#terminalDrawer .term-entry:has(.term-code.bad), #terminalDrawer .term-entry.is-denied { border-color: var(--danger); }
+#terminalDrawer .term-entry.is-running { border-color: var(--link); }
+#terminalDrawer .term-entry.is-pending { border-color: var(--warning); }
+#terminalDrawer .term-cmd { flex-wrap: wrap; gap: 7px; }
+#terminalDrawer :is(.term-code,.term-time,.term-badge,.term-src) { font-size: 12px; font-variant-numeric: tabular-nums; }
+#terminalDrawer :is(.term-cmd-text,.term-out,#termInput) { font: 13px/1.6 var(--mono); color: var(--ink); }
+#terminalDrawer .term-out { margin-top: 6px; background: var(--chrome); padding: 8px 12px; }
+#terminalDrawer .term-input-row {
+  margin: 0 10px 9px;
+  padding: 6px 9px;
+  border: 1px solid var(--h-line);
+  border-radius: 9px;
+  background: var(--field);
+}
+#terminalDrawer .term-input-row:focus-within { border-color: var(--link); }
+#terminalDrawer #termInput:focus { outline: none !important; box-shadow: none !important; }
+#terminalDrawer #termRunBtn { background: var(--action); color: white; border: 0; border-radius: 6px; padding: 6px 14px; }
+#terminalDrawer #termCancelBtn { color: var(--danger); }
+@container (max-width: 780px) {
+  #terminalDrawer .term-hdr { gap: 3px; padding: 5px 8px; }
+  #terminalDrawer .term-cwd { max-width: 38%; }
+  #terminalDrawer .term-spacer { display: none; }
+  #terminalDrawer .term-policy { margin-left: auto; }
+}
+@container (max-width: 540px) {
+  #terminalDrawer .term-hdr { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  #terminalDrawer .term-hdr > * { flex-shrink: 0; white-space: nowrap; }
+  #terminalDrawer .term-close { position: sticky; right: 0; background: var(--chrome); }
+}
+.wcc-backdrop .wcc-modal {
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--h-line);
+  border-radius: 16px;
+  box-shadow: 0 18px 70px #0003;
+}
+.wcc-modal :is(.wcc-hdr,.wcc-tabs,.wcc-foot) { background: var(--chrome); border-color: var(--h-line); }
+.wcc-modal .wcc-body { background: var(--canvas); }
+.wcc-modal .wcc-tab.is-active { color: var(--link); }
+.wcc-modal .wcc-tab-ink { background: var(--link); }
+.wcc-modal :is(.wcc-kpi,.wcc-list,.wcc-clip-box) {
+  background: var(--field);
+  border: 1px solid var(--h-line);
+  box-shadow: none;
+  border-radius: 11px;
+}
+.wcc-modal .wcc-kpi { padding: 14px; }
+.wcc-modal .wcc-kpi-label { font-size: 12px; font-weight: 550; color: var(--secondary); }
+.wcc-modal .wcc-kpi-val { font-size: clamp(18px,2vw,24px); font-weight: 600; color: var(--ink); letter-spacing: -.025em; }
+.wcc-modal :is(.wcc-kpi-val,.wcc-list,.wcc-kpi-sub) { font-variant-numeric: tabular-nums; }
+.wcc-modal .wcc-list tr:hover { background: var(--win-accent-soft); }
+:is(#terminalDrawer,.wcc-modal,.palette-samples) :is(button,select):focus-visible, #leaveWorkspace:focus-visible {
+  outline: 2px solid var(--link); outline-offset: 1px;
+}

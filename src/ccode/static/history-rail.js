@@ -5,6 +5,8 @@
   let pinnedRailIndex = -1;
   let hoveredRailIndex = -1;
   let currentEntries = [];
+  let currentMarks = [];
+  let activeMark = -1;
   let chatEventsBound = false;
   let railEventsBound = false;
 
@@ -193,18 +195,18 @@
     }
     if (!rail || !messages || !chat) return;
 
-    const userElements = [...messages.querySelectorAll('.msg.u')];
+    const allUsers = messages.querySelectorAll('.msg.u');
+    const userElements = Array.from(allUsers).slice(-railMaxVisible());
+    // Only summarize turns with a visible navigation mark.
+    const historyCount = chatHistory.reduce((n, m) => n + (m.type === 'user' ? 1 : 0), 0);
+    const offset = Math.max(0, Math.max(allUsers.length, historyCount) - userElements.length);
     const userHistory = [];
-    const nextUserIndex = new Array(chatHistory.length).fill(-1);
-    let nextUser = -1;
-    for (let i = chatHistory.length - 1; i >= 0; i--) {
-      nextUserIndex[i] = nextUser;
-      if (chatHistory[i].type === 'user') nextUser = i;
-    }
+    let turn = 0;
     chatHistory.forEach((message, index) => {
-      if (message.type !== 'user') return;
-      const nextU = nextUserIndex[index];
-      const replyItems = chatHistory.slice(index + 1, nextU < 0 ? chatHistory.length : nextU)
+      if (message.type !== 'user' || turn++ < offset) return;
+      let end = index + 1;
+      while (end < chatHistory.length && chatHistory[end].type !== 'user') end++;
+      const replyItems = chatHistory.slice(index + 1, end)
         .filter(item => item.type === 'agent' || item.type === 'result' || item.type === 'system');
       const rawReply = replyItems.map(item => item.text || '').join('\n');
       const replies = rawReply.replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
@@ -216,17 +218,13 @@
       });
     });
 
-    const alignedHistory = userHistory.length > userElements.length
-      ? userHistory.slice(-userElements.length)
-      : userHistory;
-    const baseTurnOffset = Math.max(0, userHistory.length - userElements.length);
     const entries = userElements.map((element, index) => {
-      const message = alignedHistory[index] || {};
-      const clean = String(message.text || element.innerText || element.textContent || '')
+      const message = userHistory[index] || {};
+      const clean = String(message.text || element.textContent || element.innerText || '')
         .replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
       return {
         element,
-        turnNum: baseTurnOffset + index + 1,
+        turnNum: offset + index + 1,
         chars: message.chars || clean.length,
         hasCode: Boolean(message.hasCode),
         title: clean.slice(0, 88) || ((typeof lang === 'undefined' || lang === 'zh') ? '本轮对话' : 'Conversation'),
@@ -234,6 +232,8 @@
       };
     });
 
+    activeMark = -1;
+    currentMarks = [];
     if (!entries.length) {
       currentEntries = [];
       pinnedRailIndex = -1;
@@ -246,7 +246,7 @@
     rail.classList.remove('is-empty');
     rail.style.removeProperty('height');
     positionChatRail();
-    const visibleEntries = entries.slice(-railMaxVisible());
+    const visibleEntries = entries;
     currentEntries = visibleEntries;
     if (pinnedRailIndex >= visibleEntries.length) pinnedRailIndex = -1;
 
@@ -280,7 +280,8 @@
       });
     }
 
-    rail.querySelectorAll('.rail-mark').forEach((btn, idx) => {
+    currentMarks = Array.from(rail.querySelectorAll('.rail-mark'));
+    currentMarks.forEach((btn, idx) => {
       const anchor = visibleEntries[idx]?.element;
       const openHover = () => showRailPreview(idx, { pin: false });
       btn.addEventListener('pointerenter', openHover);
@@ -312,11 +313,12 @@
 
     let pointerY = null;
     const animateRail = () => {
-      const marks = [...rail.querySelectorAll('.rail-mark')];
+      const marks = currentMarks;
       let moving = false;
       const geometry = marks.map(mark => {
+        if (pointerY == null) return {mark, distance: Infinity};
         const box = mark.getBoundingClientRect();
-        const distance = pointerY == null ? Infinity : Math.abs(pointerY - (box.top + box.height / 2));
+        const distance = Math.abs(pointerY - (box.top + box.height / 2));
         return { mark, distance };
       });
       const nearestIndex = pointerY == null || !geometry.length ? -1 : geometry.reduce((best, item, index) =>
@@ -343,6 +345,7 @@
       const box = rail.getBoundingClientRect();
       const inside = e.clientX >= box.left - 8 && e.clientX <= box.right + 16 &&
         e.clientY >= box.top - 10 && e.clientY <= box.bottom + 10;
+      if (!inside && pointerY == null) return;
       pointerY = inside ? e.clientY : null;
       startRailAnimation();
     };
@@ -376,26 +379,31 @@
   function updateChatRailViewport() {
     const rail = $('chatRail');
     const chat = $('chatScroll');
-    const messages = $('chatMessages');
-    if (!rail || !chat || !messages) return;
-    const marks = [...rail.querySelectorAll('.rail-mark')];
-    const entries = currentEntries.length
-      ? currentEntries.map(e => e.element)
-      : [...messages.querySelectorAll('.msg.u')].slice(-railMaxVisible());
+    if (!rail || !chat || !currentMarks.length || rail.classList.contains('is-crowded')) return;
     const viewport = chat.getBoundingClientRect();
+    const target = viewport.top + viewport.height / 2;
     let nearest = -1;
     let nearestDistance = Infinity;
-    entries.forEach((entry, index) => {
-      if (!entry || typeof entry.getBoundingClientRect !== 'function') return;
+    // Message centers stay ordered even when streaming changes their heights.
+    let lo = 0, hi = currentEntries.length - 1;
+    while (lo <= hi) {
+      const index = (lo + hi) >> 1;
+      const entry = currentEntries[index].element;
+      if (!entry?.getBoundingClientRect) return;
       const box = entry.getBoundingClientRect();
       const center = box.top + box.height / 2;
-      const distance = Math.abs(center - (viewport.top + viewport.height / 2));
+      const distance = Math.abs(center - target);
+      if (center < target) lo = index + 1;
+      else hi = index - 1;
       if (distance < nearestDistance) {
         nearest = index;
         nearestDistance = distance;
       }
-    });
-    marks.forEach((mark, index) => mark.classList.toggle('active', index === nearest));
+    }
+    if (activeMark === nearest) return;
+    currentMarks[activeMark]?.classList.remove('active');
+    currentMarks[nearest]?.classList.add('active');
+    activeMark = nearest;
   }
 
   root.CcodeHistoryRail = {
