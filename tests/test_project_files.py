@@ -358,3 +358,54 @@ def test_file_view_and_raw_image_preview(tmp_path, monkeypatch):
 
     r_bin = client.get('/api/file-raw', params={'path': str(bin_path)})
     assert r_bin.status_code == 415
+
+
+def test_file_view_supports_office_pdf_and_binary_inspection(tmp_path, monkeypatch):
+    import zipfile
+    from fastapi.testclient import TestClient
+    from ccode import web
+
+    pdf_path = tmp_path / 'sample.pdf'
+    pdf_path.write_bytes(b'%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n')
+
+    docx_path = tmp_path / 'report.docx'
+    with zipfile.ZipFile(docx_path, 'w') as zf:
+        zf.writestr('[Content_Types].xml', '<Types/>')
+
+    zip_path = tmp_path / 'bundle.zip'
+    with zipfile.ZipFile(zip_path, 'w') as zf:
+        zf.writestr('docs/readme.txt', 'hello archive')
+
+    bin_path = tmp_path / 'firmware.bin'
+    bin_path.write_bytes(b'\x7fELF\x00\x01HelloWorldBinary\x00\xff')
+
+    monkeypatch.setattr(web, 'resolve_project', lambda cid=None: str(tmp_path))
+    client = TestClient(web.app)
+
+    r_pdf = client.get('/api/file-view', params={'path': str(pdf_path)})
+    assert r_pdf.status_code == 200
+    assert r_pdf.json()['kind'] == 'office'
+    assert r_pdf.json()['format'] == 'pdf'
+
+    r_pdf_raw = client.get('/api/file-raw', params={'path': str(pdf_path)})
+    assert r_pdf_raw.status_code == 200
+    assert r_pdf_raw.headers['content-type'].startswith('application/pdf')
+
+    r_docx = client.get('/api/file-view', params={'path': str(docx_path)})
+    assert r_docx.status_code == 200
+    assert r_docx.json()['kind'] == 'office'
+    assert r_docx.json()['format'] == 'docx'
+
+    r_zip = client.get('/api/file-view', params={'path': str(zip_path)})
+    assert r_zip.status_code == 200
+    zip_meta = r_zip.json()
+    assert zip_meta['kind'] == 'binary'
+    assert any(e['name'] == 'docs/readme.txt' for e in zip_meta['archive_entries'])
+
+    r_bin = client.get('/api/file-view', params={'path': str(bin_path)})
+    assert r_bin.status_code == 200
+    bin_meta = r_bin.json()
+    assert bin_meta['kind'] == 'binary'
+    assert 'ELF' in bin_meta['magic']
+    assert '7F 45 4C 46' in bin_meta['hex_preview']
+    assert 'HelloWorldBinary' in bin_meta['strings_preview']

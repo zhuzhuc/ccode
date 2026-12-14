@@ -422,7 +422,17 @@
     const DIR_OPEN_SVG = '<svg class="cvt-dir-ico is-open" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h9v3H5l-2 9V7Z"/><path d="M5 10h16l-2 9H3l2-9Z"/></svg>';
     const TREE_EDIT_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
-    const isImageName = name => IMAGE_EXTS.has(String(name || '').split('.').pop().toLowerCase());
+    const NON_EDITABLE_EXTS = new Set([
+      ...IMAGE_EXTS,
+      'pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt',
+      'mp3', 'wav', 'ogg', 'm4a', 'flac', 'mp4', 'webm', 'mov',
+      'zip', '7z', 'rar', 'gz', 'tgz', 'tar', 'bz2', 'xz',
+      'jar', 'whl', 'apk', 'vsix', 'nupkg', 'ipa', 'epub',
+      'exe', 'dll', 'sys', 'so', 'dylib', 'bin', 'dat', 'o', 'obj', 'lib', 'a',
+      'wasm', 'pyc', 'pyo', 'class', 'pdb', 'sqlite', 'sqlite3', 'db',
+      'cat', 'cer', 'der', 'pfx', 'p12', 'ttf', 'otf', 'woff', 'woff2',
+    ]);
+    const isImageName = name => NON_EDITABLE_EXTS.has(String(name || '').split('.').pop().toLowerCase());
     const isTreePathDirty = relPath => {
       const target = String(relPath || '').toLowerCase();
       if (!target) return false;
@@ -1537,22 +1547,64 @@
       cs: 'C#', php: 'PHP', rb: 'Ruby', dart: 'Dart', txt: 'Plain Text', log: 'Log',
       png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image',
       webp: 'WebP Image', bmp: 'BMP Image', ico: 'ICO Image', avif: 'AVIF Image',
+      pdf: 'PDF Document', docx: 'Word Document', doc: 'Word Document',
+      xlsx: 'Excel Workbook', xls: 'Excel Workbook', pptx: 'PowerPoint', ppt: 'PowerPoint',
+      mp3: 'MP3 Audio', wav: 'WAV Audio', ogg: 'OGG Audio', m4a: 'M4A Audio', flac: 'FLAC Audio',
+      mp4: 'MP4 Video', webm: 'WebM Video', mov: 'QuickTime Video',
+      zip: 'ZIP Archive', gz: 'GZIP Archive', tar: 'TAR Archive', '7z': '7-Zip Archive', rar: 'RAR Archive',
+      exe: 'Executable', dll: 'Dynamic Library', bin: 'Binary', wasm: 'WebAssembly',
+      sqlite: 'SQLite DB', sqlite3: 'SQLite DB', db: 'Database',
     };
     const isImage = current.kind === 'image';
+    const isOffice = current.kind === 'office';
+    const isMedia = current.kind === 'media';
+    const isBinary = current.kind === 'binary';
+    const isNonText = isImage || isOffice || isMedia || isBinary;
+    const isEditableText = !isNonText && !current.truncated;
     const zhLoc = typeof lang === 'undefined' || lang === 'zh';
     const formatImgBytes = (bytes) => {
       const n = Number(bytes || 0);
-      if (!n) return '';
+      if (!n) return '0 B';
       if (n < 1024) return `${n} B`;
       if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
       return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const openExternalPath = async (filePath) => {
+      try {
+        const res = await fetch('/api/local-file/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || ('HTTP ' + res.status));
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast((zhLoc ? '打开失败：' : 'Open failed: ') + (err?.message || ''), 'err');
+      }
+    };
+    const revealExternalPath = async (filePath) => {
+      try {
+        const res = await fetch('/api/export/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || ('HTTP ' + res.status));
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast((zhLoc ? '定位失败：' : 'Reveal failed: ') + (err?.message || ''), 'err');
+      }
     };
     const totalLines = String(current.content || '').split('\n').length;
     const sbLang = pane.querySelector('#cvSbLang');
     const sbLines = pane.querySelector('#cvSbLines');
     const sbPos = pane.querySelector('#cvSbPos');
-    if (sbLang) sbLang.textContent = LANG_NAMES[ext] || (ext ? ext.toUpperCase() : 'Text');
-    const diffText = isImage ? '' : (current.diff || findSavedDiff(current.path));
+    if (sbLang) sbLang.textContent = LANG_NAMES[ext] || (isBinary ? (zhLoc ? '二进制' : 'Binary') : (ext ? ext.toUpperCase() : 'Text'));
+    const diffText = isNonText ? '' : (current.diff || findSavedDiff(current.path));
     const diffBtn = pane.querySelector('#cvDiffBtn');
     const splitBtn = pane.querySelector('#cvSplitDiffBtn');
     const runBtn = pane.querySelector('#cvRunBtn');
@@ -1568,42 +1620,46 @@
     const linesEl = pane.querySelector('#cvLines');
     const scrollEl = pane.querySelector('#cvCodeScroll');
     const sbState = pane.querySelector('#cvSbState');
-    pane.classList.toggle('is-image-view', isImage);
+    pane.classList.toggle('is-image-view', isNonText);
     if (scrollEl) {
-      scrollEl.classList.toggle('is-image-scroll', isImage);
-      scrollEl.classList.toggle('is-editing', !isImage && editMode);
+      scrollEl.classList.toggle('is-image-scroll', isNonText);
+      scrollEl.classList.toggle('is-editing', isEditableText && editMode);
     }
     if (diffBtn) {
-      diffBtn.hidden = isImage || !diffText;
-      diffBtn.classList.toggle('is-on', !isImage && !!diffText && diffMode);
+      diffBtn.hidden = isNonText || !diffText;
+      diffBtn.classList.toggle('is-on', !isNonText && !!diffText && diffMode);
     }
     if (splitBtn) {
-      splitBtn.hidden = isImage || !(diffText && diffMode);
+      splitBtn.hidden = isNonText || !(diffText && diffMode);
       splitBtn.classList.toggle('is-on', splitDiff);
     }
     if (runBtn) {
-      runBtn.hidden = isImage || !runCommandForFile(current);
+      runBtn.hidden = isNonText || !runCommandForFile(current);
     }
     if (editBtn) {
-      editBtn.hidden = isImage;
-      editBtn.classList.toggle('is-on', !isImage && editMode);
+      editBtn.hidden = !isEditableText;
+      editBtn.classList.toggle('is-on', isEditableText && editMode);
       editBtn.textContent = editMode ? (zhLoc ? '完成' : 'Done') : (zhLoc ? '编辑' : 'Edit');
     }
     if (saveBtn) {
-      saveBtn.hidden = isImage || (!editMode && !current.dirty);
+      saveBtn.hidden = !isEditableText || (!editMode && !current.dirty);
       saveBtn.classList.toggle('is-dirty', !!current.dirty);
     }
-    if (discardBtn) discardBtn.hidden = isImage || !current.dirty;
-    if (copyBtn) copyBtn.hidden = isImage;
-    if (wrapBtn) wrapBtn.hidden = isImage;
-    if (searchBtn) searchBtn.hidden = isImage;
+    if (discardBtn) discardBtn.hidden = !isEditableText || !current.dirty;
+    if (copyBtn) copyBtn.hidden = isNonText;
+    if (wrapBtn) wrapBtn.hidden = isNonText;
+    if (searchBtn) searchBtn.hidden = isNonText;
     const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
-    if (sbThemeSel) sbThemeSel.hidden = isImage;
-    if (isImage && searchBar) searchBar.hidden = true;
-    if (isImage) editMode = false;
+    if (sbThemeSel) sbThemeSel.hidden = isNonText;
+    if (isNonText && searchBar) searchBar.hidden = true;
+    if (!isEditableText) editMode = false;
     if (sbState) {
-      if (isImage || (!editMode && !current.dirty)) {
+      if (isNonText || (!editMode && !current.dirty && !current.truncated)) {
         sbState.hidden = true;
+      } else if (current.truncated) {
+        sbState.hidden = false;
+        sbState.classList.remove('is-dirty', 'is-saved');
+        sbState.textContent = zhLoc ? '只读 · 已截断' : 'Read-only · Truncated';
       } else {
         sbState.hidden = false;
         sbState.classList.toggle('is-dirty', !!current.dirty);
@@ -1723,6 +1779,450 @@
       applyZoom(imgZoom);
       return;
     }
+
+    if (isOffice) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const fmt = String(current.format || ext || '').toLowerCase();
+      const isPdf = fmt === 'pdf';
+      const isSheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(fmt);
+      const sizeStr = formatImgBytes(current.size);
+      if (sbLines) sbLines.textContent = `${fmt.toUpperCase()} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = zhLoc ? '第 1 页' : 'Page 1';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-doc-view';
+      wrap.innerHTML =
+        '<div class="cv-doc-bar">' +
+          '<div class="cv-doc-left">' +
+            '<span class="cv-doc-badge is-' + escHtml(fmt) + '">' + escHtml(fmt.toUpperCase()) + '</span>' +
+            '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+            '<select class="cv-doc-sheet" hidden aria-label="' + (zhLoc ? '工作表' : 'Sheet') + '"></select>' +
+            '<div class="cv-doc-pager" hidden>' +
+              '<button type="button" class="cv-doc-btn" data-act="prev" title="' + (zhLoc ? '上一页' : 'Previous') + '">‹</button>' +
+              '<span class="cv-doc-page-info">1 / 1</span>' +
+              '<button type="button" class="cv-doc-btn" data-act="next" title="' + (zhLoc ? '下一页' : 'Next') + '">›</button>' +
+            '</div>' +
+            (isPdf
+              ? '<div class="cv-doc-seg" role="group">' +
+                  '<button type="button" class="cv-doc-seg-btn is-on" data-pdfmode="page">' + (zhLoc ? '原页渲染' : 'Page') + '</button>' +
+                  '<button type="button" class="cv-doc-seg-btn" data-pdfmode="embed">' + (zhLoc ? '内置 PDF' : 'Native') + '</button>' +
+                  '<button type="button" class="cv-doc-seg-btn" data-pdfmode="text">' + (zhLoc ? '提取文字' : 'Text') + '</button>' +
+                '</div>'
+              : '') +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn" data-act="open">' + (zhLoc ? '系统打开' : 'Open') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-doc-body"><div class="cv-doc-loading">' + (zhLoc ? '正在渲染文档预览…' : 'Rendering document preview…') + '</div></div>';
+
+      const metaEl = wrap.querySelector('.cv-doc-meta');
+      const sheetSel = wrap.querySelector('.cv-doc-sheet');
+      const pager = wrap.querySelector('.cv-doc-pager');
+      const prevBtn = wrap.querySelector('[data-act="prev"]');
+      const nextBtn = wrap.querySelector('[data-act="next"]');
+      const pageInfo = wrap.querySelector('.cv-doc-page-info');
+      const bodyEl = wrap.querySelector('.cv-doc-body');
+      const modeBtns = [...wrap.querySelectorAll('.cv-doc-seg-btn')];
+
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+
+      let curPage = current._docPage || 0;
+      let curSheet = current._docSheet || '';
+      let pdfMode = current._pdfMode || 'page';
+      let lastData = null;
+      let reqSeq = 0;
+
+      const syncPdfModeBtns = () => {
+        modeBtns.forEach(b => b.classList.toggle('is-on', b.dataset.pdfmode === pdfMode));
+      };
+      syncPdfModeBtns();
+
+      const renderDocData = (data) => {
+        bodyEl.replaceChildren();
+        if (isPdf && pdfMode === 'embed') {
+          const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+          if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+          const iframe = document.createElement('iframe');
+          iframe.className = 'cv-pdf-iframe';
+          iframe.src = '/api/file-raw?' + qRaw.toString();
+          iframe.title = current.name;
+          bodyEl.appendChild(iframe);
+          return;
+        }
+        if (data?.image) {
+          if (isPdf && pdfMode === 'text') {
+            const pre = document.createElement('pre');
+            pre.className = 'cv-doc-text';
+            pre.textContent = String(data.text || '').trim() || (zhLoc ? '（该页无可提取文字，可能是扫描图片页）' : '(No selectable text on this page)');
+            bodyEl.appendChild(pre);
+          } else {
+            const imgWrap = document.createElement('div');
+            imgWrap.className = 'cv-pdf-stage';
+            const img = document.createElement('img');
+            img.className = 'cv-pdf-img';
+            img.src = 'data:image/png;base64,' + data.image;
+            img.alt = data.title || current.name;
+            imgWrap.appendChild(img);
+            bodyEl.appendChild(imgWrap);
+          }
+          return;
+        }
+        if (Array.isArray(data?.rows)) {
+          if (isSheet) {
+            const tblWrap = document.createElement('div');
+            tblWrap.className = 'cv-sheet-wrap';
+            const tbl = document.createElement('table');
+            tbl.className = 'cv-sheet-table';
+            const width = data.rows.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 1), 0);
+            const thead = document.createElement('thead');
+            const htr = document.createElement('tr');
+            const th0 = document.createElement('th');
+            th0.textContent = '#';
+            htr.appendChild(th0);
+            for (let c = 1; c <= width; c++) {
+              let col = '';
+              for (let n = c; n > 0; n = Math.floor((n - 1) / 26)) col = String.fromCharCode(65 + (n - 1) % 26) + col;
+              const th = document.createElement('th');
+              th.textContent = col;
+              htr.appendChild(th);
+            }
+            thead.appendChild(htr);
+            tbl.appendChild(thead);
+            const tbody = document.createElement('tbody');
+            data.rows.forEach((row, ri) => {
+              const tr = document.createElement('tr');
+              const tdIdx = document.createElement('td');
+              tdIdx.className = 'cv-sheet-rn';
+              tdIdx.textContent = String((data.offset || 0) + ri + 1);
+              tr.appendChild(tdIdx);
+              const cells = Array.isArray(row) ? row : [row];
+              for (let c = 0; c < width; c++) {
+                const td = document.createElement('td');
+                td.textContent = cells[c] == null ? '' : String(cells[c]);
+                tr.appendChild(td);
+              }
+              tbody.appendChild(tr);
+            });
+            tbl.appendChild(tbody);
+            tblWrap.appendChild(tbl);
+            bodyEl.appendChild(tblWrap);
+          } else {
+            const pageCard = document.createElement('div');
+            pageCard.className = 'cv-doc-paper';
+            let tblBuf = [];
+            const flushTbl = () => {
+              if (!tblBuf.length) return;
+              const tw = document.createElement('div');
+              tw.className = 'cv-sheet-wrap';
+              const tbl = document.createElement('table');
+              tbl.className = 'cv-doc-table';
+              tblBuf.forEach((r, ri) => {
+                const tr = document.createElement('tr');
+                r.forEach(c => {
+                  const cell = document.createElement(ri === 0 ? 'th' : 'td');
+                  cell.textContent = c == null ? '' : String(c);
+                  tr.appendChild(cell);
+                });
+                tbl.appendChild(tr);
+              });
+              tw.appendChild(tbl);
+              pageCard.appendChild(tw);
+              tblBuf = [];
+            };
+            for (const row of data.rows) {
+              const cells = Array.isArray(row) ? row : [row];
+              if (cells.length > 1) {
+                tblBuf.push(cells);
+              } else {
+                flushTbl();
+                const txt = String(cells[0] ?? '').trim();
+                if (!txt) continue;
+                const p = document.createElement('p');
+                p.className = 'cv-doc-p';
+                p.textContent = txt;
+                pageCard.appendChild(p);
+              }
+            }
+            flushTbl();
+            if (!pageCard.children.length) {
+              pageCard.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '该页暂无文本内容' : 'No text on this page') + '</div>';
+            }
+            bodyEl.appendChild(pageCard);
+          }
+          return;
+        }
+        if (data?.text) {
+          const pre = document.createElement('pre');
+          pre.className = 'cv-doc-text';
+          pre.textContent = data.text;
+          bodyEl.appendChild(pre);
+          return;
+        }
+        bodyEl.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '无可显示内容，请点击右上角「系统打开」查看原文件。' : 'Nothing to display. Click Open to view externally.') + '</div>';
+      };
+
+      const loadOfficePage = async (p, sh) => {
+        const seq = ++reqSeq;
+        curPage = Math.max(0, p || 0);
+        curSheet = sh || '';
+        current._docPage = curPage;
+        current._docSheet = curSheet;
+        if (isPdf && pdfMode === 'embed') {
+          pager.hidden = true;
+          renderDocData(lastData);
+          return;
+        }
+        bodyEl.innerHTML = '<div class="cv-doc-loading">' + (zhLoc ? '正在渲染文档预览…' : 'Rendering document preview…') + '</div>';
+        const q = new URLSearchParams({ path: current.path, page: String(curPage) });
+        if (curSheet) q.set('sheet', curSheet);
+        if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+        try {
+          const res = await fetch('/api/office/local-preview?' + q.toString());
+          if (seq !== reqSeq) return;
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.detail || ('HTTP ' + res.status));
+          }
+          const data = await res.json();
+          if (seq !== reqSeq) return;
+          lastData = data;
+          const extra = data.total
+            ? (zhLoc ? ` · ${data.total} 页` : ` · ${data.total} pages`)
+            : (Array.isArray(data.sheets) ? (zhLoc ? ` · ${data.sheets.length} 个工作表` : ` · ${data.sheets.length} sheets`) : '');
+          if (metaEl) metaEl.textContent = `${sizeStr}${extra}`;
+          if (sbLines) sbLines.textContent = `${fmt.toUpperCase()} · ${sizeStr}${extra}`;
+          if (sbPos) sbPos.textContent = data.total ? `${curPage + 1} / ${data.total}` : (data.title || (zhLoc ? `第 ${curPage + 1} 页` : `Page ${curPage + 1}`));
+          if (Array.isArray(data.sheets) && data.sheets.length) {
+            sheetSel.hidden = false;
+            if (!sheetSel.options.length) {
+              for (const sname of data.sheets) {
+                const opt = document.createElement('option');
+                opt.value = sname;
+                opt.textContent = sname;
+                sheetSel.appendChild(opt);
+              }
+            }
+            sheetSel.value = data.title || curSheet || data.sheets[0];
+          } else {
+            sheetSel.hidden = true;
+          }
+          prevBtn.disabled = curPage <= 0;
+          nextBtn.disabled = !data.more;
+          pageInfo.textContent = data.total ? `${curPage + 1} / ${data.total}` : `${curPage + 1}`;
+          pager.hidden = !data.more && curPage === 0 && !data.total;
+          renderDocData(data);
+        } catch (err) {
+          if (seq !== reqSeq) return;
+          if (isPdf) {
+            // Automatic fallback to native PDF viewer if server-side PDF rendering failed
+            pdfMode = 'embed';
+            current._pdfMode = 'embed';
+            syncPdfModeBtns();
+            pager.hidden = true;
+            renderDocData(null);
+            return;
+          }
+          bodyEl.replaceChildren();
+          const errBox = document.createElement('div');
+          errBox.className = 'cv-doc-err';
+          errBox.innerHTML =
+            '<div class="cv-doc-err-title">' + (zhLoc ? '无法直接渲染此文档' : 'Unable to preview document') + '</div>' +
+            '<div class="cv-doc-err-sub">' + escHtml(err?.message || '') + '</div>';
+          bodyEl.appendChild(errBox);
+        }
+      };
+
+      modeBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.pdfmode || 'page';
+          if (nextMode === pdfMode) return;
+          pdfMode = nextMode;
+          current._pdfMode = pdfMode;
+          syncPdfModeBtns();
+          if (pdfMode === 'embed') {
+            pager.hidden = true;
+            renderDocData(lastData);
+          } else if (lastData) {
+            pager.hidden = !lastData.more && curPage === 0 && !lastData.total;
+            renderDocData(lastData);
+          } else {
+            loadOfficePage(curPage, curSheet);
+          }
+        });
+      });
+      prevBtn?.addEventListener('click', () => loadOfficePage(curPage - 1, curSheet));
+      nextBtn?.addEventListener('click', () => loadOfficePage(curPage + 1, curSheet));
+      sheetSel?.addEventListener('change', () => loadOfficePage(0, sheetSel.value));
+
+      linesEl.replaceChildren(wrap);
+      loadOfficePage(curPage, curSheet);
+      return;
+    }
+
+    if (isMedia) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const sizeStr = formatImgBytes(current.size);
+      if (sbLines) sbLines.textContent = `${(current.media_type === 'audio' ? (zhLoc ? '音频' : 'Audio') : (zhLoc ? '视频' : 'Video'))} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = current.mime || '';
+      const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+      if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+      const rawUrl = '/api/file-raw?' + qRaw.toString();
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-doc-view';
+      wrap.innerHTML =
+        '<div class="cv-doc-bar">' +
+          '<div class="cv-doc-left">' +
+            '<span class="cv-doc-badge is-media">' + escHtml((ext || current.media_type || 'MEDIA').toUpperCase()) + '</span>' +
+            '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn" data-act="open">' + (zhLoc ? '系统打开' : 'Open') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-media-stage"></div>';
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+      const stage = wrap.querySelector('.cv-media-stage');
+      const player = document.createElement(current.media_type === 'audio' ? 'audio' : 'video');
+      player.className = current.media_type === 'audio' ? 'cv-audio-el' : 'cv-video-el';
+      player.controls = true;
+      player.src = rawUrl;
+      stage.appendChild(player);
+      linesEl.replaceChildren(wrap);
+      return;
+    }
+
+    if (isBinary) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const sizeStr = formatImgBytes(current.size);
+      const magic = current.magic || (zhLoc ? '二进制文件' : 'Binary file');
+      const archiveEntries = Array.isArray(current.archive_entries) ? current.archive_entries : [];
+      const sqliteTables = Array.isArray(current.sqlite_tables) ? current.sqlite_tables : [];
+      const stringsList = Array.isArray(current.strings_preview) ? current.strings_preview : [];
+      if (sbLines) sbLines.textContent = `${magic} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = current.hex_bytes ? (zhLoc ? `前 ${current.hex_bytes} B` : `First ${current.hex_bytes} B`) : '';
+
+      const tabs = [];
+      if (archiveEntries.length) tabs.push({ id: 'archive', label: (zhLoc ? '压缩包内容' : 'Archive') + ` (${current.archive_total || archiveEntries.length})` });
+      if (sqliteTables.length) tabs.push({ id: 'sqlite', label: (zhLoc ? '数据表' : 'Tables') + ` (${sqliteTables.length})` });
+      tabs.push({ id: 'hex', label: zhLoc ? '十六进制预览' : 'Hex Dump' });
+      tabs.push({ id: 'strings', label: (zhLoc ? '可读字符串' : 'Strings') + (stringsList.length ? ` (${stringsList.length})` : '') });
+      let activeBinTab = current._binTab && tabs.some(t => t.id === current._binTab) ? current._binTab : tabs[0].id;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-bin-view';
+      wrap.innerHTML =
+        '<div class="cv-bin-hero">' +
+          '<div class="cv-bin-info">' +
+            '<div class="cv-bin-title-row">' +
+              '<span class="cv-doc-badge is-bin">' + escHtml((ext || 'BIN').toUpperCase()) + '</span>' +
+              '<strong class="cv-bin-magic">' + escHtml(magic) + '</strong>' +
+              '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+            '</div>' +
+            '<div class="cv-bin-sub">' +
+              '<span>MIME: <code>' + escHtml(current.mime || 'application/octet-stream') + '</code></span>' +
+              (current.sha256 ? '<span>SHA-256: <code title="' + escHtml(current.sha256) + '">' + escHtml(current.sha256.slice(0, 16)) + '…</code></span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn is-primary" data-act="open">' + (zhLoc ? '用系统应用打开' : 'Open externally') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-bin-tabs" role="tablist">' +
+          tabs.map(t => '<button type="button" class="cv-bin-tab' + (t.id === activeBinTab ? ' is-on' : '') + '" data-bintab="' + t.id + '">' + escHtml(t.label) + '</button>').join('') +
+        '</div>' +
+        '<div class="cv-bin-stage"></div>';
+
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+
+      const stage = wrap.querySelector('.cv-bin-stage');
+      const renderBinTab = () => {
+        stage.replaceChildren();
+        wrap.querySelectorAll('.cv-bin-tab').forEach(b => b.classList.toggle('is-on', b.dataset.bintab === activeBinTab));
+        if (activeBinTab === 'archive') {
+          const tblWrap = document.createElement('div');
+          tblWrap.className = 'cv-sheet-wrap';
+          const tbl = document.createElement('table');
+          tbl.className = 'cv-doc-table cv-bin-table';
+          tbl.innerHTML = '<thead><tr><th>' + (zhLoc ? '条目路径' : 'Entry') + '</th><th>' + (zhLoc ? '原始大小' : 'Size') + '</th><th>' + (zhLoc ? '压缩后' : 'Compressed') + '</th></tr></thead>';
+          const tbody = document.createElement('tbody');
+          for (const item of archiveEntries) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td>' + escHtml(item.name) + '</td><td>' + (item.is_dir ? '—' : escHtml(formatImgBytes(item.size))) + '</td><td>' + (item.is_dir ? '—' : escHtml(formatImgBytes(item.compressed))) + '</td>';
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          tblWrap.appendChild(tbl);
+          stage.appendChild(tblWrap);
+        } else if (activeBinTab === 'sqlite') {
+          const tblWrap = document.createElement('div');
+          tblWrap.className = 'cv-sheet-wrap';
+          const tbl = document.createElement('table');
+          tbl.className = 'cv-doc-table cv-bin-table';
+          tbl.innerHTML = '<thead><tr><th>' + (zhLoc ? '对象名称' : 'Name') + '</th><th>' + (zhLoc ? '类型' : 'Type') + '</th></tr></thead>';
+          const tbody = document.createElement('tbody');
+          for (const item of sqliteTables) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td><code>' + escHtml(item.name) + '</code></td><td>' + escHtml(item.type) + '</td>';
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          tblWrap.appendChild(tbl);
+          stage.appendChild(tblWrap);
+        } else if (activeBinTab === 'strings') {
+          if (!stringsList.length) {
+            stage.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '文件头部未检测到可读 ASCII 字符串。' : 'No printable ASCII strings found in file header.') + '</div>';
+          } else {
+            const filterInput = document.createElement('input');
+            filterInput.type = 'search';
+            filterInput.className = 'cv-bin-filter';
+            filterInput.placeholder = zhLoc ? '筛选字符串…' : 'Filter strings…';
+            const pre = document.createElement('pre');
+            pre.className = 'cv-bin-hex';
+            const syncStrings = () => {
+              const q = filterInput.value.trim().toLowerCase();
+              const filtered = q ? stringsList.filter(s => s.toLowerCase().includes(q)) : stringsList;
+              pre.textContent = filtered.length ? filtered.join('\n') : (zhLoc ? '无匹配字符串' : 'No matching strings');
+            };
+            filterInput.addEventListener('input', syncStrings);
+            syncStrings();
+            stage.append(filterInput, pre);
+          }
+        } else {
+          const note = document.createElement('div');
+          note.className = 'cv-bin-note';
+          note.textContent = current.size > (current.hex_bytes || 0)
+            ? (zhLoc ? `显示文件前 ${current.hex_bytes} 字节的十六进制与 ASCII 对照（总计 ${sizeStr}）` : `Showing first ${current.hex_bytes} bytes of ${sizeStr}`)
+            : (zhLoc ? `完整十六进制与 ASCII 对照（${sizeStr}）` : `Full hex & ASCII dump (${sizeStr})`);
+          const pre = document.createElement('pre');
+          pre.className = 'cv-bin-hex';
+          pre.textContent = current.hex_preview || (zhLoc ? '（空文件）' : '(Empty file)');
+          stage.append(note, pre);
+        }
+      };
+
+      wrap.querySelectorAll('.cv-bin-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeBinTab = btn.dataset.bintab || 'hex';
+          current._binTab = activeBinTab;
+          renderBinTab();
+        });
+      });
+
+      renderBinTab();
+      linesEl.replaceChildren(wrap);
+      return;
+    }
     if (sbLines) sbLines.textContent = zhLoc ? `${totalLines} 行` : `${totalLines} lines`;
     if (sbPos) sbPos.textContent = zhLoc ? '行 1' : 'Ln 1';
     if (editStage && editorEl && linesEl) {
@@ -1771,6 +2271,14 @@
     const startLine = options.startLine ?? current.startLine ?? null;
     const endLine = options.endLine ?? current.endLine ?? startLine;
     const frag = document.createDocumentFragment();
+    if (current.truncated) {
+      const banner = document.createElement('div');
+      banner.className = 'cv-trunc-banner';
+      banner.textContent = zhLoc
+        ? `文件较大（${formatImgBytes(current.size)}），当前仅只读预览前 256 KB 内容。`
+        : `Large file (${formatImgBytes(current.size)}) — showing first 256 KB read-only.`;
+      frag.appendChild(banner);
+    }
     for (let start = 0; start < rawLines.length; start += CV_CHUNK_SIZE) {
       const chunk = document.createElement('div');
       chunk.className = 'cv-chunk';
@@ -1825,13 +2333,13 @@
     if (existing && !options.forceReload) {
       activeTabPath = existing.path;
       rememberRecentFile(existing.path);
-      if (options.edit === true && existing.kind !== 'image') {
+      if (options.edit === true && existing.kind === 'text' && !existing.truncated) {
         editMode = true;
         diffMode = false;
       } else if (options.edit === false) {
         editMode = false;
       } else {
-        editMode = !!existing.dirty;
+        editMode = existing.kind === 'text' && !existing.truncated && !!existing.dirty;
       }
       if (options.diff) existing.diff = options.diff;
       if (options.startLine) { existing.startLine = options.startLine; existing.endLine = options.endLine; }
@@ -1855,7 +2363,7 @@
       if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned};
       else openTabs.push(entry);
       activeTabPath = data.path;
-      editMode = options.edit === true && entry.kind !== 'image';
+      editMode = options.edit === true && entry.kind === 'text' && !entry.truncated;
       rememberRecentFile(data.path);
       renderActiveTab(options);
     } catch {}

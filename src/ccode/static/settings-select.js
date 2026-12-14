@@ -78,9 +78,9 @@
   }
 
   function isCompactSelect(select) {
-    if (select.classList.contains('cv-sb-theme') || select.classList.contains('wcc-select')) return true;
+    if (select.classList.contains('cv-sb-theme') || select.classList.contains('wcc-select') || select.classList.contains('wcc-live-preset') || select.classList.contains('cv-doc-sheet')) return true;
     if (['cvSbThemeSelect', 'termShell', 'termPolicy'].includes(select.id)) return true;
-    return Boolean(select.closest('.cv-statusbar, .term-bar, .term-hdr, .office-bar, .office-viewer, .artifact-preview-head, .usage-widget, .wcc-toolbar'));
+    return Boolean(select.closest('.cv-statusbar, .cv-doc-bar, .term-bar, .term-hdr, .office-bar, .office-viewer, .artifact-preview-head, .usage-widget, .wcc-toolbar, .wcc-live-group, .wcc-hdr'));
   }
 
   function enhanceSelect(select) {

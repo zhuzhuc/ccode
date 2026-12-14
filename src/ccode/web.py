@@ -2378,7 +2378,7 @@ def _resolve_local_artifact_path(raw_path: str, conversation_id: str | None = No
         cleaned = str(Path.home() / 'Downloads' / cleaned[3:])
     expanded = os.path.expandvars(cleaned)
     p = Path(expanded).expanduser()
-    root = Path(resolve_project(conversation_id)).resolve() if conversation_id else Path.cwd().resolve()
+    root = Path(resolve_project(conversation_id)).resolve()
     if not p.is_absolute():
         for base in (root, Path.home() / 'Desktop', Path.home() / 'Downloads', Path.home() / 'Documents', Path.cwd()):
             cand = (base / p).resolve()
@@ -4207,6 +4207,157 @@ _IMAGE_MIME_TYPES = {
     '.avif': 'image/avif',
 }
 _IMAGE_VIEW_MAX_BYTES = 20 * 1024 * 1024
+_OFFICE_MIME_TYPES = {
+    '.pdf': 'application/pdf',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.xls': 'application/vnd.ms-excel',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+_OFFICE_VIEW_MAX_BYTES = 100 * 1024 * 1024
+_MEDIA_MIME_TYPES = {
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.m4a': 'audio/mp4',
+    '.flac': 'audio/flac',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+}
+_MEDIA_VIEW_MAX_BYTES = 200 * 1024 * 1024
+_KNOWN_BINARY_EXTS = {
+    '.doc', '.ppt', '.zip', '.7z', '.rar', '.gz', '.tgz', '.tar', '.bz2', '.xz',
+    '.jar', '.whl', '.apk', '.vsix', '.nupkg', '.ipa', '.epub',
+    '.exe', '.dll', '.sys', '.so', '.dylib', '.bin', '.dat', '.o', '.obj', '.lib', '.a',
+    '.wasm', '.pyc', '.pyo', '.class', '.pdb',
+    '.sqlite', '.sqlite3', '.db',
+    '.cat', '.cer', '.der', '.pfx', '.p12', '.crt',
+    '.ttf', '.otf', '.woff', '.woff2',
+}
+_TEXT_TRUNCATE_BYTES = 256 * 1024
+
+
+def _detect_binary_magic(head: bytes, ext: str) -> str:
+    if head.startswith(b'%PDF-'):
+        return 'PDF 文档'
+    if head.startswith(b'MZ'):
+        return 'Windows 可执行文件 / 动态库 (PE)'
+    if head.startswith(b'\x7fELF'):
+        return 'Linux / Unix 可执行文件 (ELF)'
+    if head.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')):
+        if ext in ('.jar', '.whl', '.apk', '.vsix', '.nupkg', '.epub'):
+            return f'{ext.lstrip(".").upper()} 归档包 (ZIP)'
+        return 'ZIP 压缩归档'
+    if head.startswith(b'\x1f\x8b'):
+        return 'GZIP 压缩文件'
+    if head.startswith(b'7z\xbc\xaf\x27\x1c'):
+        return '7-Zip 压缩归档'
+    if head.startswith(b'Rar!'):
+        return 'RAR 压缩归档'
+    if head.startswith(b'SQLite format 3\x00'):
+        return 'SQLite 3 数据库'
+    if head.startswith(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'):
+        return '旧版 Office / OLE2 复合文档'
+    if head.startswith(b'\x00asm'):
+        return 'WebAssembly 模块 (WASM)'
+    if head.startswith((b'\xca\xfe\xba\xbe', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe')):
+        return 'Mach-O / Java Class 二进制'
+    if head.startswith((b'wOFF', b'wOF2', b'OTTO')) or ext in ('.ttf', '.otf', '.woff', '.woff2'):
+        return '字体文件'
+    return f'{ext.lstrip(".").upper()} 二进制文件' if ext else '二进制文件'
+
+
+def _format_hex_dump(buf: bytes) -> str:
+    lines: list[str] = []
+    for off in range(0, len(buf), 16):
+        chunk = buf[off:off + 16]
+        left = ' '.join(f'{b:02X}' for b in chunk[:8])
+        right = ' '.join(f'{b:02X}' for b in chunk[8:])
+        hex_col = f'{left:<23}  {right:<23}'
+        ascii_col = ''.join(chr(b) if 32 <= b < 127 else '.' for b in chunk)
+        lines.append(f'{off:08X}  {hex_col}  |{ascii_col}|')
+    return '\n'.join(lines)
+
+
+def _inspect_binary_file(target: Path, ext: str, size: int, head: bytes) -> dict[str, object]:
+    import hashlib
+    import mimetypes
+    import sqlite3
+    import zipfile
+
+    magic = _detect_binary_magic(head, ext)
+    mime = mimetypes.guess_type(target.name)[0] or 'application/octet-stream'
+    sha256: str | None = None
+    if size <= 25 * 1024 * 1024:
+        try:
+            h = hashlib.sha256()
+            with target.open('rb') as f:
+                while True:
+                    blk = f.read(65536)
+                    if not blk:
+                        break
+                    h.update(blk)
+            sha256 = h.hexdigest()
+        except Exception:
+            sha256 = None
+
+    hex_slice = head[:2048]
+    hex_preview = _format_hex_dump(hex_slice)
+    raw_strings = re.findall(rb'[\x20-\x7e]{4,140}', head)
+    strings_preview: list[str] = []
+    seen_strings: set[str] = set()
+    for s in raw_strings:
+        decoded = s.decode('ascii', 'ignore').strip()
+        if len(decoded) >= 4 and decoded not in seen_strings:
+            seen_strings.add(decoded)
+            strings_preview.append(decoded)
+            if len(strings_preview) >= 120:
+                break
+
+    archive_entries: list[dict[str, object]] = []
+    archive_total = 0
+    if head.startswith((b'PK\x03\x04', b'PK\x05\x06')) and ext in {
+        '.zip', '.jar', '.whl', '.apk', '.xpi', '.nupkg', '.vsix', '.ipa', '.epub',
+    }:
+        try:
+            with zipfile.ZipFile(target, 'r') as zf:
+                infos = zf.infolist()
+                archive_total = len(infos)
+                for info in infos[:200]:
+                    archive_entries.append({
+                        'name': info.filename,
+                        'size': info.file_size,
+                        'compressed': info.compress_size,
+                        'is_dir': info.is_dir(),
+                    })
+        except Exception:
+            archive_entries = []
+            archive_total = 0
+
+    sqlite_tables: list[dict[str, str]] = []
+    if head.startswith(b'SQLite format 3\x00'):
+        try:
+            uri = f'file:{target.as_posix()}?mode=ro'
+            with sqlite3.connect(uri, uri=True, timeout=1.5) as conn:
+                rows = conn.execute(
+                    "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') ORDER BY type, name LIMIT 100"
+                ).fetchall()
+                sqlite_tables = [{'name': str(r[0]), 'type': str(r[1])} for r in rows]
+        except Exception:
+            sqlite_tables = []
+
+    return {
+        'mime': mime,
+        'magic': magic,
+        'sha256': sha256,
+        'hex_preview': hex_preview,
+        'hex_bytes': len(hex_slice),
+        'strings_preview': strings_preview,
+        'archive_entries': archive_entries,
+        'archive_total': archive_total,
+        'sqlite_tables': sqlite_tables,
+    }
 
 
 def _probe_image_size(data: bytes, ext: str) -> tuple[int | None, int | None]:
@@ -4316,18 +4467,73 @@ def _read_view_file_sync(raw: str, root: Path) -> dict[str, object]:
             'lines': 0,
         }
 
-    if size > 1024 * 1024:
-        raise HTTPException(413, 'File exceeds 1 MiB preview limit')
-    data = target.read_bytes()
-    if b'\0' in data[:4096]:
-        raise HTTPException(415, 'Binary file cannot be displayed as text')
-    text = data.decode('utf-8', 'replace')
+    if ext in _OFFICE_MIME_TYPES:
+        if size > _OFFICE_VIEW_MAX_BYTES:
+            raise HTTPException(413, 'Document exceeds 100 MiB preview limit')
+        return {
+            'path': str(target),
+            'name': target.name,
+            'breadcrumbs': crumbs,
+            'kind': 'office',
+            'format': ext.lstrip('.'),
+            'mime': _OFFICE_MIME_TYPES[ext],
+            'size': size,
+            'content': '',
+            'lines': 0,
+        }
+
+    if ext in _MEDIA_MIME_TYPES:
+        if size > _MEDIA_VIEW_MAX_BYTES:
+            raise HTTPException(413, 'Media file exceeds 200 MiB preview limit')
+        mime = _MEDIA_MIME_TYPES[ext]
+        return {
+            'path': str(target),
+            'name': target.name,
+            'breadcrumbs': crumbs,
+            'kind': 'media',
+            'media_type': 'audio' if mime.startswith('audio/') else 'video',
+            'mime': mime,
+            'size': size,
+            'content': '',
+            'lines': 0,
+        }
+
+    with target.open('rb') as f:
+        head = f.read(65536)
+
+    if b'\0' in head[:4096] or ext in _KNOWN_BINARY_EXTS:
+        meta = _inspect_binary_file(target, ext, size, head)
+        return {
+            'path': str(target),
+            'name': target.name,
+            'breadcrumbs': crumbs,
+            'kind': 'binary',
+            'size': size,
+            'content': '',
+            'lines': 0,
+            **meta,
+        }
+
+    truncated = size > 1024 * 1024
+    if truncated:
+        with target.open('rb') as f:
+            data = f.read(_TEXT_TRUNCATE_BYTES)
+    else:
+        data = target.read_bytes()
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        try:
+            text = data.decode('gb18030')
+        except UnicodeDecodeError:
+            text = data.decode('utf-8', 'replace')
     return {
         'path': str(target),
         'name': target.name,
         'breadcrumbs': crumbs,
         'kind': 'text',
         'size': size,
+        'truncated': truncated,
         'content': text,
         'lines': len(text.splitlines()),
     }
@@ -4353,15 +4559,27 @@ async def view_file_raw_endpoint(path: str, conversation_id: str | None = None):
     if not target.is_relative_to(root) and not target.is_relative_to(home):
         raise HTTPException(403, 'Path outside allowed workspace')
     ext = target.suffix.lower()
-    mime = _IMAGE_MIME_TYPES.get(ext)
-    if not mime:
+    size = target.stat().st_size
+    if ext in _IMAGE_MIME_TYPES:
+        mime = _IMAGE_MIME_TYPES[ext]
+        max_bytes = _IMAGE_VIEW_MAX_BYTES
+    elif ext == '.pdf':
+        mime = 'application/pdf'
+        max_bytes = _OFFICE_VIEW_MAX_BYTES
+    elif ext in _MEDIA_MIME_TYPES:
+        mime = _MEDIA_MIME_TYPES[ext]
+        max_bytes = _MEDIA_VIEW_MAX_BYTES
+    else:
         raise HTTPException(415, 'Unsupported raw preview format')
-    if target.stat().st_size > _IMAGE_VIEW_MAX_BYTES:
-        raise HTTPException(413, 'Image exceeds 20 MiB preview limit')
+    if size > max_bytes:
+        raise HTTPException(413, 'File exceeds preview limit')
+    headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+    if ext == '.pdf':
+        headers['Content-Disposition'] = 'inline'
     return FileResponse(
         path=str(target),
         media_type=mime,
-        headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+        headers=headers,
     )
 
 

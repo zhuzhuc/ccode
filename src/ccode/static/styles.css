@@ -2648,7 +2648,7 @@ body.theme-dark .tool-ico.mcp { background: #a78bfa; }
   color: var(--fg3);
   font-size: 0.7rem;
   line-height: 1;
-  pointer-events: none;
+  pointer-events: auto;
 }
 .composer-status {
   max-width: 55%;
