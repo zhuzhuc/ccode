@@ -6,7 +6,7 @@
   height:min(740px,calc(100dvh - 28px))!important;
   max-width:none!important; max-height:none!important;
   background:var(--canvas)!important; color:var(--ink)!important;
-  border:1px solid var(--edge)!important; border-radius:18px!important;
+  border:1px solid var(--edge)!important; border-radius:var(--r-modal, 20px)!important;
   overflow:hidden; font-size:13px;
 }
 #settingsPanel * {box-sizing:border-box}
@@ -45,7 +45,7 @@
 #settingsPanel :is(select,input:not([type=checkbox],[type=range],[type=color],[type=radio])) {
   font:inherit!important; width:100%; min-width:0!important; height:38px!important;
   background-color:var(--wash)!important; color:var(--ink)!important; border:1px solid var(--edge)!important;
-  border-radius:8px!important; padding:0 11px!important; box-shadow:none!important;
+  border-radius:var(--r-control, 10px)!important; padding:0 11px!important; box-shadow:none!important;
 }
 #settingsPanel select {
   appearance:none!important; -webkit-appearance:none!important;
@@ -66,7 +66,7 @@ body.theme-dark #settingsPanel select {
 #settingsPanel :is(.btn,.wcc-btn,.conn-test) {
   width:auto!important; flex:none; white-space:nowrap; height:32px; padding:0 12px;
   background:var(--wash)!important; border:1px solid var(--edge)!important; color:var(--ink)!important;
-  border-radius:8px!important; box-shadow:none!important; font:inherit!important;
+  border-radius:var(--r-control, 10px)!important; box-shadow:none!important; font:inherit!important;
 }
 #settingsPanel :is(.btn,.wcc-btn,.conn-test):hover {background:color-mix(in srgb,var(--ink) 10%,var(--canvas))!important}
 #settingsPanel #favoriteModel {width:38px!important; height:38px; font-size:19px!important; padding:0}

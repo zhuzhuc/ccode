@@ -3536,3 +3536,249 @@ body.theme-dark .cu-ap-extra { color: #fca5a5; }
 .cu-tl-top span { color: var(--secondary); font-variant-numeric: tabular-nums; }
 .cu-tl-target { font-size: 11.5px; color: var(--ink); overflow-wrap: anywhere; }
 .cu-tl-detail { font-size: 11px; color: var(--secondary); overflow-wrap: anywhere; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Apple Concentric R-Corner System (同心圆角设计规范)
+   Default: standard (macOS Concentric) | soft (圆润) | sharp (利落)
+   R_outer = R_inner + padding across shell, modals, composer, cards & controls
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+body,
+body[data-radius="standard"] {
+  --r-modal: 20px;
+  --r-shell: 16px;
+  --r-composer: 16px;
+  --r-card: 14px;
+  --r-panel: 12px;
+  --r-control: 10px;
+  --r-seg-item: 7px;
+  --r-chip: 8px;
+  --r-xs: 5px;
+  --r-pill: 999px;
+  --shell-gap: 8px;
+}
+
+body[data-radius="soft"] {
+  --r-modal: 24px;
+  --r-shell: 20px;
+  --r-composer: 22px;
+  --r-card: 18px;
+  --r-panel: 15px;
+  --r-control: 12px;
+  --r-seg-item: 9px;
+  --r-chip: 10px;
+  --r-xs: 6px;
+  --r-pill: 999px;
+  --shell-gap: 10px;
+}
+
+body[data-radius="sharp"] {
+  --r-modal: 14px;
+  --r-shell: 12px;
+  --r-composer: 12px;
+  --r-card: 10px;
+  --r-panel: 9px;
+  --r-control: 7px;
+  --r-seg-item: 4px;
+  --r-chip: 6px;
+  --r-xs: 4px;
+  --r-pill: 999px;
+  --shell-gap: 6px;
+}
+
+/* 1. Inset Rounded Workspace Shell (macOS / Codex / Claude Desktop geometry) */
+@media (min-width: 721px) {
+  body .app {
+    background: var(--chrome) !important;
+  }
+  body .app > .topbar {
+    background: var(--chrome) !important;
+    border-bottom-color: transparent !important;
+  }
+  body .app > .app-body {
+    background: var(--chrome);
+    padding: 0 var(--shell-gap) var(--shell-gap) 0;
+    gap: var(--shell-gap);
+  }
+  body .app.sidebar-hidden > .app-body {
+    padding-left: var(--shell-gap);
+  }
+  body .app .sidebar {
+    border-right: none !important;
+  }
+  body .app .main {
+    border-radius: var(--r-shell) !important;
+    border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    background: var(--canvas) !important;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045);
+  }
+  body.theme-dark .app .main {
+    border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+  }
+  html body .app .rightbar.open,
+  html.mac-client body .app .rightbar.open {
+    border-radius: var(--r-shell) !important;
+    border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    background: var(--canvas) !important;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045) !important;
+  }
+  body.theme-dark .app .rightbar.open,
+  html.mac-client body.theme-dark .app .rightbar.open {
+    border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24) !important;
+  }
+  html body .app .code-viewer,
+  html.mac-client body .app .code-viewer,
+  body.code-viewer-open .app .code-viewer {
+    border-radius: var(--r-shell) !important;
+    border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    background: var(--canvas) !important;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045);
+  }
+  body.theme-dark .app .code-viewer,
+  html.mac-client body.theme-dark .app .code-viewer,
+  body.theme-dark.code-viewer-open .app .code-viewer {
+    border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+  }
+}
+@media (min-width: 721px) and (max-width: 1100px) {
+  html body .app .rightbar.open,
+  html.mac-client body .app .rightbar.open {
+    border-radius: var(--r-shell) 0 0 var(--r-shell) !important;
+  }
+}
+
+/* 2. Modals, Dialogs & Command Overlays (--r-modal) */
+body #settingsPanel,
+body #officeReader,
+body #ocrResult,
+body #restoreConfirm,
+body dialog.workspace-dialog,
+body .cmdk,
+body .file-drop-hint,
+body .tool-confirm-overlay .tool-confirm,
+body .cmd-palette-box,
+body .shortcuts-modal-box,
+body .wcc-modal,
+body .modal-box,
+body dialog.ccode-dialog {
+  border-radius: var(--r-modal) !important;
+}
+
+/* 3. Composer & Approval Dock (--r-composer with concentric inner foot controls) */
+body .app #inputArea #composerMain,
+body .app .composer-main,
+body .app .composer-approval-dock {
+  border-radius: var(--r-composer) !important;
+}
+body .app #inputArea #composerMain .composer-foot :is(#attachBtn,#composerMode,#composerSandboxBtn,#attachFolderBtn,#composerPermPill,#memoryPill,#cpPaletteBtn,#accountQuota,#composerModel) {
+  border-radius: var(--r-chip) !important;
+}
+body .app #inputArea #composerMain :is(#sendBtn,#composerStopBtn) {
+  border-radius: var(--r-pill) !important;
+}
+
+/* 4. Primary Cards, Popovers & Code Blocks (--r-card) */
+body .app .project-start-actions button,
+body .app .es-card,
+body .app .home-card,
+body .app .home-action-card,
+body .app .hc-card,
+body .app .chat-consent,
+body .app .hs-approval,
+body .app .wcc-perm-bar,
+body .app .cc-split-menu,
+body .app .cp-sandbox-pop,
+body .app .cp-perm-pop,
+body .app .target-pop,
+body .app .slash-menu,
+body .app .mention-menu,
+body .app .model-pop,
+body .app .more-menu,
+body .app pre,
+body .app .code-block-wrap,
+body .app .cb-wrap,
+body .app .approval-card,
+body .app .cu-ap-card,
+body #settingsPanel .runtime-cap-card,
+body #settingsPanel #accountProxyGroup,
+body #settingsPanel :is(#agyAccount,#codexAccount,#claudeAccount),
+body #settingsPanel .ct-preview,
+body #settingsPanel .qd-card,
+body #settingsPanel .qd-heatmap-card {
+  border-radius: var(--r-card) !important;
+}
+
+/* 5. Secondary Panels, Sidebar Widgets & Messages (--r-panel) */
+body .app .sidebar .usage-widget,
+body .app .sidebar .project-group,
+body .app .sidebar .ws-project-card,
+body .app .msg.u .b,
+body .app .cu-preview-wrap,
+body .app .terminal-drawer,
+body .app .artifact-preview,
+body .app .harness-block,
+body .app .sb-scope-box,
+body #settingsPanel .connection-card,
+body #settingsPanel .ct-card {
+  border-radius: var(--r-panel) !important;
+}
+
+/* 6. Controls: Inputs, Selects, Buttons, Nav Items, Thread Rows (--r-control) */
+body .app .sidebar .new-chat-btn,
+body .app .sidebar .thread-item,
+body .app .sidebar .rail-btn,
+body .app .tb-search,
+body .app .topbar-search,
+body .app .sb-mode-opt,
+body .app .cu-tl-row,
+body .app .cu-win-row select,
+body .app .rightbar .rb-tabs,
+body #settingsPanel .settings-nav button,
+body #settingsPanel :is(select,input:not([type=checkbox],[type=range],[type=color],[type=radio])),
+body #settingsPanel .row :is(.lang-switch,.theme-toggle),
+body #settingsPanel :is(.btn,.wcc-btn,.conn-test),
+body .app .csel-trigger,
+body .app .csel-menu {
+  border-radius: var(--r-control) !important;
+}
+
+/* 7. Concentric Inner Controls inside Segmented Bars & Chips (--r-seg-item / --r-chip) */
+body #settingsPanel .row button:not(.csel-trigger),
+body #settingsPanel .row .theme-pill,
+body #settingsPanel .row .lang-switch button,
+body .app .rightbar .rb-tab {
+  border-radius: var(--r-seg-item) !important;
+}
+body .app .tb-btn,
+body .app .cu-btn,
+body .app .sb-mini-btn,
+body .app .project-start-actions .project-start-icon,
+body .app .chat-consent .cc-btn,
+body .app .chat-consent .cc-meta-grid,
+body .app .cc-dock-cmd,
+body .app .cc-pill-deny,
+body .app .cc-pill-split,
+body .app .cc-split-item,
+body #settingsPanel .cap-pill,
+body .app .home-card .hc-ico,
+body .app .home-action-card .hac-ico,
+body .app .tree-row,
+body .app .cv-tab,
+body .app .file-chip,
+body .app .csel-opt {
+  border-radius: var(--r-chip) !important;
+}
+
+/* 8. Micro Accents (--r-xs) */
+body .app .cp-kbd-key,
+body .app kbd,
+body .app .rb-tab-badge,
+body .app .ct-swatch {
+  border-radius: var(--r-xs) !important;
+}

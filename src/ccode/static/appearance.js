@@ -85,6 +85,14 @@
     markSelection('#densityToggle [data-density]', 'density', density);
   }
 
+  function applyRadius(value) {
+    const radius = ['standard', 'soft', 'sharp'].includes(value) ? value : 'standard';
+    if (radius === 'standard') delete body.dataset.radius;
+    else body.dataset.radius = radius;
+    try { localStorage.setItem('ccode_radius', radius); } catch {}
+    markSelection('#radiusToggle [data-radius]', 'radius', radius);
+  }
+
   function applyTheme(value, systemDark = media.matches) {
     if (value === 'codex') {
       applyDensity('compact');
@@ -155,14 +163,17 @@
   window.CCodeCodeThemes = CODE_THEMES;
   window.ccodeApplyTheme = applyTheme;
   window.ccodeApplyDensity = applyDensity;
+  window.ccodeApplyRadius = applyRadius;
   window.ccodeApplyCodeTheme = applyCodeTheme;
   window.ccodeRenderCodeThemePicker = renderCodeThemePicker;
   const stored = localStorage.getItem('cyberfox_theme');
   const density = localStorage.getItem('ccode_density');
+  const storedRadius = localStorage.getItem('ccode_radius');
   const storedCodeTheme = localStorage.getItem('ccode.code_theme');
   const nativeTheme = window.ccodeNative?.initialTheme;
   const nativeDensity = window.ccodeNative?.initialDensity;
   applyDensity(density || nativeDensity || (stored === 'codex' ? 'compact' : 'standard'));
+  applyRadius(storedRadius || 'standard');
   applyTheme(!density && nativeTheme === 'system' ? 'system' : stored || nativeTheme || 'system');
   applyCodeTheme(storedCodeTheme || 'auto');
 
@@ -172,6 +183,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     markSelection('#themeToggle [data-theme]', 'theme', body.dataset.theme);
     markSelection('#densityToggle [data-density]', 'density', body.dataset.density);
+    markSelection('#radiusToggle [data-radius]', 'radius', body.dataset.radius || 'standard');
     renderCodeThemePicker();
     shortcuts.syncDom(document);
     for (const button of document.querySelectorAll('#themeToggle [data-theme]')) {
@@ -179,6 +191,9 @@
     }
     for (const button of document.querySelectorAll('#densityToggle [data-density]')) {
       button.addEventListener('click', () => applyDensity(button.dataset.density));
+    }
+    for (const button of document.querySelectorAll('#radiusToggle [data-radius]')) {
+      button.addEventListener('click', () => applyRadius(button.dataset.radius));
     }
   }, { once: true });
 })();
