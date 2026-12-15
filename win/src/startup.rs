@@ -15,6 +15,12 @@ pub struct StartupPayload {
 /// Returns the initial HTML document for the boot screen, matching the saved
 /// theme background immediately with zero white flash.
 pub fn render_html(dark: bool) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let logo = STANDARD.encode(if dark {
+        &include_bytes!("../../src/ccode/static/ccode-logo-dark.png")[..]
+    } else {
+        &include_bytes!("../../src/ccode/static/ccode-logo-light.png")[..]
+    });
     let bg = if dark { "#181818" } else { "#fcfcfd" };
     let fg = if dark { "#f3f3f3" } else { "#18212f" };
     let muted = if dark { "#b7b7b7" } else { "#536174" };
@@ -131,79 +137,20 @@ pub fn render_html(dark: bool) -> String {
     align-items: center;
     gap: 16px;
   }}
-  .brand {{
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
+  .brand {{ width: 186.9px; height: 52.5px; position: relative; }}
+  .brand i {{
+    position: absolute;
+    left: -34.5px;
+    width: 221.4px;
+    height: 52.5px;
+    background: url("data:image/png;base64,{logo}") center / contain no-repeat;
+    animation: reveal 180ms ease-out backwards;
   }}
-  .emblem {{
-    width: 58px;
-    height: 58px;
-    border-radius: 16px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(180deg, #141824 0%, #050609 100%);
-    color: #fff;
-    box-shadow: 0 12px 32px rgba(79, 143, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.14);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+  @keyframes reveal {{
+    from {{ opacity: 0; transform: translateY(3px); }}
   }}
-  .brand-name {{
-    font-size: 21px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    background: linear-gradient(90deg, var(--brand-a), var(--brand-b));
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }}
-  .status-pill {{
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 14px;
-    border-radius: 999px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-  }}
-  .spinner {{
-    width: 15px;
-    height: 15px;
-    border: 2px solid var(--soft);
-    border-top-color: var(--accent);
-    border-right-color: var(--accent-2);
-    border-radius: 50%;
-    animation: spin 0.78s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
-    flex: none;
-  }}
-  .spinner.hidden {{ display: none; }}
-  @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
-  .boot-progress {{
-    width: 220px;
-    height: 3px;
-    border-radius: 999px;
-    background: var(--soft);
-    overflow: hidden;
-  }}
-  .boot-progress.hidden {{ display: none; }}
-  .boot-progress::after {{
-    content: "";
-    display: block;
-    width: 42%;
-    height: 100%;
-    border-radius: 999px;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
-    animation: bootSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  }}
-  @keyframes bootSlide {{
-    0% {{ transform: translateX(-110%); }}
-    100% {{ transform: translateX(260%); }}
-  }}
-  .caption {{
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--muted);
-    text-align: center;
+  @media (prefers-reduced-motion: reduce) {{
+    .brand i {{ animation: none; }}
   }}
   .error-box {{
     width: 100%;
@@ -306,26 +253,13 @@ pub fn render_html(dark: bool) -> String {
   </div>
   <div class="wrap">
     <div class="card">
-      <div class="brand">
-        <div class="emblem" aria-hidden="true">
-          <svg width="40" height="40" viewBox="0 0 32 32" fill="none">
-            <defs>
-              <linearGradient id="ccodeMark" x1="0.18" y1="0.5" x2="0.82" y2="0.5">
-                <stop offset="0%" stop-color="#4f8fff"/>
-                <stop offset="100%" stop-color="#bad4ff"/>
-              </linearGradient>
-            </defs>
-            <polygon points="7.01,13.78 10.03,11.63 14.32,17.67 17.50,15.41 19.64,18.43 13.44,22.84" fill="url(#ccodeMark)"/>
-            <polygon points="24.99,18.22 21.97,20.37 17.68,14.33 14.50,16.59 12.36,13.57 18.56,9.16" fill="url(#ccodeMark)"/>
-          </svg>
-        </div>
-        <div class="brand-name">Ccode</div>
+      <div class="brand" role="img" aria-label="Ccode">
+        <i style="clip-path:inset(0 139.5px 0 34.5px);animation-delay:0ms"></i>
+        <i style="clip-path:inset(0 106.5px 0 81.9px);animation-delay:105ms"></i>
+        <i style="clip-path:inset(0 71.4px 0 114.9px);animation-delay:210ms"></i>
+        <i style="clip-path:inset(0 36.3px 0 150.0px);animation-delay:315ms"></i>
+        <i style="clip-path:inset(0 0.0px 0 185.1px);animation-delay:420ms"></i>
       </div>
-      <div class="status-pill">
-        <div class="spinner" id="spinner"></div>
-        <div class="caption" id="caption">准备工作区</div>
-      </div>
-      <div class="boot-progress" id="bootProgress" aria-hidden="true"></div>
       <div class="error-box" id="errorBox">
         <div class="error-msg" id="errorMsg"></div>
         <div class="actions">
@@ -345,9 +279,6 @@ pub fn render_html(dark: bool) -> String {
 <script>
 (function() {{
   let latestState = {{ caption: '准备工作区', failure: null, retries_page: false, logs: [] }};
-  const spinner = document.getElementById('spinner');
-  const bootProgress = document.getElementById('bootProgress');
-  const caption = document.getElementById('caption');
   const errorBox = document.getElementById('errorBox');
   const errorMsg = document.getElementById('errorMsg');
   const retryBtn = document.getElementById('retryBtn');
@@ -412,17 +343,14 @@ pub fn render_html(dark: bool) -> String {
         root.setProperty('--brand-a', state.dark ? '#5e9aff' : '#3a62a5');
         root.setProperty('--brand-b', state.dark ? '#d1dbff' : '#878da5');
       }}
-      caption.textContent = state.caption || '准备工作区';
       const hasFailure = Boolean(state.failure);
-      spinner.classList.toggle('hidden', hasFailure);
-      if (bootProgress) bootProgress.classList.toggle('hidden', hasFailure);
       errorBox.classList.toggle('show', hasFailure);
       if (hasFailure) {{
         errorMsg.textContent = state.failure;
         retryBtn.textContent = state.retries_page ? '重新载入页面' : '重新启动';
       }}
       const logs = Array.isArray(state.logs) ? state.logs : [];
-      diagWrap.classList.toggle('show', logs.length > 0);
+      diagWrap.classList.toggle('show', hasFailure && logs.length > 0);
       diagLogs.textContent = logs.slice(-24).join('\n');
       diagLogs.scrollTop = diagLogs.scrollHeight;
     }}

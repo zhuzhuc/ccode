@@ -25,7 +25,7 @@ RestartApplications=no
 OutputDir=..\..\build\windows
 OutputBaseFilename=ccode-Setup-x64
 SetupIconFile=..\Resources\AppIcon.ico
-UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayIcon={app}\ccode.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -52,9 +52,9 @@ Type: files; Name: "{app}\install_windows.ps1"
 Source: "..\..\build\windows\ccode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\ccode.ico"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\ccode.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; IconFilename: "{app}\ccode.ico"
 
 [UninstallDelete]
 ; Remove runtime-generated caches (__pycache__, *.pyc, etc.) so the install directory is removed cleanly on uninstall.

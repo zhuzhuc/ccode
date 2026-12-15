@@ -9,6 +9,7 @@ name = "ccode"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,3 +42,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+[build-dependencies]
+cc = "1"

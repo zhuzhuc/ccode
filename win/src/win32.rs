@@ -483,3 +483,24 @@ pub fn apply_embedded_window_icon(hwnd: isize) {
         }
     }
 }
+
+// Tao needs WS_VISIBLE for resize events. Keep its zero-size message target
+// off the desktop without hiding it or changing its message handling.
+pub fn park_event_target() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetClassNameW, SWP_NOACTIVATE,
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, _: isize) -> i32 {
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if class[..len as usize].iter().copied().eq("Tao Thread Event Target".encode_utf16()) {
+            SetWindowPos(hwnd, std::ptr::null_mut(), -32000, -32000, 0, 0,
+                SWP_NOACTIVATE | SWP_NOZORDER);
+            return 0;
+        }
+        1
+    }
+    unsafe {
+        EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(visit), 0);
+    }
+}

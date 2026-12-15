@@ -39,8 +39,8 @@ struct StartupScreen: View {
     var retryPage: () -> Void = {}
     var staticPreview = false
     @State private var details = false
-    @State private var spinning = false
-    @State private var barPhase: CGFloat = -0.35
+    @State private var revealed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var retriesPage: Bool {
         if case .running = phase { return pageFailure != nil }
@@ -50,19 +50,6 @@ struct StartupScreen: View {
     private var failureMessage: String? {
         if case .failed(let message) = phase { return message }
         return retriesPage ? pageFailure : nil
-    }
-
-    private var caption: String {
-        if case .failed = phase { return "本地服务启动失败" }
-        if retriesPage { return "工作区页面暂未就绪" }
-        switch phase {
-        case .idle: return "准备工作区"
-        case .locatingPython: return "检查本地环境"
-        case .installingDependencies: return "安装运行依赖"
-        case .startingServer: return "启动本地服务"
-        case .running: return "载入工作区"
-        case .failed: return "本地服务启动失败"
-        }
     }
 
     private var surfaceColor: Color {
@@ -104,100 +91,47 @@ struct StartupScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, dark ? .dark : .light)
-        .onAppear {
-            guard !staticPreview else { return }
-            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
-                spinning = true
-            }
-            withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: false)) {
-                barPhase = 1.05
-            }
-        }
+        .onAppear { revealed = true }
+    }
+
+    private static let logos = ["light", "dark"].map { theme -> NSImage? in
+        guard let url = Bundle.main.resourceURL else { return nil }
+        return NSImage(contentsOf: url.appendingPathComponent("server/ccode/static/ccode-logo-\(theme).png"))
     }
 
     private func launchContent(minHeight: CGFloat) -> some View {
-        VStack(spacing: 16) {
+        // Transparent gaps between glyphs in the 738 × 175 logo, excluding the icon.
+        let edges: [CGFloat] = [115, 273, 383, 500, 617, 738]
+        let immediate = staticPreview || reduceMotion
+        let visible = immediate || revealed
+        return VStack(spacing: 16) {
             Spacer(minLength: 28)
-
-            // Brand emblem + wordmark (parity with win/src/startup.rs & Ccode brand identity)
-            VStack(spacing: 12) {
+            if let logo = Self.logos[dark ? 1 : 0] {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [
-                                Color(red: 20.0 / 255, green: 24.0 / 255, blue: 36.0 / 255),
-                                Color(red: 5.0 / 255, green: 6.0 / 255, blue: 9.0 / 255)
-                            ],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                        .frame(width: 58, height: 58)
-                        .shadow(color: Color(red: 79.0 / 255, green: 143.0 / 255, blue: 255.0 / 255).opacity(dark ? 0.30 : 0.18), radius: 16, y: 8)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                        )
-                    CcodeMarkShape()
-                        .fill(LinearGradient(
-                            colors: [
-                                Color(red: 79.0 / 255, green: 143.0 / 255, blue: 255.0 / 255),
-                                Color(red: 186.0 / 255, green: 212.0 / 255, blue: 255.0 / 255)
-                            ],
-                            startPoint: .leading, endPoint: .trailing
-                        ))
-                        .frame(width: 44, height: 44)
-                }
-                Text("Ccode")
-                    .font(.system(size: 21, weight: .bold))
-                    .tracking(-0.4)
-                    .foregroundStyle(LinearGradient(
-                        colors: dark
-                            ? [Color(red: 94.0 / 255, green: 154.0 / 255, blue: 255.0 / 255),
-                               Color(red: 209.0 / 255, green: 219.0 / 255, blue: 255.0 / 255)]
-                            : [Color(red: 58.0 / 255, green: 98.0 / 255, blue: 165.0 / 255),
-                               Color(red: 135.0 / 255, green: 141.0 / 255, blue: 165.0 / 255)],
-                        startPoint: .leading, endPoint: .trailing
-                    ))
-            }
-
-            // Status pill with spinner
-            HStack(spacing: 10) {
-                if failureMessage == nil {
-                    Circle()
-                        .trim(from: 0.08, to: 0.72)
-                        .stroke(
-                            AngularGradient(colors: [accentStart, accentEnd], center: .center),
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round)
-                        )
-                        .frame(width: 14, height: 14)
-                        .rotationEffect(.degrees(spinning ? 360 : 0))
-                }
-                Text(caption)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(failureMessage == nil ? [] : .isHeader)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(surfaceColor, in: Capsule())
-            .overlay(Capsule().strokeBorder(hairlineColor, lineWidth: 1))
-
-            if failureMessage == nil {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(hairlineColor)
-                        Capsule()
-                            .fill(LinearGradient(colors: [accentStart, accentEnd],
-                                                 startPoint: .leading, endPoint: .trailing))
-                            .frame(width: geo.size.width * 0.36)
-                            .offset(x: staticPreview ? geo.size.width * 0.25 : geo.size.width * barPhase)
+                    ForEach(0..<5, id: \.self) { i in
+                        Image(nsImage: logo)
+                            .resizable()
+                            .frame(width: 221.4, height: 52.5)
+                            .mask(alignment: .leading) {
+                                Rectangle()
+                                    .frame(width: (edges[i+1] - edges[i]) * 0.3)
+                                    .offset(x: edges[i] * 0.3)
+                            }
+                            .opacity(visible ? 1 : 0)
+                            .offset(y: visible ? 0 : 3)
+                            .animation(immediate ? nil : .easeOut(duration: 0.18).delay(Double(i) * 0.105), value: revealed)
                     }
-                    .clipShape(Capsule())
                 }
-                .frame(width: 220, height: 3)
+                .offset(x: -17.25)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Ccode")
+            } else {
+                Text("Ccode").font(.system(size: 44, weight: .bold))
             }
-
-            if let message = failureMessage { failure(message) }
-            if !logs.isEmpty || previousFailure != nil { diagnostics }
+            if let message = failureMessage {
+                failure(message)
+                if !logs.isEmpty || previousFailure != nil { diagnostics }
+            }
             Spacer(minLength: 28)
         }
         .frame(maxWidth: 468)
@@ -273,33 +207,5 @@ struct StartupScreen: View {
         .frame(maxWidth: 440, alignment: .leading)
         .background(Color.red.opacity(dark ? 0.11 : 0.07), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.red.opacity(0.26), lineWidth: 1))
-    }
-}
-
-/// Exact geometric interlocking Ccode brand mark (normalized from 32x32 viewBox).
-private struct CcodeMarkShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 32.0
-        let sy = rect.height / 32.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-        var p = Path()
-        p.move(to: pt(7.01, 13.78))
-        p.addLine(to: pt(10.03, 11.63))
-        p.addLine(to: pt(14.32, 17.67))
-        p.addLine(to: pt(17.50, 15.41))
-        p.addLine(to: pt(19.64, 18.43))
-        p.addLine(to: pt(13.44, 22.84))
-        p.closeSubpath()
-
-        p.move(to: pt(24.99, 18.22))
-        p.addLine(to: pt(21.97, 20.37))
-        p.addLine(to: pt(17.68, 14.33))
-        p.addLine(to: pt(14.50, 16.59))
-        p.addLine(to: pt(12.36, 13.57))
-        p.addLine(to: pt(18.56, 9.16))
-        p.closeSubpath()
-        return p
     }
 }

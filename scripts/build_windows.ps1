@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Build and package the native Windows client for ccode.
 
@@ -160,7 +160,10 @@ if ($AgyBinary) {
 }
 $CodexBinary = $env:CCODE_CODEX_BINARY
 if (-not $CodexBinary -and $BundleCli) {
-    $codexCandidates = @()
+    # Prefer the official desktop CLI over an older npm copy.
+    $codexCandidates = @(Get-Command codex.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -like "*\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe" } |
+        Select-Object -ExpandProperty Source)
     $npmPkg = Join-Path $env:APPDATA "npm\node_modules\@openai\codex\node_modules"
     if (Test-Path $npmPkg) {
         $codexCandidates += Get-ChildItem -Path $npmPkg -Recurse -Filter "codex.exe" -ErrorAction SilentlyContinue |
@@ -197,6 +200,7 @@ if (Test-Path $cssSlimmer) {
 }
 
 # Include zero-dependency per-user Windows installer script inside staged output & ZIP
+Copy-Item $IconIco (Join-Path $OutDir "ccode.ico") -Force
 $psInstaller = Join-Path $WinDir "installer\Install-ccode.ps1"
 if (Test-Path $psInstaller) {
     Copy-Item $psInstaller (Join-Path $OutDir "Install-ccode.ps1") -Force

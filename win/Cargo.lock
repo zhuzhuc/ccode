@@ -318,6 +318,8 @@ dependencies = [
 name = "ccode-windows"
 version = "1.0.0"
 dependencies = [
+ "base64",
+ "cc",
  "rfd",
  "serde",
  "serde_json",

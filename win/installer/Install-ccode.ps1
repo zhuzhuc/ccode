@@ -82,14 +82,16 @@ Get-ChildItem -Path $SourceDir -Force | ForEach-Object {
 }
 
 $InstalledExe = Join-Path $InstallDir "ccode.exe"
+$IconFile = Join-Path $InstallDir "ccode.ico"
+$DisplayIcon = if (Test-Path -LiteralPath $IconFile) { "$IconFile,0" } else { "$InstalledExe,0" }
 $InstalledScript = Join-Path $InstallDir "Install-ccode.ps1"
 
 New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-New-Shortcut (Join-Path $StartMenuDir "$AppName.lnk") $InstalledExe "" $InstallDir "$InstalledExe,0" "ccode Windows 原生桌面客户端"
-New-Shortcut (Join-Path $StartMenuDir "卸载 $AppName.lnk") "powershell.exe" "-ExecutionPolicy Bypass -File `"$InstalledScript`" -Uninstall" $InstallDir "$InstalledExe,0" "卸载 $AppName"
+New-Shortcut (Join-Path $StartMenuDir "$AppName.lnk") $InstalledExe "" $InstallDir $DisplayIcon "ccode Windows 原生桌面客户端"
+New-Shortcut (Join-Path $StartMenuDir "卸载 $AppName.lnk") "powershell.exe" "-ExecutionPolicy Bypass -File `"$InstalledScript`" -Uninstall" $InstallDir $DisplayIcon "卸载 $AppName"
 
 if (-not $NoDesktopShortcut) {
-    New-Shortcut $DesktopLnk $InstalledExe "" $InstallDir "$InstalledExe,0" "ccode Windows 原生桌面客户端"
+    New-Shortcut $DesktopLnk $InstalledExe "" $InstallDir $DisplayIcon "ccode Windows 原生桌面客户端"
 }
 
 $sizeKB = [math]::Round(((Get-ChildItem -Path $InstallDir -Recurse -File | Measure-Object -Property Length -Sum).Sum) / 1KB)
@@ -98,7 +100,7 @@ Set-ItemProperty -Path $RegKey -Name "DisplayName" -Value $AppName
 Set-ItemProperty -Path $RegKey -Name "DisplayVersion" -Value $AppVersion
 Set-ItemProperty -Path $RegKey -Name "Publisher" -Value $AppName
 Set-ItemProperty -Path $RegKey -Name "InstallLocation" -Value $InstallDir
-Set-ItemProperty -Path $RegKey -Name "DisplayIcon" -Value "$InstalledExe,0"
+Set-ItemProperty -Path $RegKey -Name "DisplayIcon" -Value $DisplayIcon
 Set-ItemProperty -Path $RegKey -Name "EstimatedSize" -Type DWord -Value $sizeKB
 Set-ItemProperty -Path $RegKey -Name "NoModify" -Type DWord -Value 1
 Set-ItemProperty -Path $RegKey -Name "NoRepair" -Type DWord -Value 1

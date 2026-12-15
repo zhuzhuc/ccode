@@ -48,6 +48,7 @@ enum AppEvent {
     PageLoadFailed(String),
     UploadFinished(Result<String, String>),
     Shell(ShellAction),
+    RevealInitialWindow,
     CheckStartupExit,
 }
 
@@ -461,6 +462,7 @@ fn main() {
     };
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    win32::park_event_target();
     let proxy = event_loop.create_proxy();
 
     // Start the Python backend immediately on a background thread so it boots in parallel
@@ -489,7 +491,7 @@ fn main() {
         .with_title("ccode")
         .with_inner_size(LogicalSize::new(init_w, init_h))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_maximized(prefs.maximized)
+        .with_maximized(false)
         .with_visible(false)
         .build(&event_loop)
         .expect("Failed to create window");
@@ -559,6 +561,9 @@ fn main() {
             let _ = ipc_proxy.send_event(AppEvent::IpcMessage(req.body().to_string()));
         })
         .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && !url.starts_with("chrome-error:") {
+                let _ = load_proxy.send_event(AppEvent::RevealInitialWindow);
+            }
             if matches!(event, PageLoadEvent::Finished) && url.starts_with("chrome-error:") {
                 let _ = load_proxy.send_event(AppEvent::PageLoadFailed(
                     "工作区页面载入失败（本地连接中断或被系统代理拦截），请点击重新载入。".into(),
@@ -622,9 +627,15 @@ fn main() {
     if (prefs.zoom - 1.0).abs() > 0.01 {
         let _ = webview.zoom(prefs.zoom.clamp(0.75, 1.5));
     }
-    if !start_minimized {
-        window.set_visible(true);
-        let _ = webview.focus();
+    // WebView construction returns before the initial document is ready.
+    let restore_maximized = prefs.maximized;
+    let mut reveal_pending = !start_minimized;
+    if reveal_pending {
+        let fallback = proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            let _ = fallback.send_event(AppEvent::RevealInitialWindow);
+        });
     }
 
     if check_startup_window {
@@ -855,6 +866,14 @@ fn main() {
                 let _ = webview.focus();
             }
 
+            Event::UserEvent(AppEvent::RevealInitialWindow) => {
+                if reveal_pending {
+                    reveal_pending = false;
+                    if restore_maximized { window.set_maximized(true); }
+                    window.set_visible(true);
+                    let _ = webview.focus();
+                }
+            }
             Event::UserEvent(AppEvent::CheckStartupExit) => {
                 shell_guard.cleanup();
                 server.stop();

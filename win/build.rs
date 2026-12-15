@@ -17,49 +17,27 @@ fn main() {
     let rc_path = manifest_dir.join("Resources").join("ccode.rc");
     let ico_path = manifest_dir.join("Resources").join("AppIcon.ico");
 
-    if !ico_path.is_file() {
-        println!(
-            "cargo:warning=Missing Resources/AppIcon.ico; run `python win/scripts/make_ico.py mac/Resources/AppIcon-1024.png win/Resources/AppIcon.ico` first."
-        );
-        return;
-    }
-
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    if target_env == "gnu" {
-        let obj_path = out_dir.join("ccode_res.o");
-        let status = Command::new("windres")
-            .arg("-I")
-            .arg(manifest_dir.join("Resources"))
-            .arg(&rc_path)
-            .arg("-O")
-            .arg("coff")
-            .arg("-o")
-            .arg(&obj_path)
-            .status();
-        match status {
-            Ok(s) if s.success() => {
-                println!("cargo:rustc-link-arg={}", obj_path.display());
-            }
-            Ok(s) => {
-                println!("cargo:warning=windres exited with status {s}; icon/manifest not embedded.");
-            }
-            Err(err) => {
-                println!("cargo:warning=windres not found ({err}); icon/manifest not embedded.");
-            }
-        }
+    assert!(ico_path.is_file(), "Missing Resources/AppIcon.ico");
+    let resources = manifest_dir.join("Resources");
+    let gnu = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
+    let output = out_dir.join(if gnu { "ccode_res.o" } else { "ccode.res" });
+    let mut compiler = if gnu {
+        let mut cmd = Command::new("windres");
+        cmd.arg(&rc_path).args(["-O", "coff", "-o"]).arg(&output);
+        cmd
+    } else {
+        let target = env::var("TARGET").unwrap();
+        let mut cmd = cc::windows_registry::find(&target, "rc.exe")
+            .unwrap_or_else(|| Command::new("rc.exe"));
+        cmd.arg("/fo").arg(&output).arg(&rc_path);
+        cmd
+    };
+    let status = compiler.current_dir(resources).status()
+        .expect("Install the Windows SDK resource compiler or MinGW windres");
+    assert!(status.success(), "ccode.rc compilation failed: {status}");
+    println!("cargo:rustc-link-arg-bin=ccode={}", output.display());
+    if gnu {
         copy_webview2_loader_next_to_exe(&out_dir);
-    } else if target_env == "msvc" {
-        let res_path = out_dir.join("ccode.res");
-        let status = Command::new("rc.exe")
-            .arg("/fo")
-            .arg(&res_path)
-            .arg(&rc_path)
-            .status();
-        if let Ok(s) = status {
-            if s.success() {
-                println!("cargo:rustc-link-arg={}", res_path.display());
-            }
-        }
     }
 }
 

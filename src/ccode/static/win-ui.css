@@ -1142,8 +1142,8 @@ body.theme-dark .term-shell-wrap select option {
 }
 
 @keyframes wccPopIn {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .wcc-hdr {
@@ -3027,8 +3027,8 @@ body .app .terminal-drawer[hidden] {
 }
 
 @keyframes wccTabFade {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .wcc-body.is-tab-entering {
@@ -3174,34 +3174,25 @@ dialog.studio[open]::backdrop {
 
 /* 8. Choreographed Hero Landing, Messages & Icon Rail Indicator */
 @keyframes codexRiseIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 body .app .project-start-heading {
-  animation: codexRiseIn 0.32s var(--ease-spring) both;
+  animation: codexRiseIn 150ms ease-out both;
 }
 
 body .app .project-start-actions button {
-  animation: codexRiseIn 0.34s var(--ease-spring) both;
+  animation: codexRiseIn 150ms ease-out both;
 }
 
-body .app .project-start-actions button:nth-child(1) { animation-delay: 25ms; }
-body .app .project-start-actions button:nth-child(2) { animation-delay: 55ms; }
-body .app .project-start-actions button:nth-child(3) { animation-delay: 85ms; }
 
 body .app .win-starters-wrap {
-  animation: codexRiseIn 0.36s var(--ease-spring) 95ms both;
+  animation: codexRiseIn 150ms ease-out both;
 }
 
 body .app .msg {
-  animation: codexRiseIn 0.22s var(--ease-spring) both;
+  animation: codexRiseIn 150ms ease-out both;
 }
 
 body .app .icon-rail .ir-btn::before {
@@ -9160,8 +9151,8 @@ body .app .md-code-streaming-pill .mcs-dot {
 
 /* 3. Smooth Entry Animation (live messages only, never bulk history restore) */
 @keyframes ccodeMsgIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 body .app .msg.is-live-enter,
@@ -10857,4 +10848,32 @@ body .app .code-viewer .cv-trunc-banner {
   border-bottom: 1px solid var(--h-line);
   color: var(--h-ink);
   font-size: 12px;
+}
+
+body .app #composerMain textarea#userInput {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  flex: none !important;
+  min-height: 47px !important;
+  max-height: clamp(90px, 35vh, 240px) !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition: none !important;
+}
+body .app #terminalDrawer .term-hdr .console-mark {
+  display: block !important;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  color: var(--h-ink, currentColor);
+  stroke: currentColor;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  body .app :is(.project-start-heading, .project-start-actions button, .win-starters-wrap, .msg),
+  body .wcc-modal, body .wcc-popover {
+    animation: none !important;
+    transition: none !important;
+  }
 }

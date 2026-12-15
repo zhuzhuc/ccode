@@ -3060,3 +3060,26 @@ body.theme-dark .app .ccode-brand-light {
 body.theme-dark .app .ccode-brand-dark {
   display: block !important;
 }
+
+/* Keep each quota label and its percentage together at any zoom level. */
+body.account-provider .app #inputArea #composerMain .composer-foot {
+  flex-wrap: wrap !important;
+  height: auto !important;
+  max-height: none !important;
+  row-gap: 6px !important;
+}
+body.account-provider .app #composerMain .composer-foot #accountQuota:not([hidden]) {
+  box-sizing: border-box;
+  flex: 0 1 max-content !important;
+  max-width: 100% !important;
+  height: auto !important;
+  flex-wrap: wrap;
+  white-space: normal;
+  justify-content: flex-start;
+  gap: 2px 8px !important;
+}
+#composerMain #accountQuota > span {
+  flex: 0 0 auto;
+  max-width: 100%;
+  white-space: nowrap;
+}

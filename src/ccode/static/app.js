@@ -3318,9 +3318,40 @@ function autosizeComposer(saveDraft = true) {
   if (composerFrame) return;
   composerFrame = requestAnimationFrame(() => {
     composerFrame = 0;
-    input.style.height = 'auto';
-    input.style.height = Math.min(Math.max(input.scrollHeight, 36), 220) + 'px';
+    if (!input.clientWidth) return;
+    const style = getComputedStyle(input);
+    const border = input.offsetHeight - input.clientHeight;
+    const limit = parseFloat(style.maxHeight) || 220;
+    const previous = input.scrollTop;
+    input.style.overflowY = 'hidden';
+    input.style.setProperty('height', '0px', 'important');
+    const needed = input.scrollHeight + border;
+    input.style.setProperty('height', Math.min(needed, limit) + 'px', 'important');
+    if (needed > limit) {
+      input.style.overflowY = 'auto';
+      input.scrollTop = input.selectionEnd === input.value.length ? needed : previous;
+    }
   });
+}
+
+// Reflow restored drafts when a sidebar, split pane or font changes wrapping.
+function observeComposerSize() {
+  const input = $('userInput');
+  if (!input) return;
+  let width = -1;
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === width) return;
+    width = entry.contentRect.width;
+    autosizeComposer(false);
+  });
+  observer.observe(input);
+  window.addEventListener('resize', () => autosizeComposer(false));
+  document.fonts.ready.then(() => autosizeComposer(false));
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', observeComposerSize, {once: true});
+} else {
+  observeComposerSize();
 }
 
 function estimateComposerTokens(text) {
