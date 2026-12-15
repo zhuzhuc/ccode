@@ -81,14 +81,30 @@
       }
     }
 
-    // System OS permission summary
+    // System OS permission summary (macOS TCC items/flags + Windows UAC/UIPI)
     if (permLine) {
       const perms = status?.system_permissions || {};
-      const axOk = !!perms.accessibility;
-      const scOk = !!perms.screen_recording;
-      permLine.textContent = zh
-        ? `系统权限（OS 确认）：辅助功能 ${axOk ? '已允许' : '未授权'} · 屏幕录制 ${scOk ? '已允许' : '未授权'}`
-        : `OS Permissions: Accessibility ${axOk ? 'OK' : 'Off'} · Screen ${scOk ? 'OK' : 'Off'}`;
+      const items = Array.isArray(perms.items) ? perms.items : [];
+      const itemGranted = (id) => {
+        const hit = items.find(it => it && it.id === id);
+        return hit ? !!hit.granted : false;
+      };
+      if (perms.platform === 'windows') {
+        const elevated = !!perms.elevated;
+        permLine.textContent = zh
+          ? (elevated
+            ? '系统权限（Windows）：管理员模式 · 支持桌面与提权窗口控制（高风险仍需审批）'
+            : '系统权限（Windows）：桌面控制已就绪 · 受 UAC/UIPI 保护（普通权限不触达管理员窗口）')
+          : (elevated
+            ? 'OS Permissions (Windows): Elevated · Desktop & admin window control ready'
+            : 'OS Permissions (Windows): Ready · Protected by UAC/UIPI boundary');
+      } else {
+        const axOk = (typeof perms.accessibility === 'boolean') ? perms.accessibility : itemGranted('accessibility');
+        const scOk = (typeof perms.screen_recording === 'boolean') ? perms.screen_recording : itemGranted('screen_recording');
+        permLine.textContent = zh
+          ? `系统权限（OS 确认）：辅助功能 ${axOk ? '已允许' : '未授权'} · 屏幕录制 ${scOk ? '已允许' : '未授权'}`
+          : `OS Permissions: Accessibility ${axOk ? 'OK' : 'Off'} · Screen ${scOk ? 'OK' : 'Off'}`;
+      }
     }
 
     // Window picker options (C02)

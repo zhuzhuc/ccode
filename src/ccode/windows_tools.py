@@ -1171,6 +1171,196 @@ _VK_MAP = {
 }
 
 
+def is_elevated() -> bool:
+    """Return True if the current Windows process is running with Administrator privileges."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def list_displays() -> list[dict[str, Any]]:
+    """Enumerate Windows monitors with DPI-aware coordinates and per-monitor scale factor."""
+    _require_windows()
+    u32 = ctypes.windll.user32
+    shcore = getattr(ctypes.windll, "shcore", None)
+    try:
+        # Ensure per-monitor DPI awareness v2 where supported (no-op if already set)
+        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            u32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+    class _MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wt.DWORD),
+            ("rcMonitor", wt.RECT),
+            ("rcWork", wt.RECT),
+            ("dwFlags", wt.DWORD),
+            ("szDevice", wt.WCHAR * 32),
+        ]
+
+    MONITORENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
+    u32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
+    u32.EnumDisplayMonitors.restype = wt.BOOL
+    u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(_MONITORINFOEXW)]
+    u32.GetMonitorInfoW.restype = wt.BOOL
+
+    if shcore is not None:
+        try:
+            shcore.GetDpiForMonitor.argtypes = [wt.HMONITOR, ctypes.c_int, ctypes.POINTER(wt.UINT), ctypes.POINTER(wt.UINT)]
+            shcore.GetDpiForMonitor.restype = ctypes.c_long
+        except Exception:
+            shcore = None
+
+    displays: list[dict[str, Any]] = []
+
+    def _cb(hmon: int, _hdc: int, _rect: Any, _lparam: int) -> bool:
+        info = _MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(_MONITORINFOEXW)
+        if not u32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return True
+        scale = 1.0
+        if shcore is not None:
+            dx = wt.UINT(96)
+            dy = wt.UINT(96)
+            try:
+                if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0 and dx.value > 0:
+                    scale = round(dx.value / 96.0, 2)
+            except Exception:
+                pass
+        rc = info.rcMonitor
+        idx = len(displays)
+        name = (info.szDevice or f"Display {idx + 1}").strip()
+        displays.append({
+            "display_id": f"display-{idx}",
+            "name": name,
+            "x": float(rc.left),
+            "y": float(rc.top),
+            "width": float(max(1, rc.right - rc.left)),
+            "height": float(max(1, rc.bottom - rc.top)),
+            "scale": scale,
+            "is_primary": bool(info.dwFlags & 1),
+        })
+        return True
+
+    u32.EnumDisplayMonitors(0, None, MONITORENUMPROC(_cb), 0)
+    displays.sort(key=lambda d: (not d["is_primary"], d["x"], d["y"]))
+    return displays
+
+
+def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
+    """Inspect visible UI Automation controls for a Windows HWND without reading password values."""
+    _require_windows()
+    ps = (
+        "Add-Type -AssemblyName UIAutomationClient\n"
+        "Add-Type -AssemblyName UIAutomationTypes\n"
+        f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([Int64]{int(hwnd)}))\n"
+        "if ($null -eq $root) { Write-Output '[]'; exit 0 }\n"
+        "$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)\n"
+        "$out = New-Object System.Collections.ArrayList\n"
+        f"$max = [Math]::Min($all.Count, {int(max(1, min(limit, 120)))})\n"
+        "for ($i = 0; $i -lt $max; $i++) {\n"
+        "  try {\n"
+        "    $el = $all.Item($i)\n"
+        "    $c = $el.Current\n"
+        "    if ($c.IsOffscreen) { continue }\n"
+        "    $r = $c.BoundingRectangle\n"
+        "    if ([double]::IsInfinity($r.Width) -or [double]::IsInfinity($r.Height) -or $r.Width -le 0 -or $r.Height -le 0) { continue }\n"
+        "    $role = [string]$c.ControlType.ProgrammaticName\n"
+        "    $isPw = [bool]$c.IsPassword\n"
+        "    $val = ''\n"
+        "    if (-not $isPw) {\n"
+        "      try {\n"
+        "        $vp = $null\n"
+        "        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {\n"
+        "          $val = ([string]$vp.Current.Value)\n"
+        "          if ($val.Length -gt 120) { $val = $val.Substring(0, 120) }\n"
+        "        }\n"
+        "      } catch {}\n"
+        "    }\n"
+        "    [void]$out.Add(@{\n"
+        "      control_id = ('uia-' + $i)\n"
+        "      role = $role\n"
+        "      name = ([string]$c.Name)\n"
+        "      value = $val\n"
+        "      x = [double]$r.Left\n"
+        "      y = [double]$r.Top\n"
+        "      width = [double]$r.Width\n"
+        "      height = [double]$r.Height\n"
+        "      focused = [bool]$c.HasKeyboardFocus\n"
+        "      enabled = [bool]$c.IsEnabled\n"
+        "      sensitive = $isPw\n"
+        "    })\n"
+        "  } catch {}\n"
+        "}\n"
+        "$out | ConvertTo-Json -Compress\n"
+    )
+    rc, out, _err = _run_ps_hidden(ps, timeout=8)
+    if rc != 0 or not out.strip():
+        return []
+    try:
+        parsed = json.loads(out.strip())
+        if isinstance(parsed, dict):
+            return [parsed]
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def ocr_image_winrt(image_path: Path) -> list[dict[str, Any]]:
+    """Run local Windows.Media.Ocr (WinRT) on an image file and return line/word bounding boxes."""
+    _require_windows()
+    path = Path(image_path).resolve()
+    if not path.is_file():
+        return []
+    safe_path = str(path).replace("'", "''")
+    ps = (
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
+        "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null\n"
+        "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime] | Out-Null\n"
+        "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null\n"
+        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n"
+        "function Await($op, $t) { $m = $asTaskGeneric.MakeGenericMethod($t); $task = $m.Invoke($null, @($op)); $task.Wait(10000) | Out-Null; return $task.Result }\n"
+        f"$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{safe_path}')) ([Windows.Storage.StorageFile])\n"
+        "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n"
+        "$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n"
+        "$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n"
+        "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n"
+        "if ($null -eq $engine) { Write-Output '[]'; exit 0 }\n"
+        "$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n"
+        "$out = New-Object System.Collections.ArrayList\n"
+        "foreach ($line in $res.Lines) {\n"
+        "  $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0\n"
+        "  foreach ($w in $line.Words) {\n"
+        "    $b = $w.BoundingRect\n"
+        "    if ($b.X -lt $minX) { $minX = $b.X }\n"
+        "    if ($b.Y -lt $minY) { $minY = $b.Y }\n"
+        "    if (($b.X + $b.Width) -gt $maxX) { $maxX = $b.X + $b.Width }\n"
+        "    if (($b.Y + $b.Height) -gt $maxY) { $maxY = $b.Y + $b.Height }\n"
+        "  }\n"
+        "  if ($maxX -gt $minX -and $maxY -gt $minY) {\n"
+        "    [void]$out.Add(@{ text = [string]$line.Text; confidence = 0.9; x = [double]$minX; y = [double]$minY; width = [double]($maxX - $minX); height = [double]($maxY - $minY) })\n"
+        "  }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Compress\n"
+    )
+    rc, out, _err = _run_ps_hidden(ps, timeout=15)
+    if rc != 0 or not out.strip():
+        return []
+    try:
+        parsed = json.loads(out.strip())
+        if isinstance(parsed, dict):
+            return [parsed]
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
 def send_input_action(
     kind: str,
     *,
@@ -1178,9 +1368,12 @@ def send_input_action(
     keys: str = "",
     x: int | None = None,
     y: int | None = None,
+    dst_x: int | None = None,
+    dst_y: int | None = None,
+    delta: int = 0,
     button: str = "left",
 ) -> dict[str, Any]:
-    """Perform mouse move/click or keyboard hotkey/text input via Win32 User32."""
+    """Perform mouse move/click/scroll/drag or keyboard hotkey/text input via Win32 User32."""
     _require_windows()
     u32 = ctypes.windll.user32
     act = (kind or "").strip().lower()
@@ -1203,6 +1396,31 @@ def send_input_action(
             if clicks > 1:
                 time.sleep(0.05)
         return {"ok": True, "action": act, "x": x, "y": y, "button": button}
+
+    if act == "scroll":
+        if x is not None and y is not None:
+            u32.SetCursorPos(int(x), int(y))
+        MOUSEEVENTF_WHEEL = 0x0800
+        wheel_delta = int(delta) * 120
+        u32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_uint32(wheel_delta & 0xFFFFFFFF), 0)
+        return {"ok": True, "action": "scroll", "x": x, "y": y, "delta": int(delta)}
+
+    if act == "drag":
+        if x is None or y is None or dst_x is None or dst_y is None:
+            return {"ok": False, "error": "drag 需要提供起点 (x, y) 与终点 (dst_x, dst_y)。"}
+        MOUSEEVENTF_LEFTDOWN = 0x0002
+        MOUSEEVENTF_LEFTUP = 0x0004
+        u32.SetCursorPos(int(x), int(y))
+        time.sleep(0.02)
+        u32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        steps = 8
+        for i in range(1, steps + 1):
+            ix = int(round(x + (dst_x - x) * (i / steps)))
+            iy = int(round(y + (dst_y - y) * (i / steps)))
+            u32.SetCursorPos(ix, iy)
+            time.sleep(0.012)
+        u32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        return {"ok": True, "action": "drag", "x": int(x), "y": int(y), "dst_x": int(dst_x), "dst_y": int(dst_y)}
 
     if act == "hotkey":
         tokens = [tok.strip().lower() for tok in (keys or text).split("+") if tok.strip()]
@@ -1274,7 +1492,7 @@ def send_input_action(
             return {"ok": False, "error": "Win32 SendInput 输入文本失败（目标窗口可能处于更高权限级别）。"}
         return {"ok": True, "action": "type", "length": len(text)}
 
-    return {"ok": False, "error": f"不支持的输入类型：{act}（支持 move/click/double_click/right_click/hotkey/type）"}
+    return {"ok": False, "error": f"不支持的输入类型：{act}（支持 move/click/double_click/right_click/scroll/drag/hotkey/type）"}
 
 
 class WindowsToolsMixin:

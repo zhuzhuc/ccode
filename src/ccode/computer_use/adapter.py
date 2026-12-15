@@ -401,12 +401,43 @@ class SystemDesktopAdapter:
         if sys.platform == "darwin":
             try:
                 from ccode import macos_tools
-                return macos_tools.get_permissions_status()
+                raw = dict(macos_tools.get_permissions_status() or {})
+                items = raw.get("items") if isinstance(raw.get("items"), list) else []
+                item_map = {
+                    str(it.get("id") or ""): bool(it.get("granted"))
+                    for it in items
+                    if isinstance(it, dict)
+                }
+                ax = bool(raw["accessibility"]) if "accessibility" in raw else item_map.get("accessibility", False)
+                sc = bool(raw["screen_recording"]) if "screen_recording" in raw else item_map.get("screen_recording", False)
+                raw["platform"] = "macos"
+                raw["accessibility"] = ax
+                raw["screen_recording"] = sc
+                raw["all_granted"] = bool(ax and sc)
+                return raw
             except Exception as exc:
-                return {"platform": "macos", "accessibility": False, "screen_recording": False, "error": str(exc)}
+                return {"platform": "macos", "accessibility": False, "screen_recording": False, "all_granted": False, "error": str(exc)}
         if os.name == "nt":
-            return {"platform": "windows", "accessibility": True, "screen_recording": True, "uac_note": "受 OS 权限边界保护"}
-        return {"platform": sys.platform, "accessibility": False, "screen_recording": False}
+            elevated = False
+            try:
+                from ccode import windows_tools
+                elevated = bool(windows_tools.is_elevated())
+            except Exception:
+                elevated = False
+            return {
+                "platform": "windows",
+                "supported": True,
+                "accessibility": True,
+                "screen_recording": True,
+                "all_granted": True,
+                "elevated": elevated,
+                "uac_note": (
+                    "当前以管理员权限运行（支持控制常规与提权窗口，请谨慎审批）"
+                    if elevated
+                    else "受 Windows UAC/UIPI 权限边界保护（普通权限下无法向管理员窗口注入输入）"
+                ),
+            }
+        return {"platform": sys.platform, "accessibility": False, "screen_recording": False, "all_granted": False}
 
     def list_displays(self) -> list[DisplayInfo]:
         if sys.platform == "darwin":
@@ -427,6 +458,14 @@ class SystemDesktopAdapter:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
                 if r.returncode == 0 and r.stdout.strip():
                     rows = json.loads(r.stdout.strip())
+                    return [DisplayInfo(**row) for row in rows]
+            except Exception:
+                pass
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                rows = windows_tools.list_displays()
+                if rows:
                     return [DisplayInfo(**row) for row in rows]
             except Exception:
                 pass
@@ -577,10 +616,37 @@ class SystemDesktopAdapter:
                     return controls
             except Exception:
                 pass
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                rows = windows_tools.inspect_window_controls(hwnd)
+                controls = []
+                for row in rows:
+                    sens = bool(row.get("sensitive")) or is_sensitive_control(row.get("role", ""), row.get("name", ""))
+                    controls.append(
+                        UIControl(
+                            control_id=str(row.get("control_id") or ""),
+                            role=str(row.get("role") or ""),
+                            name=str(row.get("name") or ""),
+                            value="" if sens else str(row.get("value") or ""),
+                            x=float(row.get("x") or 0),
+                            y=float(row.get("y") or 0),
+                            width=float(row.get("width") or 0),
+                            height=float(row.get("height") or 0),
+                            focused=bool(row.get("focused")),
+                            enabled=bool(row.get("enabled", True)),
+                            sensitive=sens,
+                            scrollable="scroll" in str(row.get("role") or "").lower(),
+                        )
+                    )
+                return controls
+            except Exception:
+                pass
         return []
 
     def ocr_image(self, image_path: Path) -> list[OCRBlock]:
-        if not Path(image_path).is_file():
+        p = image_path if isinstance(image_path, Path) else Path(image_path)
+        if not p.is_file():
             return []
         if sys.platform == "darwin":
             swift_src = (
@@ -620,28 +686,57 @@ class SystemDesktopAdapter:
                     ]
             except Exception:
                 pass
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                rows = windows_tools.ocr_image_winrt(p)
+                return [
+                    OCRBlock(
+                        text=str(row.get("text") or ""),
+                        confidence=float(row.get("confidence") or 0.0),
+                        x=float(row.get("x") or 0.0),
+                        y=float(row.get("y") or 0.0),
+                        width=float(row.get("width") or 0.0),
+                        height=float(row.get("height") or 0.0),
+                        sensitive=is_sensitive_ocr_text(str(row.get("text") or "")),
+                    )
+                    for row in rows
+                ]
+            except Exception:
+                pass
         return []
 
     def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool:
         if os.name == "nt":
             try:
                 from ccode import windows_tools
+                kind = "double_click" if double else ("right_click" if button == "right" else "click")
                 res = windows_tools.send_input_action(
-                    action="double_click" if double else ("right_click" if button == "right" else "click"),
+                    kind,
                     x=int(round(x)),
                     y=int(round(y)),
+                    button=button,
                 )
                 return bool(res.get("ok"))
             except Exception:
                 return False
         if sys.platform == "darwin":
+            is_right = (button or "left").lower() == "right"
+            ev_down = "$.kCGEventRightMouseDown" if is_right else "$.kCGEventLeftMouseDown"
+            ev_up = "$.kCGEventRightMouseUp" if is_right else "$.kCGEventLeftMouseUp"
+            cg_btn = "$.kCGMouseButtonRight" if is_right else "$.kCGMouseButtonLeft"
+            clicks = 2 if double else 1
             jxa = (
                 'ObjC.import("CoreGraphics");'
                 f'const pt = $.CGPointMake({float(x)}, {float(y)});'
-                'const down = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft);'
-                'const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft);'
-                '$.CGEventPost($.kCGHIDEventTap, down);'
-                '$.CGEventPost($.kCGHIDEventTap, up);'
+                f'for (let c = 1; c <= {clicks}; c++) {{'
+                f'  const down = $.CGEventCreateMouseEvent(null, {ev_down}, pt, {cg_btn});'
+                f'  const up = $.CGEventCreateMouseEvent(null, {ev_up}, pt, {cg_btn});'
+                '  $.CGEventSetIntegerValueField(down, $.kCGMouseEventClickState, c);'
+                '  $.CGEventSetIntegerValueField(up, $.kCGMouseEventClickState, c);'
+                '  $.CGEventPost($.kCGHIDEventTap, down);'
+                '  $.CGEventPost($.kCGHIDEventTap, up);'
+                '}'
             )
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
@@ -654,7 +749,7 @@ class SystemDesktopAdapter:
         if os.name == "nt":
             try:
                 from ccode import windows_tools
-                return bool(windows_tools.send_input_action(action="type", text=text).get("ok"))
+                return bool(windows_tools.send_input_action("type", text=text).get("ok"))
             except Exception:
                 return False
         if sys.platform == "darwin":
@@ -670,6 +765,8 @@ class SystemDesktopAdapter:
         if sys.platform == "darwin":
             jxa = (
                 'ObjC.import("CoreGraphics");'
+                f'const pt = $.CGPointMake({float(x)}, {float(y)});'
+                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));'
                 f'const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {int(delta_y)});'
                 '$.CGEventPost($.kCGHIDEventTap, ev);'
             )
@@ -681,7 +778,14 @@ class SystemDesktopAdapter:
         if os.name == "nt":
             try:
                 from ccode import windows_tools
-                return bool(windows_tools.send_input_action(action="scroll", x=int(round(x)), y=int(round(y)), delta=int(delta_y)).get("ok"))
+                return bool(
+                    windows_tools.send_input_action(
+                        "scroll",
+                        x=int(round(x)),
+                        y=int(round(y)),
+                        delta=int(delta_y),
+                    ).get("ok")
+                )
             except Exception:
                 return False
         return False
@@ -699,6 +803,20 @@ class SystemDesktopAdapter:
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=5, check=False)
                 return r.returncode == 0
+            except Exception:
+                return False
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                return bool(
+                    windows_tools.send_input_action(
+                        "drag",
+                        x=int(round(src_x)),
+                        y=int(round(src_y)),
+                        dst_x=int(round(dst_x)),
+                        dst_y=int(round(dst_y)),
+                    ).get("ok")
+                )
             except Exception:
                 return False
         return False

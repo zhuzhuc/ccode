@@ -479,3 +479,97 @@ def test_all_six_acceptance_safety_scenarios_and_http_api(tmp_path, monkeypatch)
             assert rst["emergency_stopped"] is False
 
     _run(http_scenario())
+
+
+def test_system_desktop_adapter_macos_and_windows_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify macOS TCC items flattening and full Windows Win32/UIA/WinRT/SendInput wiring."""
+    import sys
+    import types
+    import ccode.computer_use.adapter as adapter_mod
+    from ccode.computer_use.adapter import SystemDesktopAdapter
+
+    adapter = SystemDesktopAdapter()
+
+    # 1. macOS TCC items[] flattening to top-level accessibility/screen_recording booleans
+    fake_mac = types.SimpleNamespace(
+        get_permissions_status=lambda: {
+            "supported": True,
+            "all_granted": True,
+            "items": [
+                {"id": "accessibility", "granted": True},
+                {"id": "screen_recording", "granted": False},
+            ],
+        }
+    )
+    monkeypatch.setattr(adapter_mod.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "ccode.macos_tools", fake_mac)
+    monkeypatch.setattr(ccode, "macos_tools", fake_mac, raising=False)
+    mac_perms = adapter.system_permissions()
+    assert mac_perms["platform"] == "macos"
+    assert mac_perms["accessibility"] is True
+    assert mac_perms["screen_recording"] is False
+    assert mac_perms["all_granted"] is False
+
+    # 2. Windows full native bridge: permissions, displays, UIA controls, OCR, click/type/scroll/drag
+    input_calls: list[tuple[str, dict]] = []
+
+    def fake_send_input_action(kind: str, *, text: str = "", keys: str = "", x=None, y=None, dst_x=None, dst_y=None, delta: int = 0, button: str = "left"):
+        input_calls.append((kind, {"text": text, "keys": keys, "x": x, "y": y, "dst_x": dst_x, "dst_y": dst_y, "delta": delta, "button": button}))
+        return {"ok": True, "action": kind}
+
+    fake_win = types.SimpleNamespace(
+        is_elevated=lambda: False,
+        list_displays=lambda: [
+            {"display_id": "display-0", "name": r"\\.\DISPLAY1", "x": 0.0, "y": 0.0, "width": 2560.0, "height": 1440.0, "scale": 1.5, "is_primary": True},
+        ],
+        list_windows=lambda q="": [
+            {"hwnd": 777, "pid": 4321, "process": "notepad.exe", "title": "notes.txt", "x": 100, "y": 100, "width": 800, "height": 600, "active": True, "minimized": False},
+        ],
+        inspect_window_controls=lambda hwnd: [
+            {"control_id": "uia-0", "role": "ControlType.Edit", "name": "Password", "value": "topsecret", "x": 120, "y": 150, "width": 200, "height": 28, "focused": True, "enabled": True, "sensitive": True},
+            {"control_id": "uia-1", "role": "ControlType.Button", "name": "Save", "value": "", "x": 340, "y": 150, "width": 80, "height": 28, "focused": False, "enabled": True, "sensitive": False},
+        ],
+        ocr_image_winrt=lambda path: [
+            {"text": "API_KEY=sk-secret-1234567890", "confidence": 0.9, "x": 10, "y": 10, "width": 180, "height": 20},
+            {"text": "Save Document", "confidence": 0.95, "x": 10, "y": 40, "width": 120, "height": 20},
+        ],
+        send_input_action=fake_send_input_action,
+    )
+    monkeypatch.setattr(adapter_mod.sys, "platform", "win32")
+    monkeypatch.setattr(adapter_mod.os, "name", "nt")
+    monkeypatch.setitem(sys.modules, "ccode.windows_tools", fake_win)
+    monkeypatch.setattr(ccode, "windows_tools", fake_win, raising=False)
+
+    win_perms = adapter.system_permissions()
+    assert win_perms["platform"] == "windows"
+    assert win_perms["accessibility"] is True
+    assert win_perms["screen_recording"] is True
+    assert win_perms["elevated"] is False
+    assert "UAC" in win_perms["uac_note"]
+
+    disps = adapter.list_displays()
+    assert len(disps) == 1 and disps[0].scale == 1.5 and disps[0].width == 2560.0
+
+    ctrls = adapter.inspect_controls(777)
+    assert len(ctrls) == 2
+    assert ctrls[0].sensitive is True and ctrls[0].value == ""  # Never leak password value
+    assert ctrls[1].name == "Save" and ctrls[1].sensitive is False
+
+    img = tmp_path / "win_sample.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    ocr_blocks = adapter.ocr_image(img)
+    assert len(ocr_blocks) == 2
+    assert ocr_blocks[0].sensitive is True
+    assert ocr_blocks[1].sensitive is False
+
+    assert adapter.click(150.4, 220.6) is True
+    assert adapter.click(150.0, 220.0, button="right") is True
+    assert adapter.click(150.0, 220.0, double=True) is True
+    assert adapter.type_text("hello windows") is True
+    assert adapter.scroll(150.0, 220.0, -3) is True
+    assert adapter.drag_drop(10.0, 20.0, 300.0, 400.0) is True
+
+    assert [k for k, _ in input_calls] == ["click", "right_click", "double_click", "type", "scroll", "drag"]
+    assert input_calls[3][1]["text"] == "hello windows"
+    assert input_calls[4][1]["delta"] == -3
+    assert input_calls[5][1]["dst_x"] == 300 and input_calls[5][1]["dst_y"] == 400

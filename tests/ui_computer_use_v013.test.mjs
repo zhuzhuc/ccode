@@ -96,4 +96,37 @@ test('v0.1.3 UI Computer panel renders preview, controls, high-risk approval car
   assert.match(els.cuApprovalList.innerHTML, /cu-extra-cb/);
   assert.doesNotMatch(els.cuApprovalList.innerHTML, /allow_session/);
   assert.match(els.cuTimeline.innerHTML, /42 ms/);
+
+  // macOS nested items[] permission parsing
+  sandbox.ccodeRenderComputerPanel(
+    {
+      emergency_stopped: false,
+      session: { state: 'idle' },
+      system_permissions: {
+        supported: true,
+        items: [
+          { id: 'accessibility', granted: true },
+          { id: 'screen_recording', granted: false },
+        ],
+      },
+      pending_approvals: [],
+      timeline: [],
+    },
+    []
+  );
+  assert.match(els.cuPermLine.textContent, /辅助功能 已允许 · 屏幕录制 未授权/);
+
+  // Windows UAC/UIPI permission status display
+  sandbox.ccodeRenderComputerPanel(
+    {
+      emergency_stopped: false,
+      session: { state: 'idle' },
+      system_permissions: { platform: 'windows', accessibility: true, screen_recording: true, elevated: false },
+      pending_approvals: [],
+      timeline: [],
+    },
+    []
+  );
+  assert.match(els.cuPermLine.textContent, /Windows/);
+  assert.match(els.cuPermLine.textContent, /UAC\/UIPI/);
 });
