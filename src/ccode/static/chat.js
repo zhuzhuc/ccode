@@ -1323,16 +1323,32 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     }
   }
   try {
-    const response = await fetch('/api/chat/stream', {
+    const reqInit = {
       method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
-      body:JSON.stringify({message:msg, model, provider:selectedProvider,
+      body:JSON.stringify({message:msg, model, provider:selectedProvider, clear_replies:window.ccodeClearReplies?.() ?? true,
         ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
         mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
         deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
-    });
-    if (!response.ok) { const d = await readResponseJson(response); throw Error(d.detail || ('HTTP ' + response.status)); }
+    };
+    let response = await fetch('/api/chat/stream', reqInit);
+    if (response.status === 409) {
+      const d409 = await readResponseJson(response);
+      if (/already has a running turn/i.test(String(d409.detail || ''))) {
+        await new Promise(r => setTimeout(r, 450));
+        response = await fetch('/api/chat/stream', reqInit);
+      } else {
+        throw Error(d409.detail || ('HTTP ' + response.status));
+      }
+    }
+    if (!response.ok) {
+      const d = await readResponseJson(response);
+      const detail = /already has a running turn/i.test(String(d.detail || ''))
+        ? (lang === 'zh' ? '上一轮对话仍在收尾，请稍后再试或点击停止。' : 'Previous turn is still finishing. Please retry in a moment or stop it.')
+        : (d.detail || ('HTTP ' + response.status));
+      throw Error(detail);
+    }
     const reader = response.body.getReader();
     updatePhase?.('waiting');
     const handle = block => {
@@ -1385,16 +1401,18 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
-        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
         completed = true;
+        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
         // Display the final answer before updating optional usage widgets.
         if (event.local_only) return;
-        if (turnAccount) {
-          if (selectedProvider === 'codex' && turnAccount === codexAccountData &&
-              !mergeCodexLimits(turnAccount, event.codexLimits)) refreshCodexLimits();
-          else if (selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && turnAccount === claudeAccountData &&
-              !mergeClaudeLimits?.(turnAccount, event.codexLimits)) refreshClaudeUsage?.();
-        } else window.ccodeRefreshUsage?.();
+        try {
+          if (turnAccount) {
+            if (selectedProvider === 'codex' && turnAccount === codexAccountData &&
+                !mergeCodexLimits(turnAccount, event.codexLimits)) refreshCodexLimits();
+            else if (selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && turnAccount === claudeAccountData &&
+                !mergeClaudeLimits?.(turnAccount, event.codexLimits)) refreshClaudeUsage?.();
+          } else window.ccodeRefreshUsage?.();
+        } catch {}
       }
     };
     const decode = chatEventDecoder(handle);

@@ -1319,8 +1319,8 @@ class HarnessTurn {
       if (user && userSeq && !user.seq) user.seq = userSeq;
       saveChatHistory(); this.committed = true;
       if (typeof window !== 'undefined' && !window.__ccodeBulkRender) {
-        window.CcodeArtifacts?.onTurnCompleted?.(this.text, finalChanges);
-        window.ccodeRefreshTrace?.();
+        try { window.CcodeArtifacts?.onTurnCompleted?.(this.text, finalChanges); } catch {}
+        try { window.ccodeRefreshTrace?.(); } catch {}
       }
     }
     if (typeof window !== 'undefined' && window.__ccodeBulkRender) return;

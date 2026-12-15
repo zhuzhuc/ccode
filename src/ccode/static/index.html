@@ -473,6 +473,11 @@
             <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">深色</span></button>
           </div>
         </div>
+        <label class="row" for="clearReplies">
+          <span class="set-label"><span data-i18n="clear_replies">清晰回复</span><br>
+            <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
+          <input type="checkbox" role="switch" checked id="clearReplies" style="width:20px;height:20px;flex:none;accent-color:var(--action)">
+        </label>
         <div class="row">
           <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
           <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
@@ -720,7 +725,7 @@
 <script src="/static/markdown.js?v=20261211-ux7"></script>
 <script src="/static/harness.js?v=20261214-workspace4"></script>
 <script src="/static/code-viewer.js?v=20261214-workspace4"></script>
-<script src="/static/chat.js?v=20261214-dock2"></script>
+<script src="/static/chat.js?v=20261215-clear"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-workspace4"></script>
 <script src="/static/files.js?v=20261214-pdf1"></script>
@@ -729,7 +734,7 @@
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=20261215-ui"></script>
+<script src="/static/app.js?v=20261215-clear"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261215-compact2"></script>
 <script src="/static/artifacts.js?v=20261214-art1"></script>
@@ -745,11 +750,11 @@
     </div>
   </div>
 <script src="/static/studio.js?v=20261119-ui19"></script>
-<script src="/static/folders.js?v=20261215-compact2"></script>
+<script src="/static/folders.js?v=20261215-clear"></script>
 <script src="/static/win-control.js?v=20261214-workspace4"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
 <script src="/static/settings-select.js?v=20261214-workspace4"></script>
-<script src="/static/prompt-library.js?v=1"></script>
+<script src="/static/prompt-library.js?v=20261215-clear"></script>
 <script src="/static/desktop-options.js?v=1"></script>
 <script src="/static/office.js?v=20261214-exp1"></script>
 </body>

@@ -96,11 +96,18 @@ function enqueueUploads(fileList) {
 
 async function pumpUploadQueue() {
   uploadPumping = true;
-  while (uploadQueue.length) {
-    await uploadOne(uploadQueue.shift());
+  try {
+    while (uploadQueue.length) {
+      try {
+        await uploadOne(uploadQueue.shift());
+      } catch (err) {
+        if (typeof toast === 'function') toast(err?.message || (lang === 'zh' ? '文件上传失败' : 'Upload failed'), 'err');
+      }
+    }
+  } finally {
+    uploadPumping = false;
+    updateComposerStatus();
   }
-  uploadPumping = false;
-  updateComposerStatus();
 }
 
 async function uploadFile(file) {

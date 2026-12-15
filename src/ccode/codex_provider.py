@@ -446,7 +446,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
             "approvalPolicy": "never", "ephemeral": True,
             "developerInstructions": instructions(request)})
         tid = thread["thread"]["id"]
-        prompt = request.message
+        prompt = request.message + getattr(request, "reply_note", "")
         if context:
             prompt = "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\nCurrent message:\n" + prompt
         params = {"threadId": tid, "input": [{"type": "text", "text": prompt}]}

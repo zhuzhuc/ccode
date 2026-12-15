@@ -1030,7 +1030,7 @@ async def _generate_via_cli(request, context, delta, *, activity=None, progress=
     prompt = instructions(request) + "\n"
     if context:
         prompt += "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\n"
-    prompt += "Current message:\n" + request.message
+    prompt += "Current message:\n" + (request.message + getattr(request, "reply_note", ""))
 
     env = dict(os.environ)
     env["CLAUDE_CONFIG_DIR"] = str(home())
@@ -1125,7 +1125,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         "model": request.model,
         "max_tokens": max_tokens,
         "system": instructions(request),
-        "messages": _build_anthropic_messages(context, request.message),
+        "messages": _build_anthropic_messages(context, (request.message + getattr(request, "reply_note", ""))),
         "stream": True,
     }
     if thinking_cfg:

@@ -675,7 +675,7 @@ def _build_prompt(request, context):
     prompt = instructions(request) + "\n"
     if context:
         prompt += "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\n"
-    prompt += "Current message:\n" + request.message
+    prompt += "Current message:\n" + request.message + getattr(request, "reply_note", "")
     return prompt
 
 

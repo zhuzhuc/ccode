@@ -78,6 +78,70 @@ def test_concurrent_turn_rejected_and_cancel_releases_session(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_stale_or_settling_chat_task_does_not_block_next_turn(monkeypatch):
+    async def scenario():
+        class Fast:
+            async def complete_text(self, prompt):
+                return 'ok-next'
+
+        monkeypatch.setattr(web, 'create_llm', lambda **kw: Fast())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url='http://test') as client:
+            # 1. Stale completed task left in _chat_tasks is pruned automatically
+            cid1 = 'stale-done-task'
+            done_task = asyncio.create_task(asyncio.sleep(0))
+            await done_task
+            web._chat_tasks[cid1] = done_task
+            r1 = await client.post('/api/chat', json={'message': 'hi', 'conversation_id': cid1, 'use_tools': False})
+            assert r1.status_code == 200
+            assert r1.json()['response'] == 'ok-next'
+            assert cid1 not in web._chat_tasks
+
+            # 2. A task already in post-turn teardown (_chat_finishing) is awaited smoothly instead of 409
+            cid2 = 'settling-task'
+            async def slow_cleanup():
+                await asyncio.sleep(0.08)
+                web._chat_tasks.pop(cid2, None)
+                web._chat_finishing.discard(cid2)
+            finishing = asyncio.create_task(slow_cleanup())
+            web._chat_tasks[cid2] = finishing
+            web._chat_finishing.add(cid2)
+            r2 = await client.post('/api/chat', json={'message': 'hi again', 'conversation_id': cid2, 'use_tools': False})
+            assert r2.status_code == 200
+            assert r2.json()['response'] == 'ok-next'
+            assert cid2 not in web._chat_tasks
+
+            # 3. CancelledError during studio.start never leaks _chat_tasks
+            cid3 = 'cancel-during-start'
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            orig_start = web.studio.start
+            def blocking_start(*args, **kwargs):
+                loop.call_soon_threadsafe(entered.set)
+                import time as _t
+                for _ in range(50):
+                    if release.is_set():
+                        break
+                    _t.sleep(0.02)
+                return orig_start(*args, **kwargs)
+            loop = asyncio.get_running_loop()
+            monkeypatch.setattr(web.studio, 'start', blocking_start)
+            req = web.ChatRequest(message='cancel me', conversation_id=cid3, use_tools=False)
+            t = asyncio.create_task(web.chat(req))
+            await entered.wait()
+            t.cancel()
+            release.set()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+            assert cid3 not in web._chat_tasks
+            monkeypatch.setattr(web.studio, 'start', orig_start)
+            r3 = await client.post('/api/chat', json={'message': 'after cancel', 'conversation_id': cid3, 'use_tools': False})
+            assert r3.status_code == 200
+            assert r3.json()['response'] == 'ok-next'
+    asyncio.run(scenario())
+
+
 def test_background_approval_starts_job_not_foreground(tmp_path, monkeypatch):
     async def scenario():
         term = TerminalSession(cwd=str(tmp_path), policy='safe')

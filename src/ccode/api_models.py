@@ -21,6 +21,15 @@ class StartRunRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    clear_replies: bool = False
+
+    @property
+    def reply_note(self) -> str:
+        if not self.clear_replies:
+            return ""
+        return ("\n\nStyle preference for this reply only, when compatible with the requested format: "
+                "lead with the answer, keep simple answers brief, and distinguish verified results from estimates.")
+
     office_files: list[str] = Field(default_factory=list, max_length=4)
     office_page: int | None = Field(default=None, ge=0, le=20000)
     office_sheet: str | None = Field(default=None, max_length=255)

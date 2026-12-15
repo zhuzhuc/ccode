@@ -9,7 +9,7 @@ const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
-    language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
+    clear_replies:'清晰回复', clear_hint:'优先给出结论，简短回答简单问题，区分实测与估算。', language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
     clear_history:'清空', delete:'删除',
     model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
     scope_mode:'目标范围不受主机白名单限制，仅检查 URL 格式。',
@@ -171,7 +171,7 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
-    language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
+    clear_replies:'Clear replies', clear_hint:'Lead with the answer, keep simple replies short and distinguish results from estimates.', language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
     clear_history:'Clear', delete:'Delete',
     model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
     scope_mode:'No host allowlist is enforced; URLs are checked for format only.',
@@ -3348,10 +3348,12 @@ function observeComposerSize() {
   window.addEventListener('resize', () => autosizeComposer(false));
   document.fonts.ready.then(() => autosizeComposer(false));
 }
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', observeComposerSize, {once: true});
-} else {
-  observeComposerSize();
+if (typeof document !== 'undefined' && typeof ResizeObserver !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', observeComposerSize, {once: true});
+  } else {
+    observeComposerSize();
+  }
 }
 
 function estimateComposerTokens(text) {

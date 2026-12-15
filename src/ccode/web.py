@@ -114,6 +114,41 @@ usage_tracker = UsageTracker(RUN_DIR / '_usage.sqlite3')
 _workspace_operations = set()
 _workspace_roots = set()
 _chat_tasks: dict[str, asyncio.Task] = {}
+_chat_finishing: set[str] = set()
+
+
+def _active_chat_task(cid: str):
+    """Return the live chat task for cid, pruning any stale completed task."""
+    task = _chat_tasks.get(cid)
+    if task is None:
+        return None
+    done_fn = getattr(task, "done", None)
+    if callable(done_fn) and done_fn():
+        _chat_tasks.pop(cid, None)
+        _chat_finishing.discard(cid)
+        return None
+    return task
+
+
+async def _await_settling_chat_task(cid: str, grace_s: float = 2.0):
+    """Wait briefly if the previous turn is already finishing/cancelling cleanup."""
+    task = _active_chat_task(cid)
+    if task is None:
+        return None
+    cancelling_fn = getattr(task, "cancelling", None)
+    cancelled_fn = getattr(task, "cancelled", None)
+    is_settling = (
+        cid in _chat_finishing
+        or (callable(cancelling_fn) and cancelling_fn() > 0)
+        or (callable(cancelled_fn) and cancelled_fn())
+    )
+    if is_settling and isinstance(task, asyncio.Future):
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=grace_s)
+        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            pass
+        return _active_chat_task(cid)
+    return task
 
 
 @dataclass
@@ -1289,7 +1324,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     cid = request.conversation_id or uuid.uuid4().hex[:12]
     if cid in _workspace_operations:
         raise HTTPException(409, '工作区正在创建或合入，请稍后再试')
-    if cid in _chat_tasks:
+    if await _await_settling_chat_task(cid) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     request = request.model_copy(update={"conversation_id": cid})
     if not request.file_id:
@@ -1360,179 +1395,195 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             raise HTTPException(409, '此工作区正在创建或合入，请稍后再试')
         root = _select_project(cid, folder)['root']
         request = request.model_copy(update={'folder_path': root})
+    current_task = asyncio.current_task()
     project_token = project_root.set(request.folder_path)
     _chat_progress.pop(cid, None)
-    _chat_tasks[cid] = asyncio.current_task()
+    _chat_tasks[cid] = current_task
+    _chat_finishing.discard(cid)
     token = terminal_context.set(cid)
-    try:
-        task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
-    except Exception as exc:
-        _chat_tasks.pop(cid, None)
-        terminal_context.reset(token)
-        project_root.reset(project_token)
-        if isinstance(exc, ValueError):
-            raise HTTPException(409, str(exc)) from exc
-        raise
-    isolation = workspaces.get(request.folder_path) if request.folder_path else None
-    if isolation:
-        task = studio.get(task_id)
-        task['isolation'] = isolation
-        studio.save(task)
-    studio_token = active_task.set((studio, task_id))
+    studio_token = None
+    task_id = None
     task_status, task_response = 'failed', ''
     studio_finished = False
     display_result = None
-    history_start = len(conversations[cid])
-    turn_started = time.monotonic()
-    from ccode.conversations import StoredConversation
-    if isinstance(conversations[cid], StoredConversation):
-        prev_chars, _ = conversation_store.stats(cid)
-    else:
-        prev_chars = sum(len(str(m.get("content", ""))) for m in conversations[cid])
     try:
-        if office_attachment:
-            infos = [office_file(fid) for fid in [request.file_id, *request.office_files]]
-            doc_budget = 32000 if request.provider == "ollama" else 96000
-            request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
-            names_label = "、".join(i.filename for i in infos[:3])
-            _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
-        result = await _chat_turn(request)
-        result["status"] = result.get("status", "completed")
-        result["task_id"] = task_id
-        if request.folder_path:
-            result["project_root"] = request.folder_path
-        task_status, task_response = result["status"], str(result.get("response", ""))
-        await asyncio.to_thread(studio.finish, task_id, task_status, task_response)
-        studio_finished = True
-        task_meta = studio.get_meta(task_id)
-        result["changes"] = studio.public(task_meta).get("changes", [])
-        result["verification"] = task_meta.get("verification")
-        if request.resume_task_id:
-            result['resumed_from'] = request.resume_task_id
-        result['history_seq'] = len(conversations[cid])
-        result['user_seq'] = history_start + 1 if len(conversations[cid]) > history_start else None
-        if request.provider in {"codex", "antigravity", "claude"}:
-            account_context(conversations[cid], result.setdefault("telemetry", {}))
-        if result.get("local_only"):
-            # Local hardware summaries have no model usage or generation rate.
-            display_result = result
-            return result
-        elapsed_s = max(0.05, time.monotonic() - turn_started)
-        all_msgs = conversations[cid]
-        if isinstance(all_msgs, StoredConversation):
-            pending_chars = sum(len(str(m.get("content", ""))) for m in all_msgs.pending)
-            pending_users = sum(1 for m in all_msgs.pending if m.get("role") == "user")
-            base_chars, base_users = conversation_store.stats(cid)
-            total_chars = base_chars + pending_chars
-            rounds = base_users + pending_users
+        try:
+            task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        isolation = workspaces.get(request.folder_path) if request.folder_path else None
+        if isolation:
+            task = studio.get(task_id)
+            task['isolation'] = isolation
+            studio.save(task)
+        studio_token = active_task.set((studio, task_id))
+        history_start = len(conversations[cid])
+        turn_started = time.monotonic()
+        from ccode.conversations import StoredConversation
+        if isinstance(conversations[cid], StoredConversation):
+            prev_chars, _ = conversation_store.stats(cid)
         else:
-            total_chars = sum(len(str(m.get("content", ""))) for m in all_msgs)
-            rounds = sum(1 for m in all_msgs if m.get("role") == "user")
-        win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
-        win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
-        step_count = len(result.get("steps") or []) or int(result.get("tool_calls") or 0)
-        raw_usage = result.get("usage") or {}
-        real_in = int(raw_usage.get("prompt_tokens") or 0)
-        real_out = int(raw_usage.get("completion_tokens") or 0)
-        real_cached = int(raw_usage.get("cached_tokens") or 0)
-        eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
-        out_tokens = real_out or max(1, len(task_response) // 3)
-        prompt_tokens = real_in or max(1, (total_chars - len(task_response)) // 3)
-        total_tokens = (real_in + real_out) if (real_in or real_out) else max(out_tokens, total_chars // 3)
-        if real_in > 0 and real_cached > 0:
-            cache_hit = min(99, round((real_cached / real_in) * 100))
-        else:
-            cache_hit = min(99, round((prev_chars / max(1, total_chars)) * 100)) if rounds > 1 and prev_chars > 0 else 0
-        cached_tokens = real_cached or round(prompt_tokens * (cache_hit / 100.0))
-        gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
-        tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
-        reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
-        result["telemetry"] = {
-            "rounds": rounds,
-            "steps": step_count,
-            "tokens": total_tokens,
-            "output_tokens": out_tokens,
-            "out_tokens": out_tokens,
-            "tok_per_sec": tps_val,
-            "tok_per_s": tps_val,
-            "cache_hit_rate": cache_hit,
-            "reported_tok_per_sec": reported_tps,
-            "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
-            if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
-            "context_budget": model_context_budget(request.model, provider=request.provider)[0],
-            "context_chars": win_chars,
-            "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
-            **result.get("telemetry", {}),
-            "duration_ms": int(elapsed_s * 1000),
-            "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
-        }
+            prev_chars = sum(len(str(m.get("content", ""))) for m in conversations[cid])
         try:
-            usage_tracker.record(
-                provider=request.provider,
-                model=request.model,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=out_tokens,
-                cached_tokens=cached_tokens,
-                duration_ms=int(elapsed_s * 1000),
-                conversation_id=cid,
-            )
-        except Exception:
-            pass
-        display_result = result
-        try:
-            result["memory"] = memory_status(conversation_store, cid, all_msgs)
-        except Exception:
-            pass
-        return result
-    except asyncio.CancelledError:
-        task_status = "cancelled"
-        response = "已停止本轮任务。" if re.search(r"[\u4e00-\u9fff]", request.message) else "Turn stopped."
-        if len(conversations[cid]) == history_start:
-            conversations[cid].append({"role": "user", "content": request.message})
-        conversations[cid].append({"role": "assistant", "content": response})
-        display_result = {"response": response, "conversation_id": cid, "status": "cancelled", 'history_seq': len(conversations[cid]), 'user_seq': history_start + 1,
-                          'task_id': task_id, "steps": _chat_progress.get(cid, {}).get("steps", []), "tool_calls": 0}
-        return display_result
-    except Exception:
-        if len(conversations[cid]) > history_start:
-            conversations[cid].append({"role": "observation", "content": "This turn failed before completion."})
-        raise
-    finally:
-        try:
-            if not studio_finished:
-                studio.finish(task_id, task_status, task_response)
-            from ccode.conversations import StoredConversation
-            history = conversations[cid]
-            if isinstance(history, StoredConversation):
-                try:
-                    history.flush()
-                except ValueError as exc:
-                    conversations.pop(cid, None)
-                    raise HTTPException(409, '聊天记录已被其他进程修改。本轮可能已执行操作，请先检查任务记录再重试。') from exc
+            if office_attachment:
+                infos = [office_file(fid) for fid in [request.file_id, *request.office_files]]
+                doc_budget = 32000 if request.provider == "ollama" else 96000
+                request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
+                names_label = "、".join(i.filename for i in infos[:3])
+                _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
+            result = await _chat_turn(request)
+            _chat_finishing.add(cid)
+            result["status"] = result.get("status", "completed")
+            result["task_id"] = task_id
+            if request.folder_path:
+                result["project_root"] = request.folder_path
+            task_status, task_response = result["status"], str(result.get("response", ""))
+            await asyncio.to_thread(studio.finish, task_id, task_status, task_response)
+            studio_finished = True
+            task_meta = studio.get_meta(task_id)
+            result["changes"] = studio.public(task_meta).get("changes", [])
+            result["verification"] = task_meta.get("verification")
+            if request.resume_task_id:
+                result['resumed_from'] = request.resume_task_id
+            result['history_seq'] = len(conversations[cid])
+            result['user_seq'] = history_start + 1 if len(conversations[cid]) > history_start else None
+            if request.provider in {"codex", "antigravity", "claude"}:
+                account_context(conversations[cid], result.setdefault("telemetry", {}))
+            if result.get("local_only"):
+                # Local hardware summaries have no model usage or generation rate.
+                display_result = result
+                return result
+            elapsed_s = max(0.05, time.monotonic() - turn_started)
+            all_msgs = conversations[cid]
+            if isinstance(all_msgs, StoredConversation):
+                pending_chars = sum(len(str(m.get("content", ""))) for m in all_msgs.pending)
+                pending_users = sum(1 for m in all_msgs.pending if m.get("role") == "user")
+                base_chars, base_users = conversation_store.stats(cid)
+                total_chars = base_chars + pending_chars
+                rounds = base_users + pending_users
             else:
-                # Compatibility for in-process extensions supplying a list.
-                conversation_store.save(cid, history)
-            if display_result and history and history[-1].get('role') == 'assistant':
-                conversation_store.decorate(cid, len(history), display_result)
+                total_chars = sum(len(str(m.get("content", ""))) for m in all_msgs)
+                rounds = sum(1 for m in all_msgs if m.get("role") == "user")
+            win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
+            win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
+            step_count = len(result.get("steps") or []) or int(result.get("tool_calls") or 0)
+            raw_usage = result.get("usage") or {}
+            real_in = int(raw_usage.get("prompt_tokens") or 0)
+            real_out = int(raw_usage.get("completion_tokens") or 0)
+            real_cached = int(raw_usage.get("cached_tokens") or 0)
+            eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
+            out_tokens = real_out or max(1, len(task_response) // 3)
+            prompt_tokens = real_in or max(1, (total_chars - len(task_response)) // 3)
+            total_tokens = (real_in + real_out) if (real_in or real_out) else max(out_tokens, total_chars // 3)
+            if real_in > 0 and real_cached > 0:
+                cache_hit = min(99, round((real_cached / real_in) * 100))
+            else:
+                cache_hit = min(99, round((prev_chars / max(1, total_chars)) * 100)) if rounds > 1 and prev_chars > 0 else 0
+            cached_tokens = real_cached or round(prompt_tokens * (cache_hit / 100.0))
+            gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
+            tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
+            reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
+            result["telemetry"] = {
+                "rounds": rounds,
+                "steps": step_count,
+                "tokens": total_tokens,
+                "output_tokens": out_tokens,
+                "out_tokens": out_tokens,
+                "tok_per_sec": tps_val,
+                "tok_per_s": tps_val,
+                "cache_hit_rate": cache_hit,
+                "reported_tok_per_sec": reported_tps,
+                "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
+                if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
+                "context_budget": model_context_budget(request.model, provider=request.provider)[0],
+                "context_chars": win_chars,
+                "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
+                **result.get("telemetry", {}),
+                "duration_ms": int(elapsed_s * 1000),
+                "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
+            }
+            try:
+                usage_tracker.record(
+                    provider=request.provider,
+                    model=request.model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=out_tokens,
+                    cached_tokens=cached_tokens,
+                    duration_ms=int(elapsed_s * 1000),
+                    conversation_id=cid,
+                )
+            except Exception:
+                pass
+            display_result = result
+            try:
+                result["memory"] = memory_status(conversation_store, cid, all_msgs)
+            except Exception:
+                pass
+            return result
+        except asyncio.CancelledError:
+            _chat_finishing.add(cid)
+            task_status = "cancelled"
+            response = "已停止本轮任务。" if re.search(r"[\u4e00-\u9fff]", request.message) else "Turn stopped."
+            if len(conversations[cid]) == history_start:
+                conversations[cid].append({"role": "user", "content": request.message})
+            conversations[cid].append({"role": "assistant", "content": response})
+            display_result = {"response": response, "conversation_id": cid, "status": "cancelled", 'history_seq': len(conversations[cid]), 'user_seq': history_start + 1,
+                              'task_id': task_id, "steps": _chat_progress.get(cid, {}).get("steps", []), "tool_calls": 0}
+            return display_result
+        except Exception:
+            _chat_finishing.add(cid)
+            if len(conversations[cid]) > history_start:
+                conversations[cid].append({"role": "observation", "content": "This turn failed before completion."})
+            raise
+    finally:
+        _chat_finishing.add(cid)
+        try:
+            if task_id is not None:
+                if not studio_finished:
+                    try:
+                        studio.finish(task_id, task_status, task_response)
+                    except Exception:
+                        pass
+                from ccode.conversations import StoredConversation
+                history = conversations.get(cid)
+                if history is not None:
+                    if isinstance(history, StoredConversation):
+                        try:
+                            history.flush()
+                        except ValueError as exc:
+                            conversations.pop(cid, None)
+                            raise HTTPException(409, '聊天记录已被其他进程修改。本轮可能已执行操作，请先检查任务记录再重试。') from exc
+                    else:
+                        # Compatibility for in-process extensions supplying a list.
+                        conversation_store.save(cid, history)
+                    if display_result and history and history[-1].get('role') == 'assistant':
+                        conversation_store.decorate(cid, len(history), display_result)
         finally:
-            _progress_done(cid)
-            active_task.reset(studio_token)
-            terminal_context.reset(token)
-            project_root.reset(project_token)
-            _chat_tasks.pop(cid, None)
-            _chat_steering.pop(cid, None)
-            # Idle histories live on disk. Keep a small cache for fast revisits.
-            for old in list(conversations):
-                if len(conversations) <= 64:
-                    break
-                if old != cid and old not in _chat_tasks:
-                    conversations.pop(old, None)
+            try:
+                _progress_done(cid)
+            finally:
+                if _chat_tasks.get(cid) is current_task:
+                    _chat_tasks.pop(cid, None)
+                _chat_finishing.discard(cid)
+                _chat_steering.pop(cid, None)
+                for var, tok in ((active_task, studio_token), (terminal_context, token), (project_root, project_token)):
+                    if tok is not None:
+                        try:
+                            var.reset(tok)
+                        except ValueError:
+                            pass
+                # Idle histories live on disk. Keep a small cache for fast revisits.
+                for old in list(conversations):
+                    if len(conversations) <= 64:
+                        break
+                    if old != cid and _active_chat_task(old) is None:
+                        conversations.pop(old, None)
 
 
 @app.post("/api/chat/stream")
 async def stream_chat(request: ChatRequest, http_request: Request) -> StreamingResponse:
     cid = request.conversation_id or uuid.uuid4().hex[:12]
-    if cid in _chat_tasks:
+    if await _await_settling_chat_task(cid) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     request = request.model_copy(update={"conversation_id": cid, "stream": True})
     # Reset previous turn's progress synchronously before spawning chat() so
@@ -1982,7 +2033,7 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
                                 if last_read_payload is not None:
                                     turn_text = last_read_payload
                                 elif agy_is_cont:
-                                    turn_text = "Current message:\n" + request.message
+                                    turn_text = "Current message:\n" + request.message + request.reply_note
                                 else:
                                     turn_text = antigravity._build_prompt(request, context)
                                 res = await asyncio.wait_for(
@@ -2608,7 +2659,7 @@ async def chat_memory(conversation_id: str) -> dict[str, object]:
 
 @app.post("/api/chat/{conversation_id}/memory/compact")
 async def chat_memory_compact(conversation_id: str, keep_recent: int = 8) -> dict[str, object]:
-    if conversation_id in _chat_tasks:
+    if await _await_settling_chat_task(conversation_id) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     conv = _conversation(conversation_id)
     await compact_memory(conversation_store, conversation_id, conv, client=None, keep_recent=keep_recent)
@@ -2619,7 +2670,7 @@ async def chat_memory_compact(conversation_id: str, keep_recent: int = 8) -> dic
 @app.post("/api/chat/{conversation_id}/fork")
 async def fork_chat(conversation_id: str, request: ForkRequest) -> dict[str, object]:
     """Branch a conversation just before one of its user messages."""
-    if conversation_id in _chat_tasks:
+    if await _await_settling_chat_task(conversation_id) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     from ccode.conversations import StoredConversation
     source = _conversation(conversation_id)
@@ -2633,7 +2684,7 @@ async def fork_chat(conversation_id: str, request: ForkRequest) -> dict[str, obj
         if request.user_text and cut == len(source):
             raise ValueError('未找到原始用户消息；请读取完整历史后重新创建分支')
         new_id = (request.new_id or '').strip() or ('c' + uuid.uuid4().hex)
-        if new_id == conversation_id or new_id in _chat_tasks:
+        if new_id == conversation_id or _active_chat_task(new_id) is not None:
             raise ValueError('Branch id is already in use')
         conversation_store.fork(conversation_id, new_id, cut)
     except ValueError as exc:
@@ -2657,7 +2708,7 @@ async def fork_chat(conversation_id: str, request: ForkRequest) -> dict[str, obj
 @app.post("/api/chat/{conversation_id}/rewind")
 async def rewind_chat(conversation_id: str, request: ForkRequest) -> dict[str, object]:
     """Rewind a conversation in place just before a user message (edit & resend without branching)."""
-    if conversation_id in _chat_tasks:
+    if await _await_settling_chat_task(conversation_id) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     from ccode.conversations import StoredConversation
     source = _conversation(conversation_id)
@@ -2721,7 +2772,7 @@ def _select_project(cid: str, folder: str | None) -> dict:
         raise HTTPException(400, str(exc)) from exc
     if root in _workspace_roots or (saved and saved['root'] in _workspace_roots):
         raise HTTPException(409, '工作区正在创建、预览或清理，请稍后再切换')
-    if cid in _workspace_operations or cid in _chat_tasks or term._lock.locked() or term.pending or any(j.status == 'running' for j in term.jobs.values()):
+    if cid in _workspace_operations or _active_chat_task(cid) is not None or term._lock.locked() or term.pending or any(j.status == 'running' for j in term.jobs.values()):
         raise HTTPException(409, '请先结束当前项目中的任务或终端命令，再切换项目')
     if root:
         project_store.select(cid, root, term.cwd)
@@ -2946,7 +2997,7 @@ def idle_workspace(cid, root):
     if cid in _workspace_operations or str(Path(root).resolve()) in _workspace_roots:
         raise HTTPException(409, '工作区操作正在执行，请稍后再试')
     term = _terminal(cid)
-    if cid in _chat_tasks or term._lock.locked() or term.pending or any(j.status == 'running' for j in term.jobs.values()):
+    if _active_chat_task(cid) is not None or term._lock.locked() or term.pending or any(j.status == 'running' for j in term.jobs.values()):
         raise HTTPException(409, '请先结束当前任务和终端命令')
     if any(t['status'] == 'running' for t in studio.list(root)):
         raise HTTPException(409, '工作区仍有任务执行中')
@@ -3564,7 +3615,7 @@ async def clear_conversation(conversation_id: str) -> dict[str, str]:
     """
     清除指定对话历史
     """
-    if conversation_id in _chat_tasks:
+    if await _await_settling_chat_task(conversation_id) is not None:
         raise HTTPException(status_code=409, detail="Stop the running turn before deleting it")
     if conversation_id in _workspace_operations:
         raise HTTPException(409, '请先等待工作区隔离操作结束')

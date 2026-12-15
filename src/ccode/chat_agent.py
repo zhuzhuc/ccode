@@ -922,6 +922,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         lang_note = ("\n\nIMPORTANT: the user wrote Chinese. Write your entire reply in "
                      "Simplified Chinese (简体中文), including list items.") if cjk else ""
 
+        lang_note += getattr(request, "reply_note", "")
         native_msgs: list[dict[str, object]] | None = None
         if native:
             native_msgs = [{"role": "system", "content": native_system_prompt +
