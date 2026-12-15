@@ -19,6 +19,7 @@ window.renderAccountQuota = function () {
   document.body.classList.toggle('account-provider', !button.hidden);
   button.replaceChildren();
   button.title = '';
+  button.removeAttribute('aria-label');
   if (button.hidden) return;
   const data = agy ? agyData : claude ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null) : codexAccountData;
   const provider = agy ? 'Antigravity' : claude ? 'Claude' : 'Codex';
@@ -38,9 +39,9 @@ window.renderAccountQuota = function () {
       : Math.max(0, Math.min(100, 100 - w.used));
     const reset = w.resetsAt ? new Date(w.resetsAt * 1000).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
       {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-    return {label, percent: Math.round(percent * 10) / 10, reset};
+    return {label, minutes: w.minutes, percent: Math.round(percent * 10) / 10, reset};
   });
-  if (rows.length > 1) button.append(codexText('剩余','Remaining'));
+  button.setAttribute('aria-label', rows.map(r => r.label + ' ' + r.percent + '%').join(', '));
   for (const row of rows.slice(0,2)) {
     const item = document.createElement('span');
     const number = document.createElement('b');
@@ -48,7 +49,7 @@ window.renderAccountQuota = function () {
     if (row.percent <= 10) number.className = 'quota-low';
     const label = document.createElement('span');
     const short = compactQuotaLabel(row.label);
-    label.textContent = short;
+    label.textContent = codex && row.minutes === 300 ? '5h' : short;
     item.append(label, number);
     button.append(item);
   }

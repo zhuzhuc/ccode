@@ -3061,25 +3061,105 @@ body.theme-dark .app .ccode-brand-dark {
   display: block !important;
 }
 
-/* Keep each quota label and its percentage together at any zoom level. */
-body.account-provider .app #inputArea #composerMain .composer-foot {
-  flex-wrap: wrap !important;
-  height: auto !important;
-  max-height: none !important;
-  row-gap: 6px !important;
+/* Keep the action row stable as the draft grows. */
+body .app #inputArea #composerMain {
+  container-type: inline-size;
+  padding: 0 !important;
+  gap: 0 !important;
+  border-radius: 21px !important;
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent) !important;
 }
-body.account-provider .app #composerMain .composer-foot #accountQuota:not([hidden]) {
-  box-sizing: border-box;
-  flex: 0 1 max-content !important;
-  max-width: 100% !important;
-  height: auto !important;
-  flex-wrap: wrap;
-  white-space: normal;
-  justify-content: flex-start;
-  gap: 2px 8px !important;
+body .app #inputArea #composerMain:focus-within {
+  border-color: color-mix(in srgb, var(--link) 55%, var(--field)) !important;
 }
-#composerMain #accountQuota > span {
-  flex: 0 0 auto;
-  max-width: 100%;
+body .app #inputArea #composerMain textarea#userInput {
+  padding: 12px 14px 8px !important;
+  background: transparent !important;
+}
+body .app #inputArea #composerMain .composer-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap !important;
+  gap: 4px !important;
+  padding: 6px 8px 8px !important;
+}
+#inputArea #composerMain .composer-foot .cp-spacer { flex: 1 1 0; min-width: 0; }
+#inputArea #composerMain #composerModel {
+  min-width: 0 !important;
+  padding-inline: 5px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#composerMain #composerModel .cm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#composerMain #composerModel .cm-tier { opacity: .63; flex: none; }
+#composerMain #composerModel::after, #composerMain .cm-caret { display: none !important; }
+#inputArea #composerMain :is(#sendBtn,#composerStopBtn) {
+  flex: none !important;
+  width: 30px !important; min-width: 30px !important; height: 30px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+}
+#inputArea #composerMain :is(#memoryPill,#accountQuota,#composerInlineRing) {
+  font-size: 11px !important;
+  font-variant-numeric: tabular-nums;
+  background: transparent !important;
+  border: none !important;
+  padding: 2px 3px !important;
+  gap: 4px !important;
+  margin: 0 !important;
   white-space: nowrap;
+  color: var(--secondary) !important;
 }
+#inputArea #composerMain #accountQuota:not([hidden]) {
+  flex: 0 1 auto !important;
+  max-width: 28% !important;
+  gap: 8px !important;
+}
+#composerMain #accountQuota b { font-weight: 500; }
+body .app #inputArea #composerMain #composerInlineRing .cir-context { display: none !important; }
+body .app #inputArea #composerMain #composerInlineRing::after { content: none !important; }
+#composerMain #composerInlineRing svg { width: 16px; height: 16px; display: block !important; }
+#composerMain #attachFolderBtn span { display: none; }
+#composerMain #attachFolderBtn { padding: 0 5px !important; }
+@container (max-width: 560px) {
+  #composerMain #composerModeLabel, #composerMain #memoryPill span { display: none !important; }
+  body .app #inputArea #composerMain .composer-foot { gap: 1px !important; }
+  #composerMain #composerModel .cm-tier { display: none; }
+}
+@container (max-width: 440px) {
+  #inputArea #composerMain #accountQuota > span > span { display: none; }
+  #inputArea #composerMain #accountQuota:not([hidden]) { gap: 3px !important; max-width: 34% !important; }
+}
+#inputArea #composerMain #composerTarget {
+  min-width: 0 !important;
+  max-width: 26px !important;
+  padding: 0 5px !important;
+}
+#composerMain #composerTargetLabel { display: none; }
+#inputArea #composerMain #accountQuota:not([hidden]) { flex-shrink: 0 !important; }
+#composerMain #accountQuota > span { flex: 0 1 auto; }
+#inputArea #composerMain #composerInlineRing { flex: none; opacity: .9; }
+#inputArea #composerMain #composerMode { padding-inline: 5px !important; }
+#inputArea #composerMain #composerMode .cp-mode-dot { width: 7px; height: 7px; }
+#inputArea #composerMain #composerModel { font-size: 13px !important; }
+body .app #inputArea #composerMain :is(#sendBtn:not(:disabled),#composerStopBtn) {
+  background: var(--ink) !important;
+  color: var(--field) !important;
+}
+@container (max-width: 380px) {
+  #inputArea #composerMain .composer-foot :is(#attachBtn,#composerMode,#attachFolderBtn,#memoryPill,#composerInlineRing,#composerTarget) {
+    padding-inline: 2px !important;
+    min-width: 18px !important;
+    width: 18px !important;
+  }
+}
+#inputArea #composerMain #composerInlineRing .cir-arc { stroke: var(--link); }
+#inputArea #composerMain #memoryPill svg, #inputArea #composerMain #attachFolderBtn svg { width: 15px; height: 15px; }
+@container (min-width: 561px) {
+  body.account-provider .app #inputArea #composerMain #composerModeLabel { display: inline !important; }
+}
+@container (max-width: 440px) {
+  #inputArea #composerMain #accountQuota > span + span::before { content: "·"; }
+}
+#composerMain #composerMode[data-mode="agent"] .cp-mode-dot { background: var(--link); }

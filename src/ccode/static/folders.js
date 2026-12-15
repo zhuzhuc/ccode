@@ -202,7 +202,7 @@
   launch.id = 'attachFolderBtn'; launch.className = 'composer-ext';
   launch.title = '选择整个文件夹（包含子目录）';
   launch.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>文件夹</span>';
-  document.getElementById('composerModel').after(launch);
+  document.getElementById('composerMode').after(launch);
   const badge = button('', () => show(cached(conversation()) || ''));
   badge.className = 'folder-badge'; badge.hidden = true;
   document.querySelector('.composer-foot').before(badge);

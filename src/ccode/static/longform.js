@@ -349,7 +349,8 @@
     const label = memLbl || (total >= 12 ? (isZh() ? `${total} 条` : `${total} msgs`) : '');
     pill.hidden = !label;
     if (label) {
-      pill.innerHTML = ICON_MEMORY + '<span>' + esc(label) + '</span>';
+      pill.innerHTML = ICON_MEMORY + '<span>' + esc(String(memoryState?.covers || total)) + '</span>';
+      pill.setAttribute("aria-label", label);
       pill.title = memLbl
         ? (isZh()
           ? `较早的 ${memoryState.covers} 条消息已压缩为记忆摘要，模型仍可引用其中的事实`
