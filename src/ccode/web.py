@@ -2235,21 +2235,40 @@ async def _desktop_turn(request: ChatRequest, kind: str) -> dict[str, object]:
     cid = request.conversation_id
     steps = []
 
-    def report(phase, label):
+    def report(phase, label, *, ok: bool = True, status: str | None = None):
         if steps and steps[-1]["phase"] == phase and steps[-1]["summary"] == label:
             return
-        step = {"type": "computer", "tool": "computer_use", "phase": phase, "summary": label}
+        step_status = status or (
+            "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "switch", "focus"}
+            else ("completed" if ok else "failed")
+        )
+        step = {
+            "type": "computer",
+            "tool": "computer_use",
+            "phase": phase,
+            "summary": label,
+            "ok": ok,
+            "status": step_status,
+        }
         steps.append(step)
         if request.stream:
             _progress_add(cid, step)
 
     run = DesktopRun(computer_use, request, report)
     if kind == "enable":
-        reply = "请先在输入框的沙箱菜单切换至 Computer Use，再发送桌面指令。尚未读取或操作窗口。"
+        reply = "请先在输入框左下角的沙箱菜单切换至 **Computer Use**，再发送桌面指令（例如「打开 Chrome 截个图我看看」）。尚未读取或操作窗口。"
     else:
         reply = await run.run(kind)
-    outcome = "已完成" if run.status == "completed" else "已停止"
-    report("end", f"桌面任务{outcome} · 已验证 {len(run.completed)} 步")
+    succeeded = run.status == "completed"
+    # Mark any earlier pending/running progress steps as completed when the turn succeeded.
+    if succeeded:
+        for st in steps:
+            if st.get("status") == "running":
+                st["status"] = "completed"
+                st["ok"] = True
+    outcome = "已完成" if succeeded else "已停止"
+    detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
+    report("end", f"桌面任务{outcome}{detail_suffix}", ok=succeeded, status="completed" if succeeded else "failed")
     conversations[cid].extend([
         {"role": "user", "content": request.message, "local_only": True},
         {"role": "assistant", "content": reply, "local_only": True},

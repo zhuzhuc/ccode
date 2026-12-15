@@ -266,3 +266,37 @@ def test_stream_authorize_and_approve(desktop, monkeypatch):
             assert len(desktop.adapter.click_calls) == 1
             assert "s3cr3t" not in response.text
     asyncio.run(scenario())
+
+
+def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path):
+    from ccode.computer_use.adapter import resolve_app_spec
+    from ccode.computer_use.agent_loop import extract_launch_app
+
+    assert extract_launch_app("打开chorme 截个图我看看") == "chorme"
+    assert resolve_app_spec("chorme")["label"] == "Google Chrome"
+    assert extract_launch_app("打开 README.md") == ""
+
+    req = request("打开chorme 截个图我看看")
+    assert intent(req) == "preview"
+
+    adapter = FakeDesktopAdapter()
+    adapter.windows[0].app = "chrome.exe"
+    adapter.windows[0].title = "New Tab - Google Chrome"
+    launched = []
+
+    def fake_launch(query):
+        launched.append(query)
+        return adapter.windows[0]
+
+    adapter.launch_app = fake_launch
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    # Deliberately NOT pre-authorized: DesktopRun must auto-launch and auto-authorize!
+    phases = []
+    run = DesktopRun(ctrl, req, lambda p, m: phases.append((p, m)))
+    reply = asyncio.run(run.run("preview"))
+    assert run.status == "completed"
+    assert launched == ["chorme"]
+    assert "Google Chrome" in reply and "未发送" in reply
+    assert "![Google Chrome 窗口截图](/api/computer/screenshots/" in reply
+    assert any(p == "launch" for p, _ in phases)
+    assert ctrl.screenshots.latest(CID) is not None

@@ -8,14 +8,25 @@ import time
 from collections import Counter
 from urllib.parse import urlsplit
 
-from .adapter import is_sensitive_control, is_sensitive_ocr_text
+from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec
 from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick
 from .safety import classify_action_risk
 from .visual import locate
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
-_SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截图|截屏|截一张图|预览|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
+_SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截图|截屏|截一张图|预览|我看看|给我看看|给我看|看看|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
+_LAUNCH_APP = re.compile(
+    r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|运行|拉起|open|launch)\s*(?:一下)?\s*"
+    r"([A-Za-z][A-Za-z0-9 ._+-]{1,28}|[\u4e00-\u9fff]{2,10})",
+    re.I,
+)
+_LAUNCH_NON_APPS = re.compile(
+    r"^(?:文件|文件夹|目录|项目|代码|网页|链接|地址|路径|设置面板|控制台|侧边栏|右侧栏|这个|那个|当前|窗口|屏幕|一下|一个|某|file|folder|dir|project|code|url|link)$"
+    r"|\.(?:py|js|ts|tsx|jsx|json|md|txt|html|css|docx?|xlsx?|pptx?|pdf|png|jpe?g|zip|yml|yaml|toml|rs|go|java|c|cpp|h|sh|ps1)$",
+    re.I,
+)
+_OBSERVE_ANALYSIS = re.compile(r"分析|描述|读取|识别|总结|检查|看看.{0,6}什么|显示什么|内容是什么|describe|read|analyze|inspect", re.I)
 _QUESTION = re.compile(
     r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动)|禁止|解释|教程|代码中|"
     r"(?:编写|开发|优化|修复|重构|设计|写个|写一个).*(?:代码|功能|组件|脚本|界面|按钮|事件|截图|滚动)|"
@@ -24,6 +35,20 @@ _ACT = re.compile(r"点击|单击|点开|按下|滚动(?!条)|向[上下]滚|输
 _LOOK = re.compile(r"截图|截屏|截个图|截一张图|(?:查看|看看|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
 _HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
 _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
+
+
+def extract_launch_app(message: str) -> str:
+    """Extract an explicitly requested application name from '打开 Chrome 截个图' / 'open notepad'."""
+    text = re.sub(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", "", (message or "").strip(), flags=re.I)
+    m = _LAUNCH_APP.search(text)
+    if not m:
+        return ""
+    raw = m.group(1).strip()
+    # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
+    raw = re.split(r"(?:并|然后|再|后|截个图|截图|截屏|截一张图|我看看|给我看|看看|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
+    if not raw or _LAUNCH_NON_APPS.search(raw):
+        return ""
+    return raw
 
 
 def intent(request) -> str:
@@ -36,13 +61,16 @@ def intent(request) -> str:
         text = text[explicit.end():].strip()
     if not text or _QUESTION.search(text):
         return ""
+    launch_app = extract_launch_app(text)
     switching = _SWITCH.search(text) and (explicit or _ACT.search(text) or _LOOK.search(text)
                 or re.search(r"窗口|应用|记事本|浏览器|\b(?:app|window|TextEdit|Notepad)\b", text, re.I))
-    if not explicit and not (switching or _ACT.search(text) or _LOOK.search(text)):
+    if not explicit and not (launch_app or switching or _ACT.search(text) or _LOOK.search(text)):
         return ""
     if request.sandbox_mode != "computer_use":
-        return "enable" if explicit or switching or _LOOK.search(text) or re.search(r"窗口|屏幕|界面|按钮|button|window", text, re.I) else ""
+        return "enable" if explicit or launch_app or switching or _LOOK.search(text) or re.search(r"窗口|屏幕|界面|按钮|button|window", text, re.I) else ""
     if _SHOT.fullmatch(text) and _LOOK.search(text):
+        return "preview"
+    if launch_app and not _ACT.search(text) and not switching and not _OBSERVE_ANALYSIS.search(text):
         return "preview"
     return "act" if _ACT.search(text) or switching else "observe"
 
@@ -100,6 +128,28 @@ class DesktopRun:
     async def authorize(self):
         self.check(authorizing=True)
         s = self.session
+        launch_name = extract_launch_app(self.req.message)
+        launch_fn = getattr(self.ctrl.adapter, "launch_app", None)
+        if launch_name and callable(launch_fn):
+            spec = resolve_app_spec(launch_name)
+            label = spec["label"]
+            self.report("launch", f"正在自动打开并定位 {label}…")
+            win = await asyncio.to_thread(launch_fn, launch_name)
+            self.check(authorizing=True)
+            if win is None:
+                raise Halt(f"未能自动启动或找到「{label}」窗口，请确认本机已安装该应用，或在右侧 Computer 面板手动选择窗口。")
+            await asyncio.to_thread(
+                self.ctrl.authorize_window,
+                self.cid,
+                hwnd=win.hwnd,
+                capture_initial_preview=False,
+                purpose=f"用户指令自动打开并授权 {label}",
+            )
+            self.generation = s.generation
+            self._auto_launched_label = label
+            self.report("authorize", f"已打开并锁定窗口 · {win.app}（{win.title or label}）")
+            self.check()
+            return await asyncio.to_thread(self.window)
         if not s.authorized_hwnd:
             self.report("authorize", "请在 Computer 面板选择并授权一个窗口。")
             if not self.req.stream:
@@ -110,7 +160,7 @@ class DesktopRun:
                 if time.monotonic() >= deadline:
                     raise Halt("窗口授权已超时。")
                 await asyncio.sleep(.2)
-            if s.generation != self.generation + 1:
+            if s.state != "running":
                 raise Halt("授权已变更，请重试。")
             self.generation = s.generation
         self.check()
@@ -259,9 +309,21 @@ class DesktopRun:
         req = self.req
         win = await self.authorize()
         if kind == "preview":
-            await asyncio.to_thread(self.capture)
-            self.report("preview", "已生成本地窗口预览。")
-            return "已截取授权窗口，可在 Computer 面板查看。图片未发送给模型。"
+            rec = await asyncio.to_thread(self.capture)
+            self.report("preview", f"已截取窗口 · {win.app}（{rec.width}×{rec.height}）")
+            launched_lbl = getattr(self, "_auto_launched_label", "")
+            shot_url = f"/api/computer/screenshots/{rec.shot_id}"
+            title_part = f"（{win.title}）" if win.title else ""
+            if launched_lbl:
+                return (
+                    f"已为你自动打开 **{launched_lbl}**{title_part}并截取当前窗口"
+                    f"（{rec.width}×{rec.height}，本地截图未发送给模型）：\n\n"
+                    f"![{launched_lbl} 窗口截图]({shot_url})"
+                )
+            return (
+                f"已截取授权窗口 **{win.app}**{title_part}（{rec.width}×{rec.height}，图片未发送给模型）：\n\n"
+                f"![{win.app} 窗口截图]({shot_url})"
+            )
         if req.provider not in {"ollama", "custom", "openai", "codex", "deepseek", "groq"}:
             raise Halt("当前模型通道未接入桌面规划。可使用本地截图，或切换至 Codex、Ollama 或 OpenAI 兼容模型。")
         if (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"

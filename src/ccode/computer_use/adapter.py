@@ -860,3 +860,243 @@ class SystemDesktopAdapter:
             except Exception:
                 return False
         return False
+
+    def launch_app(self, app_query: str, *, wait_seconds: float = 8.0) -> WindowInfo | None:
+        """Find an existing window for app_query or launch the application process and return its WindowInfo."""
+        spec = resolve_app_spec(app_query)
+        match_tokens = spec["match"]
+        before_wins = self.list_windows()
+        before_hwnds = {w.hwnd for w in before_wins}
+
+        def _matches(w: WindowInfo) -> bool:
+            app_l = (w.app or "").strip().lower()
+            app_stem = app_l[:-4] if app_l.endswith(".exe") else app_l
+            title_l = (w.title or "").strip().lower()
+            return any(tok and (tok == app_stem or tok in app_l or tok in title_l) for tok in match_tokens)
+
+        existing = [w for w in before_wins if _matches(w)]
+        if existing:
+            existing.sort(key=lambda w: (not w.active, w.minimized, -(w.width * w.height)))
+            chosen = existing[0]
+            self.focus_window(chosen.hwnd)
+            time.sleep(0.25)
+            refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
+            return refreshed[0] if refreshed else chosen
+
+        launched = False
+        if os.name == "nt":
+            import shutil
+            exe_candidates: list[str] = []
+            for p_str in spec.get("win_paths", ()):
+                expanded = os.path.expandvars(p_str)
+                if os.path.isfile(expanded):
+                    exe_candidates.append(expanded)
+            for exe_name in spec.get("win_exes", ()):
+                found = shutil.which(exe_name)
+                if found:
+                    exe_candidates.append(found)
+                try:
+                    import winreg
+                    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                        try:
+                            with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}") as k:
+                                reg_path, _ = winreg.QueryValueEx(k, "")
+                                if isinstance(reg_path, str) and os.path.isfile(reg_path.strip('"')):
+                                    exe_candidates.append(reg_path.strip('"'))
+                        except OSError:
+                            continue
+                except Exception:
+                    pass
+
+            for exe in exe_candidates:
+                try:
+                    subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    launched = True
+                    break
+                except OSError:
+                    continue
+
+            if not launched:
+                for fallback in (*spec.get("win_exes", ()), app_query.strip()):
+                    if not fallback:
+                        continue
+                    try:
+                        os.startfile(fallback)  # type: ignore[attr-defined]
+                        launched = True
+                        break
+                    except OSError:
+                        continue
+        elif sys.platform == "darwin":
+            mac_app = spec.get("mac_app") or app_query.strip()
+            if mac_app:
+                try:
+                    res = subprocess.run(["/usr/bin/open", "-a", mac_app], capture_output=True, text=True, timeout=8, check=False)
+                    launched = res.returncode == 0
+                except Exception:
+                    launched = False
+
+        if not launched:
+            return None
+
+        deadline = time.monotonic() + max(1.5, float(wait_seconds))
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            now_wins = self.list_windows()
+            matched_new = [w for w in now_wins if w.hwnd not in before_hwnds and _matches(w)]
+            if matched_new:
+                chosen = matched_new[0]
+                self.focus_window(chosen.hwnd)
+                time.sleep(0.45)
+                refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
+                return refreshed[0] if refreshed else chosen
+            matched_any = [w for w in now_wins if _matches(w)]
+            if matched_any:
+                chosen = matched_any[0]
+                self.focus_window(chosen.hwnd)
+                time.sleep(0.35)
+                refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
+                return refreshed[0] if refreshed else chosen
+        return None
+
+
+_APP_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "label": "Google Chrome",
+        "aliases": ("chrome", "chorme", "chrom", "chroem", "google chrome", "谷歌", "谷歌浏览器"),
+        "win_exes": ("chrome.exe",),
+        "win_paths": (
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+        ),
+        "mac_app": "Google Chrome",
+        "match": ("chrome", "google chrome"),
+    },
+    {
+        "label": "Microsoft Edge",
+        "aliases": ("edge", "msedge", "microsoft edge", "微软浏览器"),
+        "win_exes": ("msedge.exe",),
+        "win_paths": (
+            r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+            r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+        ),
+        "mac_app": "Microsoft Edge",
+        "match": ("msedge", "microsoft edge", "edge"),
+    },
+    {
+        "label": "Firefox",
+        "aliases": ("firefox", "火狐", "火狐浏览器"),
+        "win_exes": ("firefox.exe",),
+        "win_paths": (
+            r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+            r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+        ),
+        "mac_app": "Firefox",
+        "match": ("firefox",),
+    },
+    {
+        "label": "Safari",
+        "aliases": ("safari",),
+        "win_exes": (),
+        "win_paths": (),
+        "mac_app": "Safari",
+        "match": ("safari",),
+    },
+    {
+        "label": "Notepad",
+        "aliases": ("notepad", "记事本", "textedit", "文本编辑"),
+        "win_exes": ("notepad.exe",),
+        "win_paths": (),
+        "mac_app": "TextEdit",
+        "match": ("notepad", "记事本", "textedit", "文本编辑"),
+    },
+    {
+        "label": "Calculator",
+        "aliases": ("calc", "calculator", "计算器"),
+        "win_exes": ("calc.exe",),
+        "win_paths": (),
+        "mac_app": "Calculator",
+        "match": ("calc", "calculator", "计算器", "applicationframehost"),
+    },
+    {
+        "label": "Explorer",
+        "aliases": ("explorer", "资源管理器", "文件管理器", "finder", "访达"),
+        "win_exes": ("explorer.exe",),
+        "win_paths": (),
+        "mac_app": "Finder",
+        "match": ("explorer", "finder", "文件资源管理器"),
+    },
+    {
+        "label": "VS Code",
+        "aliases": ("vscode", "vs code", "visual studio code", "code"),
+        "win_exes": ("Code.exe", "code.cmd"),
+        "win_paths": (
+            r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+        ),
+        "mac_app": "Visual Studio Code",
+        "match": ("code", "visual studio code"),
+    },
+    {
+        "label": "Paint",
+        "aliases": ("paint", "mspaint", "画图"),
+        "win_exes": ("mspaint.exe",),
+        "win_paths": (),
+        "mac_app": "Preview",
+        "match": ("mspaint", "paint", "画图"),
+    },
+    {
+        "label": "WeChat",
+        "aliases": ("wechat", "weixin", "微信"),
+        "win_exes": ("WeChat.exe", "Weixin.exe"),
+        "win_paths": (
+            r"%ProgramFiles%\Tencent\WeChat\WeChat.exe",
+            r"%ProgramFiles(x86)%\Tencent\WeChat\WeChat.exe",
+            r"%ProgramFiles%\Tencent\Weixin\Weixin.exe",
+        ),
+        "mac_app": "WeChat",
+        "match": ("wechat", "weixin", "微信"),
+    },
+    {
+        "label": "QQ",
+        "aliases": ("qq",),
+        "win_exes": ("QQ.exe",),
+        "win_paths": (
+            r"%ProgramFiles%\Tencent\QQNT\QQ.exe",
+            r"%ProgramFiles(x86)%\Tencent\QQ\Bin\QQ.exe",
+        ),
+        "mac_app": "QQ",
+        "match": ("qq",),
+    },
+    {
+        "label": "Settings",
+        "aliases": ("settings", "系统设置", "windows设置", "设置"),
+        "win_exes": ("ms-settings:",),
+        "win_paths": (),
+        "mac_app": "System Settings",
+        "match": ("settings", "systemsettings", "设置"),
+    },
+)
+
+
+def resolve_app_spec(raw: str) -> dict[str, Any]:
+    """Resolve user-provided app name (including common aliases/typos like 'chorme') to launch metadata."""
+    cleaned = re.sub(r"[\s,，。！!？?]+$", "", (raw or "").strip()).strip('"\'「」《》')
+    low = cleaned.lower()
+    for entry in _APP_CATALOG:
+        if low in entry["aliases"] or low == entry["label"].lower():
+            return entry
+    if low.isascii() and len(low) >= 4:
+        import difflib
+        alias_map = {a: entry for entry in _APP_CATALOG for a in entry["aliases"] if a.isascii() and len(a) >= 4}
+        close = difflib.get_close_matches(low, list(alias_map.keys()), n=1, cutoff=0.78)
+        if close:
+            return alias_map[close[0]]
+    return {
+        "label": cleaned or "Application",
+        "aliases": (low,),
+        "win_exes": (cleaned, f"{cleaned}.exe") if cleaned and not low.endswith(".exe") else ((cleaned,) if cleaned else ()),
+        "win_paths": (),
+        "mac_app": cleaned,
+        "match": (low,) if low else (),
+    }

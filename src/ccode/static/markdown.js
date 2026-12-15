@@ -90,17 +90,24 @@
 
   function inline(text, depth=0) {
     if(depth>5)return escape(text);
-    const pattern=/`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|~~([^~]+)~~/g;
+    const pattern=/`([^`\n]+)`|!\[([^\]\n]*)\]\(([^\s)]+)\)|\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|~~([^~]+)~~/g;
     let html='',from=0,match;
     while((match=pattern.exec(text))){
       html+=escape(text.slice(from,match.index));
       if(match[1]!==undefined){const badge=fileBadge(match[1]);html+='<code'+(badge?' class="md-file-code"':'')+'>'+badge+escape(match[1])+'</code>';}
       else if(match[2]!==undefined){
-        const url=match[3];
-        html+=/^(https?:\/\/|mailto:|\/[^/]|#)/i.test(url)?'<a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">'+inline(match[2],depth+1)+'</a>':inline(match[2],depth+1);
-      } else if(match[4]!==undefined||match[5]!==undefined)html+='<strong>'+inline(match[4]??match[5],depth+1)+'</strong>';
-      else if(match[6]!==undefined)html+='<em>'+inline(match[6],depth+1)+'</em>';
-      else html+='<del>'+inline(match[7],depth+1)+'</del>';
+        const alt=match[2], url=match[3];
+        if(/^\/api\/(?:computer\/screenshots\/[A-Za-z0-9_-]+|files\/[A-Za-z0-9_-]+\/image|file-raw\?[^\s"'<>]+)$/.test(url)){
+          html+='<figure class="md-shot-card"><img class="md-shot-img" src="'+escape(url)+'" alt="'+escape(alt||'窗口截图')+'" loading="lazy">'+(alt?'<figcaption class="md-shot-cap">'+escape(alt)+'</figcaption>':'')+'</figure>';
+        } else {
+          html+=escape(alt||url);
+        }
+      } else if(match[4]!==undefined){
+        const url=match[5];
+        html+=/^(https?:\/\/|mailto:|\/[^/]|#)/i.test(url)?'<a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">'+inline(match[4],depth+1)+'</a>':inline(match[4],depth+1);
+      } else if(match[6]!==undefined||match[7]!==undefined)html+='<strong>'+inline(match[6]??match[7],depth+1)+'</strong>';
+      else if(match[8]!==undefined)html+='<em>'+inline(match[8],depth+1)+'</em>';
+      else html+='<del>'+inline(match[9],depth+1)+'</del>';
       from=pattern.lastIndex;
     }
     return html+escape(text.slice(from));
