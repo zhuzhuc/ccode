@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build-macos:
     name: Build macOS Beta (arm64)
-    runs-on: macos-latest
+    runs-on: macos-14
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +126,7 @@ jobs:
   publish:
     name: Publish GitHub Beta Release
     needs: [build-macos, build-windows]
+    if: always() && (needs.build-macos.result == 'success' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -141,12 +142,14 @@ jobs:
           echo "TAG=${TAG}" >> "${GITHUB_ENV}"
 
       - name: Download macOS assets
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-macos
           path: release-assets
 
       - name: Download Windows assets
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-windows
@@ -154,7 +157,9 @@ jobs:
 
       - name: Generate SHA-256 checksums
         run: |
+          mkdir -p release-assets
           cd release-assets
+          rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
