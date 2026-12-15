@@ -36,3 +36,6 @@ xcuserdata/
 dist/
 .coverage
 htmlcov/
+
+# Local Computer Use design and acceptance checklist
+/docs/computer-use-design.local.md

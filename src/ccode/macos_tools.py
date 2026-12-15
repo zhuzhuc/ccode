@@ -1160,7 +1160,7 @@ def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any
         window_id = window.get("window_id") if window else None
         if not window_id:
             return {"ok": False, "error": "所选窗口不可截取，请确认窗口可见后刷新列表。"}
-        command.extend(["-l", str(window_id)])
+        command.extend(["-o", "-l", str(window_id)])
     else:
         command.append("-m")
     dest_dir.mkdir(parents=True, exist_ok=True)

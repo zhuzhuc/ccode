@@ -106,6 +106,18 @@ def test_stream_filters_unrelated_events_and_uses_read_only_session(rpc):
     assert rpc.closed
 
 
+def test_desktop_rpc_supplies_only_registered_image_and_prompt(rpc, tmp_path):
+    image = tmp_path / "masked.png"
+    request = SimpleNamespace(model="visible", reasoning_effort="medium", message="observation")
+    rpc.events.put_nowait({"method": "turn/completed", "params": {"threadId": "thread",
+                           "turn": {"id": "turn", "status": "completed",
+                                    "items": [{"type": "agentMessage", "text": "ok"}]}}})
+    asyncio.run(codex.generate(request, [], lambda _: None, desktop_prompt="planner", desktop_image=image))
+    assert dict(rpc.calls)["thread/start"]["developerInstructions"] == "planner"
+    assert dict(rpc.calls)["turn/start"]["input"] == [
+        {"type": "text", "text": "observation"}, {"type": "localImage", "path": str(image.resolve())}]
+
+
 def test_logout_rpc_uses_parameterless_protocol():
     class Pipe:
         def __init__(self):

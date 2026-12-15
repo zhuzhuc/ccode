@@ -115,6 +115,10 @@ class CapabilityRegistry:
         # 5. Image understanding (strictly truthful per provider/model)
         if not streaming_chat["available"]:
             image_understanding = cap(False, streaming_chat["reason"])
+        elif (sb_mode == "computer_use" and mode_l == "agent" and not sandbox_fail_closed
+              and prov in {"ollama", "custom", "openai", "codex"}):
+            image_understanding = cap(
+                False, "Computer Use 已接入按任务授权的窗口图片传输，当前模型的视觉能力未经验证。", verified=False)
         elif prov == "deepseek":
             image_understanding = cap(False, "DeepSeek 文本对话接口不支持多模态图片输入")
         elif prov == "ollama":

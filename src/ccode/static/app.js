@@ -1049,6 +1049,7 @@ function loadThread(id) {
   currentThreadKey = found.id;
   localStorage.setItem('cyberfox_current_thread', currentThreadKey);
   conversationId = found.conv_id || null;
+  window.ccodeResetComputerPanel?.();
   window.CcodeLongform?.resetSearch?.();
   window.CcodeLongform?.setMemory(null);
   restoreComposerDraft();
@@ -1109,6 +1110,7 @@ function loadChatHistory(threads = readThreads()) {
 function resetThreadState() {
   threadNavigation++;
   chatHistory = []; conversationId = null; currentThreadKey = null;
+  window.ccodeResetComputerPanel?.();
   window.ccodeResetChatTree?.();
   lastUserMsg = '';
   clearSelectedFile();

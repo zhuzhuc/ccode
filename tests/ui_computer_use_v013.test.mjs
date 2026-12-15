@@ -33,6 +33,8 @@ test('v0.1.3 UI Computer panel renders preview, controls, high-risk approval car
     cuPauseBtn: mkEl(),
     cuEmergencyBtn: mkEl(),
     cuWindowPicker: mkEl(),
+    cuShareImage: mkEl(),
+    cuTaskStatus: mkEl(),
     rbTabComputerCount: mkEl(),
   };
 
@@ -53,6 +55,19 @@ test('v0.1.3 UI Computer panel renders preview, controls, high-risk approval car
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(cuSrc, sandbox);
+
+  els.cuShareImage.checked = true;
+  const approval = {phase:'approval', summary:'请核对本次操作'};
+  sandbox.ccodeComputerProgress(approval, 'other');
+  assert.equal(els.cuShareImage.checked, true);
+  assert.equal(els.cuTaskStatus.textContent, '');
+  sandbox.ccodeComputerProgress(approval, 'c-cu-ui');
+  assert.equal(els.cuShareImage.checked, false);
+  assert.equal(els.cuTaskStatus.textContent, approval.summary);
+  els.cuShareImage.checked = true;
+  sandbox.ccodeResetComputerPanel();
+  assert.equal(els.cuShareImage.checked, false);
+  assert.notEqual(els.cuTaskStatus.textContent, approval.summary);
 
   // C17 global emergency stop hotkey detection
   assert.equal(sandbox.ccodeIsEmergencyStopKey({ key: 'Escape', shiftKey: true, metaKey: true, ctrlKey: false }), true);
@@ -129,4 +144,11 @@ test('v0.1.3 UI Computer panel renders preview, controls, high-risk approval car
   );
   assert.match(els.cuPermLine.textContent, /Windows/);
   assert.match(els.cuPermLine.textContent, /UAC\/UIPI/);
+  sandbox.ccodeRenderComputerPanel({pending_approvals:[{
+    action:'visual_click', token:'point', purpose:'<tile>', visual_target:{shot_id:'abcdef01234567', x:265, y:525}
+  }]});
+  assert.match(els.cuApprovalList.innerHTML, /left:26.5%;top:52.5%/);
+  assert.match(els.cuApprovalList.innerHTML, /screenshots\/abcdef01234567/);
+  assert.match(els.cuApprovalList.innerHTML, /data-token="point" disabled/);
+  assert.doesNotMatch(els.cuApprovalList.innerHTML, /<tile>/);
 });

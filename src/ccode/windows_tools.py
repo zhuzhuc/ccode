@@ -1017,8 +1017,7 @@ def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any
     """Capture the full Windows desktop (or a specific window) to a PNG file.
 
     For specific windows (`hwnd`), queries DPI-aware bounds inside the helper and
-    uses `PrintWindow(..., PW_RENDERFULLCONTENT)` with a `CopyFromScreen` fallback
-    so high-DPI and partially occluded windows capture accurately.
+    uses PrintWindow only. Copying a desktop rectangle could include other apps.
     """
     _require_windows()
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1053,7 +1052,7 @@ def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any
             "$hdc = $g.GetHdc()\n"
             "$printed = $false\n"
             "try { $printed = [WinCapHelper]::PrintWindow($targetHwnd, $hdc, 2) } finally { $g.ReleaseHdc($hdc) }\n"
-            "if (-not $printed) { $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size) }\n"
+            "if (-not $printed) { throw '指定窗口无法截取，未读取桌面区域' }\n"
         )
     else:
         capture_body = (
@@ -1272,6 +1271,7 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "    $r = $c.BoundingRectangle\n"
         "    if ([double]::IsInfinity($r.Width) -or [double]::IsInfinity($r.Height) -or $r.Width -le 0 -or $r.Height -le 0) { continue }\n"
         "    $role = [string]$c.ControlType.ProgrammaticName\n"
+        "    $className = [string]$c.ClassName\n"
         "    $isPw = [bool]$c.IsPassword\n"
         "    $val = ''\n"
         "    if (-not $isPw) {\n"
@@ -1281,11 +1281,19 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "          $val = ([string]$vp.Current.Value)\n"
         "          if ($val.Length -gt 120) { $val = $val.Substring(0, 120) }\n"
         "        }\n"
+        "        if ([string]::IsNullOrEmpty($val)) {\n"
+        "          $tp = $null\n"
+        "          if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) {\n"
+        "            $val = ([string]$tp.DocumentRange.GetText(120)).TrimEnd(\"`r\", \"`n\")\n"
+        "          }\n"
+        "        }\n"
         "      } catch {}\n"
         "    }\n"
         "    [void]$out.Add(@{\n"
         "      control_id = ('uia-' + $i)\n"
         "      role = $role\n"
+        "      class_name = $className\n"
+        "      native_handle = [int]$c.NativeWindowHandle\n"
         "      name = ([string]$c.Name)\n"
         "      value = $val\n"
         "      x = [double]$r.Left\n"
@@ -1305,9 +1313,24 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         return []
     try:
         parsed = json.loads(out.strip())
-        if isinstance(parsed, dict):
-            return [parsed]
-        return parsed if isinstance(parsed, list) else []
+        rows = [parsed] if isinstance(parsed, dict) else parsed
+        if not isinstance(rows, list):
+            return []
+        for row in rows:
+            handle = row.pop("native_handle", 0)
+            class_name = row.pop("class_name", "").lower()
+            # Legacy Win32 edit fields sometimes expose their content as a Pane's Name.
+            if class_name == "edit":
+                style = ctypes.windll.user32.GetWindowLongW(wt.HWND(handle), -16) if handle else 0
+                if not style or style & 0x20:  # ES_PASSWORD
+                    row.update(sensitive=True, name="", value="")
+                elif row["role"] == "ControlType.Pane":
+                    row.update(role="ControlType.Edit", value=row["name"][:120], name="")
+            if row["sensitive"]:
+                row.update(name="", value="")
+            elif row["value"] and row["name"].startswith(row["value"]):
+                row["name"] = ""
+        return rows
     except Exception:
         return []
 

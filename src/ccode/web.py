@@ -117,6 +117,7 @@ from ccode.sandbox import ResourceLimits, SandboxManager, normalize_sandbox_mode
 sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
 from ccode.computer_use import ComputerUseController
+from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
 from ccode.project_files import set_pre_write_backup_hook as _set_pre_write_backup_hook
 from ccode.runtime import (
@@ -1555,7 +1556,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         request = request.model_copy(update={"sandbox_mode": effective_sandbox_mode})
     if not sandbox.is_fail_closed and request.sandbox_mode is not None and cid not in sandbox._modes:
         sandbox._modes[cid] = effective_sandbox_mode
-    if not request.file_id:
+    desktop_kind = desktop_intent(request)
+    if not request.file_id and not desktop_kind:
         inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
         if inferred_fid:
             request = request.model_copy(update={"file_id": inferred_fid})
@@ -1613,7 +1615,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     from ccode.project_files import project_root
     from ccode.folders import requested_folder
     folder = request.folder_path
-    if not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
+    if not desktop_kind and not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
         folder = await asyncio.to_thread(requested_folder, request.message, conversations[cid], _terminal(cid).cwd)
     if not folder:
         selected = project_store.get(cid)
@@ -1687,7 +1689,10 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
                 names_label = "、".join(i.filename for i in infos[:3])
                 _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
-            result = await _chat_turn(request)
+            if desktop_kind:
+                result = await _desktop_turn(request, desktop_kind)
+            else:
+                result = await _chat_turn(request)
             _chat_finishing.add(cid)
             if not runtime.sessions.accepts_write(
                 cid,
@@ -1734,7 +1739,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             if result.get("local_only"):
                 # Local hardware summaries have no model usage or generation rate.
                 stream_timing = runtime.streams.complete(cid, response=task_response)
-                runtime.tasks.finish(task_id, state="completed")
+                runtime.tasks.finish(task_id, state=task_status if desktop_kind else "completed")
                 result["runtime"] = {
                     "task_id": task_id,
                     "event_seq": runtime.event_bus.last_seq(cid),
@@ -1775,12 +1780,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
             reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
             stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
-            runtime.tasks.finish(task_id, state="completed")
-            runtime.health.record_success(
-                request.provider,
-                active_slot,
-                latency_ms=stream_timing.get("first_token_ms") or int(elapsed_s * 1000),
-            )
+            runtime.tasks.finish(task_id, state=task_status if desktop_kind else "completed")
+            if not desktop_kind or task_status == "completed":
+                runtime.health.record_success(
+                    request.provider,
+                    active_slot,
+                    latency_ms=stream_timing.get("first_token_ms") or int(elapsed_s * 1000),
+                )
             result["telemetry"] = {
                 "rounds": rounds,
                 "steps": step_count,
@@ -2223,6 +2229,34 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     finally:
         runtime.streams.end_approval_wait(cid)
         _read_prompts.pop(token, None)
+
+
+async def _desktop_turn(request: ChatRequest, kind: str) -> dict[str, object]:
+    cid = request.conversation_id
+    steps = []
+
+    def report(phase, label):
+        if steps and steps[-1]["phase"] == phase and steps[-1]["summary"] == label:
+            return
+        step = {"type": "computer", "tool": "computer_use", "phase": phase, "summary": label}
+        steps.append(step)
+        if request.stream:
+            _progress_add(cid, step)
+
+    run = DesktopRun(computer_use, request, report)
+    if kind == "enable":
+        reply = "请先在输入框的沙箱菜单切换至 Computer Use，再发送桌面指令。尚未读取或操作窗口。"
+    else:
+        reply = await run.run(kind)
+    outcome = "已完成" if run.status == "completed" else "已停止"
+    report("end", f"桌面任务{outcome} · 已验证 {len(run.completed)} 步")
+    conversations[cid].extend([
+        {"role": "user", "content": request.message, "local_only": True},
+        {"role": "assistant", "content": reply, "local_only": True},
+    ])
+    return {"conversation_id": cid, "response": reply, "mode": request.mode,
+            "usage": run.planner.usage, "steps": steps, "tool_calls": len(run.completed),
+            "status": run.status, "local_only": not run.model_called}
 
 
 async def _chat_turn(request: ChatRequest) -> dict[str, object]:

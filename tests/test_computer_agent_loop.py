@@ -1,0 +1,268 @@
+"""Desktop tasks always run against a fake window; no OS input or network."""
+import asyncio
+import base64
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from ccode.api_models import ChatRequest
+from ccode.computer_use import ComputerUseController
+from ccode.computer_use.agent_loop import DesktopRun, intent
+from ccode.computer_use.planner import DECISION, DesktopPlanner, messages_for
+from test_computer_use_v013 import FakeDesktopAdapter
+
+CID = "auto-test"
+
+
+def request(message="点击保存按钮", **kw):
+    return ChatRequest(conversation_id=CID, message=message, sandbox_mode="computer_use", stream=True, **kw)
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("点击保存按钮", "act"), ("@computer describe the screen", "observe"),
+    ("请帮我截图", "preview"), ("截图分析当前窗口", "observe"),
+    ("how to click a button", ""), ("不要截图", ""), ("解释截图功能", ""),
+    ("写一个 README", ""), ("@computer scroll down", "act"),
+    ("修改输入框样式", ""), ("写一个点击按钮的脚本", ""), ("别点击保存", ""),
+    ("never click save", ""), ("take a screenshot", "preview"), ("在记事本中输入 abc", "act"),
+    ("切换到记事本窗口", "act"), ("切换到深色模式", ""), ("switch to Notepad", "act"),
+])
+def test_route(message, expected):
+    assert intent(request(message)) == expected
+    assert not intent(request(message, mode="ask"))
+    assert not intent(request(message, mode="plan"))
+    assert not intent(request(message, file_id="attachment"))
+    assert not intent(request(message, use_tools=False))
+
+
+def test_workspace_requires_explicit_mode():
+    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="workspace")) == "enable"
+
+
+@pytest.fixture
+def desktop(tmp_path):
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=FakeDesktopAdapter())
+    ctrl.authorize_window(CID, hwnd=101, capture_initial_preview=False)
+    return ctrl
+
+
+def drive(ctrl, req, decisions, *, approve=True, on_step=None):
+    seen = []
+
+    async def plan(state, image):
+        seen.append((state, image))
+        assert "Password" not in str(state) and "hello" not in str(state)
+        return DECISION.validate_python(decisions.pop(0))
+
+    def report(phase, _):
+        if on_step:
+            on_step(phase)
+        if phase == "approval":
+            card, = ctrl.approvals.pending_for(CID)
+            assert not card["allow_session_scope"]
+            ctrl.resolve_approval(card["token"], "allow_once" if approve else "deny", extra_confirmed=True)
+
+    run = DesktopRun(ctrl, req, report, plan)
+    return asyncio.run(run.run(intent(req))), seen
+
+
+def test_local_preview_and_multimodal_payloads(desktop):
+    reply, seen = drive(desktop, request("截图"), [])
+    assert "未发送" in reply and not seen
+    reply, seen = drive(desktop, request("描述当前窗口", computer_images=True),
+                        [{"action": "done", "summary": "Notes"}])
+    assert reply == "Notes"
+    image = seen[0][1]
+    assert desktop.screenshots.latest(CID).redacted_regions > 0
+    data = messages_for("ollama", "task", image)[1]["images"][0]
+    assert base64.b64decode(data) == image.read_bytes()
+    assert messages_for("openai", "task", image)[1]["content"][1]["image_url"]["url"].endswith(data)
+
+
+def test_click_verify_reobserve(desktop):
+    reply, seen = drive(desktop, request(), [{"action": "click", "target": 1},
+                                          {"action": "done", "summary": "已确认"}])
+    assert reply == "已确认" and len(desktop.adapter.click_calls) == 1
+    assert len(seen) == 2 and seen[1][0]["verified_actions"][0]["action"] == "click"
+    assert not desktop.screenshots.latest(CID)
+    assert not desktop.status(CID)["session"]["task_active"]
+
+
+def test_denial_and_read_only(desktop):
+    reply, seen = drive(desktop, request(), [], approve=False)
+    assert "未获允许" in reply and not seen
+    reply, _ = drive(desktop, request("查看当前窗口"), [{"action": "click", "target": 1}])
+    assert "范围" in reply and not desktop.adapter.click_calls
+
+
+def test_stale_focus(desktop):
+    def change(phase):
+        if phase == "execute":
+            desktop.adapter.windows[0].active = False
+    reply, _ = drive(desktop, request(), [{"action": "click", "target": 1}], on_step=change)
+    assert not desktop.adapter.click_calls and "窗口" in reply
+
+
+def test_typing_is_literal_and_never_replayed(desktop):
+    act = {"action": "type_text", "target": 2, "text": "世界"}
+    reply, _ = drive(desktop, request("输入世界"), [act, act])
+    assert "重复" in reply and desktop.adapter.type_calls == ["世界"]
+    reply, _ = drive(desktop, request("输入其他内容"), [act])
+    assert "原文" in reply and desktop.adapter.type_calls == ["世界"]
+
+
+def test_stop_during_planning(desktop):
+    async def plan(*_):
+        desktop.stop(CID)
+        return DECISION.validate_python({"action": "click", "target": 1})
+
+    def report(phase, _):
+        if phase == "approval":
+            card, = desktop.approvals.pending_for(CID)
+            desktop.resolve_approval(card["token"], "allow_once", extra_confirmed=True)
+
+    asyncio.run(DesktopRun(desktop, request(), report, plan).run("act"))
+    assert not desktop.adapter.click_calls and not desktop.approvals.pending_for(CID)
+
+
+@pytest.mark.parametrize("event", ["pause", "takeover", "emergency_stop", "stop"])
+def test_interrupt_pending_model_and_contention(desktop, event):
+    async def scenario():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def stalled(*_):
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cancelled.set()
+
+        def report(phase, _):
+            if phase == "approval":
+                card, = desktop.approvals.pending_for(CID)
+                desktop.resolve_approval(card["token"], "allow_once")
+
+        run = DesktopRun(desktop, request(), report, stalled)
+        task = asyncio.create_task(run.run("act"))
+        await asyncio.wait_for(started.wait(), 2)
+        other = DesktopRun(desktop, request("截图"), report)
+        assert "已有" in await other.run("preview")
+        if event == "emergency_stop":
+            desktop.emergency_stop()
+        else:
+            getattr(desktop, event)(CID)
+            if event == "pause":
+                desktop.resume(CID)
+        await asyncio.wait_for(task, 1)
+        assert run.status == "cancelled" and cancelled.is_set()
+        assert not desktop.adapter.click_calls and not desktop.screenshots.latest(CID)
+    asyncio.run(scenario())
+
+
+def test_stale_control_and_automatic_token(desktop):
+    def change(phase):
+        if phase == "execute":
+            desktop.adapter.controls[101][0].x += 10
+    reply, _ = drive(desktop, request(), [{"action": "click", "target": 1}], on_step=change)
+    assert "变化" in reply and not desktop.adapter.click_calls
+    card = desktop.approvals.create_card(conversation_id=CID, action="click", scope="TextEdit#101",
+                                         purpose="click", data_destination="local", automatic=True)
+    desktop.resolve_approval(card.token, "allow_once")
+    assert desktop.execute_action(CID, action="click", approval_token=card.token)["blocked"]
+
+
+def test_unauthorized_capture(desktop):
+    with pytest.raises(PermissionError):
+        desktop.capture_preview(CID, hwnd=999)
+    assert not desktop.screenshots.latest(CID)
+    assert not desktop.inspect_controls(CID, 202)
+    desktop.capture_preview(CID)
+    desktop.authorize_window(CID, hwnd=202, capture_initial_preview=False)
+    assert not desktop.screenshots.latest(CID)
+
+
+def test_obstruction_and_sensitive_fields(desktop, monkeypatch):
+    monkeypatch.setattr(desktop.adapter, "point_in_window", lambda *_: False, raising=False)
+    reply, _ = drive(desktop, request(), [{"action": "click", "target": 1}])
+    assert "遮挡" in reply and not desktop.adapter.click_calls
+    desktop.adapter.controls[101][2].focused = True
+    reply, seen = drive(desktop, request("描述当前窗口", computer_images=True), [])
+    assert "敏感" in reply and not seen and not desktop.screenshots.latest(CID)
+    reply, seen = drive(desktop, request("点击登录"), [])
+    assert "接管" in reply and not seen
+
+
+def test_scroll_budget_and_unsupported_provider(desktop, monkeypatch):
+    from ccode.computer_use import agent_loop
+    monkeypatch.setattr(agent_loop, "MAX_ACTIONS", 1)
+    scroll = {"action": "scroll", "direction": "down"}
+    reply, seen = drive(desktop, request("scroll down"), [scroll, scroll])
+    assert "步数上限" in reply and len(seen) == 2 and desktop.adapter.scroll_calls == [-3]
+    reply, seen = drive(desktop, request("查看当前窗口", provider="claude"), [])
+    assert "未接入" in reply and not seen
+
+
+def test_strict_schema():
+    for bad in [{"action": "shell"}, {"action": "click", "target": 2, "x": 4},
+                {"action": "type_text", "text": "go\n", "target": 1}]:
+        with pytest.raises(ValidationError):
+            DECISION.validate_python(bad)
+
+
+def test_codex_planner(desktop, monkeypatch):
+    from ccode import codex_provider
+
+    async def generate(turn, history, delta, **kw):
+        assert kw["desktop_image"] == desktop.screenshots.latest(CID).path
+        assert turn.mode == "ask" and not turn.use_tools and not history
+        return json.dumps({"action": "done", "summary": "ok"}), {"prompt_tokens": 2}
+
+    monkeypatch.setattr(codex_provider, "generate", generate)
+    desktop.capture_preview(CID)
+    planner = DesktopPlanner(request(provider="codex"))
+    decision = asyncio.run(planner({}, desktop.screenshots.latest(CID).path))
+    assert decision.summary == "ok" and planner.usage["prompt_tokens"] == 2
+
+
+def test_stream_authorize_and_approve(desktop, monkeypatch):
+    import uuid
+    import httpx
+    from ccode import web
+
+    cid = "desktop-test-" + uuid.uuid4().hex
+    monkeypatch.setattr(web, "computer_use", desktop)
+
+    async def plan(self, state, image):
+        assert image is None
+        if state["verified_actions"]:
+            return DECISION.validate_python({"action": "done", "summary": "完成回读"})
+        return DECISION.validate_python({"action": "click", "target": 1})
+    monkeypatch.setattr(DesktopPlanner, "__call__", plan)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
+            body = request().model_dump()
+            body["conversation_id"] = cid
+            task = asyncio.create_task(client.post("/api/chat/stream", json=body))
+            decisions = []
+            for _ in range(250):
+                if task.done():
+                    break
+                state = (await client.get("/api/computer/status", params={"conversation_id": cid})).json()
+                if not state["session"]["authorized_hwnd"] and desktop._session(cid).state == "idle":
+                    auth = await client.post("/api/computer/authorize", json={"conversation_id": cid, "hwnd": 101})
+                    auth.raise_for_status()
+                for card in state["pending_approvals"]:
+                    decisions.append(card["action"])
+                    approved = await client.post("/api/computer/approval", json={
+                        "token": card["token"], "decision": "allow_once", "extra_confirmed": True})
+                    approved.raise_for_status()
+                await asyncio.sleep(.03)
+            response = await asyncio.wait_for(task, 2)
+            assert response.status_code == 200 and "完成回读" in response.text, response.text[-900:]
+            assert decisions == ["observe", "click"]
+            assert len(desktop.adapter.click_calls) == 1
+            assert "s3cr3t" not in response.text
+    asyncio.run(scenario())

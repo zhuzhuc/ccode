@@ -80,6 +80,8 @@ class ComputerApprovalCard:
     risk_level: str
     requires_extra_confirm: bool
     allow_session_scope: bool
+    automatic: bool = False
+    visual_target: dict[str, Any] | None = None
     target: str = ""
     status: Literal["pending", "allowed_once", "allowed_session", "denied", "timed_out", "cancelled"] = "pending"
     created_at: float = field(default_factory=time.time)
@@ -119,6 +121,8 @@ class ApprovalGate:
         data_destination: str,
         target: str = "",
         timeout_s: float | None = None,
+        automatic: bool = False,
+        visual_target: dict[str, Any] | None = None,
     ) -> ComputerApprovalCard:
         risk = classify_action_risk(action, target, purpose)
         now = time.time()
@@ -131,7 +135,9 @@ class ApprovalGate:
             data_destination=data_destination or "仅本机已授权应用（不上传外部服务）",
             risk_level=risk["risk_level"],
             requires_extra_confirm=bool(risk["requires_extra_confirm"]),
-            allow_session_scope=bool(risk["allow_session_scope"]),
+            automatic=automatic,
+            visual_target=visual_target,
+            allow_session_scope=not automatic and bool(risk["allow_session_scope"]),
             target=target,
             created_at=now,
             expires_at=now + (timeout_s if timeout_s is not None else self.default_timeout_s),

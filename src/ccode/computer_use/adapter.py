@@ -189,6 +189,7 @@ class ScreenshotRecord:
     redacted_regions: int
     created_at: float
     expires_at: float
+    masks: tuple[tuple[float, float, float, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -271,7 +272,11 @@ class PrivacyScreenshotManager:
                 os.chmod(dst, 0o600)
             except OSError:
                 pass
-        width, height, masked = self.mask_png_regions(dst, list(privacy_boxes or []))
+        try:
+            width, height, masked = self.mask_png_regions(dst, list(privacy_boxes or []))
+        except Exception:
+            dst.unlink(missing_ok=True)
+            raise
         now = time.time()
         rec = ScreenshotRecord(
             shot_id=shot_id,
@@ -282,6 +287,7 @@ class PrivacyScreenshotManager:
             width=width,
             height=height,
             redacted_regions=masked,
+            masks=tuple(privacy_boxes or ()),
             created_at=now,
             expires_at=now + self.retention_seconds,
         )
@@ -356,6 +362,7 @@ class DesktopAdapter(Protocol):
     def focus_window(self, hwnd: int) -> bool: ...
     def capture_window(self, hwnd: int, dest_dir: Path) -> Path: ...
     def inspect_controls(self, hwnd: int) -> list[UIControl]: ...
+    def point_in_window(self, hwnd: int, x: float, y: float) -> bool: ...
     def ocr_image(self, image_path: Path) -> list[OCRBlock]: ...
     def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool: ...
     def type_text(self, text: str) -> bool: ...
@@ -571,7 +578,14 @@ class SystemDesktopAdapter:
                 'const out = [];'
                 'try {'
                 '  const proc = se.processes.byName(appName);'
-                '  const win = proc.windows[0];'
+                f'  if (Number(proc.unixId()) !== {target.pid}) throw Error("process changed");'
+                f'  const bounds = {json.dumps([target.x, target.y, target.width, target.height])};'
+                '  const matches = proc.windows().filter(w => {'
+                '    const rect = w.position().concat(w.size());'
+                '    return bounds.every((v, i) => Math.abs(rect[i] - v) < 2);'
+                '  });'
+                '  if (matches.length !== 1) throw Error("ambiguous window");'
+                '  const win = matches[0];'
                 '  const elems = win.entireContents().slice(0, 60);'
                 '  for (let i = 0; i < elems.length; i++) {'
                 '    try {'
@@ -705,6 +719,32 @@ class SystemDesktopAdapter:
             except Exception:
                 pass
         return []
+
+    def point_in_window(self, hwnd: int, x: float, y: float) -> bool:
+        if sys.platform == "darwin":
+            script = (
+                'ObjC.import("CoreGraphics");'
+                'const refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly'
+                ' | $.kCGWindowListExcludeDesktopElements, 0);'
+                'const wins = ObjC.deepUnwrap(ObjC.castRefToObject(refs));'
+                f'const x={float(x)}, y={float(y)};'
+                'const hit = wins.find(w => {const r=w.kCGWindowBounds;'
+                'return w.kCGWindowAlpha > 0 && x>=r.X && y>=r.Y && x<r.X+r.Width && y<r.Y+r.Height;});'
+                'String(hit ? hit.kCGWindowNumber : 0);'
+            )
+            result = subprocess.run(["osascript", "-l", "JavaScript", "-e", script],
+                                    capture_output=True, text=True, timeout=4, check=False)
+            return result.returncode == 0 and result.stdout.strip() == str(hwnd)
+        if os.name != "nt":
+            return False
+        import ctypes
+        import ctypes.wintypes as wt
+        ui = ctypes.WinDLL("user32")
+        ui.WindowFromPoint.restype = wt.HWND
+        ui.GetAncestor.restype = wt.HWND
+        ui.GetForegroundWindow.restype = wt.HWND
+        hit = ui.WindowFromPoint(wt.POINT(round(x), round(y)))
+        return bool(hit and ui.GetAncestor(wt.HWND(hit), 2) == hwnd and ui.GetForegroundWindow() == hwnd)
 
     def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool:
         if os.name == "nt":

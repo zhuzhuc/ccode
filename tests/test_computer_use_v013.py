@@ -172,7 +172,7 @@ def test_c01_to_c06_and_c19_coordinates_privacy_redaction_and_retention(tmp_path
     # Real SystemDesktopAdapter discovery check (C01-C06 metadata & displays)
     sys_adapter = SystemDesktopAdapter()
     caps = sys_adapter.platform_capabilities()
-    assert caps["platform"] == ("macos" if sys.platform == "darwin" else sys.platform)
+    assert caps["platform"] == {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
     assert len(sys_adapter.list_displays()) >= 1
 
     # C01-C05 + C19 Privacy masking & bounded retention

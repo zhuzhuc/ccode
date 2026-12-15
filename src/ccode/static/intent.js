@@ -5,6 +5,9 @@
     if (/^(?:hello|hi|hey|你好|您好|嗨|哈喽|谢谢|感谢|thanks|thank you|你是谁|你能做什么)[!！。.?？\s]*$/i.test(text)) return { action: 'chat', useTools: false };
     const explicitNoTools = /不要|不用|别(?:执行|扫描|运行|查|读|改|删|动)|先别|仅(?:解释|说明)|只(?:解释|说明)|\b(?:don't|do not|without running)\b/i.test(text);
     if (explicitNoTools) return { action: 'chat', useTools: false };
+    if (!fileKind && /^(?:@computer\b|@电脑操控|(?:please )?(?:describe|read|inspect|look at) (?:the |my )?(?:current )?(?:screen|window)\b)/i.test(text)) {
+      return { action: 'chat', useTools: true };
+    }
     const clean = text.replace(/[。！!]+$/, '');
     if (/^(?:(?:请|帮我)\s*)?(?:开始扫描|扫描目标|扫描当前目标|扫描\s+https?:\/\/\S+|scan(?: the)? target|start scan|scan\s+https?:\/\/\S+)$/i.test(clean)) {
       return { action: 'scan', useTools: true };

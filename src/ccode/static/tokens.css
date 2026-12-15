@@ -3335,6 +3335,24 @@ body.theme-dark .sb-fail-banner { color: #fca5a5; }
 }
 
 /* v0.1.3 Right-Side Computer Use Panel */
+#cuTaskStatus {
+  border-inline-start: 2px solid var(--link);
+  color: var(--ink);
+  padding: 6px 9px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--link) 7%, transparent);
+}
+.cu-share {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  color: var(--secondary);
+  cursor: pointer;
+}
+.cu-share input { accent-color: var(--action); }
+.cu-ap-card strong { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cu-panel {
   display: flex;
   flex-direction: column;
@@ -3407,6 +3425,24 @@ body.theme-dark .cu-state-badge.is-err { color: #f87171; }
   max-height: 180px;
   object-fit: contain;
   background: #0f172a;
+}
+.cu-visual-target {
+  position: relative;
+  margin: 8px 0;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 6px;
+}
+.cu-visual-target img { display: block; width: 100%; height: auto; }
+.cu-visual-target i {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  outline: 2px solid #c61b39;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #171717;
+  pointer-events: none;
 }
 .cu-preview-meta {
   display: flex;

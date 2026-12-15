@@ -1,0 +1,411 @@
+"""Bounded automation with one authorized foreground window at a time."""
+from __future__ import annotations
+
+import asyncio
+import re
+import threading
+import time
+from collections import Counter
+from urllib.parse import urlsplit
+
+from .adapter import is_sensitive_control, is_sensitive_ocr_text
+from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick
+from .safety import classify_action_risk
+from .visual import locate
+
+_DESKTOP = threading.Lock()
+MAX_ACTIONS = 8
+_SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截图|截屏|截一张图|预览|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
+_QUESTION = re.compile(
+    r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动)|禁止|解释|教程|代码中|"
+    r"(?:编写|开发|优化|修复|重构|设计|写个|写一个).*(?:代码|功能|组件|脚本|界面|按钮|事件|截图|滚动)|"
+    r"\b(?:how (?:to|do|can)|do not|don't|never|explain|implement|example|write (?:a |the )?(?:script|code))\b", re.I)
+_ACT = re.compile(r"点击|单击|点开|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|scroll|type\s|fill)\b", re.I)
+_LOOK = re.compile(r"截图|截屏|截个图|截一张图|(?:查看|看看|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
+_HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
+_SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
+
+
+def intent(request) -> str:
+    if (request.mode != "agent" or not request.use_tools or request.file_id or request.office_files
+            or request.resume_task_id or request.approved_app):
+        return ""
+    text = request.message.strip()
+    explicit = re.match(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", text, re.I)
+    if explicit:
+        text = text[explicit.end():].strip()
+    if not text or _QUESTION.search(text):
+        return ""
+    switching = _SWITCH.search(text) and (explicit or _ACT.search(text) or _LOOK.search(text)
+                or re.search(r"窗口|应用|记事本|浏览器|\b(?:app|window|TextEdit|Notepad)\b", text, re.I))
+    if not explicit and not (switching or _ACT.search(text) or _LOOK.search(text)):
+        return ""
+    if request.sandbox_mode != "computer_use":
+        return "enable" if explicit or switching or _LOOK.search(text) or re.search(r"窗口|屏幕|界面|按钮|button|window", text, re.I) else ""
+    if _SHOT.fullmatch(text) and _LOOK.search(text):
+        return "preview"
+    return "act" if _ACT.search(text) or switching else "observe"
+
+
+class Halt(Exception):
+    """User-facing reason to finish without trying another tool."""
+
+
+def public_controls(controls):
+    counts = Counter(c.control_id for c in controls)
+    return [c for c in controls if c.visible and c.enabled and not c.sensitive
+            and c.control_id and counts[c.control_id] == 1
+            and not is_sensitive_control(c.role, c.name)
+            and not is_sensitive_ocr_text(c.name)][:100]
+
+
+def signature(c):
+    return (c.control_id, c.role, c.name, c.x, c.y, c.width, c.height,
+            c.enabled, c.visible, c.focused, c.sensitive)
+
+
+class DesktopRun:
+    def __init__(self, controller, request, report, planner=None):
+        self.ctrl, self.req, self.report = controller, request, report
+        self.cid = request.conversation_id
+        self.session = controller._session(self.cid)
+        self.planner = planner or DesktopPlanner(request)
+        self.generation = self.session.generation
+        self.cancelled = threading.Event()
+        self.pending = None
+        self.completed = []
+        self.model_called = False
+        self.status = "failed"
+
+    def check(self, *, authorizing=False):
+        s = self.session
+        sandbox = self.ctrl.sandbox
+        if sandbox and (sandbox.is_fail_closed or sandbox.get_mode(self.cid) != "computer_use"):
+            raise Halt("请先在当前对话选择 Computer Use 模式。")
+        if self.cancelled.is_set() or self.ctrl._emergency_stopped_global:
+            raise Halt("桌面任务已停止。")
+        if s.generation != self.generation or (not authorizing and s.state != "running"):
+            raise Halt(s.pause_reason or "窗口授权或任务状态已改变，请重新发起任务。")
+
+    def window(self, focused=False):
+        self.check()
+        win, err = self.ctrl._verify_authorized_window(self.session, require_focused=focused, allow_refocus=False)
+        self.check()
+        if not win or err:
+            raise Halt(err or "请重新授权窗口。")
+        if focused and (not win.active or win.minimized):
+            raise Halt("目标窗口已失焦，未发送输入。")
+        return win
+
+    async def authorize(self):
+        self.check(authorizing=True)
+        s = self.session
+        if not s.authorized_hwnd:
+            self.report("authorize", "请在 Computer 面板选择并授权一个窗口。")
+            if not self.req.stream:
+                raise Halt("请先授权目标窗口，再发送任务。")
+            deadline = time.monotonic() + 90
+            while not s.authorized_hwnd:
+                self.check(authorizing=True)
+                if time.monotonic() >= deadline:
+                    raise Halt("窗口授权已超时。")
+                await asyncio.sleep(.2)
+            if s.generation != self.generation + 1:
+                raise Halt("授权已变更，请重试。")
+            self.generation = s.generation
+        self.check()
+        return await asyncio.to_thread(self.window)
+
+    async def approve(self, action, scope, purpose, destination, target="", marker=None):
+        self.check()
+        if not self.req.stream:
+            raise Halt("请在交互式聊天中审批本次操作。")
+        card = self.ctrl.approvals.create_card(conversation_id=self.cid, action=action,
+            scope=scope, purpose=purpose, data_destination=destination, target=target, automatic=True,
+            visual_target=marker)
+        self.pending = card
+        self.report("approval", "请在 Computer 面板核对本次操作与数据去向。")
+        while card.status == "pending":
+            self.check()
+            if card.is_expired():
+                card.status = "timed_out"
+                break
+            await asyncio.sleep(.15)
+        self.check()
+        if card.status != "allowed_once":
+            if card.status in {"denied", "cancelled"}:
+                self.status = "cancelled"
+            raise Halt("审批超时，已停止。" if card.status == "timed_out" else "操作未获允许，已停止。")
+        return card.token
+
+    async def foreground(self):
+        deadline = time.monotonic() + 30
+        while True:
+            win = await asyncio.to_thread(self.window)
+            if win.active and not win.minimized:
+                return win
+            if time.monotonic() >= deadline:
+                raise Halt("未能确认目标窗口在前台，未发送输入。")
+            self.report("focus", "请在 30 秒内切回授权窗口，保持它在前台。")
+            await asyncio.sleep(.5)
+
+    def capture(self):
+        win = self.window()
+        preview = self.ctrl.capture_preview(self.cid, hwnd=win.hwnd)
+        self.window()
+        rec = self.ctrl.screenshots.get(preview["shot_id"])
+        if not rec or rec.hwnd != win.hwnd or rec.conversation_id != self.cid:
+            raise Halt("截图已失效。")
+        if rec.path.stat().st_size > 8 * 1024 * 1024:
+            raise Halt("截图超过 8 MB，请缩小窗口。")
+        return rec
+
+    async def switch(self, decision, source):
+        name = decision.app.strip().casefold()
+        if (not name or name not in self.req.message.casefold() or not _SWITCH.search(self.req.message)
+                or _HANDOFF.search(name) or is_sensitive_control("", name)):
+            raise Halt("目标应用必须由用户明确指定。")
+        candidates = [w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
+                      if w.hwnd != source.hwnd and name in
+                      {w.app.casefold(), w.app.casefold().removesuffix(".exe"), w.title.casefold()}]
+        self.check()
+        if len(candidates) == 1:
+            dest, = candidates
+            identity, title = dest.identity_fingerprint(), dest.title
+            scope = f"{dest.app}#{dest.hwnd}"
+            purpose = f"从 {source.app} 切换并授权「{title}」。新窗口的数据共享将单独询问。"
+            await self.approve("switch_window", scope, purpose, "仅切换本机窗口", dest.app)
+            self.pending.status = "cancelled"
+            self.pending = None
+
+            def validate(window):
+                self.check()
+                if window.identity_fingerprint() != identity or window.title != title:
+                    raise Halt("下一窗口的身份或标题已改变。")
+
+            await asyncio.to_thread(self.ctrl.authorize_window, self.cid, hwnd=dest.hwnd,
+                                    capture_initial_preview=False, before_authorize=validate, purpose=purpose)
+        else:
+            self.report("authorize", f"请在面板选择并授权下一窗口「{decision.app}」，确认后将切换前台。")
+            deadline = time.monotonic() + 90
+            while self.session.generation == self.generation:
+                self.check()
+                if time.monotonic() >= deadline:
+                    raise Halt("等待下一窗口授权超时。")
+                await asyncio.sleep(.2)
+        if (self.session.generation != self.generation + 1 or self.session.authorized_hwnd == source.hwnd
+                or not self.session.authorized_hwnd or self.session.state != "running"):
+            raise Halt("未取得新的窗口授权，已停止。")
+        self.generation = self.session.generation
+        self.check()
+        self.report("switch", f"正在切换到 {self.session.authorized_app}")
+        switched = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action="switch_app", before_input=self.check)
+        if not switched.get("verified"):
+            self.report("focus", "系统未自动切换，请在 30 秒内切回新授权的窗口。")
+        win = await self.foreground()
+        self.completed.append({"action": "switch_window", "target": decision.app, "app": win.app})
+        self.report("verified", f"已确认新的前台窗口 · {win.app}")
+        return win
+
+    async def share(self, win, dest, remaining):
+        scope = f"{win.app}#{win.hwnd}"
+        sharing = "控件摘要及每步遮挡后的截图（可能含私人信息）" if self.req.computer_images else "可见控件名称与状态（不含截图）"
+        await self.approve("observe", scope, f"仅本次任务，向模型发送任务描述和{sharing}，最多 {remaining} 次。", dest)
+        self.pending.status = "cancelled"
+        self.pending = None
+        return scope
+
+    async def run(self, kind):
+        if not _DESKTOP.acquire(blocking=False):
+            return "已有桌面任务正在执行，请稍后重试。"
+        self.session.task_active = True
+        try:
+            reply = await asyncio.wait_for(self.loop(kind), timeout=300)
+            self.status = "completed"
+            return reply
+        except Halt as exc:
+            if self.generation != self.session.generation:
+                self.status = "cancelled"
+            return str(exc)
+        except asyncio.TimeoutError:
+            return "桌面任务超时，已停止。请检查当前界面。"
+        except Exception as exc:
+            # Provider errors can contain screenshots, control names or request payloads.
+            if getattr(exc, "status_code", None) == 429:
+                return "模型请求受到速率或额度限制，桌面任务已停止。请检查额度后重新发起。"
+            return "无法完成窗口观察或模型规划。请检查系统权限、模型图像支持与返回格式，未重放桌面操作。"
+        finally:
+            self.session.task_active = False
+            self.cancelled.set()
+            if self.pending and self.pending.status in {"pending", "allowed_once"}:
+                self.pending.status = "cancelled"
+            _DESKTOP.release()
+
+    async def plan(self, observation, image):
+        self.check()
+        self.model_called = True
+        task = asyncio.create_task(self.planner(observation, image))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=.2)
+                self.check()
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def loop(self, kind):
+        req = self.req
+        win = await self.authorize()
+        if kind == "preview":
+            await asyncio.to_thread(self.capture)
+            self.report("preview", "已生成本地窗口预览。")
+            return "已截取授权窗口，可在 Computer 面板查看。图片未发送给模型。"
+        if req.provider not in {"ollama", "custom", "openai", "codex", "deepseek", "groq"}:
+            raise Halt("当前模型通道未接入桌面规划。可使用本地截图，或切换至 Codex、Ollama 或 OpenAI 兼容模型。")
+        if (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
+                or is_sensitive_ocr_text(req.message) or _HANDOFF.search(req.message)):
+            raise Halt("任务涉及敏感或高影响操作，请手动接管。")
+        if req.computer_images and req.provider not in {"ollama", "custom", "openai", "codex"}:
+            raise Halt("此通道未启用图片输入，请关闭发送截图后重试。")
+        dest = f"{req.provider} / {req.model}"
+        if req.provider in {"custom", "ollama"}:
+            dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
+        scope = await self.share(win, dest, MAX_ACTIONS + 1)
+        can_switch = kind == "act" and bool(_SWITCH.search(req.message))
+        can_act = kind == "act" and bool(_ACT.search(req.message))
+        previous = None
+        for index in range(MAX_ACTIONS + 1):
+            self.check()
+            self.report("observe", f"第 {index+1} 次观察 · {win.app}")
+            win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+            raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+            if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+                raise Halt("敏感字段拥有焦点，请手动接管。")
+            controls = public_controls(raw_controls)
+            frame = await asyncio.to_thread(self.capture) if req.computer_images else None
+            image = frame.path if frame else None
+            current = await asyncio.to_thread(self.window, kind == "act")
+            if current.title != win.title:
+                raise Halt("观察期间窗口内容已切换，请检查后重新发起任务。")
+            if not controls and not image and (not can_switch or isinstance(previous, SwitchWindow)):
+                raise Halt("窗口没有可读取的控件。可在 Computer 面板启用本次截图分享后重试。")
+            title_in_goal = win.title if win.title and win.title.casefold() in req.message.casefold() else ""
+            observation = {"goal": req.message, "mode": kind, "verified_actions": list(self.completed),
+                           "current_app": win.app, "requested_window": title_in_goal, "switch_window": can_switch,
+                           "visual_click": can_act and bool(frame),
+                           "controls": [{"id": i, "role": c.role[:60], "name": c.name[:100],
+                                         "focused": c.focused, "scrollable": c.scrollable,
+                                         "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)]}
+            self.check()
+            self.report("planning", f"正在分析第 {index+1} 次观察 · {dest}")
+            decision = await self.plan(observation, image)
+            self.check()
+            current = await asyncio.to_thread(self.window, kind == "act")
+            if current.title != win.title:
+                raise Halt("模型分析期间窗口已切换，已丢弃旧计划。")
+            if isinstance(decision, Finish):
+                if decision.action == "handoff":
+                    raise Halt("请手动接管。" + decision.summary)
+                if kind == "act" and not self.completed:
+                    raise Halt("尚未执行任何桌面操作，无法确认任务完成。")
+                return decision.summary
+            if kind != "act" or index >= MAX_ACTIONS:
+                raise Halt("已达到本次任务的操作范围或步数上限，未继续操作。")
+            if isinstance(decision, SwitchWindow):
+                if not can_switch or isinstance(previous, SwitchWindow):
+                    raise Halt("未获跨窗口操作指令或连续切换目标不明确。")
+                win = await self.switch(decision, win)
+                scope = await self.share(win, dest, MAX_ACTIONS - index)
+                previous = decision
+                continue
+            if not can_act:
+                raise Halt("仅允许切换窗口和观察。")
+            same_point = (isinstance(decision, VisualClick) and isinstance(previous, VisualClick)
+                          and abs(decision.x - previous.x) <= 8 and abs(decision.y - previous.y) <= 8)
+            if same_point or (decision == previous and not isinstance(decision, Scroll)):
+                raise Halt("检测到重复操作，已停止以避免重复输入。")
+            previous = decision
+            await self.act(decision, controls, win, scope, frame)
+            await asyncio.sleep(.25)
+
+    async def act(self, decision, controls, win, scope, frame):
+        action = decision.action
+        expected = None
+        visual = None
+        if isinstance(decision, VisualClick):
+            if frame is None:
+                raise Halt("视觉点击需要先授权本次截图分享。")
+            try:
+                visual = locate(win, frame, decision)
+            except ValueError as exc:
+                raise Halt(str(exc)) from exc
+            target = decision.label.strip()
+            if not target or is_sensitive_control("", target) or is_sensitive_ocr_text(target):
+                raise Halt("目标不明确或涉及敏感信息。")
+            for c in controls:
+                if c.x <= visual.screen_x < c.x+c.width and c.y <= visual.screen_y < c.y+c.height:
+                    if classify_action_risk(action, c.name)["risk_level"] != "standard" or _HANDOFF.search(c.name):
+                        raise Halt("落点涉及高风险控件，请手动接管。")
+                    if re.search(r"button|link|checkbox|menuitem", c.role, re.I):
+                        raise Halt("此位置已有可识别的控件，未执行坐标点击。")
+            purpose = f"核对图中标记后点击「{target}」· 横向 {decision.x/10:g}% 纵向 {decision.y/10:g}%"
+        elif isinstance(decision, Scroll):
+            params = {"delta_y": -3 if decision.direction == "down" else 3}
+            purpose = "向下滚动" if decision.direction == "down" else "向上滚动"
+            target = win.app
+        else:
+            if decision.target > len(controls):
+                raise Halt("目标控件已失效。")
+            control = controls[decision.target - 1]
+            expected = signature(control)
+            target = control.name or control.role
+            params = {"control_id": control.control_id}
+            purpose = f"点击 {control.role}「{target}」"
+            if isinstance(decision, TypeText):
+                if not control.focused or not re.search(r"edit|textfield|textarea|input|document|combobox", control.role, re.I):
+                    raise Halt("未确认可编辑字段拥有焦点。")
+                if decision.text not in self.req.message or is_sensitive_ocr_text(decision.text):
+                    raise Halt("只允许输入用户在本次指令中明确提供的非敏感原文。")
+                params["text"] = decision.text
+                purpose = f"在「{target}」输入：{decision.text}"
+        if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
+            raise Halt("目标涉及敏感或高影响操作，已交还用户。")
+        token = await self.approve(action, scope, purpose, "仅操作本机授权窗口", target,
+                                   visual.marker() if visual else None)
+        await self.foreground()
+
+        def validate(ctrl):
+            self.check()
+            x, y = win.x + win.width / 2, win.y + win.height / 2
+            if ctrl is not None:
+                if signature(ctrl) != expected or not ctrl.enabled or ctrl.sensitive or not ctrl.visible:
+                    raise Halt("控件或焦点已变化，未发送输入。")
+                x, y = ctrl.center()
+                if not (win.x <= x < win.x + win.width and win.y <= y < win.y + win.height):
+                    raise Halt("控件不在窗口内。")
+            now = self.window(True)
+            if (now.title, now.x, now.y, now.width, now.height) != (win.title, win.x, win.y, win.width, win.height):
+                raise Halt("窗口标题或位置已变化，未发送输入。")
+            hit_test = getattr(self.ctrl.adapter, "point_in_window", None)
+            if hit_test and not hit_test(win.hwnd, x, y):
+                raise Halt("目标区域被遮挡或已失焦，未发送输入。")
+            self.check()
+
+        self.report("execute", f"执行并验证第 {len(self.completed)+1} 步 · {action}")
+        self.check()
+        if visual:
+            result = await asyncio.to_thread(self.ctrl.visual_click, self.cid, target=visual,
+                                             purpose=purpose, token=token, guard=self.check)
+        else:
+            result = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action=action,
+                params=params, purpose=purpose, approval_token=token, before_input=validate)
+        if self.pending.status == "allowed_once":
+            self.pending.status = "cancelled"
+        self.check()
+        if not result.get("verified"):
+            raise Halt(result.get("reason") or "未验证到操作结果，请检查窗口。不会重复执行。")
+        self.completed.append({"action": action, "target": target[:100]})
+        self.report("verified", f"第 {len(self.completed)} 步已验证 · {action}")
+

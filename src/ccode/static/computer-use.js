@@ -42,6 +42,9 @@
     const meta = STATE_META[stKey] || STATE_META.idle;
     stateBadge.className = 'cu-state-badge' + (meta.cls ? ' ' + meta.cls : '');
     stateBadge.textContent = zh ? meta.zh : meta.en;
+    if (stKey === 'running' && sess.task_active === false) {
+      stateBadge.textContent = zh ? '已授权 · 待命' : 'Authorized · Ready';
+    }
 
     if (appLabel) {
       appLabel.textContent = sess.authorized_app
@@ -72,7 +75,7 @@
       if (prev && prev.url) {
         const maskNote = prev.redacted_regions > 0
           ? (zh ? `已遮挡 ${prev.redacted_regions} 处隐私区` : `${prev.redacted_regions} privacy masks`)
-          : (zh ? '隐私校验通过' : 'Privacy checked');
+          : (zh ? '未检测到遮挡区域，请核对预览' : 'No masks applied. Check the preview.');
         previewWrap.innerHTML =
           `<img class="cu-preview-img" src="${escapeHtml(prev.url)}?t=${Math.floor(prev.created_at || Date.now())}" alt="授权窗口预览">` +
           `<div class="cu-preview-meta"><span>${escapeHtml(prev.app || '')} · ${prev.width}×${prev.height}</span><span>${escapeHtml(maskNote)}</span></div>`;
@@ -127,6 +130,13 @@
       } else {
         approvalBox.hidden = false;
         approvalBox.innerHTML = cards.map(c => {
+          const point = c.visual_target;
+          const visual = c.action === 'visual_click';
+          const marker = visual && /^[a-f0-9]{14}$/.test(point?.shot_id) &&
+            [point.x, point.y].every(n => Number.isInteger(n) && n > 0 && n < 1000)
+            ? `<div class="cu-visual-target"><img alt="${zh ? '待确认的点击位置' : 'Proposed click'}" src="/api/computer/screenshots/${point.shot_id}">` +
+              `<i style="left:${point.x / 10}%;top:${point.y / 10}%" aria-hidden="true"></i></div>`
+            : '';
           const extraCheck = c.requires_extra_confirm
             ? `<label class="cu-ap-extra"><input type="checkbox" class="cu-extra-cb" data-token="${escapeHtml(c.token)}"><span>${escapeHtml(zh ? '我已核对高风险影响并二次确认' : 'I confirm this high-risk action')}</span></label>`
             : '';
@@ -138,13 +148,22 @@
             `<div class="cu-ap-row"><span>${zh ? '范围' : 'Scope'}</span><strong>${escapeHtml(c.scope)}</strong></div>` +
             `<div class="cu-ap-row"><span>${zh ? '用途' : 'Purpose'}</span><strong>${escapeHtml(c.purpose)}</strong></div>` +
             `<div class="cu-ap-row"><span>${zh ? '数据去向' : 'Data'}</span><strong>${escapeHtml(c.data_destination)}</strong></div>` +
+            marker +
             extraCheck +
             `<div class="cu-ap-actions">` +
             `<button type="button" class="cu-btn is-danger" data-cu-decision="deny" data-token="${escapeHtml(c.token)}">${zh ? '拒绝' : 'Deny'}</button>` +
-            `<button type="button" class="cu-btn is-primary" data-cu-decision="allow_once" data-token="${escapeHtml(c.token)}">${zh ? '允许一次' : 'Allow Once'}</button>` +
+            `<button type="button" class="cu-btn is-primary" data-cu-decision="allow_once" data-token="${escapeHtml(c.token)}" ${visual ? 'disabled' : ''}>${zh ? '允许一次' : 'Allow Once'}</button>` +
             sessionBtn +
             `</div></div>`;
         }).join('');
+        approvalBox.querySelectorAll('.cu-visual-target img').forEach(img => {
+          const enable = () => {
+            const button = img.closest('.cu-ap-card')?.querySelector('[data-cu-decision="allow_once"]');
+            if (button && img.naturalWidth > 0) button.disabled = false;
+          };
+          if (img.complete) enable();
+          else img.addEventListener('load', enable, {once:true});
+        });
         approvalBox.querySelectorAll('[data-cu-decision]').forEach(btn => {
           btn.addEventListener('click', async () => {
             const token = btn.dataset.token;
@@ -187,7 +206,9 @@
     }
   }
 
+  let refreshSeq = 0;
   async function refreshComputerPanel(loadWindows = false) {
+    const seq = ++refreshSeq;
     const cid = activeCid();
     try {
       const reqs = [fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid)).then(r => r.ok ? r.json() : null)];
@@ -195,7 +216,7 @@
         reqs.push(fetch('/api/computer/windows').then(r => r.ok ? r.json() : { windows: [] }));
       }
       const [st, winData] = await Promise.all(reqs);
-      if (st) renderComputerPanel(st, winData?.windows);
+      if (st && seq === refreshSeq && cid === activeCid()) renderComputerPanel(st, winData?.windows);
       return st;
     } catch {
       return null;
@@ -244,6 +265,7 @@
           if (typeof toast === 'function') toast(isZh() ? '请先在列表中选择一个窗口' : 'Select a window first', 'inf');
           return;
         }
+        if (typeof ensureConversationId === 'function') ensureConversationId();
         try {
           const r = await fetch('/api/computer/authorize', {
             method: 'POST',
@@ -313,6 +335,39 @@
     });
   }
 
+  globalThis.ccodeShowComputer = () => {
+    const panel = document.getElementById('rightbar');
+    if (!panel) return;
+    if (!panel.classList.contains('open')) {
+      panel.dataset.activeTab = 'computer';
+      openRightbar();
+    } else activateRightbarTab('computer');
+  };
+  globalThis.ccodeResetComputerPanel = () => {
+    ++refreshSeq;
+    const share = document.getElementById('cuShareImage');
+    const label = document.getElementById('cuTaskStatus');
+    const picker = document.getElementById('cuWindowPicker');
+    if (share) share.checked = false;
+    if (picker) picker.value = '';
+    if (label) label.textContent = isZh() ? '选择窗口并授权后，在对话中描述要完成的操作。' :
+      'Authorize a window and describe your task in chat.';
+    renderComputerPanel({}, []);
+    const bar = document.getElementById('rightbar');
+    if (bar?.classList.contains('open') && bar.dataset.activeTab === 'computer') void refreshComputerPanel(true);
+  };
+  globalThis.ccodeComputerProgress = (event, cid) => {
+    if (activeCid() !== cid) return;
+    const label = document.getElementById('cuTaskStatus');
+    const share = document.getElementById('cuShareImage');
+    if (label) label.textContent = event.summary;
+    if (share) share.checked = false;
+    if (event.phase === 'authorize' || event.phase === 'approval' || event.phase === 'preview') {
+      globalThis.ccodeShowComputer();
+    } else if (['end','verified','planning','switch'].includes(event.phase)) {
+      void refreshComputerPanel(false);
+    }
+  };
   globalThis.ccodeRenderComputerPanel = renderComputerPanel;
   globalThis.ccodeRefreshComputerPanel = refreshComputerPanel;
   globalThis.ccodeComputerEmergencyStop = triggerEmergencyStop;

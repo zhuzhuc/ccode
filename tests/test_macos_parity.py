@@ -122,7 +122,7 @@ def test_macos_screenshot_targets_selected_window_or_main_display(tmp_path: Path
     assert not macos_tools.capture_screenshot(tmp_path, 50002)["ok"]
     assert not macos_tools.capture_screenshot(tmp_path, 49999)["ok"]
     assert macos_tools.capture_screenshot(tmp_path)["ok"]
-    assert [command[4:] for command in commands] == [["-l", "48"], ["-l", "48"], ["-m"]]
+    assert [command[4:] for command in commands] == [["-o", "-l", "48"], ["-o", "-l", "48"], ["-m"]]
 
 
 def test_macos_control_routes_window_identity_to_native_action(monkeypatch) -> None:

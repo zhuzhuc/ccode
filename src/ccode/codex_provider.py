@@ -430,7 +430,8 @@ async def prewarm_endpoint():
     return {"ok": True}
 
 
-async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None):
+async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None,
+                   desktop_prompt=None, desktop_image=None):
     from ccode.account_tools import instructions
     async with chat_session() as rpc:
         info = await account(rpc, reuse=prewarm_enabled)
@@ -444,12 +445,15 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         thread = await rpc.call("thread/start", {
             "model": request.model, "modelProvider": _CHAT_PROVIDER, "sandbox": "read-only",
             "approvalPolicy": "never", "ephemeral": True,
-            "developerInstructions": instructions(request)})
+            "developerInstructions": desktop_prompt or instructions(request)})
         tid = thread["thread"]["id"]
         prompt = request.message + getattr(request, "reply_note", "")
         if context:
             prompt = "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\nCurrent message:\n" + prompt
         params = {"threadId": tid, "input": [{"type": "text", "text": prompt}]}
+        if desktop_prompt and desktop_image is not None:
+            # Only the internal observer can supply a registered, masked image.
+            params["input"].append({"type": "localImage", "path": str(desktop_image.resolve())})
         effort = getattr(request, "codex_effort", None) or request.reasoning_effort
         if effort in model["efforts"]:
             params["effort"] = effort
