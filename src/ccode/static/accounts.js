@@ -436,6 +436,7 @@ window.syncProfilePicker = provider => {
       if (typeof claudeCheckedAt !== 'undefined') claudeCheckedAt = 0;
     } else agyData = null;
     $('modelSelect').replaceChildren();
+    window.ccodeSyncSessionSwitch?.({ provider, account_slot: picker.value, model: selectedModel });
     window.ccodeRenderUsage?.();
     loadModels();
   };

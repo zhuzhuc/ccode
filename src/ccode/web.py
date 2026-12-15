@@ -28,7 +28,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, StrictBool
 
-from ccode.account_profile import ProfileMiddleware
+from ccode import __version__ as CCODE_VERSION
+from ccode.account_profile import ProfileMiddleware, profile as account_slot_var
 from ccode import antigravity, claude_provider, codex_provider, account_tools, office
 from ccode.device_summary import (
     approved_target, format_device_summary, pci_summary, project_query, folder_question, list_user_folder, user_folder,
@@ -58,7 +59,8 @@ from ccode.chat_support import (
     _needs_data_rewrite,
     _raw_output_answer,
     _looks_ungrounded,
-    _extract_tool_call
+    _extract_tool_call,
+    set_runtime_stream_sink,
 )
 from ccode.build_info import BUILD_ID
 from ccode.configuration import connect_sqlite, data_dir, env as cfg_env
@@ -111,6 +113,159 @@ from ccode.workspaces import Workspaces
 workspaces = Workspaces(RUN_DIR / '_projects.sqlite3', RUN_DIR / 'worktrees')
 from ccode.usage_tracker import UsageTracker
 usage_tracker = UsageTracker(RUN_DIR / '_usage.sqlite3')
+from ccode.sandbox import ResourceLimits, SandboxManager, normalize_sandbox_mode
+sandbox = SandboxManager(RUN_DIR)
+sandbox.initialize()
+from ccode.project_files import set_pre_write_backup_hook as _set_pre_write_backup_hook
+from ccode.runtime import (
+    AdapterRequest,
+    AgentRuntime,
+    CallableModelAdapter,
+    ToolCallRequest,
+)
+runtime = AgentRuntime(usage_tracker=usage_tracker, sandbox=sandbox)
+set_runtime_stream_sink(runtime.streams)
+
+
+def _sandbox_pre_write_backup(path: Path) -> None:
+    cid = terminal_context.get() or ""
+    if sandbox.is_fail_closed:
+        sandbox.assert_restricted_allowed(conversation_id=cid, action="project_file_write")
+    active = active_task.get()
+    tid = active[1] if active else ""
+    mode = sandbox.get_mode(cid)
+    if mode in {"chat_only", "read_only"}:
+        raise PermissionError(f"当前沙箱模式（{mode}）禁止修改文件。")
+    sandbox.backup_before_write(path, conversation_id=cid, task_id=tid)
+
+
+_set_pre_write_backup_hook(_sandbox_pre_write_backup)
+
+
+def _register_runtime_adapters_and_tools() -> None:
+    """Bind R01 ModelAdapters and R05 ToolRouter tools onto the unified AgentRuntime."""
+
+    async def _run_account_adapter(req: AdapterRequest, emit_delta, emit_reasoning, emit_phase, collect_limits, cancel_ev):
+        raw_req = req.raw_request or ChatRequest(
+            message=req.message,
+            provider=req.provider,
+            model=req.model,
+            conversation_id=req.conversation_id,
+            mode=req.mode,
+            use_tools=req.use_tools,
+            reasoning_effort=req.reasoning_effort,
+            max_output_tokens=req.max_output_tokens,
+            stream=True,
+        )
+        tok = account_slot_var.set(str(req.account_slot or "1"))
+        try:
+            def _on_activity(text: str, key: str = "activity") -> None:
+                emit_reasoning(text, key)
+
+            if req.provider == "antigravity":
+                reply, stats = await antigravity.generate(
+                    raw_req, req.context, emit_delta, activity=_on_activity, progress=emit_phase
+                )
+                return reply, stats or {}
+            if req.provider == "claude":
+                reply, stats = await claude_provider.generate(
+                    raw_req, req.context, emit_delta, progress=emit_phase,
+                    on_limits=collect_limits, activity=_on_activity,
+                )
+                return reply, stats or {}
+            reply, stats = await codex_provider.generate(
+                raw_req, req.context, emit_delta, progress=emit_phase,
+                on_limits=collect_limits, activity=_on_activity,
+            )
+            return reply, stats or {}
+        finally:
+            account_slot_var.reset(tok)
+
+    async def _run_llm_adapter(req: AdapterRequest, emit_delta, emit_reasoning, emit_phase, collect_limits, cancel_ev):
+        raw_req = req.raw_request
+        base_url = (getattr(raw_req, "ollama_url", "") or "").strip() if req.provider in {"ollama", "custom"} else ""
+        api_key = (getattr(raw_req, "api_key", "") or "").strip() if raw_req is not None else ""
+        client = create_llm(provider=req.provider, model=req.model, base_url=base_url, api_key=api_key)
+        messages = [*req.context, {"role": "user", "content": req.message}]
+        emit_phase("waiting")
+        if hasattr(client, "stream_chat"):
+            chunks: list[str] = []
+            async for piece in client.stream_chat(messages):
+                if cancel_ev.is_set():
+                    raise asyncio.CancelledError()
+                if piece:
+                    chunks.append(piece)
+                    emit_delta(piece)
+            return "".join(chunks), dict(getattr(client, "last_usage", {}) or {})
+        reply = await client.chat(messages)
+        if reply:
+            emit_delta(reply)
+        return reply, dict(getattr(client, "last_usage", {}) or {})
+
+    for _prov in ("antigravity", "codex", "claude"):
+        runtime.providers.register_adapter(CallableModelAdapter(_prov, _run_account_adapter))
+    for _prov in ("ollama", "deepseek", "custom"):
+        runtime.providers.register_adapter(CallableModelAdapter(_prov, _run_llm_adapter))
+
+    runtime.tools.register(
+        "list_user_folder",
+        lambda req: list_user_folder(str(req.arguments["folder"])),
+        required_args=("folder",),
+        allowed_modes=("agent", "plan"),
+        requires_permission=True,
+        description="列出已授权的用户系统目录内容（桌面/文档/下载）。",
+    )
+    runtime.tools.register(
+        "read_project_file",
+        lambda req: __import__("ccode.project_files", fromlist=["read_project_file"]).read_project_file(
+            str(req.arguments["path"])
+        ),
+        required_args=("path",),
+        allowed_modes=("agent", "plan"),
+        requires_permission=True,
+        description="在项目路径边界内读取单个文本文件。",
+    )
+    runtime.tools.register(
+        "list_project_files",
+        lambda req: _scan_project_files(req.project_root or str(req.arguments.get("root") or ""), str(req.arguments.get("query") or "")),
+        required_args=(),
+        allowed_modes=("agent", "plan"),
+        requires_permission=True,
+        description="扫描当前项目目录内的文件列表。",
+    )
+    runtime.tools.register(
+        "get_system_overview",
+        lambda req: format_device_summary(_desktop_tools_module()[0].get_system_overview())
+        if _desktop_tools_module()[0] is not None
+        else "当前平台不支持系统概览。",
+        required_args=(),
+        allowed_modes=("agent", "plan"),
+        requires_permission=True,
+        description="读取本机操作系统与硬件概览信息。",
+    )
+
+
+_register_runtime_adapters_and_tools()
+
+
+def _revoke_slot_sessions(provider: str, slot: str) -> None:
+    """Clear temporary read/network/terminal grants and bump generation for sessions bound to a signed-out account slot."""
+    from ccode.terminal import _SESSIONS as _TERM_SESSIONS
+    prov = (provider or "").strip().lower()
+    norm_slot = str(slot or "1")
+    for sess in runtime.sessions.list_sessions():
+        if sess.get("provider") == prov and sess.get("account_slot") == norm_slot:
+            cid = str(sess["conversation_id"])
+            runtime.sessions.revoke_grants(cid)
+            st = runtime.sessions.get(cid)
+            st.generation += 1
+            _read_session_grants.pop(cid, None)
+            sandbox.revoke_all_grants(cid, reason=f"account_sign_out:{prov}#{norm_slot}")
+            term = _TERM_SESSIONS.get(cid)
+            if term is not None:
+                term.revoke_session_grant(None)
+
+
 _workspace_operations = set()
 _workspace_roots = set()
 _chat_tasks: dict[str, asyncio.Task] = {}
@@ -369,6 +524,44 @@ class LocalAuthMiddleware:
         await self.app(scope, receive, send)
 
 
+class RuntimeLifecycleMiddleware:
+    """Syncs provider logout HTTP routes into AgentRuntime (R02/R07/R12) without circular imports."""
+
+    _LOGOUT_ROUTES = {
+        "/api/antigravity/logout": "antigravity",
+        "/api/codex/logout": "codex",
+        "/api/claude/logout": "claude",
+    }
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or (scope.get("method") or "").upper() != "POST":
+            await self.app(scope, receive, send)
+            return
+        provider = self._LOGOUT_ROUTES.get(scope.get("path") or "")
+        if not provider:
+            await self.app(scope, receive, send)
+            return
+        status_holder = [500]
+
+        async def _capture_send(message):
+            if message.get("type") == "http.response.start":
+                status_holder[0] = int(message.get("status") or 500)
+            await send(message)
+
+        await self.app(scope, receive, _capture_send)
+        if 200 <= status_holder[0] < 300:
+            slot = account_slot_var.get()
+            try:
+                await runtime.providers.on_sign_out(provider, slot)
+                _revoke_slot_sessions(provider, slot)
+            except Exception:
+                pass
+
+
+app.add_middleware(RuntimeLifecycleMiddleware)
 app.add_middleware(ProfileMiddleware)
 app.add_middleware(LocalAuthMiddleware)
 
@@ -497,7 +690,9 @@ async def lifespan(_app: FastAPI):
             task.cancel()
         await asyncio.gather(startup, boot_prewarm, *([watchdog] if watchdog is not None else []), *tasks, return_exceptions=True)
         await close_terminals()
+        sandbox.cleanup_all()
         await mcp_manager.close_all()
+        await runtime.pool.close_all()
         await close_http_pools()
 
 
@@ -716,9 +911,11 @@ async def index() -> Response:
 async def app_version() -> dict[str, object]:
     return {
         "app": "ccode",
+        "version": CCODE_VERSION,
+        "runtime_stage": "0.1.2-sandbox-permissions",
         "build_id": BUILD_ID,
         "pid": os.getpid(),
-        "features": ["followup_queue", "structured_directory", "markdown"],
+        "features": ["followup_queue", "structured_directory", "markdown", "unified_runtime", "sandbox_isolation"],
     }
 
 
@@ -1183,17 +1380,25 @@ async def test_model_connection(request: ChatRequest) -> dict[str, object]:
 
         from ccode.llm import is_loopback_url
         want_env = not is_loopback_url(model.base_url)
+        probe_started = time.monotonic()
+        active_slot = account_slot_var.get()
         try:
-            return await _probe(want_env)
+            res = await _probe(want_env)
         except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout, ImportError):
             if want_env:
-                return await _probe(False)
-            raise
+                res = await _probe(False)
+            else:
+                raise
+        latency_ms = int(round((time.monotonic() - probe_started) * 1000))
+        runtime.health.record_success(request.provider, active_slot, latency_ms=latency_ms)
+        return res
     except httpx.HTTPStatusError as exc:
         detail = OpenAICompatProvider._extract_error_detail(exc.response) if isinstance(model, OpenAICompatProvider) else ""
         msg = f"HTTP {exc.response.status_code}" + (f" · {detail}" if detail else "")
+        runtime.health.record_failure(request.provider, account_slot_var.get(), error=HTTPException(exc.response.status_code, msg), model=request.model)
         raise HTTPException(status_code=502, detail=f"接口连接失败：{msg}") from exc
     except Exception as exc:
+        runtime.health.record_failure(request.provider, account_slot_var.get(), error=exc, model=request.model)
         raise HTTPException(status_code=502, detail=f"Model connection failed: {type(exc).__name__}") from exc
     return {"ok": True}
 
@@ -1327,6 +1532,26 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     if await _await_settling_chat_task(cid) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     request = request.model_copy(update={"conversation_id": cid})
+    # S12 fail-closed & 6-mode sandbox enforcement: pure chat always works; restricted ops obey active mode.
+    effective_sandbox_mode = (
+        "chat_only"
+        if sandbox.is_fail_closed
+        else (
+            normalize_sandbox_mode(request.sandbox_mode, fallback_chat_mode=request.mode)
+            if request.sandbox_mode is not None
+            else sandbox.get_mode(cid, fallback_chat_mode=request.mode)
+        )
+    )
+    if sandbox.is_fail_closed:
+        request = request.model_copy(update={"mode": "ask", "use_tools": False, "folder_path": None, "sandbox_mode": "chat_only"})
+    elif effective_sandbox_mode == "chat_only":
+        request = request.model_copy(update={"mode": "ask", "use_tools": False, "folder_path": None, "sandbox_mode": "chat_only"})
+    elif effective_sandbox_mode == "read_only":
+        request = request.model_copy(update={"mode": "plan", "sandbox_mode": "read_only"})
+    else:
+        request = request.model_copy(update={"sandbox_mode": effective_sandbox_mode})
+    if not sandbox.is_fail_closed and request.sandbox_mode is not None and cid not in sandbox._modes:
+        sandbox._modes[cid] = effective_sandbox_mode
     if not request.file_id:
         inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
         if inferred_fid:
@@ -1395,16 +1620,35 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             raise HTTPException(409, '此工作区正在创建或合入，请稍后再试')
         root = _select_project(cid, folder)['root']
         request = request.model_copy(update={'folder_path': root})
+        if not sandbox.is_fail_closed:
+            try:
+                sandbox.authorize_directory(cid, root)
+            except Exception:
+                pass
     current_task = asyncio.current_task()
     project_token = project_root.set(request.folder_path)
     _chat_progress.pop(cid, None)
     _chat_tasks[cid] = current_task
     _chat_finishing.discard(cid)
     token = terminal_context.set(cid)
+    active_slot = account_slot_var.get()
+    runtime.providers.set_active_slot(request.provider, active_slot)
+    attachments = [f for f in [request.file_id, *(request.office_files or [])] if f]
+    runtime.sessions.configure(
+        cid,
+        provider=request.provider,
+        account_slot=active_slot,
+        model=request.model,
+        mode=request.mode,
+        project_root=request.folder_path,
+        attachments=attachments,
+    )
+    session_gen = runtime.sessions.snapshot_generation(cid)
     studio_token = None
     task_id = None
     task_status, task_response = 'failed', ''
     studio_finished = False
+    stale_discarded = False
     display_result = None
     try:
         try:
@@ -1417,6 +1661,15 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             task['isolation'] = isolation
             studio.save(task)
         studio_token = active_task.set((studio, task_id))
+        runtime.tasks.create(
+            cid,
+            task_id=task_id,
+            provider=request.provider,
+            model=request.model,
+            account_slot=active_slot,
+            asyncio_task=current_task,
+        )
+        runtime.streams.begin(cid, task_id, provider=request.provider, model=request.model)
         history_start = len(conversations[cid])
         turn_started = time.monotonic()
         from ccode.conversations import StoredConversation
@@ -1433,6 +1686,32 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
             result = await _chat_turn(request)
             _chat_finishing.add(cid)
+            if not runtime.sessions.accepts_write(
+                cid,
+                expected_generation=session_gen,
+                expected_provider=request.provider,
+                expected_slot=active_slot,
+            ):
+                stale_discarded = True
+                task_status = "cancelled"
+                hist_obj = conversations.get(cid)
+                if isinstance(hist_obj, StoredConversation):
+                    hist_obj.pending.clear()
+                elif isinstance(hist_obj, list) and len(hist_obj) > history_start:
+                    del hist_obj[history_start:]
+                stream_timing = runtime.streams.interrupt(cid, reason="session_switched")
+                runtime.tasks.finish(task_id, state="cancelled")
+                await asyncio.to_thread(studio.finish, task_id, "cancelled", "")
+                studio_finished = True
+                return {
+                    "conversation_id": cid,
+                    "response": "",
+                    "status": "discarded",
+                    "stale_discarded": True,
+                    "auto_resend_blocked": True,
+                    "task_id": task_id,
+                    "timing": stream_timing,
+                }
             result["status"] = result.get("status", "completed")
             result["task_id"] = task_id
             if request.folder_path:
@@ -1451,6 +1730,15 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 account_context(conversations[cid], result.setdefault("telemetry", {}))
             if result.get("local_only"):
                 # Local hardware summaries have no model usage or generation rate.
+                stream_timing = runtime.streams.complete(cid, response=task_response)
+                runtime.tasks.finish(task_id, state="completed")
+                result["runtime"] = {
+                    "task_id": task_id,
+                    "event_seq": runtime.event_bus.last_seq(cid),
+                    "timing": stream_timing,
+                    "account_slot": active_slot,
+                    "generation": session_gen,
+                }
                 display_result = result
                 return result
             elapsed_s = max(0.05, time.monotonic() - turn_started)
@@ -1483,6 +1771,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
             tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
             reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
+            stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
+            runtime.tasks.finish(task_id, state="completed")
+            runtime.health.record_success(
+                request.provider,
+                active_slot,
+                latency_ms=stream_timing.get("first_token_ms") or int(elapsed_s * 1000),
+            )
             result["telemetry"] = {
                 "rounds": rounds,
                 "steps": step_count,
@@ -1501,16 +1796,29 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 **result.get("telemetry", {}),
                 "duration_ms": int(elapsed_s * 1000),
                 "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
+                "prep_ms": stream_timing.get("prep_ms"),
+                "first_token_ms": stream_timing.get("first_token_ms"),
+                "approval_wait_ms": stream_timing.get("approval_wait_ms"),
+                "generation_ms": stream_timing.get("generation_ms"),
+            }
+            result["runtime"] = {
+                "task_id": task_id,
+                "event_seq": runtime.event_bus.last_seq(cid),
+                "timing": stream_timing,
+                "account_slot": active_slot,
+                "generation": session_gen,
             }
             try:
-                usage_tracker.record(
+                runtime.usage.record_turn(
                     provider=request.provider,
                     model=request.model,
+                    account_slot=active_slot,
+                    conversation_id=cid,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=out_tokens,
                     cached_tokens=cached_tokens,
-                    duration_ms=int(elapsed_s * 1000),
-                    conversation_id=cid,
+                    estimated=not bool(real_in or real_out),
+                    timing=stream_timing,
                 )
             except Exception:
                 pass
@@ -1523,15 +1831,56 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         except asyncio.CancelledError:
             _chat_finishing.add(cid)
             task_status = "cancelled"
+            if task_id is not None:
+                runtime.tasks.cancel(task_id)
+            stream_timing = runtime.streams.interrupt(cid, reason="cancelled")
             response = "已停止本轮任务。" if re.search(r"[\u4e00-\u9fff]", request.message) else "Turn stopped."
+            if not runtime.sessions.accepts_write(
+                cid,
+                expected_generation=session_gen,
+                expected_provider=request.provider,
+                expected_slot=active_slot,
+            ):
+                stale_discarded = True
+                hist_obj = conversations.get(cid)
+                if isinstance(hist_obj, StoredConversation):
+                    hist_obj.pending.clear()
+                elif isinstance(hist_obj, list) and len(hist_obj) > history_start:
+                    del hist_obj[history_start:]
+                return {
+                    "response": response,
+                    "conversation_id": cid,
+                    "status": "cancelled",
+                    "stale_discarded": True,
+                    "auto_resend_blocked": True,
+                    "task_id": task_id,
+                    "timing": stream_timing,
+                    "steps": [],
+                    "tool_calls": 0,
+                }
             if len(conversations[cid]) == history_start:
                 conversations[cid].append({"role": "user", "content": request.message})
             conversations[cid].append({"role": "assistant", "content": response})
-            display_result = {"response": response, "conversation_id": cid, "status": "cancelled", 'history_seq': len(conversations[cid]), 'user_seq': history_start + 1,
-                              'task_id': task_id, "steps": _chat_progress.get(cid, {}).get("steps", []), "tool_calls": 0}
+            display_result = {
+                "response": response,
+                "conversation_id": cid,
+                "status": "cancelled",
+                "auto_resend_blocked": True,
+                "timing": stream_timing,
+                "history_seq": len(conversations[cid]),
+                "user_seq": history_start + 1,
+                "task_id": task_id,
+                "steps": _chat_progress.get(cid, {}).get("steps", []),
+                "tool_calls": 0,
+            }
             return display_result
-        except Exception:
+        except Exception as exc:
             _chat_finishing.add(cid)
+            err_info = runtime.errors.classify(exc, provider=request.provider, model=request.model)
+            runtime.health.record_failure(request.provider, active_slot, error=err_info, model=request.model)
+            runtime.streams.interrupt(cid, reason=err_info.category, error=err_info)
+            if task_id is not None:
+                runtime.tasks.finish(task_id, state="failed", error=err_info)
             if len(conversations[cid]) > history_start:
                 conversations[cid].append({"role": "observation", "content": "This turn failed before completion."})
             raise
@@ -1546,7 +1895,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                         pass
                 from ccode.conversations import StoredConversation
                 history = conversations.get(cid)
-                if history is not None:
+                if history is not None and not stale_discarded:
                     if isinstance(history, StoredConversation):
                         try:
                             history.flush()
@@ -1562,6 +1911,11 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             try:
                 _progress_done(cid)
             finally:
+                if task_id is not None and (effective_sandbox_mode == "isolated" or task_status in {"cancelled", "failed"}):
+                    try:
+                        sandbox.cleanup_task(task_id, conversation_id=cid, reason=f"turn_{task_status}")
+                    except Exception:
+                        pass
                 if _chat_tasks.get(cid) is current_task:
                     _chat_tasks.pop(cid, None)
                 _chat_finishing.discard(cid)
@@ -1617,9 +1971,11 @@ async def stream_chat(request: ChatRequest, http_request: Request) -> StreamingR
                     try:
                         yield encode("done", task.result())
                     except HTTPException as error:
-                        yield encode("error", {"detail": error.detail, "status": error.status_code})
-                    except Exception:
-                        yield encode("error", {"detail": "Chat failed; please retry."})
+                        err_info = runtime.errors.classify(error, provider=request.provider, model=request.model)
+                        yield encode("error", {"detail": error.detail, "status": error.status_code, "error": err_info.to_dict()})
+                    except Exception as exc:
+                        err_info = runtime.errors.classify(exc, provider=request.provider, model=request.model)
+                        yield encode("error", {"detail": "Chat failed; please retry.", "error": err_info.to_dict()})
                     break
                 try:
                     await asyncio.wait_for(waiter.wait(), timeout=0.5)
@@ -1659,12 +2015,23 @@ async def steer_chat(conversation_id: str, request: SteerRequest) -> dict[str, s
 
 
 @app.post("/api/chat/{conversation_id}/cancel")
-async def cancel_chat(conversation_id: str) -> dict[str, str]:
+async def cancel_chat(conversation_id: str) -> dict[str, object]:
+    active_rt = runtime.tasks.active_for(conversation_id)
+    rt_asyncio_task = active_rt._asyncio_task if active_rt is not None else None
+    if active_rt is not None:
+        runtime.tasks.cancel(active_rt.task_id)
+    for prof in runtime.providers.list_providers():
+        adapter = runtime.providers.get_adapter(prof["provider"])
+        if adapter is not None:
+            adapter.cancel(conversation_id)
     task = _chat_tasks.get(conversation_id)
-    if task:
-        task.cancel()
-        return {"status": "cancelling"}
-    return {"status": "idle"}
+    if task is not None:
+        if task is not rt_asyncio_task:
+            task.cancel()
+        return {"status": "cancelling", "auto_resend_blocked": True}
+    if active_rt is not None:
+        return {"status": "cancelling", "auto_resend_blocked": True}
+    return {"status": "idle", "auto_resend_blocked": False}
 
 
 def account_context(history, stats=None):
@@ -1738,10 +2105,25 @@ async def read_decision(decision: ReadDecision):
     if decision.allow and cid:
         if eff_scope == "session_all":
             _read_session_grants.setdefault(cid, {})["*"] = "全部本机读取"
+            runtime.sessions.grant_temporary(cid, "*")
             remembered = True
         elif eff_scope == "item" and grant_key:
             _read_session_grants.setdefault(cid, {})[grant_key] = label or grant_key
+            runtime.sessions.grant_temporary(cid, grant_key)
             remembered = True
+    try:
+        sandbox.audit.record(
+            conversation_id=cid,
+            event_type="approval",
+            category="read_permission",
+            action="read_decision",
+            decision="allowed" if decision.allow else "denied",
+            target=label or grant_key,
+            mode=sandbox.get_mode(cid),
+            details={"scope": eff_scope if decision.allow else "denied", "remembered": remembered, "grant_key": grant_key},
+        )
+    except Exception:
+        pass
     pending.set_result(decision.allow)
     return {"ok": True, "remembered": remembered, "scope": eff_scope if decision.allow else "denied"}
 
@@ -1769,6 +2151,22 @@ async def revoke_read_grants(conversation_id: str, body: RevokeReadGrantRequest 
                 _read_session_grants.pop(conversation_id, None)
         else:
             _read_session_grants.pop(conversation_id, None)
+    runtime.sessions.revoke_grants(conversation_id, body.grant_key if (body and body.grant_key) else None)
+    if not (body and body.grant_key):
+        sandbox.revoke_all_grants(conversation_id, reason="user_revoke_read_grants")
+    else:
+        try:
+            sandbox.audit.record(
+                conversation_id=conversation_id,
+                event_type="revoke",
+                category="read_permission",
+                action="revoke_read_grant",
+                decision="revoked",
+                target=body.grant_key,
+                mode=sandbox.get_mode(conversation_id),
+            )
+        except Exception:
+            pass
     return {"ok": True, "remaining": sorted(_read_session_grants.get(conversation_id, {}).keys())}
 
 
@@ -1807,6 +2205,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     pending = asyncio.get_running_loop().create_future()
     _read_prompts[token] = (pending, cid, resolved_key, label)
     try:
+        runtime.streams.begin_approval_wait(cid, label=label)
         _progress_delta(cid, {
             "readApproval": token,
             "label": label,
@@ -1819,6 +2218,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     except asyncio.TimeoutError:
         return False
     finally:
+        runtime.streams.end_approval_wait(cid)
         _read_prompts.pop(token, None)
 
 
@@ -2645,10 +3045,458 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
     )
     results = await asyncio.gather(*tasks, return_exceptions=True)
     accounts = [r for r in results if isinstance(r, dict)]
+    for acc in accounts:
+        prov = str(acc.get("provider") or "")
+        slot = str(acc.get("slot") or "1")
+        if prov:
+            runtime.providers.update_auth(
+                prov,
+                slot,
+                logged_in=bool(acc.get("loggedIn")),
+                account_label=str(acc.get("email") or acc.get("label") or ""),
+                plan=str(acc.get("plan") or ""),
+            )
+            runtime.usage.update_quota(
+                prov,
+                slot,
+                windows=list(acc.get("windows") or []),
+                plan=str(acc.get("plan") or ""),
+                blocked=bool(acc.get("blocked")),
+            )
     payload = {"accounts": accounts, "updated_at": time.time()}
     _ACCOUNTS_QUOTA_CACHE["at"] = time.monotonic()
     _ACCOUNTS_QUOTA_CACHE["data"] = payload
     return payload
+
+
+def _detect_provider_auth_state(provider: str, slot: str = "1") -> bool:
+    """Fast local truth check for whether a provider slot currently has credentials/login."""
+    prov = (provider or "ollama").strip().lower()
+    cached = runtime.providers.auth_info(prov, slot)
+    if cached.get("updated_at"):
+        return bool(cached.get("logged_in"))
+    from ccode.configuration import data_dir as _data_dir, list_saved_credentials
+    from ccode.account_profile import directory as _prof_dir, profile as _prof_var
+    if prov in {"codex", "claude", "antigravity"}:
+        base = _data_dir(str(Path.home() / ".ccode")).expanduser().resolve()
+        tok = _prof_var.set(str(slot or "1"))
+        try:
+            if prov == "codex":
+                return (base / _prof_dir("codex-account") / "auth.json").is_file()
+            if prov == "claude":
+                return (base / _prof_dir("claude-account") / "credentials.json").is_file()
+            home = base / _prof_dir("antigravity-account")
+            return home.is_dir() and any(home.iterdir())
+        finally:
+            _prof_var.reset(tok)
+    if prov in {"deepseek", "custom", "openai"}:
+        try:
+            saved = list_saved_credentials()
+            if isinstance(saved, dict) and saved.get(prov):
+                return bool(saved[prov].get("configured") or saved[prov].get("has_key"))
+            if isinstance(saved, list):
+                for item in saved:
+                    if isinstance(item, dict) and item.get("provider") == prov:
+                        return bool(item.get("configured") or item.get("has_key"))
+        except Exception:
+            pass
+        if prov == "deepseek" and (os.environ.get("DEEPSEEK_API_KEY") or "").strip():
+            return True
+        return False
+    # Ollama local server: healthy unless explicitly marked offline
+    health = runtime.health.get("ollama", "1")
+    return health.get("status") != "offline"
+
+
+class SessionSwitchRequest(BaseModel):
+    provider: str | None = None
+    account_slot: str | None = None
+    model: str | None = None
+    mode: str | None = None
+
+
+class RuntimeHealthCheckRequest(BaseModel):
+    provider: str = "ollama"
+    model: str = ""
+    ollama_url: str = "http://127.0.0.1:11434"
+    api_key: str = ""
+
+
+@app.get("/api/runtime/status")
+async def runtime_status() -> dict[str, object]:
+    return {
+        **runtime.status(),
+        "tools": runtime.tools.list_tools(),
+    }
+
+
+@app.get("/api/runtime/capabilities")
+async def runtime_capabilities(
+    provider: str = "ollama",
+    model: str = "",
+    mode: str = "agent",
+    conversation_id: str | None = None,
+    authenticated: bool | None = None,
+) -> dict[str, object]:
+    slot = account_slot_var.get()
+    authed = _detect_provider_auth_state(provider, slot) if authenticated is None else bool(authenticated)
+    has_workspace = bool(conversation_id and project_store.get(conversation_id))
+    sess = runtime.sessions.get(conversation_id) if conversation_id else None
+    has_office = bool(
+        sess and any(fid in files and office.kind(files[fid]) in office.FORMATS for fid in sess.attachments)
+    )
+    sb_mode = sandbox.get_mode(conversation_id, fallback_chat_mode=mode) if conversation_id else normalize_sandbox_mode(None, fallback_chat_mode=mode)
+    cap_report = runtime.capabilities.evaluate(
+        provider,
+        model,
+        authenticated=authed,
+        mode=mode,
+        has_workspace=has_workspace,
+        has_office_attachment=has_office,
+        sandbox_mode=sb_mode,
+        sandbox_fail_closed=sandbox.is_fail_closed,
+    )
+    cap_report["health"] = runtime.health.get(provider, slot)
+    cap_report["account_slot"] = slot
+    cap_report["sandbox_mode"] = sb_mode
+    cap_report["sandbox_fail_closed"] = sandbox.is_fail_closed
+    return cap_report
+
+
+@app.get("/api/runtime/capabilities/matrix")
+async def runtime_capabilities_matrix(
+    mode: str = "agent",
+    conversation_id: str | None = None,
+) -> dict[str, object]:
+    slot = account_slot_var.get()
+    has_workspace = bool(conversation_id and project_store.get(conversation_id))
+    defaults = {
+        "codex": "gpt-5.3-codex",
+        "claude": "claude-sonnet-4-6",
+        "antigravity": "gemini-2.5-pro",
+        "deepseek": "deepseek-chat",
+        "ollama": "qwen2.5:7b",
+    }
+    states: dict[str, dict[str, object]] = {}
+    for prov, default_model in defaults.items():
+        auth_info = runtime.providers.auth_info(prov, slot)
+        models = auth_info.get("models") or []
+        authed = _detect_provider_auth_state(prov, slot)
+        states[prov] = {
+            "model": (models[0] if models else default_model) if authed else "",
+            "authenticated": authed,
+            "mode": mode,
+            "has_workspace": has_workspace,
+            "has_office_attachment": False,
+        }
+    return {
+        "version": CCODE_VERSION,
+        "account_slot": slot,
+        "mode": mode,
+        "matrix": runtime.capabilities.matrix(states),
+    }
+
+
+@app.get("/api/runtime/events/{conversation_id}")
+async def runtime_events(conversation_id: str, since_seq: int = 0, limit: int = 200) -> dict[str, object]:
+    return {
+        "conversation_id": conversation_id,
+        "last_seq": runtime.event_bus.last_seq(conversation_id),
+        "events": runtime.event_bus.history(conversation_id, since_seq=since_seq, limit=limit),
+    }
+
+
+@app.get("/api/runtime/health")
+async def runtime_health() -> dict[str, object]:
+    return {"health": runtime.health.snapshot()}
+
+
+@app.post("/api/runtime/health/check")
+async def runtime_health_check(body: RuntimeHealthCheckRequest) -> dict[str, object]:
+    prov = (body.provider or "ollama").strip().lower()
+    slot = account_slot_var.get()
+
+    async def _check() -> bool:
+        if prov in {"codex", "claude", "antigravity"}:
+            return _detect_provider_auth_state(prov, slot)
+        if prov in {"ollama", "deepseek", "custom"}:
+            req = ChatRequest(
+                message="health check",
+                provider=prov,
+                model=body.model,
+                ollama_url=body.ollama_url,
+                api_key=body.api_key,
+            )
+            res = await test_model_connection(req)
+            return bool(res.get("ok"))
+        return False
+
+    record = await runtime.health.probe(prov, slot, _check, model=body.model or None)
+    return {"health": record}
+
+
+@app.get("/api/runtime/sessions")
+async def runtime_sessions_list() -> dict[str, object]:
+    return {"sessions": runtime.sessions.list_sessions()}
+
+
+@app.get("/api/runtime/sessions/{conversation_id}")
+async def runtime_session_get(conversation_id: str) -> dict[str, object]:
+    return {"session": runtime.sessions.get(conversation_id).to_dict()}
+
+
+@app.post("/api/runtime/sessions/{conversation_id}/switch")
+async def runtime_session_switch(conversation_id: str, body: SessionSwitchRequest) -> dict[str, object]:
+    prev = runtime.sessions.get(conversation_id)
+    prev_account = (prev.provider, prev.account_slot)
+    st = runtime.sessions.configure(
+        conversation_id,
+        provider=body.provider,
+        account_slot=body.account_slot,
+        model=body.model,
+        mode=body.mode,
+    )
+    if (st.provider, st.account_slot) != prev_account:
+        from ccode.terminal import _SESSIONS as _TERM_SESSIONS
+        _read_session_grants.pop(conversation_id, None)
+        sandbox.revoke_all_grants(conversation_id, reason="account_switch")
+        term = _TERM_SESSIONS.get(conversation_id)
+        if term is not None:
+            term.revoke_session_grant(None)
+        await antigravity.invalidate_conversation(conversation_id)
+        await runtime.pool.invalidate_conversation(conversation_id)
+    return {"ok": True, "session": st.to_dict()}
+
+
+@app.post("/api/runtime/sessions/{conversation_id}/revoke-grants")
+async def runtime_session_revoke_grants(conversation_id: str) -> dict[str, object]:
+    from ccode.terminal import _SESSIONS as _TERM_SESSIONS
+    runtime.sessions.revoke_grants(conversation_id)
+    _read_session_grants.pop(conversation_id, None)
+    revoked = sandbox.revoke_all_grants(conversation_id, reason="session_revoke_grants")
+    term = _TERM_SESSIONS.get(conversation_id)
+    if term is not None:
+        term.revoke_session_grant(None)
+    return {"ok": True, "session": runtime.sessions.get(conversation_id).to_dict(), "sandbox_revoked": revoked}
+
+
+@app.get("/api/runtime/tasks")
+async def runtime_tasks_list(conversation_id: str | None = None, limit: int = 50) -> dict[str, object]:
+    return {"tasks": runtime.tasks.list_tasks(conversation_id=conversation_id, limit=limit)}
+
+
+@app.post("/api/runtime/tasks/{task_id}/pause")
+async def runtime_task_pause(task_id: str) -> dict[str, object]:
+    task = runtime.tasks.pause(task_id)
+    if task is None:
+        raise HTTPException(409, "任务不存在或当前不可暂停。")
+    return {"ok": True, "task": task.to_dict()}
+
+
+@app.post("/api/runtime/tasks/{task_id}/resume")
+async def runtime_task_resume(task_id: str) -> dict[str, object]:
+    task = runtime.tasks.resume(task_id)
+    if task is None:
+        raise HTTPException(409, "任务不存在、未暂停或已过期。")
+    return {"ok": True, "task": task.to_dict()}
+
+
+@app.post("/api/runtime/tasks/{task_id}/cancel")
+async def runtime_task_cancel(task_id: str) -> dict[str, object]:
+    task = runtime.tasks.cancel(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在。")
+    return {"ok": True, "task": task.to_dict()}
+
+
+@app.get("/api/runtime/usage")
+async def runtime_usage_summary() -> dict[str, object]:
+    return runtime.usage.summary()
+
+
+# ─── v0.1.2 Stage 2: Sandbox Isolation & Permission System (S01-S12) ─────────
+
+class SandboxModeRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    mode: Literal["chat_only", "read_only", "workspace", "office", "computer_use", "isolated"]
+
+
+class SandboxPathCheckRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    path: str = Field(..., min_length=1, max_length=4096)
+    write: bool = False
+
+
+class SandboxNetworkGrantRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    target: str = Field(..., min_length=1, max_length=1024)
+    purpose: str = Field(..., min_length=1, max_length=512)
+    ttl_s: float | None = Field(default=3600.0, ge=1.0, le=86400.0)
+
+
+class SandboxNetworkCheckRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    target: str = Field(..., min_length=1, max_length=1024)
+    purpose: str = Field(default="", max_length=512)
+    is_model_endpoint: bool = False
+
+
+class SandboxNetworkRevokeRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    host: str | None = Field(default=None, max_length=512)
+
+
+class SandboxRevokeAllRequest(BaseModel):
+    conversation_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(default="user_revoke", max_length=128)
+
+
+class SandboxRestoreBackupRequest(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=128)
+
+
+class SandboxExecRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    argv: list[str] = Field(..., min_length=1, max_length=32)
+    timeout_s: float = Field(default=15.0, ge=0.2, le=120.0)
+    cpu_seconds: int = Field(default=15, ge=1, le=120)
+    memory_mb: int = Field(default=512, ge=64, le=4096)
+    allow_network: bool | None = None
+
+
+@app.get("/api/sandbox/status")
+async def sandbox_status(conversation_id: str | None = None) -> dict[str, object]:
+    selected = project_store.get(conversation_id) if conversation_id else None
+    if selected and conversation_id and not sandbox.is_fail_closed:
+        roots = sandbox._authorized_dirs.get(conversation_id, [])
+        p = Path(selected["root"]).expanduser().resolve(strict=False)
+        if p not in roots:
+            sandbox._authorized_dirs.setdefault(conversation_id, []).append(p)
+    st = sandbox.runtime_status(conversation_id)
+    st["backups_count"] = len(sandbox.backups.list_backups(conversation_id=conversation_id, limit=20)) if not sandbox.is_fail_closed else 0
+    return st
+
+
+@app.post("/api/sandbox/mode")
+async def sandbox_set_mode(body: SandboxModeRequest) -> dict[str, object]:
+    try:
+        policy = sandbox.set_mode(body.conversation_id, body.mode)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    return {"ok": True, "mode": policy.id, "policy": policy.to_dict(), "status": sandbox.runtime_status(body.conversation_id)}
+
+
+@app.post("/api/sandbox/check-path")
+async def sandbox_check_path(body: SandboxPathCheckRequest) -> dict[str, object]:
+    selected = project_store.get(body.conversation_id)
+    extra_root = selected["root"] if selected else None
+    decision = sandbox.check_file_access(body.conversation_id, body.path, write=body.write, extra_root=extra_root)
+    return decision.to_dict()
+
+
+@app.get("/api/sandbox/network")
+async def sandbox_network_list(conversation_id: str) -> dict[str, object]:
+    return {"conversation_id": conversation_id, "grants": sandbox.network.list_grants(conversation_id)}
+
+
+@app.post("/api/sandbox/network/grant")
+async def sandbox_network_grant(body: SandboxNetworkGrantRequest) -> dict[str, object]:
+    try:
+        grant = sandbox.grant_network(body.conversation_id, body.target, purpose=body.purpose, ttl_s=body.ttl_s)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "grant": grant.to_dict()}
+
+
+@app.post("/api/sandbox/network/revoke")
+async def sandbox_network_revoke(body: SandboxNetworkRevokeRequest) -> dict[str, object]:
+    removed = sandbox.network.revoke(body.conversation_id, body.host)
+    sandbox.audit.record(
+        conversation_id=body.conversation_id,
+        event_type="revoke",
+        category="network",
+        action="revoke_network_grant",
+        decision="revoked",
+        target=body.host or "*",
+        mode=sandbox.get_mode(body.conversation_id),
+        details={"removed": removed},
+    )
+    return {"ok": True, "removed": removed, "remaining": sandbox.network.list_grants(body.conversation_id)}
+
+
+@app.post("/api/sandbox/network/check")
+async def sandbox_network_check(body: SandboxNetworkCheckRequest) -> dict[str, object]:
+    decision = sandbox.check_network_access(
+        body.conversation_id,
+        body.target,
+        purpose=body.purpose,
+        is_model_endpoint=body.is_model_endpoint,
+    )
+    return decision.to_dict()
+
+
+@app.post("/api/sandbox/grants/revoke")
+async def sandbox_revoke_all_grants(body: SandboxRevokeAllRequest) -> dict[str, object]:
+    from ccode.terminal import _SESSIONS as _TERM_SESSIONS
+    cid = body.conversation_id
+    runtime.sessions.revoke_grants(cid)
+    _read_session_grants.pop(cid, None)
+    term = _TERM_SESSIONS.get(cid)
+    if term is not None:
+        term.revoke_session_grant(None)
+    revoked = sandbox.revoke_all_grants(cid, reason=body.reason)
+    return {"ok": True, "revoked": revoked, "status": sandbox.runtime_status(cid)}
+
+
+@app.get("/api/sandbox/audit")
+async def sandbox_audit_log(
+    conversation_id: str | None = None,
+    event_type: str | None = None,
+    limit: int = 50,
+) -> dict[str, object]:
+    return {"entries": sandbox.audit.query(conversation_id=conversation_id, event_type=event_type, limit=limit)}
+
+
+@app.get("/api/sandbox/backups")
+async def sandbox_backups_list(conversation_id: str | None = None, limit: int = 30) -> dict[str, object]:
+    return {"backups": sandbox.backups.list_backups(conversation_id=conversation_id, limit=limit)}
+
+
+@app.post("/api/sandbox/backups/{backup_id}/restore")
+async def sandbox_backup_restore(backup_id: str, body: SandboxRestoreBackupRequest | None = None) -> dict[str, object]:
+    try:
+        return sandbox.restore_backup(backup_id, conversation_id=body.conversation_id if body else None)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(410, str(exc)) from exc
+
+
+@app.post("/api/sandbox/exec")
+async def sandbox_exec(body: SandboxExecRequest) -> dict[str, object]:
+    task_id = f"sbexec-{uuid.uuid4().hex[:10]}"
+    limits = ResourceLimits(
+        cpu_seconds=body.cpu_seconds,
+        memory_mb=body.memory_mb,
+        wall_timeout_s=body.timeout_s,
+    )
+    try:
+        res = await sandbox.run_isolated_command(
+            body.argv,
+            conversation_id=body.conversation_id,
+            task_id=task_id,
+            limits=limits,
+            allow_network=body.allow_network,
+        )
+        return res.to_dict()
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    finally:
+        sandbox.cleanup_task(task_id, conversation_id=body.conversation_id, reason="exec_finished")
 
 
 @app.get("/api/chat/{conversation_id}/memory")
@@ -3184,10 +4032,28 @@ async def terminal_state(since: int = 0, session_id: str | None = None) -> dict[
 
 @app.post("/api/terminal/run")
 async def terminal_run(request: TerminalRunRequest) -> dict[str, object]:
+    cid = request.session_id or ""
+    if sandbox.is_fail_closed:
+        raise HTTPException(403, f"沙箱隔离未就绪，已禁用终端命令执行（仅保留纯聊天）：{sandbox._init_error or ''}")
+    if cid and sandbox.get_mode(cid) in {"chat_only", "read_only"}:
+        raise HTTPException(403, f"当前沙箱模式（{sandbox.get_mode(cid)}）禁止执行终端命令。")
     if request.session_id in _workspace_operations or resolve_project(request.session_id) in _workspace_roots:
         raise HTTPException(409, '工作区隔离操作执行中，请稍后运行命令')
     timeout = max(5, min(int(request.timeout or 120), 900))
-    return await _terminal(request.session_id).run(request.command, timeout=timeout, source="user")
+    res = await _terminal(request.session_id).run(request.command, timeout=timeout, source="user")
+    try:
+        sandbox.audit.record(
+            conversation_id=cid,
+            event_type="operation",
+            category="terminal",
+            action="terminal_run",
+            decision="allowed" if res.get("ok") else "failed",
+            target=request.command,
+            mode=sandbox.get_mode(cid) if cid else "workspace",
+        )
+    except Exception:
+        pass
+    return res
 
 
 @app.post("/api/terminal/cancel")
@@ -3197,8 +4063,24 @@ async def terminal_cancel(session_id: str | None = None) -> dict[str, object]:
 
 @app.post("/api/terminal/approve")
 async def terminal_approve(request: TerminalApproveRequest) -> dict[str, object]:
+    cid = request.session_id or ""
+    if request.allow and sandbox.is_fail_closed:
+        raise HTTPException(403, "沙箱隔离未就绪，禁止批准并执行受限命令。")
     term = _terminal(request.session_id)
     res = term.approve(request.id, request.allow, remember=bool(request.remember))
+    try:
+        sandbox.audit.record(
+            conversation_id=cid,
+            event_type="approval",
+            category="terminal",
+            action="terminal_approve",
+            decision="allowed" if request.allow else "denied",
+            target=str(res.get("command") or f"entry#{request.id}"),
+            mode=sandbox.get_mode(cid) if cid else "workspace",
+            details={"remember": bool(request.remember), "entry_id": request.id},
+        )
+    except Exception:
+        pass
     if res.get("approved") and res.get("entry") is not None:
         # Reuse the pending row so the panel keeps one line per command.
         if res["entry"].kind == "start":
@@ -3634,6 +4516,10 @@ async def clear_conversation(conversation_id: str) -> dict[str, str]:
         project_store.clear(conversation_id)
         conversations.pop(conversation_id, None)
         _read_session_grants.pop(conversation_id, None)
+        runtime.sessions.close(conversation_id)
+        runtime.event_bus.clear(conversation_id)
+        sandbox.cleanup_conversation(conversation_id, reason="conversation_deleted")
+        await runtime.pool.invalidate_conversation(conversation_id)
     finally:
         _workspace_operations.discard(conversation_id)
     return {"status": "cleared"}
@@ -4642,6 +5528,11 @@ class FileSaveRequest(BaseModel):
 
 @app.post('/api/file-save')
 async def save_file_endpoint(body: FileSaveRequest):
+    cid = body.conversation_id or ""
+    if sandbox.is_fail_closed:
+        raise HTTPException(403, "沙箱隔离未就绪，禁止写入文件（仅保留纯聊天）。")
+    if cid and sandbox.get_mode(cid) in {"chat_only", "read_only"}:
+        raise HTTPException(403, f"当前沙箱模式（{sandbox.get_mode(cid)}）禁止写入文件。")
     raw = (body.path or '').strip()
     if not raw or '\0' in raw:
         raise HTTPException(400, 'Invalid path')
@@ -4653,12 +5544,34 @@ async def save_file_endpoint(body: FileSaveRequest):
     if target.exists() and not target.is_file():
         raise HTTPException(400, 'Target is not a regular file')
 
+    backup_id = None
+    try:
+        bak = sandbox.backup_before_write(target, conversation_id=cid, task_id="file-save")
+        backup_id = bak.backup_id
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except Exception:
+        pass
+
     def _write():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body.content, encoding='utf-8')
 
     await asyncio.to_thread(_write)
-    return {'ok': True, 'path': str(target), 'lines': len(body.content.splitlines())}
+    try:
+        sandbox.audit.record(
+            conversation_id=cid,
+            event_type="operation",
+            category="filesystem",
+            action="file_save",
+            decision="allowed",
+            target=str(target),
+            mode=sandbox.get_mode(cid) if cid else "workspace",
+            details={"backup_id": backup_id, "bytes": len(body.content.encode("utf-8"))},
+        )
+    except Exception:
+        pass
+    return {'ok': True, 'path': str(target), 'lines': len(body.content.splitlines()), 'backup_id': backup_id}
 
 
 if __name__ == "__main__":

@@ -1074,3 +1074,112 @@ body.theme-dark .csel-ico.is-custom {
   height: 36px;
   font-size: 12.5px;
 }
+
+/* R03/R11 Model Capability & Health Card */
+#settingsPanel .runtime-cap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: var(--wash);
+}
+#settingsPanel .cap-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#settingsPanel .cap-card-head .field-label {
+  margin: 0;
+}
+#settingsPanel .cap-health-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 7%, var(--canvas));
+  color: var(--secondary);
+}
+#settingsPanel .cap-health-badge.is-healthy {
+  color: #0e7a5d;
+  background: color-mix(in srgb, #10a37f 14%, var(--canvas));
+}
+body.theme-dark #settingsPanel .cap-health-badge.is-healthy {
+  color: #34d399;
+  background: color-mix(in srgb, #10a37f 20%, var(--canvas));
+}
+#settingsPanel .cap-health-badge.is-warn {
+  color: #9a5b13;
+  background: color-mix(in srgb, #f59e0b 16%, var(--canvas));
+}
+body.theme-dark #settingsPanel .cap-health-badge.is-warn {
+  color: #fbbf24;
+  background: color-mix(in srgb, #f59e0b 20%, var(--canvas));
+}
+#settingsPanel .cap-health-badge.is-err {
+  color: #b42318;
+  background: color-mix(in srgb, #ef4444 14%, var(--canvas));
+}
+body.theme-dark #settingsPanel .cap-health-badge.is-err {
+  color: #f87171;
+  background: color-mix(in srgb, #ef4444 20%, var(--canvas));
+}
+#settingsPanel .cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+}
+#settingsPanel .cap-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--canvas);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+#settingsPanel .cap-pill.is-ok .cap-mark {
+  color: #0e7a5d;
+  font-weight: 700;
+}
+body.theme-dark #settingsPanel .cap-pill.is-ok .cap-mark {
+  color: #34d399;
+}
+#settingsPanel .cap-pill.is-off {
+  color: var(--secondary);
+  background: color-mix(in srgb, var(--ink) 3%, var(--canvas));
+  border-style: dashed;
+}
+#settingsPanel .cap-pill .cap-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#settingsPanel .cap-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--secondary);
+}
+#settingsPanel .cap-notes span {
+  overflow-wrap: anywhere;
+}
+@media(max-width:520px) {
+  #settingsPanel .cap-grid {
+    grid-template-columns: 1fr;
+  }
+}

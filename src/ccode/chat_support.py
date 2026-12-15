@@ -106,9 +106,30 @@ def clean_reply(text: str) -> str:
     return text
 
 
+_runtime_stream_sink = None
+
+
+def set_runtime_stream_sink(sink) -> None:
+    """Attach an optional runtime StreamManager so deltas/steps also publish sequenced runtime events."""
+    global _runtime_stream_sink
+    _runtime_stream_sink = sink
+
+
 def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
     entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
     entry.setdefault("deltas", []).append(text)
+    sink = _runtime_stream_sink
+    if sink is not None and cid and sink.active_state(cid) is not None:
+        try:
+            if isinstance(text, dict):
+                if "codexPhase" in text:
+                    sink.mark_phase(cid, str(text["codexPhase"]))
+                elif "text" in text and not text.get("reset"):
+                    sink.emit_delta(cid, str(text["text"]))
+            elif isinstance(text, str) and text:
+                sink.emit_delta(cid, text)
+        except Exception:
+            pass
     _notify_progress(cid)
 
 
@@ -237,6 +258,19 @@ def _progress_add(cid: str, step: dict) -> None:
         entry = _chat_progress.setdefault(cid, {"steps": [], "ts": now})
     entry["steps"].append(step)
     entry["ts"] = time.time()
+    sink = _runtime_stream_sink
+    if sink is not None and cid and sink.active_state(cid) is not None:
+        try:
+            if step.get("type") in {"think", "reasoning"}:
+                sink.emit_reasoning(
+                    cid,
+                    str(step.get("output") or step.get("summary") or ""),
+                    key=str(step.get("id") or "thought"),
+                )
+            else:
+                sink.emit_step(cid, step)
+        except Exception:
+            pass
     _notify_progress(cid)
 
 

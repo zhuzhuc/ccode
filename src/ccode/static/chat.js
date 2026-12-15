@@ -4,10 +4,236 @@ let queueDraining = false;
 let dispatchBusy = false, chatRequestActive = false, scanStarting = false, quickToolBusy = false;
 let activeAccountTurn = false;
 let chatMode = 'agent';
+let sandboxMode = 'workspace';
+let sandboxStatusCache = null;
+const SANDBOX_MODES_META = [
+  { id: 'chat_only', zh: '纯对话', en: 'Chat Only', chatMode: 'ask', scopeZh: '禁止文件 · 仅模型服务 · 禁止桌面', scopeEn: 'No files · Model API only · No desktop' },
+  { id: 'read_only', zh: '只读', en: 'Read Only', chatMode: 'plan', scopeZh: '指定范围只读 · 网络受限 · 禁止桌面', scopeEn: 'Scoped read · Restricted net · No desktop' },
+  { id: 'workspace', zh: '工作区', en: 'Workspace', chatMode: 'agent', scopeZh: '工作区内读写 · 网络按需审批 · 禁止桌面', scopeEn: 'Workspace RW · Net approval · No desktop' },
+  { id: 'office', zh: '办公', en: 'Office', chatMode: 'agent', scopeZh: '已选文档副本优先 · 网络审批 · 指定应用', scopeEn: 'Copy-first docs · Net approval · Scoped app' },
+  { id: 'computer_use', zh: 'Computer Use', en: 'Computer Use', chatMode: 'agent', scopeZh: '逐项授权 · 网络受限 · 指定应用', scopeEn: 'Per-item approval · Restricted net · Scoped app' },
+  { id: 'isolated', zh: '隔离环境', en: 'Isolated', chatMode: 'agent', scopeZh: '临时工作区 · 默认关闭网络 · 隔离桌面', scopeEn: 'Temp workspace · Net off · Isolated desktop' },
+];
 try {
   const savedMode = typeof localStorage !== 'undefined' ? localStorage.getItem('ccode.chat_mode') : null;
   if (savedMode && ['agent', 'plan', 'ask'].includes(savedMode)) chatMode = savedMode;
+  const savedSb = typeof localStorage !== 'undefined' ? localStorage.getItem('ccode.sandbox_mode') : null;
+  if (savedSb && SANDBOX_MODES_META.some(m => m.id === savedSb)) sandboxMode = savedSb;
 } catch {}
+
+function getSandboxMode() { return sandboxMode; }
+function updateSandboxButton(status = sandboxStatusCache) {
+  const btn = typeof $ === 'function' ? $('composerSandboxBtn') : null;
+  const lbl = typeof $ === 'function' ? $('composerSandboxLabel') : null;
+  if (!btn || !lbl) return;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const failClosed = !!status?.fail_closed;
+  const effMode = failClosed ? 'chat_only' : (status?.mode || sandboxMode || 'workspace');
+  const meta = SANDBOX_MODES_META.find(m => m.id === effMode) || SANDBOX_MODES_META[2];
+  btn.dataset.sandbox = failClosed ? 'fail_closed' : effMode;
+  btn.classList.toggle('is-fail-closed', failClosed);
+  lbl.textContent = failClosed ? (zh ? '沙箱封闭' : 'Fail-Closed') : (zh ? meta.zh : meta.en);
+  const scopeText = status?.effective_scope
+    ? (zh
+      ? `${status.effective_scope.file_access_zh} · ${status.effective_scope.network_zh} · ${status.effective_scope.desktop_zh}`
+      : `${status.effective_scope.file_access} · ${status.effective_scope.network} · ${status.effective_scope.desktop}`)
+    : (zh ? meta.scopeZh : meta.scopeEn);
+  btn.title = (zh ? '沙箱隔离范围：' : 'Sandbox scope: ') + scopeText;
+}
+
+async function setSandboxMode(nextMode, silent = false) {
+  const meta = SANDBOX_MODES_META.find(m => m.id === nextMode);
+  if (!meta) return;
+  const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+  try {
+    if (typeof fetch === 'function') {
+      const res = await fetch('/api/sandbox/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: cid, mode: nextMode }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        if (typeof toast === 'function') toast(d.detail || '切换沙箱模式失败', 'err');
+        await refreshSandboxStatus(cid);
+        return;
+      }
+      const data = await res.json();
+      if (data.status) sandboxStatusCache = data.status;
+    }
+  } catch {}
+  sandboxMode = nextMode;
+  try { localStorage.setItem('ccode.sandbox_mode', sandboxMode); } catch {}
+  if (meta.chatMode && meta.chatMode !== chatMode) setChatMode(meta.chatMode, true);
+  updateSandboxButton(sandboxStatusCache);
+  if (!silent && typeof toast === 'function') {
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    toast(zh ? `沙箱模式：${meta.zh}（${meta.scopeZh}）` : `Sandbox: ${meta.en} (${meta.scopeEn})`, 'inf');
+  }
+  window.ccodeRefreshRuntimeCapabilities?.();
+}
+
+async function refreshSandboxStatus(cid) {
+  const targetCid = cid || (typeof conversationId === 'string' && conversationId ? conversationId : '');
+  if (typeof fetch !== 'function') return null;
+  try {
+    const qs = targetCid ? ('?conversation_id=' + encodeURIComponent(targetCid)) : '';
+    const res = await fetch('/api/sandbox/status' + qs);
+    if (!res.ok) return null;
+    const data = await res.json();
+    sandboxStatusCache = data;
+    if (data.fail_closed) sandboxMode = 'chat_only';
+    updateSandboxButton(data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function renderSandboxPopover(status, backups = []) {
+  const pop = typeof $ === 'function' ? $('composerSandboxPop') : null;
+  if (!pop) return;
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const failClosed = !!status?.fail_closed;
+  const activeMode = failClosed ? 'chat_only' : (status?.mode || sandboxMode || 'workspace');
+  const plat = status?.platform_isolation || {};
+  const cred = status?.credential_isolation || {};
+  const scope = status?.effective_scope || {};
+  const roots = Array.isArray(scope.authorized_roots) ? scope.authorized_roots : [];
+  const netGrants = Array.isArray(scope.network_grants) ? scope.network_grants : [];
+  const escFn = typeof esc === 'function' ? esc : (s => String(s ?? ''));
+
+  const modeRows = SANDBOX_MODES_META.map(m => {
+    const active = m.id === activeMode;
+    const disabled = failClosed && m.id !== 'chat_only';
+    return `<button type="button" class="sb-mode-opt${active ? ' is-active' : ''}" data-sb-mode="${m.id}"${disabled ? ' disabled' : ''}>` +
+      `<span class="sb-mode-name">${escFn(zh ? m.zh : m.en)}</span>` +
+      `<span class="sb-mode-desc">${escFn(zh ? m.scopeZh : m.scopeEn)}</span>` +
+      `</button>`;
+  }).join('');
+
+  const banner = failClosed
+    ? `<div class="sb-fail-banner">${escFn(zh ? '隔离初始化失败，已停止受限操作，仅保留纯聊天：' : 'Sandbox init failed (fail-closed, chat only): ')}${escFn(status?.init_error || '')}</div>`
+    : '';
+
+  const mechLabel = plat.os_sandbox_mechanism === 'macos_seatbelt_and_rlimit' ? 'macOS Seatbelt + rlimit'
+    : plat.os_sandbox_mechanism === 'windows_job_object' ? 'Windows Job Objects'
+    : (plat.os_sandbox_mechanism || 'POSIX rlimit');
+  const credLabel = cred.backend === 'macos_keychain' ? 'macOS Keychain'
+    : cred.backend === 'windows_dpapi' ? 'Windows DPAPI'
+    : '0600 Local Vault';
+
+  const bakRows = (backups || []).slice(0, 3).map(b => {
+    const shortPath = String(b.original_path || '').split(/[\\/]/).slice(-2).join('/');
+    return `<div class="sb-bak-row"><span title="${escFn(b.original_path)}">${escFn(shortPath)}</span>` +
+      `<button type="button" class="sb-mini-btn" data-sb-restore="${escFn(b.backup_id)}">${zh ? '恢复' : 'Restore'}</button></div>`;
+  }).join('');
+
+  pop.innerHTML =
+    `<div class="sb-pop-hdr"><strong>${zh ? '沙箱隔离与权限模式' : 'Sandbox Isolation & Modes'}</strong>` +
+    `<span class="sb-badge${failClosed ? ' is-err' : ' is-ok'}">${failClosed ? (zh ? '失败封闭' : 'Fail-Closed') : escFn(mechLabel)}</span></div>` +
+    banner +
+    `<div class="sb-mode-list">${modeRows}</div>` +
+    `<div class="sb-scope-box">` +
+    `<div><span>${zh ? '生效边界' : 'Scope'}</span><strong>${escFn(zh ? (scope.file_access_zh || '--') + ' · ' + (scope.network_zh || '--') : (scope.file_access || '--') + ' · ' + (scope.network || '--'))}</strong></div>` +
+    `<div><span>${zh ? '凭证隔离' : 'Credentials'}</span><strong>${escFn(credLabel)}</strong></div>` +
+    `<div><span>${zh ? '授权目录 / 网络' : 'Dirs / Net Grants'}</span><strong>${roots.length} / ${netGrants.length}</strong></div>` +
+    `</div>` +
+    (bakRows ? `<div class="sb-bak-sec"><div class="sb-bak-title">${zh ? '最近修改前备份' : 'Pre-edit Backups'}</div>${bakRows}</div>` : '') +
+    `<div class="sb-pop-foot">` +
+    `<button type="button" class="sb-mini-btn" id="sbRevokeAllBtn">${zh ? '撤销临时授权' : 'Revoke Temp Grants'}</button>` +
+    `<button type="button" class="sb-mini-btn" id="sbCloseBtn">${zh ? '关闭' : 'Close'}</button>` +
+    `</div>`;
+
+  pop.querySelectorAll('[data-sb-mode]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await setSandboxMode(btn.dataset.sbMode);
+      pop.hidden = true;
+      const trigger = $('composerSandboxBtn');
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    });
+  });
+  pop.querySelectorAll('[data-sb-restore]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const bid = btn.dataset.sbRestore;
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : null;
+      try {
+        const r = await fetch('/api/sandbox/backups/' + encodeURIComponent(bid) + '/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conversation_id: cid }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || '恢复失败');
+        toast?.(zh ? '已从备份恢复文件' : 'File restored from backup', 'ok');
+        const st = await refreshSandboxStatus(cid);
+        renderSandboxPopover(st, backups);
+      } catch (e) {
+        toast?.(e.message || '恢复失败', 'err');
+      }
+    });
+  });
+  pop.querySelector('#sbRevokeAllBtn')?.addEventListener('click', async () => {
+    const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+    try {
+      await fetch('/api/sandbox/grants/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: cid, reason: 'user_revoke' }),
+      });
+      toast?.(zh ? '已撤销本会话全部临时授权' : 'Revoked all temporary grants', 'ok');
+      const st = await refreshSandboxStatus(cid);
+      void refreshComposerPermissions?.(cid);
+      renderSandboxPopover(st, backups);
+    } catch {}
+  });
+  pop.querySelector('#sbCloseBtn')?.addEventListener('click', () => {
+    pop.hidden = true;
+    const trigger = $('composerSandboxBtn');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', () => {
+    updateSandboxButton();
+    void refreshSandboxStatus();
+    const btn = $('composerSandboxBtn');
+    const pop = $('composerSandboxPop');
+    if (btn && pop) {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const willOpen = pop.hidden;
+        if (!willOpen) {
+          pop.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        const cid = typeof conversationId === 'string' && conversationId ? conversationId : '';
+        const [st, bakRes] = await Promise.all([
+          refreshSandboxStatus(cid),
+          fetch('/api/sandbox/backups' + (cid ? ('?conversation_id=' + encodeURIComponent(cid) + '&limit=5') : '?limit=5'))
+            .then(r => r.ok ? r.json() : { backups: [] })
+            .catch(() => ({ backups: [] })),
+        ]);
+        renderSandboxPopover(st, bakRes.backups || []);
+        pop.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+      });
+      document.addEventListener('click', (ev) => {
+        if (!pop.hidden && !pop.contains(ev.target) && !btn.contains(ev.target)) {
+          pop.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+  });
+}
+
+globalThis.ccodeGetSandboxMode = getSandboxMode;
+globalThis.ccodeSetSandboxMode = setSandboxMode;
+globalThis.ccodeRefreshSandboxStatus = refreshSandboxStatus;
+globalThis.ccodeRenderSandboxPopover = renderSandboxPopover;
 
 function getChatMode() { return chatMode; }
 function setChatMode(next, silent = false) {
@@ -140,11 +366,12 @@ function enqueueFollowup(text) {
   $('userInput').value=''; autosizeComposer(); hideSlashMenu();
   renderFollowups();updateComposerStatus();
 }
+let turnCancelledByUser = false;
 async function drainFollowups() {
-  if (queueDraining || isChatBusy()) return;
+  if (queueDraining || isChatBusy() || turnCancelledByUser) return;
   queueDraining=true;
   try {
-    while (!isChatBusy() && pendingMessages.length) {
+    while (!isChatBusy() && !turnCancelledByUser && pendingMessages.length) {
       const item=pendingMessages[0];
       if (item.sending) break;
       if (item.cid!==conversationId || !getModel()) break;
@@ -183,6 +410,7 @@ async function apiJson(url, options) {
 }
 async function stopActiveTask() {
   if (chatRequestActive && conversationId) {
+    turnCancelledByUser = true;
     try {
       await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/cancel', { method: 'POST' });
       updateComposerStatus(lang === 'zh' ? '正在停止…' : 'Stopping…');
@@ -215,6 +443,7 @@ function pendingSendScope() {
 }
 
 async function submitMessage(msg, options = {}) {
+  if (!options.queued) turnCancelledByUser = false;
   if (options.resumeTaskId && isChatBusy()) throw Error(busyMessage());
   if (!options.resumeTaskId && msg.trim() === '/stop') { await stopActiveTask(); return; }
   // Local commands do not need a provider or available quota.
@@ -1327,7 +1556,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
       body:JSON.stringify({message:msg, model, provider:selectedProvider, clear_replies:window.ccodeClearReplies?.() ?? true,
         ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
-        mode: effectiveMode, approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
+        mode: effectiveMode, sandbox_mode: typeof getSandboxMode === 'function' ? getSandboxMode() : 'workspace', approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
         deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
@@ -1358,16 +1587,18 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       const data = lines.filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trimStart()).join('\n');
       if (!data) return;
       const event = JSON.parse(data);
-      if (kind === 'step') view.step(event);
+      const sameConversation = conversationId === cid;
+      if (kind === 'step') { if (sameConversation) view.step(event); }
       else if (kind === 'delta') {
         if (event.readApproval) { void decideRead(event); return; }
         if (event.readAutoApproved) {
-          void refreshComposerPermissions(cid);
+          if (sameConversation) void refreshComposerPermissions(cid);
           return;
         }
         if (event.codexPhase) {
           if (event.codexPhase === 'waiting' && acceptedMs == null)
             acceptedMs = Math.round(performance.now() - started);
+          if (!sameConversation) return;
           if (view.pending?.hidden && event.codexPhase === 'retrying') toast(codexText('连接中断，正在重试','Reconnecting'), 'inf');
           else updatePhase?.(event.codexPhase);
           return;
@@ -1376,6 +1607,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
           firstTextMs = Math.round(performance.now() - started);
           clearInterval(waitTimer);
         }
+        if (!sameConversation) return;
         if (event.reset) view.resetStream();
         else view.delta(event.text || '');
       }
@@ -1383,11 +1615,16 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if (['codex','antigravity','claude'].includes(selectedProvider)) {
           if (event.status === 401 || event.status === 400) loadModels();
           if (event.status === 429) window.ccodeRefreshUsage?.();
-          if (!$('userInput').value && conversationId === cid) setComposerValue(msg);
+          if (!$('userInput').value && sameConversation && !turnCancelledByUser) setComposerValue(msg);
         }
-        throw Error(event.detail || t('connection_failed'));
+        const hint = event.error?.recovery_hint ? (' · ' + event.error.recovery_hint) : '';
+        throw Error((event.detail || t('connection_failed')) + hint);
       }
       else if (kind === 'done') {
+        completed = true;
+        if (event.status === 'cancelled' || event.auto_resend_blocked) turnCancelledByUser = true;
+        // R07 isolation: never write an old/switched request back into a different active conversation.
+        if (event.stale_discarded || !sameConversation) return;
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
         if (!event.local_only && firstTextMs == null && event.response?.trim()) firstTextMs = Math.round(performance.now() - started);
@@ -1401,8 +1638,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
-        completed = true;
         view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
+        window.ccodeRefreshRuntimeCapabilities?.();
         // Display the final answer before updating optional usage widgets.
         if (event.local_only) return;
         try {
@@ -1434,7 +1671,9 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     const hint = /timeout|timed out|超时/i.test(error.message || '')
       ? firstTextMs != null ? (lang === 'zh' ? '输出中断，检查网络后重试' : 'Stream timed out. Check the network.')
       : (lang === 'zh' ? '尚未收到首字，请检查模型连接和登录状态' : 'No text received. Check connection and sign-in.') : '';
-    view.error([t('chat_error') + (error.message || t('connection_failed')), stage, elapsed + 's', hint].filter(Boolean).join(' · '));
+    if (conversationId === cid) {
+      view.error([t('chat_error') + (error.message || t('connection_failed')), stage, elapsed + 's', hint].filter(Boolean).join(' · '));
+    }
     if (options.resumeTaskId) throw error;
   } finally {
     if (waitTimer) clearInterval(waitTimer);

@@ -10,6 +10,15 @@ from pathlib import Path
 from ccode.configuration import replace_file_atomic
 
 project_root = contextvars.ContextVar('ccode_project_root', default=None)
+_pre_write_backup_hook = None
+
+
+def set_pre_write_backup_hook(hook) -> None:
+    """Register an optional S09 pre-modification backup callback(path: Path) invoked before atomic writes."""
+    global _pre_write_backup_hook
+    _pre_write_backup_hook = hook
+
+
 LIMIT = 1024 * 1024
 STREAM_READ_MAX_BYTES = 100 * 1024 * 1024
 SHA_HASH_MAX_BYTES = 4 * 1024 * 1024
@@ -78,6 +87,13 @@ def write_project_file(relative, content, expected_sha256=None):
         latest = path.read_bytes() if path.exists() else None
         if latest != before_data:
             raise ValueError('文件发生变化；请重新读取后提交修改')
+        if _pre_write_backup_hook is not None:
+            try:
+                _pre_write_backup_hook(path)
+            except PermissionError:
+                raise
+            except Exception:
+                pass
         replace_file_atomic(temporary, path)
     finally:
         if os.path.exists(temporary):

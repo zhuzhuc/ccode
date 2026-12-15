@@ -163,14 +163,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PRERELEASE_FLAG=""
+          RELEASE_SUFFIX=""
           if [[ "${TAG}" == *"-beta"* || "${TAG}" == *"-alpha"* || "${TAG}" == *"-rc"* ]]; then
             PRERELEASE_FLAG="--prerelease"
+            RELEASE_SUFFIX=" Beta"
           fi
+          RELEASE_TITLE="ccode ${TAG} (macOS & Windows${RELEASE_SUFFIX})"
 
           cat > release-notes.md <<EOF
-          ## ccode ${TAG} (macOS & Windows Beta)
+          ## ${RELEASE_TITLE}
 
-          跨平台原生桌面端（macOS SwiftUI + Windows Rust WebView2）同步 Beta 版本，前后端交互、视觉主题、代码查看器与统计仪表盘全面对齐。
+          跨平台原生桌面端（macOS SwiftUI + Windows Rust WebView2）迭代版本，正式上线 **统一 Agent Runtime（v0.1.1）** 与 **沙箱隔离与权限系统（v0.1.2）**，并保留原有清爽对话交互体验。
 
           ### 下载说明
 
@@ -180,26 +183,24 @@ jobs:
           | **Windows (x64)** | \`ccode-${TAG}-windows-x64-setup.exe\` / \`.zip\` | 内置精简 Python 3.12 运行时与 WebView2 加载器，解压或安装即用 |
           | **校验文件** | \`SHA256SUMS.txt\` | 所有发布资产的 SHA-256 校验和 |
 
-          > **macOS 首次打开提示**：Beta 版使用 Ad-hoc 签名。若系统提示"已损坏"或"无法验证开发者"，在终端执行一次：
+          > **macOS 首次打开提示**：使用 Ad-hoc 签名。若系统提示"已损坏"或"无法验证开发者"，在终端执行一次：
           > \`\`\`bash
           > xattr -dr com.apple.quarantine /Applications/ccode.app
           > \`\`\`
 
-          ### 本次 Beta 主要更新
+          ### 本次核心更新（v0.1.1 – v0.1.2）
 
-          - **全新 Ccode 深浅双色品牌 Logo 与全平台图标升级**：同步更新浅色/深色自适应应用顶栏与侧边栏 Logo、macOS (`AppIcon.icns`) 与 Windows (`AppIcon.ico`) 原生应用图标、Web Favicon、双端原生启动页（`StartupView.swift` / `startup.rs`）及 README 品牌展示。
-          - **Codex 风格终端权限审批坞与工作区体验增强**：重构终端命令权限确认交互为简洁底部审批坞；新增「退出工作区」操作、工作区控制台样式以及 Windows WebView2 原生主题色同步。
-          - **首页精简、侧栏文件预览与交互修复**：重塑更克制的首页布局，修复底部模式切换点击、模型弹窗与操控中心排版问题，并新增侧栏 Office / PDF / 二进制文件查看能力。
-          - **Antigravity 钥匙串隔离与稳定性修复**：按账号槽位隔离 OS 钥匙串、修复 Antigravity 登录后警告、完善额度池邮箱/套餐/重置显示、统一全局自定义下拉选择器、修复 MCP/Skills 展示问题及 Windows 读取 `build-id.txt` 的 UTF-8 BOM 兼容问题。
-          - **完整保留 beta.5 全部核心能力**：Claude OAuth 多账号登录与额度追踪、内置 Office 全家桶 MCP & Skills、10 套开源代码配色与 365 天 Token 统计热力图。
+          - **统一 Agent Runtime（R01–R12）**：新增 \`ccode.runtime\` 统一运行时（\`ModelAdapter\` / \`ProviderManager\` / \`CapabilityRegistry\` / \`StreamManager\` / \`ToolRouter\` / \`EventBus\` / \`SessionManager\` / \`TaskManager\` / \`ErrorManager\` / \`UsageManager\` / \`ModelHealth\` / \`ConnectionPool\`），按真实模型与授权如实展示能力、严格隔离多会话与多账号连接池、拦截切账号/切模型后的陈旧写回，并保证取消任务后绝不自动重发。
+          - **沙箱隔离与权限系统（S01–S12）**：新增 \`ccode.sandbox\` 与底部 6 模式隔离选择器（**纯对话 / 只读 / 工作区 / 办公 / Computer Use / 隔离环境**），支持 macOS Seatbelt + POSIX rlimit / Windows Job Objects 进程隔离与资源限制、真实路径与符号链接边界校验、独立网络目标与用途审批、每任务临时工作区与异常终止子进程组清理、SQLite 敏感内容自动脱敏审计、修改前自动备份与一键恢复，以及**失败封闭（Fail-Closed）保护**（初始化失败时禁止静默降级，停止受限操作并保留纯聊天）。
+          - **界面精简与体验打磨**：移除顶栏重复 Logo、侧边栏 \`Ccode\` 字标去图标化、移除输入框冗余地球图标，并在「设置 → 模型」新增当前模型真实能力与健康状态卡片。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
-            gh release edit "${TAG}" --title "ccode ${TAG} (macOS & Windows Beta)" --notes-file release-notes.md ${PRERELEASE_FLAG}
+            gh release edit "${TAG}" --title "${RELEASE_TITLE}" --notes-file release-notes.md ${PRERELEASE_FLAG}
           else
             gh release create "${TAG}" release-assets/* \
-              --title "ccode ${TAG} (macOS & Windows Beta)" \
+              --title "${RELEASE_TITLE}" \
               --notes-file release-notes.md \
               ${PRERELEASE_FLAG}
           fi

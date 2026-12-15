@@ -36,7 +36,7 @@
       </button>
     </div>
     <div class="agent-info">
-      <div class="agent-name" aria-label="Ccode"><img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-logo-light.png" alt="Ccode"><img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-logo-dark.png" alt="Ccode"></div>
+      <div class="agent-name" hidden></div>
       <div class="agent-status"><span class="live" id="liveDot"></span> <span id="statusLabel" data-i18n="ready">就绪</span></div>
     </div>
     <div class="agent-actions">
@@ -95,8 +95,8 @@
     <!-- Workspace header -->
     <div class="ws-hdr">
       <button class="ws-name" id="wsName" type="button" title="工作区" aria-label="Ccode 工作区">
-        <img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-logo-light.png" alt="Ccode">
-        <img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-logo-dark.png" alt="Ccode">
+        <img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-wordmark-light.png" alt="Ccode">
+        <img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-wordmark-dark.png" alt="Ccode">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       <div class="ws-actions">
@@ -255,6 +255,7 @@
         <div class="slash-menu" id="slashMenu" role="listbox" aria-label="斜杠命令" hidden></div>
         <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="引用项目文件" hidden></div>
         <div class="cp-perm-pop" id="composerPermPop" role="dialog" aria-label="当前会话权限" hidden></div>
+        <div class="cp-sandbox-pop" id="composerSandboxPop" role="dialog" aria-label="沙箱隔离与权限模式" hidden></div>
         <div class="target-pop" id="targetPop" hidden>
           <div class="tp-input-row">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
@@ -279,15 +280,12 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
             <button class="cp-mode" id="composerMode" type="button" data-mode="agent" title="切换对话模式 (Shift+Tab)：自动执行 / 规划模式 / 快速问答"><span class="cp-mode-dot" aria-hidden="true"></span><span id="composerModeLabel">自动</span></button>
+            <button class="cp-sandbox-btn" id="composerSandboxBtn" type="button" data-sandbox="workspace" title="沙箱隔离模式与生效范围" aria-haspopup="dialog" aria-expanded="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span id="composerSandboxLabel">工作区</span></button>
             <button class="cp-perm-pill" id="composerPermPill" type="button" title="管理当前会话已记住的权限" aria-haspopup="dialog" aria-expanded="false" hidden></button>
             <span class="cp-chip" id="composerStatus" hidden>Ready</span>
             <span class="cp-spacer"></span>
             <button class="cp-kbd" id="cpPaletteBtn" type="button" title="命令面板 ⌘K">
               <span class="cp-kbd-key">⌘</span><span class="cp-kbd-key">K</span>
-            </button>
-            <button class="cp-target" id="composerTarget" type="button" title="设置扫描目标" aria-label="设置扫描目标">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
-              <span id="composerTargetLabel">未设置目标</span>
             </button>
             <button type="button" id="accountQuota" hidden></button>
             <button class="cp-model" id="composerModel" type="button" title="模型配置">--</button>
@@ -605,6 +603,14 @@
             <button type="button" class="btn btn-s" id="claudeTokenApply">确认导入</button>
           </div>
           <small id="claudeHint"></small>
+        </div>
+        <div class="field runtime-cap-card" id="modelCapabilityCard">
+          <div class="cap-card-head">
+            <span class="field-label" id="modelCapabilityTitle">当前模型真实能力</span>
+            <span class="cap-health-badge" id="modelHealthBadge" role="status">--</span>
+          </div>
+          <div class="cap-grid" id="modelCapabilityGrid"></div>
+          <div class="cap-notes" id="modelCapabilityNotes" hidden></div>
         </div>
         <div class="field account-proxy-card" id="accountProxyGroup" hidden>
           <div class="account-proxy-head">

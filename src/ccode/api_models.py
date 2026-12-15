@@ -53,6 +53,7 @@ class ChatRequest(BaseModel):
     max_output_tokens: int | None = Field(default=None, ge=0, le=131072)
     use_tools: bool = True
     mode: Literal["agent", "plan", "ask"] = "agent"
+    sandbox_mode: Literal["chat_only", "read_only", "workspace", "office", "computer_use", "isolated"] | None = None
     target: str | None = None
 
 

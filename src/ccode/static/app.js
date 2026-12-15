@@ -1312,7 +1312,7 @@ function setupToolControls() {
 
 // ---- Init ----
 addEventListener('DOMContentLoaded', () => {
-  fetch('/api/version').then(r=>r.json()).then(v=>{if($('buildInfo'))$('buildInfo').textContent='Build '+v.build_id.slice(0,8);}).catch(()=>{});
+  fetch('/api/version').then(r=>r.json()).then(v=>{if($('buildInfo'))$('buildInfo').textContent=(v.version?'v'+v.version+' · ':'')+'Build '+v.build_id.slice(0,8);}).catch(()=>{});
   updateLang(true);
   loadSettings();
   updateProviderUI();
@@ -1505,6 +1505,7 @@ window.ccodeNotifyModelSwitch = function (opts = {}) {
   }
   const sr = $('srLiveStatus');
   if (sr) sr.textContent = `${prefix}：${detail}`;
+  window.ccodeSyncSessionSwitch?.({ provider: prov, model: rawModel });
 
   const chip = $('composerModel');
   if (chip) {
@@ -4033,8 +4034,120 @@ async function testConnection() {
     }
   } catch (e) {
     if (unchanged()) updateConnectionStatus('err', e.message);
-  } finally { button.disabled = false; }
+  } finally {
+    button.disabled = false;
+    window.ccodeRefreshRuntimeCapabilities?.();
+  }
 }
+
+// ---- R03 CapabilityRegistry & R11 ModelHealth UI + R07 Session Switch Sync ----
+let _capFetchSeq = 0;
+window.ccodeSyncSessionSwitch = function (opts = {}) {
+  const cid = typeof conversationId === 'string' ? conversationId : '';
+  const prov = opts.provider || selectedProvider || 'ollama';
+  const model = opts.model !== undefined ? String(opts.model || '') : String(getModel?.() || '');
+  const slot = opts.account_slot || (typeof accountSlot === 'function' ? accountSlot(prov) : '1');
+  if (cid) {
+    fetch('/api/runtime/sessions/' + encodeURIComponent(cid) + '/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(typeof profileHeaders === 'function' ? profileHeaders(prov) : {}) },
+      body: JSON.stringify({ provider: prov, account_slot: String(slot || '1'), model, mode: typeof chatMode === 'string' ? chatMode : 'agent' }),
+    }).catch(() => {});
+  }
+  window.ccodeRefreshRuntimeCapabilities?.();
+};
+
+window.ccodeRefreshRuntimeCapabilities = async function () {
+  const card = $('modelCapabilityCard');
+  const grid = $('modelCapabilityGrid');
+  const badge = $('modelHealthBadge');
+  const notes = $('modelCapabilityNotes');
+  if (!card || !grid || !badge) return;
+  const seq = ++_capFetchSeq;
+  const prov = selectedProvider || 'ollama';
+  const model = String(getModel?.() || '').trim();
+  const mode = typeof chatMode === 'string' ? chatMode : 'agent';
+  const cid = typeof conversationId === 'string' ? conversationId : '';
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  const titleEl = $('modelCapabilityTitle');
+  if (titleEl) titleEl.textContent = zh ? '当前模型真实能力' : 'Verified Model Capabilities';
+  const qs = new URLSearchParams({ provider: prov, model, mode });
+  if (cid) qs.set('conversation_id', cid);
+  try {
+    const res = await fetch('/api/runtime/capabilities?' + qs.toString(), {
+      headers: typeof profileHeaders === 'function' ? profileHeaders(prov) : {},
+    });
+    if (!res.ok || seq !== _capFetchSeq) return;
+    const data = await res.json();
+    if (seq !== _capFetchSeq) return;
+    const h = data.health || {};
+    const statusMap = {
+      healthy: { cls: 'is-healthy', zh: '健康', en: 'Healthy' },
+      degraded: { cls: 'is-warn', zh: '降级', en: 'Degraded' },
+      offline: { cls: 'is-err', zh: '离线', en: 'Offline' },
+      unauthenticated: { cls: 'is-warn', zh: '未登录', en: 'Unauthenticated' },
+      unknown: { cls: '', zh: '待检测', en: 'Unchecked' },
+    };
+    const meta = statusMap[h.status] || statusMap.unknown;
+    let healthLabel = zh ? meta.zh : meta.en;
+    if (h.last_success_at) {
+      const dt = new Date(h.last_success_at);
+      if (!Number.isNaN(dt.getTime())) {
+        const hhmm = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        healthLabel += (zh ? ' · 最近成功 ' : ' · Last OK ') + hhmm;
+      }
+    } else if (typeof h.last_latency_ms === 'number') {
+      healthLabel += ' · ' + h.last_latency_ms + ' ms';
+    }
+    badge.className = 'cap-health-badge' + (meta.cls ? ' ' + meta.cls : '');
+    badge.textContent = healthLabel;
+
+    const labels = [
+      ['streaming_chat', zh ? '流式聊天' : 'Streaming'],
+      ['reasoning_summary', zh ? '推理摘要' : 'Reasoning'],
+      ['file_read', zh ? '文件读取' : 'File Read'],
+      ['office_analysis', zh ? '办公文档' : 'Office Docs'],
+      ['image_understanding', zh ? '图片理解' : 'Vision'],
+      ['desktop_control', zh ? '桌面操控' : 'Computer Use'],
+      ['multi_agent', zh ? '多 Agent' : 'Multi-Agent'],
+      ['sandbox_isolation', zh ? '沙箱边界' : 'Sandbox'],
+    ];
+    const caps = data.capabilities || {};
+    const reasonGroups = new Map();
+    grid.replaceChildren();
+    for (const [key, label] of labels) {
+      const item = caps[key] || { available: false, reason: zh ? '未启用' : 'Unavailable' };
+      const pill = document.createElement('div');
+      pill.className = 'cap-pill ' + (item.available ? 'is-ok' : 'is-off');
+      pill.title = item.reason || '';
+      pill.dataset.cap = key;
+      pill.dataset.available = String(!!item.available);
+      pill.innerHTML = '<span class="cap-mark" aria-hidden="true">' + (item.available ? '✓' : '—') + '</span><span class="cap-label">' + esc(label) + '</span>';
+      grid.appendChild(pill);
+      if (!item.available && item.reason) {
+        const list = reasonGroups.get(item.reason) || [];
+        list.push(label);
+        reasonGroups.set(item.reason, list);
+      }
+    }
+    if (notes) {
+      const groupedLines = [...reasonGroups.entries()].map(
+        ([reason, names]) => names.join(zh ? ' / ' : ' / ') + (zh ? '：' : ': ') + reason
+      );
+      if (groupedLines.length) {
+        notes.replaceChildren();
+        for (const line of groupedLines.slice(0, 4)) {
+          const span = document.createElement('span');
+          span.textContent = line;
+          notes.appendChild(span);
+        }
+        notes.hidden = false;
+      } else {
+        notes.hidden = true;
+      }
+    }
+  } catch {}
+};
 
 // ---- Models ----
 let ollamaCatalogRequest;
@@ -4051,12 +4164,14 @@ async function loadModels() {
     const loader = prov === 'codex' ? loadCodexAccount : prov === 'claude' ? loadClaudeAccount : loadAgyAccount;
     const pending = loader(() => version === modelLoadVersion && selectedProvider === prov);
     updateModelBadge();
+    Promise.resolve(pending).finally(() => window.ccodeRefreshRuntimeCapabilities?.());
     return pending;
   }
   if (prov !== 'ollama') {
     $('modelCustom').placeholder = (prov === 'deepseek') ? 'deepseek-chat' : 'model-name';
     selectedModel = $('modelCustom').value;
     updateModelBadge();
+    window.ccodeRefreshRuntimeCapabilities?.();
     if (typeof window.ccodeRefreshCloudModels === 'function') {
       window.ccodeRefreshCloudModels(prov, false);
     }
@@ -4109,6 +4224,7 @@ async function loadModels() {
     updateModelBadge();
   } finally {
     if (version === modelLoadVersion) ollamaCatalogRequest = null;
+    window.ccodeRefreshRuntimeCapabilities?.();
   }
 }
 
