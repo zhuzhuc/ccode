@@ -205,7 +205,7 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
         assert caps["image_understanding"]["available"] is False
         assert caps["image_understanding"]["reason"]
         assert caps["desktop_control"]["available"] is False
-        assert "v0.1.3" in caps["desktop_control"]["reason"]
+        assert caps["desktop_control"]["reason"]
         assert caps["multi_agent"]["available"] is False
         assert "v0.1.4" in caps["multi_agent"]["reason"]
 

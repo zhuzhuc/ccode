@@ -326,9 +326,9 @@ def test_e2e_deny_prevents_execution_and_fail_closed_preserves_pure_chat(monkeyp
 
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
-                # Version reflects v0.1.2 + sandbox_isolation feature
+                # Version reflects current package version + sandbox_isolation feature
                 ver = (await client.get("/api/version")).json()
-                assert ver["version"] == ccode.__version__ == "0.1.2"
+                assert ver["version"] == ccode.__version__
                 assert "sandbox_isolation" in ver["features"]
 
                 # S11 runtime status reports real isolation state & 6 modes

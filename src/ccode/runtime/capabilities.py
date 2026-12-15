@@ -133,10 +133,21 @@ class CapabilityRegistry:
             image_understanding = cap(False, "自定义 OpenAI 兼容客户端当前仅发送文本消息")
 
         # 6. Desktop control / Computer Use (Stage 3 — v0.1.3)
-        desktop_control = cap(
-            False,
-            "受控桌面操控（Computer Use 截屏/控件识别/接管急停）规划于 v0.1.3，当前未启用",
-        )
+        if sandbox_fail_closed:
+            desktop_control = cap(
+                False,
+                "沙箱隔离初始化失败，已禁用受控桌面操控（仅保留纯聊天）",
+            )
+        elif sb_mode in {"computer_use", "office", "isolated"}:
+            desktop_control = cap(
+                True,
+                "已支持受控 Computer Use（指定窗口授权、隐私截屏遮挡、每步校验、用户接管与全局急停，系统权限由 OS 确认）",
+            )
+        else:
+            desktop_control = cap(
+                False,
+                f"当前模式（{sb_mode or mode_l}）禁止桌面操控；请切换至「Computer Use」或「办公」模式后授权指定应用",
+            )
 
         # 7. Multi-Agent collaboration (Stage 4 — v0.1.4)
         multi_agent = cap(

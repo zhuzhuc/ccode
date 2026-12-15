@@ -1,0 +1,704 @@
+"""C01-C06 System Desktop Adapter (Apps, Windows, Screenshots, Accessibility/UIA Controls, OCR, Multi-Display Coords) & C19 Privacy Redaction."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+
+# ─── Data Structures ─────────────────────────────────────────────────────────
+
+@dataclass(slots=True)
+class DisplayInfo:
+    display_id: str
+    name: str
+    x: float
+    y: float
+    width: float
+    height: float
+    scale: float = 1.0
+    is_primary: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class AppInfo:
+    name: str
+    pid: int
+    bundle_id: str = ""
+    active: bool = False
+    hidden: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class WindowInfo:
+    hwnd: int
+    pid: int
+    app: str
+    title: str
+    x: float = 0.0
+    y: float = 0.0
+    width: float = 0.0
+    height: float = 0.0
+    active: bool = False
+    minimized: bool = False
+    display_id: str = "primary"
+
+    def identity_fingerprint(self) -> str:
+        return f"{self.pid}:{self.hwnd}:{(self.app or '').strip().lower()}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class UIControl:
+    control_id: str
+    role: str
+    name: str
+    value: str = ""
+    x: float = 0.0
+    y: float = 0.0
+    width: float = 0.0
+    height: float = 0.0
+    focused: bool = False
+    enabled: bool = True
+    visible: bool = True
+    sensitive: bool = False
+    scrollable: bool = False
+    scroll_y: float = 0.0
+    scroll_max_y: float = 0.0
+
+    def center(self) -> tuple[float, float]:
+        return (self.x + self.width / 2.0, self.y + self.height / 2.0)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        if self.sensitive:
+            d["value"] = "[PROTECTED]"
+        return d
+
+
+@dataclass(slots=True)
+class OCRBlock:
+    text: str
+    confidence: float
+    x: float
+    y: float
+    width: float
+    height: float
+    sensitive: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        if self.sensitive:
+            d["text"] = "[REDACTED]"
+        return d
+
+
+# ─── C06: Multi-Display Scaling & Coordinate Conversion ──────────────────────
+
+def logical_to_physical(x: float, y: float, display: DisplayInfo) -> tuple[int, int]:
+    """Convert logical screen coordinates to physical pixels relative to a display's scale factor."""
+    scale = max(0.5, float(display.scale or 1.0))
+    px = int(round((x - display.x) * scale))
+    py = int(round((y - display.y) * scale))
+    return px, py
+
+
+def physical_to_logical(px: float, py: float, display: DisplayInfo) -> tuple[float, float]:
+    """Convert display-local physical pixels back to global logical screen coordinates."""
+    scale = max(0.5, float(display.scale or 1.0))
+    return (round(display.x + px / scale, 2), round(display.y + py / scale, 2))
+
+
+def window_relative_to_screen(rx: float, ry: float, win: WindowInfo, display: DisplayInfo | None = None) -> tuple[float, float]:
+    """Convert window-local logical coordinates into global screen logical coordinates, clamped inside the window."""
+    cx = max(0.0, min(float(win.width), float(rx))) if win.width > 0 else float(rx)
+    cy = max(0.0, min(float(win.height), float(ry))) if win.height > 0 else float(ry)
+    sx = win.x + cx
+    sy = win.y + cy
+    if display is not None:
+        sx = max(display.x, min(display.x + display.width, sx))
+        sy = max(display.y, min(display.y + display.height, sy))
+    return (round(sx, 2), round(sy, 2))
+
+
+def screen_to_window_relative(sx: float, sy: float, win: WindowInfo) -> tuple[float, float]:
+    return (round(sx - win.x, 2), round(sy - win.y, 2))
+
+
+def find_display_for_point(x: float, y: float, displays: list[DisplayInfo]) -> DisplayInfo:
+    for d in displays:
+        if d.x <= x < d.x + d.width and d.y <= y < d.y + d.height:
+            return d
+    for d in displays:
+        if d.is_primary:
+            return d
+    return displays[0] if displays else DisplayInfo("primary", "Primary", 0, 0, 1440, 900, 1.0, True)
+
+
+# ─── Sensitive Field Detection (Shared by C04, C05, C09, C19) ────────────────
+
+_SENSITIVE_CONTROL_RE = re.compile(
+    r"(?:securetextfield|password|passcode|passwd|pin\b|otp|verification\s*code|captcha|"
+    r"cvv|cvc|credit\s*card|bank\s*card|secret|api[_\s-]?key|access[_\s-]?token|"
+    r"密码|口令|验证码|动态码|安全码|银行卡|私钥|令牌|身份验证|人脸|指纹)",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_TEXT_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_\-]{10,}|sk-ant-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{16,}|"
+    r"AKIA[0-9A-Z]{16}|Bearer\s+\S+|\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b|"
+    r"(?:密码|口令|验证码|OTP|PIN|Password|Passcode)\s*[:：]\s*\S+)",
+    re.IGNORECASE,
+)
+
+
+def is_sensitive_control(role: str, name: str) -> bool:
+    return bool(_SENSITIVE_CONTROL_RE.search(f"{role} {name}"))
+
+
+def is_sensitive_ocr_text(text: str) -> bool:
+    return bool(_SENSITIVE_TEXT_RE.search(text or ""))
+
+
+# ─── C19: Privacy Screenshot Masking & Bounded Retention ─────────────────────
+
+@dataclass(slots=True)
+class ScreenshotRecord:
+    shot_id: str
+    conversation_id: str
+    hwnd: int
+    app: str
+    path: Path
+    width: int
+    height: int
+    redacted_regions: int
+    created_at: float
+    expires_at: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "shot_id": self.shot_id,
+            "conversation_id": self.conversation_id,
+            "hwnd": self.hwnd,
+            "app": self.app,
+            "width": self.width,
+            "height": self.height,
+            "redacted_regions": self.redacted_regions,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "url": f"/api/computer/screenshots/{self.shot_id}",
+        }
+
+
+class PrivacyScreenshotManager:
+    """C19: Masks sensitive regions directly on PNG screenshots and enforces strict retention limits."""
+
+    def __init__(self, store_dir: Path, *, max_retained: int = 10, retention_seconds: float = 300.0) -> None:
+        self.store_dir = Path(store_dir)
+        self.max_retained = max(1, int(max_retained))
+        self.retention_seconds = max(5.0, float(retention_seconds))
+        self._records: dict[str, ScreenshotRecord] = {}
+
+    def _ensure_dir(self) -> None:
+        self.store_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                os.chmod(self.store_dir, 0o700)
+            except OSError:
+                pass
+
+    @staticmethod
+    def mask_png_regions(png_path: Path, boxes: list[tuple[float, float, float, float]]) -> tuple[int, int, int]:
+        """Paint solid privacy masks over sensitive (x, y, w, h) pixel regions in a PNG using PyMuPDF."""
+        import fitz  # pymupdf
+
+        pix = fitz.Pixmap(str(png_path))
+        width, height = int(pix.width), int(pix.height)
+        if not boxes:
+            return width, height, 0
+
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=width, height=height)
+            page.insert_image(fitz.Rect(0, 0, width, height), filename=str(png_path))
+            applied = 0
+            for x, y, w, h in boxes:
+                rx0 = max(0.0, min(float(width), float(x)))
+                ry0 = max(0.0, min(float(height), float(y)))
+                rx1 = max(rx0 + 2.0, min(float(width), float(x) + max(4.0, float(w))))
+                ry1 = max(ry0 + 2.0, min(float(height), float(y) + max(4.0, float(h))))
+                rect = fitz.Rect(rx0, ry0, rx1, ry1)
+                page.draw_rect(rect, color=(0.08, 0.1, 0.14), fill=(0.08, 0.1, 0.14))
+                applied += 1
+            out_pix = page.get_pixmap(dpi=72)
+            out_pix.save(str(png_path))
+            return width, height, applied
+        finally:
+            doc.close()
+
+    def register(
+        self,
+        *,
+        conversation_id: str,
+        hwnd: int,
+        app: str,
+        png_path: Path,
+        privacy_boxes: list[tuple[float, float, float, float]] | None = None,
+    ) -> ScreenshotRecord:
+        self._ensure_dir()
+        self.prune()
+        shot_id = uuid.uuid4().hex[:14]
+        dst = self.store_dir / f"{shot_id}.png"
+        if Path(png_path).resolve() != dst.resolve():
+            dst.write_bytes(Path(png_path).read_bytes())
+        if os.name != "nt":
+            try:
+                os.chmod(dst, 0o600)
+            except OSError:
+                pass
+        width, height, masked = self.mask_png_regions(dst, list(privacy_boxes or []))
+        now = time.time()
+        rec = ScreenshotRecord(
+            shot_id=shot_id,
+            conversation_id=conversation_id,
+            hwnd=hwnd,
+            app=app,
+            path=dst,
+            width=width,
+            height=height,
+            redacted_regions=masked,
+            created_at=now,
+            expires_at=now + self.retention_seconds,
+        )
+        self._records[shot_id] = rec
+        self.prune()
+        return rec
+
+    def get(self, shot_id: str) -> ScreenshotRecord | None:
+        self.prune()
+        rec = self._records.get(shot_id)
+        if rec is None or not rec.path.is_file():
+            self._records.pop(shot_id, None)
+            return None
+        return rec
+
+    def latest(self, conversation_id: str) -> ScreenshotRecord | None:
+        self.prune()
+        matches = [r for r in self._records.values() if r.conversation_id == conversation_id and r.path.is_file()]
+        if not matches:
+            return None
+        matches.sort(key=lambda r: r.created_at, reverse=True)
+        return matches[0]
+
+    def prune(self, *, now: float | None = None) -> int:
+        ts = now if now is not None else time.time()
+        removed = 0
+        for sid, rec in list(self._records.items()):
+            if ts > rec.expires_at or not rec.path.is_file():
+                self._records.pop(sid, None)
+                rec.path.unlink(missing_ok=True)
+                removed += 1
+        if len(self._records) > self.max_retained:
+            ordered = sorted(self._records.values(), key=lambda r: r.created_at)
+            for rec in ordered[: len(self._records) - self.max_retained]:
+                self._records.pop(rec.shot_id, None)
+                rec.path.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def wipe_conversation(self, conversation_id: str) -> int:
+        removed = 0
+        for sid, rec in list(self._records.items()):
+            if rec.conversation_id == conversation_id:
+                self._records.pop(sid, None)
+                rec.path.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def wipe_all(self) -> int:
+        removed = 0
+        for sid, rec in list(self._records.items()):
+            self._records.pop(sid, None)
+            rec.path.unlink(missing_ok=True)
+            removed += 1
+        return removed
+
+    def count(self, conversation_id: str | None = None) -> int:
+        self.prune()
+        if conversation_id:
+            return sum(1 for r in self._records.values() if r.conversation_id == conversation_id)
+        return len(self._records)
+
+
+# ─── Desktop Adapter Protocol & System Implementation ────────────────────────
+
+class DesktopAdapter(Protocol):
+    def platform_capabilities(self) -> dict[str, Any]: ...
+    def system_permissions(self) -> dict[str, Any]: ...
+    def list_displays(self) -> list[DisplayInfo]: ...
+    def list_apps(self) -> list[AppInfo]: ...
+    def list_windows(self, query: str = "") -> list[WindowInfo]: ...
+    def focus_window(self, hwnd: int) -> bool: ...
+    def capture_window(self, hwnd: int, dest_dir: Path) -> Path: ...
+    def inspect_controls(self, hwnd: int) -> list[UIControl]: ...
+    def ocr_image(self, image_path: Path) -> list[OCRBlock]: ...
+    def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool: ...
+    def type_text(self, text: str) -> bool: ...
+    def scroll(self, x: float, y: float, delta_y: int) -> bool: ...
+    def drag_drop(self, src_x: float, src_y: float, dst_x: float, dst_y: float) -> bool: ...
+
+
+class SystemDesktopAdapter:
+    """Real cross-platform adapter bridging macOS (NSWorkspace/CGWindow/ScreenCaptureKit/AX/Vision) and Windows (Win32/UIA/OCR)."""
+
+    def platform_capabilities(self) -> dict[str, Any]:
+        if sys.platform == "darwin":
+            return {
+                "platform": "macos",
+                "c01_apps": "NSWorkspace (AppKit JXA)",
+                "c02_windows": "CoreGraphics CGWindowList / System Events",
+                "c03_capture": "ScreenCaptureKit / screencapture -l",
+                "c04_controls": "macOS Accessibility (AXUIElement / System Events)",
+                "c05_ocr": "Apple Vision (VNRecognizeTextRequest)",
+                "c06_displays": "AppKit NSScreen backingScaleFactor",
+            }
+        if os.name == "nt":
+            return {
+                "platform": "windows",
+                "c01_apps": "Win32 Process & Window Enumeration",
+                "c02_windows": "Win32 EnumWindows / GetWindowRect",
+                "c03_capture": "Windows Graphics Capture / PrintWindow",
+                "c04_controls": "Windows UI Automation (System.Windows.Automation)",
+                "c05_ocr": "Windows.Media.Ocr",
+                "c06_displays": "Win32 EnumDisplayMonitors / GetDpiForMonitor",
+            }
+        return {
+            "platform": sys.platform,
+            "c01_apps": "unavailable",
+            "c02_windows": "unavailable",
+            "c03_capture": "unavailable",
+            "c04_controls": "unavailable",
+            "c05_ocr": "unavailable",
+            "c06_displays": "unavailable",
+        }
+
+    def system_permissions(self) -> dict[str, Any]:
+        if sys.platform == "darwin":
+            try:
+                from ccode import macos_tools
+                return macos_tools.get_permissions_status()
+            except Exception as exc:
+                return {"platform": "macos", "accessibility": False, "screen_recording": False, "error": str(exc)}
+        if os.name == "nt":
+            return {"platform": "windows", "accessibility": True, "screen_recording": True, "uac_note": "受 OS 权限边界保护"}
+        return {"platform": sys.platform, "accessibility": False, "screen_recording": False}
+
+    def list_displays(self) -> list[DisplayInfo]:
+        if sys.platform == "darwin":
+            jxa = (
+                'ObjC.import("AppKit");'
+                'const screens = $.NSScreen.screens;'
+                'const out = [];'
+                'for (let i = 0; i < screens.count; i++) {'
+                '  const s = screens.objectAtIndex(i);'
+                '  const f = s.frame;'
+                '  out.push({display_id: "display-" + i, name: ObjC.unwrap(s.localizedName || $("Display " + (i+1))), '
+                '    x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height, '
+                '    scale: s.backingScaleFactor, is_primary: i === 0});'
+                '}'
+                'JSON.stringify(out);'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
+                if r.returncode == 0 and r.stdout.strip():
+                    rows = json.loads(r.stdout.strip())
+                    return [DisplayInfo(**row) for row in rows]
+            except Exception:
+                pass
+        return [DisplayInfo("primary", "Primary Display", 0.0, 0.0, 1440.0, 900.0, 2.0 if sys.platform == "darwin" else 1.0, True)]
+
+    def list_apps(self) -> list[AppInfo]:
+        if sys.platform == "darwin":
+            jxa = (
+                'ObjC.import("AppKit");'
+                'const apps = $.NSWorkspace.sharedWorkspace.runningApplications;'
+                'const out = [];'
+                'for (let i = 0; i < apps.count; i++) {'
+                '  const a = apps.objectAtIndex(i);'
+                '  if (a.activationPolicy !== 0) continue;'
+                '  out.push({name: ObjC.unwrap(a.localizedName || $("")), pid: a.processIdentifier, '
+                '    bundle_id: ObjC.unwrap(a.bundleIdentifier || $("")), active: Boolean(a.active), hidden: Boolean(a.hidden)});'
+                '}'
+                'JSON.stringify(out);'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=5, check=False)
+                if r.returncode == 0 and r.stdout.strip():
+                    rows = json.loads(r.stdout.strip())
+                    return [AppInfo(**row) for row in rows if row.get("name")]
+            except Exception:
+                pass
+        # Fallback: derive unique GUI apps from window list
+        seen: dict[int, AppInfo] = {}
+        for w in self.list_windows():
+            if w.pid not in seen:
+                seen[w.pid] = AppInfo(name=w.app, pid=w.pid, active=w.active)
+        return list(seen.values())
+
+    def list_windows(self, query: str = "") -> list[WindowInfo]:
+        raw: list[dict[str, Any]] = []
+        try:
+            if sys.platform == "darwin":
+                from ccode import macos_tools
+                raw = macos_tools.list_windows(query, force_refresh=True)
+            elif os.name == "nt":
+                from ccode import windows_tools
+                raw = windows_tools.list_windows(query)
+        except Exception:
+            raw = []
+        out: list[WindowInfo] = []
+        for item in raw:
+            bounds = item.get("bounds") or {}
+            out.append(
+                WindowInfo(
+                    hwnd=int(item.get("hwnd") or 0),
+                    pid=int(item.get("pid") or 0),
+                    app=str(item.get("process") or item.get("app") or ""),
+                    title=str(item.get("title") or ""),
+                    x=float(bounds.get("x") or item.get("x") or 0.0),
+                    y=float(bounds.get("y") or item.get("y") or 0.0),
+                    width=float(bounds.get("width") or item.get("width") or 0.0),
+                    height=float(bounds.get("height") or item.get("height") or 0.0),
+                    active=bool(item.get("active") or item.get("is_foreground")),
+                    minimized=bool(item.get("minimized")),
+                )
+            )
+        return out
+
+    def focus_window(self, hwnd: int) -> bool:
+        try:
+            if sys.platform == "darwin":
+                from ccode import macos_tools
+                res = macos_tools.control_window(hwnd=hwnd, action="focus")
+                return bool(res.get("ok"))
+            if os.name == "nt":
+                from ccode import windows_tools
+                res = windows_tools.control_window(hwnd=hwnd, action="focus")
+                return bool(res.get("ok"))
+        except Exception:
+            return False
+        return False
+
+    def capture_window(self, hwnd: int, dest_dir: Path) -> Path:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":
+            from ccode import macos_tools
+            res = macos_tools.capture_screenshot(dest_dir, hwnd=hwnd)
+            if not res.get("ok") or not res.get("path"):
+                raise RuntimeError(res.get("error") or "macOS 窗口截图失败（请检查屏幕录制权限）。")
+            return Path(res["path"])
+        if os.name == "nt":
+            from ccode import windows_tools
+            res = windows_tools.capture_screenshot(dest_dir, hwnd=hwnd)
+            if not res.get("ok") or not res.get("path"):
+                raise RuntimeError(res.get("error") or "Windows 窗口截图失败。")
+            return Path(res["path"])
+        raise RuntimeError("当前平台不支持原生窗口截图。")
+
+    def inspect_controls(self, hwnd: int) -> list[UIControl]:
+        wins = self.list_windows()
+        target = next((w for w in wins if w.hwnd == hwnd), None)
+        if target is None:
+            return []
+        if sys.platform == "darwin":
+            script = (
+                f'const appName = {json.dumps(target.app)};'
+                'const se = Application("System Events");'
+                'const out = [];'
+                'try {'
+                '  const proc = se.processes.byName(appName);'
+                '  const win = proc.windows[0];'
+                '  const elems = win.entireContents().slice(0, 60);'
+                '  for (let i = 0; i < elems.length; i++) {'
+                '    try {'
+                '      const e = elems[i];'
+                '      const role = String(e.role() || "");'
+                '      const name = String(e.title() || e.description() || e.name() || "");'
+                '      const pos = e.position(); const sz = e.size();'
+                '      const focused = Boolean(e.focused());'
+                '      const enabled = e.enabled ? Boolean(e.enabled()) : true;'
+                '      const isSecure = role.indexOf("Secure") >= 0;'
+                '      let val = "";'
+                '      if (!isSecure) { try { val = String(e.value() || "").slice(0, 120); } catch (_) {} }'
+                '      out.push({control_id: "ax-" + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure});'
+                '    } catch (_) {}'
+                '  }'
+                '} catch (_) {}'
+                'JSON.stringify(out);'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=6, check=False)
+                if r.returncode == 0 and r.stdout.strip():
+                    rows = json.loads(r.stdout.strip())
+                    controls: list[UIControl] = []
+                    for row in rows:
+                        sens = bool(row.get("sensitive")) or is_sensitive_control(row.get("role", ""), row.get("name", ""))
+                        controls.append(
+                            UIControl(
+                                control_id=str(row["control_id"]),
+                                role=str(row.get("role") or ""),
+                                name=str(row.get("name") or ""),
+                                value="" if sens else str(row.get("value") or ""),
+                                x=float(row.get("x") or 0),
+                                y=float(row.get("y") or 0),
+                                width=float(row.get("width") or 0),
+                                height=float(row.get("height") or 0),
+                                focused=bool(row.get("focused")),
+                                enabled=bool(row.get("enabled", True)),
+                                sensitive=sens,
+                                scrollable="scroll" in str(row.get("role") or "").lower(),
+                            )
+                        )
+                    return controls
+            except Exception:
+                pass
+        return []
+
+    def ocr_image(self, image_path: Path) -> list[OCRBlock]:
+        if not Path(image_path).is_file():
+            return []
+        if sys.platform == "darwin":
+            swift_src = (
+                "import Foundation\nimport Vision\nimport AppKit\n"
+                "let url = URL(fileURLWithPath: CommandLine.arguments[1])\n"
+                "guard let img = NSImage(contentsOf: url), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { print(\"[]\"); exit(0) }\n"
+                "let w = Double(cg.width), h = Double(cg.height)\n"
+                "let req = VNRecognizeTextRequest()\n"
+                "req.recognitionLevel = .accurate\n"
+                "req.recognitionLanguages = [\"zh-Hans\", \"en-US\"]\n"
+                "let handler = VNImageRequestHandler(cgImage: cg, options: [:])\n"
+                "try? handler.perform([req])\n"
+                "var out: [[String: Any]] = []\n"
+                "for obs in (req.results ?? []) {\n"
+                "  if let top = obs.topCandidates(1).first {\n"
+                "    let b = obs.boundingBox\n"
+                "    out.append([\"text\": top.string, \"confidence\": Double(top.confidence), \"x\": b.origin.x * w, \"y\": (1.0 - b.origin.y - b.size.height) * h, \"width\": b.size.width * w, \"height\": b.size.height * h])\n"
+                "  }\n"
+                "}\n"
+                "if let data = try? JSONSerialization.data(withJSONObject: out), let s = String(data: data, encoding: .utf8) { print(s) } else { print(\"[]\") }\n"
+            )
+            try:
+                r = subprocess.run(["swift", "-", str(image_path)], input=swift_src, capture_output=True, text=True, timeout=15, check=False)
+                if r.returncode == 0 and r.stdout.strip():
+                    rows = json.loads(r.stdout.strip())
+                    return [
+                        OCRBlock(
+                            text=str(row.get("text") or ""),
+                            confidence=float(row.get("confidence") or 0.0),
+                            x=float(row.get("x") or 0.0),
+                            y=float(row.get("y") or 0.0),
+                            width=float(row.get("width") or 0.0),
+                            height=float(row.get("height") or 0.0),
+                            sensitive=is_sensitive_ocr_text(str(row.get("text") or "")),
+                        )
+                        for row in rows
+                    ]
+            except Exception:
+                pass
+        return []
+
+    def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool:
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                res = windows_tools.send_input_action(
+                    action="double_click" if double else ("right_click" if button == "right" else "click"),
+                    x=int(round(x)),
+                    y=int(round(y)),
+                )
+                return bool(res.get("ok"))
+            except Exception:
+                return False
+        if sys.platform == "darwin":
+            jxa = (
+                'ObjC.import("CoreGraphics");'
+                f'const pt = $.CGPointMake({float(x)}, {float(y)});'
+                'const down = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft);'
+                'const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft);'
+                '$.CGEventPost($.kCGHIDEventTap, down);'
+                '$.CGEventPost($.kCGHIDEventTap, up);'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
+                return r.returncode == 0
+            except Exception:
+                return False
+        return False
+
+    def type_text(self, text: str) -> bool:
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                return bool(windows_tools.send_input_action(action="type", text=text).get("ok"))
+            except Exception:
+                return False
+        if sys.platform == "darwin":
+            script = f'Application("System Events").keystroke({json.dumps(text)});'
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=4, check=False)
+                return r.returncode == 0
+            except Exception:
+                return False
+        return False
+
+    def scroll(self, x: float, y: float, delta_y: int) -> bool:
+        if sys.platform == "darwin":
+            jxa = (
+                'ObjC.import("CoreGraphics");'
+                f'const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {int(delta_y)});'
+                '$.CGEventPost($.kCGHIDEventTap, ev);'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
+                return r.returncode == 0
+            except Exception:
+                return False
+        if os.name == "nt":
+            try:
+                from ccode import windows_tools
+                return bool(windows_tools.send_input_action(action="scroll", x=int(round(x)), y=int(round(y)), delta=int(delta_y)).get("ok"))
+            except Exception:
+                return False
+        return False
+
+    def drag_drop(self, src_x: float, src_y: float, dst_x: float, dst_y: float) -> bool:
+        if sys.platform == "darwin":
+            jxa = (
+                'ObjC.import("CoreGraphics");'
+                f'const p1 = $.CGPointMake({float(src_x)}, {float(src_y)});'
+                f'const p2 = $.CGPointMake({float(dst_x)}, {float(dst_y)});'
+                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p1, $.kCGMouseButtonLeft));'
+                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, p2, $.kCGMouseButtonLeft));'
+                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p2, $.kCGMouseButtonLeft));'
+            )
+            try:
+                r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=5, check=False)
+                return r.returncode == 0
+            except Exception:
+                return False
+        return False

@@ -1935,7 +1935,7 @@ function syncPanelToggle() {
 
 // The right panel uses Codex segmented tabs (Artifacts / Outputs / Sources / Tools).
 // Legacy call sites still pass 'tools' | 'files' | 'runs' — map them onto sections.
-const RB_TAB_TO_SEC = { artifacts: 'artifacts', tools: 'tools', files: 'sources', sources: 'sources', runs: 'outputs', outputs: 'outputs' };
+const RB_TAB_TO_SEC = { artifacts: 'artifacts', tools: 'tools', files: 'sources', sources: 'sources', runs: 'outputs', outputs: 'outputs', computer: 'computer' };
 
 // Which section the panel is currently showing — drives the rail & tab highlight.
 let rbActiveSec = 'artifacts';
@@ -1961,6 +1961,7 @@ function activateRightbarTab(tab) {
     });
   }
   syncPanelToggle();
+  if (sec === 'computer') window.ccodeRefreshComputerPanel?.(true);
 }
 
 function setRightbarSection(sec, collapsed) {

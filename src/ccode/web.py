@@ -116,6 +116,8 @@ usage_tracker = UsageTracker(RUN_DIR / '_usage.sqlite3')
 from ccode.sandbox import ResourceLimits, SandboxManager, normalize_sandbox_mode
 sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
+from ccode.computer_use import ComputerUseController
+computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
 from ccode.project_files import set_pre_write_backup_hook as _set_pre_write_backup_hook
 from ccode.runtime import (
     AdapterRequest,
@@ -691,6 +693,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.gather(startup, boot_prewarm, *([watchdog] if watchdog is not None else []), *tasks, return_exceptions=True)
         await close_terminals()
         sandbox.cleanup_all()
+        computer_use.screenshots.wipe_all()
         await mcp_manager.close_all()
         await runtime.pool.close_all()
         await close_http_pools()
@@ -912,10 +915,10 @@ async def app_version() -> dict[str, object]:
     return {
         "app": "ccode",
         "version": CCODE_VERSION,
-        "runtime_stage": "0.1.2-sandbox-permissions",
+        "runtime_stage": "0.1.3-computer-use",
         "build_id": BUILD_ID,
         "pid": os.getpid(),
-        "features": ["followup_queue", "structured_directory", "markdown", "unified_runtime", "sandbox_isolation"],
+        "features": ["followup_queue", "structured_directory", "markdown", "unified_runtime", "sandbox_isolation", "computer_use"],
     }
 
 
@@ -3499,6 +3502,174 @@ async def sandbox_exec(body: SandboxExecRequest) -> dict[str, object]:
         sandbox.cleanup_task(task_id, conversation_id=body.conversation_id, reason="exec_finished")
 
 
+# ─── v0.1.3 Stage 3: Computer Use (C01-C20) ──────────────────────────────────
+
+class ComputerAuthorizeRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    hwnd: int | None = None
+    app: str = Field(default="", max_length=256)
+    purpose: str = Field(default="", max_length=512)
+    capture_initial_preview: bool = True
+
+
+class ComputerPreviewRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    hwnd: int | None = None
+
+
+class ComputerActionRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    action: str = Field(..., min_length=1, max_length=64)
+    params: dict[str, object] = Field(default_factory=dict)
+    purpose: str = Field(default="", max_length=512)
+    data_destination: str = Field(default="", max_length=512)
+    approval_token: str | None = Field(default=None, max_length=128)
+
+
+class ComputerApprovalRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=128)
+    decision: Literal["deny", "allow_once", "allow_session"]
+    extra_confirmed: bool = False
+
+
+class ComputerSessionControlRequest(BaseModel):
+    conversation_id: str = Field(default="default", max_length=128)
+    reason: str = Field(default="", max_length=512)
+
+
+@app.get("/api/computer/status")
+async def computer_status(conversation_id: str = "default") -> dict[str, object]:
+    return await asyncio.to_thread(computer_use.status, conversation_id)
+
+
+@app.get("/api/computer/apps")
+async def computer_apps() -> dict[str, object]:
+    return {"apps": await asyncio.to_thread(computer_use.list_apps)}
+
+
+@app.get("/api/computer/windows")
+async def computer_windows(q: str = "") -> dict[str, object]:
+    return {"windows": await asyncio.to_thread(computer_use.list_windows, q)}
+
+
+@app.get("/api/computer/displays")
+async def computer_displays() -> dict[str, object]:
+    return {"displays": await asyncio.to_thread(computer_use.list_displays)}
+
+
+@app.get("/api/computer/controls")
+async def computer_controls(conversation_id: str = "default", hwnd: int | None = None) -> dict[str, object]:
+    return {"controls": await asyncio.to_thread(computer_use.inspect_controls, conversation_id, hwnd)}
+
+
+@app.post("/api/computer/authorize")
+async def computer_authorize(body: ComputerAuthorizeRequest) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(
+            computer_use.authorize_window,
+            body.conversation_id,
+            hwnd=body.hwnd,
+            app=body.app,
+            purpose=body.purpose,
+            capture_initial_preview=body.capture_initial_preview,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/computer/preview")
+async def computer_preview(body: ComputerPreviewRequest) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(computer_use.capture_preview, body.conversation_id, hwnd=body.hwnd)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/computer/screenshots/{shot_id}")
+async def computer_screenshot_file(shot_id: str):
+    rec = computer_use.screenshots.get(shot_id)
+    if rec is None:
+        raise HTTPException(404, "截图不存在或已过期。")
+    return FileResponse(path=str(rec.path), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/computer/ocr/{shot_id}")
+async def computer_ocr(shot_id: str) -> dict[str, object]:
+    try:
+        blocks = await asyncio.to_thread(computer_use.ocr_screenshot, shot_id)
+        return {"shot_id": shot_id, "blocks": blocks}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/computer/action")
+async def computer_action(body: ComputerActionRequest) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(
+            computer_use.execute_action,
+            body.conversation_id,
+            action=body.action,
+            params=dict(body.params),
+            purpose=body.purpose,
+            data_destination=body.data_destination,
+            approval_token=body.approval_token,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@app.post("/api/computer/approval")
+async def computer_approval(body: ComputerApprovalRequest) -> dict[str, object]:
+    try:
+        return computer_use.resolve_approval(body.token, body.decision, extra_confirmed=body.extra_confirmed)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@app.post("/api/computer/pause")
+async def computer_pause(body: ComputerSessionControlRequest) -> dict[str, object]:
+    return computer_use.pause(body.conversation_id, body.reason or "用户主动暂停")
+
+
+@app.post("/api/computer/resume")
+async def computer_resume(body: ComputerSessionControlRequest) -> dict[str, object]:
+    try:
+        return computer_use.resume(body.conversation_id)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@app.post("/api/computer/takeover")
+async def computer_takeover(body: ComputerSessionControlRequest) -> dict[str, object]:
+    return computer_use.takeover(body.conversation_id, body.reason or "用户主动接管，暂停自动输入")
+
+
+@app.post("/api/computer/stop")
+async def computer_stop(body: ComputerSessionControlRequest) -> dict[str, object]:
+    return computer_use.stop(body.conversation_id, body.reason or "用户停止 Computer Use 任务")
+
+
+@app.post("/api/computer/emergency-stop")
+async def computer_emergency_stop(body: ComputerSessionControlRequest | None = None) -> dict[str, object]:
+    return computer_use.emergency_stop(reason=(body.reason if body and body.reason else "全局紧急停止快捷键触发"))
+
+
+@app.post("/api/computer/emergency-stop/reset")
+async def computer_emergency_stop_reset() -> dict[str, object]:
+    return computer_use.reset_emergency_stop()
+
+
+@app.get("/api/computer/timeline")
+async def computer_timeline(conversation_id: str = "default", limit: int = 50) -> dict[str, object]:
+    return {"conversation_id": conversation_id, "timeline": computer_use.timeline(conversation_id, limit=limit)}
+
+
 @app.get("/api/chat/{conversation_id}/memory")
 async def chat_memory(conversation_id: str) -> dict[str, object]:
     return memory_status(conversation_store, conversation_id, _conversation(conversation_id),
@@ -4519,6 +4690,7 @@ async def clear_conversation(conversation_id: str) -> dict[str, str]:
         runtime.sessions.close(conversation_id)
         runtime.event_bus.clear(conversation_id)
         sandbox.cleanup_conversation(conversation_id, reason="conversation_deleted")
+        computer_use.stop(conversation_id, reason="conversation_deleted")
         await runtime.pool.invalidate_conversation(conversation_id)
     finally:
         _workspace_operations.discard(conversation_id)

@@ -50,7 +50,7 @@ class AgentRuntime:
         expired = self.tasks.expire_stale()
         return {
             "version": __version__,
-            "stage": "0.1.2-sandbox-permissions",
+            "stage": "0.1.3-computer-use",
             "providers": self.providers.list_providers(),
             "health": self.health.snapshot(),
             "pool": self.pool.stats(),

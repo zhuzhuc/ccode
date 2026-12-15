@@ -309,6 +309,7 @@
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span>Computer</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
       </div>
       <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
     </div>
@@ -413,6 +414,43 @@
             <button class="tool-filter" type="button" data-cat="mcp" data-i18n="mcp">MCP</button>
           </div>
           <div class="tool-list" id="toolListRight"></div>
+        </div>
+      </section>
+
+      <!-- ═══ Computer Use Panel (v0.1.3: Preview, App/State, Pause/Takeover/Stop, Approvals & Timeline) ═══ -->
+      <section class="rb-sec collapsed" data-sec="computer">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="computer" aria-expanded="false">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name">Computer</span>
+          </button>
+        </div>
+        <div class="rb-sec-list cu-panel" id="computerPanel">
+          <div class="cu-hdr-row">
+            <span class="cu-app-name" id="cuCurrentApp">未授权窗口</span>
+            <span class="cu-state-badge" id="cuStateBadge" role="status">空闲</span>
+          </div>
+          <div class="cu-win-row">
+            <select id="cuWindowPicker" aria-label="选择要授权的窗口"><option value="">选择要授权的窗口…</option></select>
+            <button type="button" class="cu-btn" id="cuRefreshWinsBtn" title="刷新窗口列表">刷新</button>
+            <button type="button" class="cu-btn is-primary" id="cuAuthorizeBtn">授权</button>
+          </div>
+          <div class="cu-preview-wrap" id="cuPreviewWrap">
+            <div class="cu-preview-empty">授权指定窗口后，此处显示隐私脱敏预览</div>
+          </div>
+          <div class="cu-controls-row">
+            <button type="button" class="cu-btn" id="cuPreviewBtn">刷新预览</button>
+            <button type="button" class="cu-btn" id="cuPauseBtn" data-action="pause">暂停</button>
+            <button type="button" class="cu-btn" id="cuTakeoverBtn">接管</button>
+            <button type="button" class="cu-btn" id="cuStopBtn">停止</button>
+            <button type="button" class="cu-btn is-danger" id="cuEmergencyBtn" title="全局急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">紧急停止</button>
+          </div>
+          <div class="cu-perm-line" id="cuPermLine">系统权限（OS 确认）：待检测</div>
+          <div class="cu-ap-list" id="cuApprovalList" hidden></div>
+          <div class="cu-tl-title">操作时间线（动作 · 目标 · 耗时 · 校验）</div>
+          <div class="cu-timeline" id="cuTimeline">
+            <div class="cu-tl-empty">暂无 Computer Use 操作记录</div>
+          </div>
         </div>
       </section>
     </div>
@@ -732,6 +770,7 @@
 <script src="/static/harness.js?v=20261214-workspace4"></script>
 <script src="/static/code-viewer.js?v=20261214-workspace4"></script>
 <script src="/static/chat.js?v=20261215-clear"></script>
+<script src="/static/computer-use.js?v=0.1.3"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-workspace4"></script>
 <script src="/static/files.js?v=20261214-pdf1"></script>
