@@ -21,6 +21,7 @@ test('Concentric R-corner system: tokens, Appearance switcher, and persistence w
   assert.match(tokensCss, /body \.app \.project-start-actions \.project-start-icon/);
   assert.match(tokensCss, /html\.mac-client body \.app \.rightbar/);
   assert.match(tokensCss, /html\.mac-client body \.app \.code-viewer/);
+  assert.match(tokensCss, /:has\(> \.rightbar\.open\) > \.main/);
   assert.match(tokensCss, /body \.cmdk/);
 
   const store = new Map();

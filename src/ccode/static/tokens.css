@@ -3586,7 +3586,8 @@ body[data-radius="sharp"] {
   --shell-gap: 6px;
 }
 
-/* 1. Inset Rounded Workspace Shell (macOS / Codex / Claude Desktop geometry) */
+/* 1. Inset Rounded Workspace Shell & Seamless Split-Pane Junctions
+      (macOS / Codex / Claude Desktop geometry — zero V-notch seams) */
 @media (min-width: 721px) {
   body .app {
     background: var(--chrome) !important;
@@ -3598,13 +3599,39 @@ body[data-radius="sharp"] {
   body .app > .app-body {
     background: var(--chrome);
     padding: 0 var(--shell-gap) var(--shell-gap) 0;
-    gap: var(--shell-gap);
+    gap: 0;
   }
-  body .app.sidebar-hidden > .app-body {
-    padding-left: var(--shell-gap);
+  /* Seamless left chrome: no dead gap between icon-rail & sidebar, softly faded divider */
+  html body .app .icon-rail,
+  html.mac-client body .app .icon-rail {
+    position: relative;
+    background: var(--chrome) !important;
+    border-right: none !important;
+  }
+  html body .app .icon-rail::after,
+  html.mac-client body .app .icon-rail::after {
+    content: "";
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    right: 0;
+    width: 1px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--ink) 8%, transparent) 12%,
+      color-mix(in srgb, var(--ink) 8%, transparent) 88%,
+      transparent
+    );
   }
   body .app .sidebar {
+    background: var(--chrome) !important;
     border-right: none !important;
+    padding-right: 4px;
+  }
+  body .app.sidebar-hidden .main {
+    margin-left: var(--shell-gap);
   }
   body .app .main {
     border-radius: var(--r-shell) !important;
@@ -3617,10 +3644,43 @@ body[data-radius="sharp"] {
     border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
   }
+  /* Unified 42px ruler-aligned header baseline across main, rightbar & code-viewer */
+  body .app .workspace-subbar {
+    height: 42px !important;
+    min-height: 42px !important;
+    box-sizing: border-box !important;
+    background: var(--canvas) !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
+  }
+  body .app .workspace-subbar .chat-view-tabs,
+  body .app .workspace-subbar .cvt-tab {
+    height: 42px !important;
+    min-height: 42px !important;
+  }
+  html body .app .rightbar .artifact-card-title.rb-tabs-hdr,
+  html.mac-client body .app .rightbar .artifact-card-title.rb-tabs-hdr {
+    height: 42px !important;
+    min-height: 42px !important;
+    box-sizing: border-box !important;
+    padding: 0 10px 0 12px !important;
+    background: var(--canvas) !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
+  }
+  html body .app .code-viewer .cv-tabbar,
+  html.mac-client body .app .code-viewer .cv-tabbar,
+  html body .app .code-viewer .cvt-head,
+  html.mac-client body .app .code-viewer .cvt-head {
+    height: 42px !important;
+    min-height: 42px !important;
+    box-sizing: border-box !important;
+    background: var(--canvas) !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
+  }
   html body .app .rightbar.open,
   html.mac-client body .app .rightbar.open {
-    border-radius: var(--r-shell) !important;
+    border-radius: 0 var(--r-shell) var(--r-shell) 0 !important;
     border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    border-left: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
     background: var(--canvas) !important;
     overflow: hidden;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045) !important;
@@ -3628,22 +3688,45 @@ body[data-radius="sharp"] {
   body.theme-dark .app .rightbar.open,
   html.mac-client body.theme-dark .app .rightbar.open {
     border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    border-left-color: color-mix(in srgb, var(--ink) 8%, transparent) !important;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24) !important;
   }
-  html body .app .code-viewer,
-  html.mac-client body .app .code-viewer,
-  body.code-viewer-open .app .code-viewer {
-    border-radius: var(--r-shell) !important;
+  html body .app .code-viewer:not([hidden]),
+  html.mac-client body .app .code-viewer:not([hidden]),
+  body.code-viewer-open .app .code-viewer:not([hidden]) {
+    border-radius: 0 var(--r-shell) var(--r-shell) 0 !important;
     border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent) !important;
+    border-left: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
     background: var(--canvas) !important;
     overflow: hidden;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.045) !important;
   }
-  body.theme-dark .app .code-viewer,
-  html.mac-client body.theme-dark .app .code-viewer,
-  body.theme-dark.code-viewer-open .app .code-viewer {
+  body.theme-dark .app .code-viewer:not([hidden]),
+  html.mac-client body.theme-dark .app .code-viewer:not([hidden]),
+  body.theme-dark.code-viewer-open .app .code-viewer:not([hidden]) {
     border-color: color-mix(in srgb, var(--ink) 9%, transparent) !important;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+    border-left-color: color-mix(in srgb, var(--ink) 8%, transparent) !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24) !important;
+  }
+}
+/* Seamless interior split seam: flatten shared inner corners so main + split pane form one continuous R-corner stage */
+@media (min-width: 1101px) {
+  body .app > .app-body:has(> .rightbar.open) > .main,
+  body .app > .app-body:has(> .code-viewer:not([hidden])) > .main {
+    border-top-right-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    border-right-width: 0 !important;
+  }
+  body .app > .app-body:has(> .code-viewer:not([hidden])) > .rightbar.open {
+    border-radius: 0 !important;
+    border-right-width: 0 !important;
+  }
+}
+@media (min-width: 961px) and (max-width: 1100px) {
+  body .app > .app-body:has(> .code-viewer:not([hidden])) > .main {
+    border-top-right-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    border-right-width: 0 !important;
   }
 }
 @media (min-width: 721px) and (max-width: 1100px) {

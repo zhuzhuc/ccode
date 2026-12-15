@@ -173,7 +173,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## ${RELEASE_TITLE}
 
-          跨平台原生桌面端（macOS SwiftUI + Windows Rust WebView2）迭代版本，正式上线 **统一 Agent Runtime（v0.1.1）** 与 **沙箱隔离与权限系统（v0.1.2）**，并保留原有清爽对话交互体验。
+          跨平台原生桌面端（macOS SwiftUI + Windows Rust WebView2）迭代版本，正式上线 **Computer Use 桌面操作（v0.1.3）** 与 **苹果同心圆角（Concentric R-Corner）工作区视觉体系**，延续 **统一 Agent Runtime（v0.1.1）** 与 **沙箱隔离与权限系统（v0.1.2）** 全部能力。
 
           ### 下载说明
 
@@ -188,11 +188,11 @@ jobs:
           > xattr -dr com.apple.quarantine /Applications/ccode.app
           > \`\`\`
 
-          ### 本次核心更新（v0.1.1 – v0.1.2）
+          ### 本次核心更新（v0.1.3）
 
-          - **统一 Agent Runtime（R01–R12）**：新增 \`ccode.runtime\` 统一运行时（\`ModelAdapter\` / \`ProviderManager\` / \`CapabilityRegistry\` / \`StreamManager\` / \`ToolRouter\` / \`EventBus\` / \`SessionManager\` / \`TaskManager\` / \`ErrorManager\` / \`UsageManager\` / \`ModelHealth\` / \`ConnectionPool\`），按真实模型与授权如实展示能力、严格隔离多会话与多账号连接池、拦截切账号/切模型后的陈旧写回，并保证取消任务后绝不自动重发。
-          - **沙箱隔离与权限系统（S01–S12）**：新增 \`ccode.sandbox\` 与底部 6 模式隔离选择器（**纯对话 / 只读 / 工作区 / 办公 / Computer Use / 隔离环境**），支持 macOS Seatbelt + POSIX rlimit / Windows Job Objects 进程隔离与资源限制、真实路径与符号链接边界校验、独立网络目标与用途审批、每任务临时工作区与异常终止子进程组清理、SQLite 敏感内容自动脱敏审计、修改前自动备份与一键恢复，以及**失败封闭（Fail-Closed）保护**（初始化失败时禁止静默降级，停止受限操作并保留纯聊天）。
-          - **界面精简与体验打磨**：移除顶栏重复 Logo、侧边栏 \`Ccode\` 字标去图标化、移除输入框冗余地球图标，并在「设置 → 模型」新增当前模型真实能力与健康状态卡片。
+          - **Computer Use 桌面操作子系统（C01–C20）**：新增 \`ccode.computer_use\`（跨平台适配层、安全审批与紧急停止控制器）及右侧栏 **Computer** 面板，支持屏幕/窗口截图与逻辑坐标映射、真实窗口枚举与授权白名单聚焦、点击/双击/右键/拖拽/滚轮/输入/快捷键/剪贴板操作、高风险与全屏操作审批卡、超时失败封闭保护、执行前高亮确认框、全局紧急停止快捷键（\`⌘⇧.\` / \`Ctrl+Shift+.\`）与完整动作时间线回放。
+          - **苹果同心圆角（Concentric R-Corner）设计与无缝分栏交界**：重构全局圆角层级 Token（\`--r-modal\` / \`--r-shell\` / \`--r-composer\` / \`--r-card\` / \`--r-panel\` / \`--r-control\` / \`--r-seg-item\` / \`--r-chip\` / \`--r-xs\`），在 **设置 → 外观与语言** 新增 **圆角风格（标准 / 圆润 / 利落）** 实时切换；优化主画布、右侧栏与代码查看器分栏交界处的无缝外框衔接、等高 \`42px\` 顶栏对齐与淡化左侧图标轨分割线。
+          - **基础能力延续（v0.1.1 – v0.1.2）**：包含 \`ccode.runtime\` 统一运行时（\`R01–R12\`）与 \`ccode.sandbox\` 6 模式沙箱隔离与失败封闭保护（\`S01–S12\`）。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
