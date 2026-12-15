@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0-beta.5)'
+        description: 'Release tag (e.g. v0.1.0-beta.6)'
         required: true
-        default: 'v0.1.0-beta.5'
+        default: 'v0.1.0-beta.6'
 
 permissions:
   contents: write
@@ -187,10 +187,11 @@ jobs:
 
           ### 本次 Beta 主要更新
 
-          - **新增 Claude · Anthropic 账号登录与多账号隔离**：与 Antigravity、Codex 并列支持 3 个独立账号槽位（账号 1 / 2 / 3）及自动同步本机代理（Clash / v2rayN / 系统代理）。支持浏览器 OAuth 2.0 PKCE 一键授权登录、自动刷新令牌，同时支持一键导入本机 Claude Code CLI 凭证（\`~/.claude/.credentials.json\` / macOS Keychain）或直接粘贴 \`claude setup-token\` / Anthropic API Key。
-          - **自动检测 Claude 可用模型与实时额度监控**：登录后自动识别订阅套餐（Claude Pro / Max / Team 等）、账号邮箱与可用 Claude 模型列表（Opus / Sonnet / Haiku，支持推理思考强度切换），实时查询并展示 5 小时会话窗口与 7 天周窗口（含 Sonnet / Opus 分窗口）剩余百分比与重置倒计时；支持在「设置 → 模型」账号卡片、底部输入框额度胶囊及「设置 → 额度与用量」仪表盘（新增 Claude 筛选标签）同步查看。
-          - **Anthropic Messages 流式对话与思考链直连**：原生接入 \`/v1/messages\` SSE 流式输出与扩展思考（\`thinking_delta\`）实时展示、对话 Token 统计与响应头限流额度自动回写，并完整兼容自动模式下的受控本机只读授权与办公附件问答。
-          - **延续 v0.1.0-beta.4 全部桌面与办公增强**：包含内置 \`office-suite\` 办公全家桶 MCP & Skill、右侧产物面板在线预览 Word/PDF/Excel/PPT/链接、代码编辑实时语法高亮、Windows 关闭按钮（×）三选一及纯净覆盖安装修复。
+          - **全新 Ccode 深浅双色品牌 Logo 与全平台图标升级**：同步更新浅色/深色自适应应用顶栏与侧边栏 Logo、macOS (`AppIcon.icns`) 与 Windows (`AppIcon.ico`) 原生应用图标、Web Favicon、双端原生启动页（`StartupView.swift` / `startup.rs`）及 README 品牌展示。
+          - **Codex 风格终端权限审批坞与工作区体验增强**：重构终端命令权限确认交互为简洁底部审批坞；新增「退出工作区」操作、工作区控制台样式以及 Windows WebView2 原生主题色同步。
+          - **首页精简、侧栏文件预览与交互修复**：重塑更克制的首页布局，修复底部模式切换点击、模型弹窗与操控中心排版问题，并新增侧栏 Office / PDF / 二进制文件查看能力。
+          - **Antigravity 钥匙串隔离与稳定性修复**：按账号槽位隔离 OS 钥匙串、修复 Antigravity 登录后警告、完善额度池邮箱/套餐/重置显示、统一全局自定义下拉选择器、修复 MCP/Skills 展示问题及 Windows 读取 `build-id.txt` 的 UTF-8 BOM 兼容问题。
+          - **完整保留 beta.5 全部核心能力**：Claude OAuth 多账号登录与额度追踪、内置 Office 全家桶 MCP & Skills、10 套开源代码配色与 365 天 Token 统计热力图。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

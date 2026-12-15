@@ -40,6 +40,8 @@ pub fn render_html(dark: bool) -> String {
         "rgba(239, 68, 68, 0.07)"
     };
     let err_border = "rgba(248, 81, 73, 0.28)";
+    let brand_a = if dark { "#5e9aff" } else { "#3a62a5" };
+    let brand_b = if dark { "#d1dbff" } else { "#878da5" };
 
     format!(
         r##"<!doctype html>
@@ -47,7 +49,7 @@ pub fn render_html(dark: bool) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ccode</title>
+<title>Ccode</title>
 <style>
   :root {{
     --bg: {bg};
@@ -59,6 +61,8 @@ pub fn render_html(dark: bool) -> String {
     --halo: {halo};
     --err-bg: {err_bg};
     --err-border: {err_border};
+    --brand-a: {brand_a};
+    --brand-b: {brand_b};
     --accent: #4d6bfe;
     --accent-2: #6366f1;
   }}
@@ -134,20 +138,24 @@ pub fn render_html(dark: bool) -> String {
     gap: 12px;
   }}
   .emblem {{
-    width: 56px;
-    height: 56px;
+    width: 58px;
+    height: 58px;
     border-radius: 16px;
     display: grid;
     place-items: center;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    background: linear-gradient(180deg, #141824 0%, #050609 100%);
     color: #fff;
-    box-shadow: 0 12px 32px rgba(77, 107, 254, 0.32), inset 0 1px 0 rgba(255,255,255,0.22);
+    box-shadow: 0 12px 32px rgba(79, 143, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.14);
+    border: 1px solid rgba(255, 255, 255, 0.12);
   }}
   .brand-name {{
-    font-size: 20px;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: -0.025em;
-    color: var(--fg);
+    background: linear-gradient(90deg, var(--brand-a), var(--brand-b));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
   }}
   .status-pill {{
     display: inline-flex;
@@ -300,9 +308,18 @@ pub fn render_html(dark: bool) -> String {
     <div class="card">
       <div class="brand">
         <div class="emblem" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
+          <svg width="40" height="40" viewBox="0 0 32 32" fill="none">
+            <defs>
+              <linearGradient id="ccodeMark" x1="0.18" y1="0.5" x2="0.82" y2="0.5">
+                <stop offset="0%" stop-color="#4f8fff"/>
+                <stop offset="100%" stop-color="#bad4ff"/>
+              </linearGradient>
+            </defs>
+            <polygon points="7.01,13.78 10.03,11.63 14.32,17.67 17.50,15.41 19.64,18.43 13.44,22.84" fill="url(#ccodeMark)"/>
+            <polygon points="24.99,18.22 21.97,20.37 17.68,14.33 14.50,16.59 12.36,13.57 18.56,9.16" fill="url(#ccodeMark)"/>
+          </svg>
         </div>
-        <div class="brand-name">ccode</div>
+        <div class="brand-name">Ccode</div>
       </div>
       <div class="status-pill">
         <div class="spinner" id="spinner"></div>
@@ -392,6 +409,8 @@ pub fn render_html(dark: bool) -> String {
         root.setProperty('--border', state.dark ? 'rgba(241, 244, 250, 0.15)' : 'rgba(24, 33, 47, 0.15)');
         root.setProperty('--soft', state.dark ? 'rgba(241, 244, 250, 0.08)' : 'rgba(24, 33, 47, 0.06)');
         root.setProperty('--halo', state.dark ? 'rgba(70, 95, 219, 0.12)' : 'rgba(54, 85, 214, 0.07)');
+        root.setProperty('--brand-a', state.dark ? '#5e9aff' : '#3a62a5');
+        root.setProperty('--brand-b', state.dark ? '#d1dbff' : '#878da5');
       }}
       caption.textContent = state.caption || '准备工作区';
       const hasFailure = Boolean(state.failure);

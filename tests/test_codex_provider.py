@@ -306,6 +306,7 @@ def test_windows_executable_discovers_codex_desktop_bin(tmp_path, monkeypatch):
     newer.write_bytes(b"MZ")
     codex.os.utime(older.parent, (1000, 1000))
     codex.os.utime(newer.parent, (2000, 2000))
+    monkeypatch.setattr(codex, "Path", type(tmp_path))
     monkeypatch.setattr(codex.os, "name", "nt")
     monkeypatch.setattr(codex.os, "access", lambda p, m: True)
     monkeypatch.setattr(codex.shutil, "which", lambda _: None)

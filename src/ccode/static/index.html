@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ccode</title>
+<title>Ccode</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <script>(function(){var p=new URLSearchParams(location.search);var c=p.get('client');if(c==='macos')document.documentElement.classList.add('mac-client');else if(c==='windows')document.documentElement.classList.add('win-client');if(p.has('token')){p.delete('token');var q=p.toString();try{history.replaceState(null,'',location.pathname+(q?'?'+q:'')+location.hash);}catch(_){}}})();</script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
@@ -35,7 +36,7 @@
       </button>
     </div>
     <div class="agent-info">
-      <div class="agent-name">ccode</div>
+      <div class="agent-name" aria-label="Ccode"><img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-logo-light.png" alt="Ccode"><img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-logo-dark.png" alt="Ccode"></div>
       <div class="agent-status"><span class="live" id="liveDot"></span> <span id="statusLabel" data-i18n="ready">就绪</span></div>
     </div>
     <div class="agent-actions">
@@ -93,8 +94,9 @@
   <aside class="sidebar" id="sidebar">
     <!-- Workspace header -->
     <div class="ws-hdr">
-      <button class="ws-name" id="wsName" type="button" title="工作区">
-        <span>ccode</span>
+      <button class="ws-name" id="wsName" type="button" title="工作区" aria-label="Ccode 工作区">
+        <img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-logo-light.png" alt="Ccode">
+        <img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-logo-dark.png" alt="Ccode">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       <div class="ws-actions">

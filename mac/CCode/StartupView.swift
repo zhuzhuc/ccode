@@ -119,26 +119,44 @@ struct StartupScreen: View {
         VStack(spacing: 16) {
             Spacer(minLength: 28)
 
-            // Brand emblem + wordmark (parity with win/src/startup.rs)
+            // Brand emblem + wordmark (parity with win/src/startup.rs & Ccode brand identity)
             VStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(colors: [accentStart, accentEnd],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 56, height: 56)
-                        .shadow(color: accentStart.opacity(0.32), radius: 16, y: 8)
+                        .fill(LinearGradient(
+                            colors: [
+                                Color(red: 20.0 / 255, green: 24.0 / 255, blue: 36.0 / 255),
+                                Color(red: 5.0 / 255, green: 6.0 / 255, blue: 9.0 / 255)
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                        .frame(width: 58, height: 58)
+                        .shadow(color: Color(red: 79.0 / 255, green: 143.0 / 255, blue: 255.0 / 255).opacity(dark ? 0.30 : 0.18), radius: 16, y: 8)
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
                         )
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white)
+                    CcodeMarkShape()
+                        .fill(LinearGradient(
+                            colors: [
+                                Color(red: 79.0 / 255, green: 143.0 / 255, blue: 255.0 / 255),
+                                Color(red: 186.0 / 255, green: 212.0 / 255, blue: 255.0 / 255)
+                            ],
+                            startPoint: .leading, endPoint: .trailing
+                        ))
+                        .frame(width: 44, height: 44)
                 }
-                Text("ccode")
-                    .font(.system(size: 20, weight: .bold))
+                Text("Ccode")
+                    .font(.system(size: 21, weight: .bold))
                     .tracking(-0.4)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(LinearGradient(
+                        colors: dark
+                            ? [Color(red: 94.0 / 255, green: 154.0 / 255, blue: 255.0 / 255),
+                               Color(red: 209.0 / 255, green: 219.0 / 255, blue: 255.0 / 255)]
+                            : [Color(red: 58.0 / 255, green: 98.0 / 255, blue: 165.0 / 255),
+                               Color(red: 135.0 / 255, green: 141.0 / 255, blue: 165.0 / 255)],
+                        startPoint: .leading, endPoint: .trailing
+                    ))
             }
 
             // Status pill with spinner
@@ -255,5 +273,33 @@ struct StartupScreen: View {
         .frame(maxWidth: 440, alignment: .leading)
         .background(Color.red.opacity(dark ? 0.11 : 0.07), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.red.opacity(0.26), lineWidth: 1))
+    }
+}
+
+/// Exact geometric interlocking Ccode brand mark (normalized from 32x32 viewBox).
+private struct CcodeMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 32.0
+        let sy = rect.height / 32.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        var p = Path()
+        p.move(to: pt(7.01, 13.78))
+        p.addLine(to: pt(10.03, 11.63))
+        p.addLine(to: pt(14.32, 17.67))
+        p.addLine(to: pt(17.50, 15.41))
+        p.addLine(to: pt(19.64, 18.43))
+        p.addLine(to: pt(13.44, 22.84))
+        p.closeSubpath()
+
+        p.move(to: pt(24.99, 18.22))
+        p.addLine(to: pt(21.97, 20.37))
+        p.addLine(to: pt(17.68, 14.33))
+        p.addLine(to: pt(14.50, 16.59))
+        p.addLine(to: pt(12.36, 13.57))
+        p.addLine(to: pt(18.56, 9.16))
+        p.closeSubpath()
+        return p
     }
 }

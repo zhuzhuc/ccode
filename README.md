@@ -1,6 +1,12 @@
 <div align="center">
 
-# ccode
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/ccode-logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/branding/ccode-logo-light.png">
+  <img src="assets/branding/ccode-logo-light.png" alt="Ccode" height="52">
+</picture>
+
+<br><br>
 
 **跨平台本地 AI 编程与项目工作区桌面助手**
 

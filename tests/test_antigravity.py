@@ -228,6 +228,7 @@ def test_windows_executable_discovers_localappdata_agy(tmp_path, monkeypatch):
     agy_bin = tmp_path / "agy" / "bin" / "agy.exe"
     agy_bin.parent.mkdir(parents=True)
     agy_bin.write_bytes(b"MZ")
+    monkeypatch.setattr(agy, "Path", type(tmp_path))
     monkeypatch.setattr(agy.os, "name", "nt")
     monkeypatch.setattr(agy.os, "access", lambda p, m: True)
     monkeypatch.setattr(agy.shutil, "which", lambda _: None)

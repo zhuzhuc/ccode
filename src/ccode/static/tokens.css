@@ -3026,3 +3026,37 @@ body .app .thread-loose-items .thread-item {
 .artifact-file-badge.is-link {
   color: var(--link);
 }
+
+/* ─── Ccode Light / Dark Adaptive Brand Wordmark ─── */
+body .app .ccode-brand-logo {
+  display: block;
+  height: 18px;
+  width: auto;
+  max-width: none;
+  flex-shrink: 0;
+  object-fit: contain;
+  border: 0;
+  background: transparent;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+body .app .topbar .agent-name {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+body .app .topbar .agent-name .ccode-brand-logo {
+  height: 17px;
+}
+body .app .ws-name .ccode-brand-logo {
+  height: 18px;
+}
+body .app .ccode-brand-dark {
+  display: none !important;
+}
+body.theme-dark .app .ccode-brand-light {
+  display: none !important;
+}
+body.theme-dark .app .ccode-brand-dark {
+  display: block !important;
+}
