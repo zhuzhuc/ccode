@@ -18,7 +18,9 @@ from ccode.computer_use.adapter import (
     find_display_for_point,
     is_sensitive_control,
     logical_to_physical,
+    resolve_app_spec,
     screen_to_window_relative,
+    window_matches_app,
     window_relative_to_screen,
 )
 from ccode.computer_use.safety import (
@@ -301,8 +303,11 @@ class ComputerUseController:
         if hwnd:
             target = next((w for w in windows if w.hwnd == int(hwnd)), None)
         elif app:
-            app_l = app.strip().lower()
-            target = next((w for w in windows if app_l in (w.app or "").lower() or app_l in (w.title or "").lower()), None)
+            spec = resolve_app_spec(app)
+            candidates = [w for w in windows if window_matches_app(w, spec)]
+            if len(candidates) > 1:
+                raise ValueError("同一应用有多个窗口，请明确选择要授权的窗口。")
+            target = next(iter(candidates), None)
         if target is None:
             raise KeyError("未找到目标窗口，请刷新窗口列表后重新选择。")
 
@@ -357,9 +362,22 @@ class ComputerUseController:
         if not sess.authorized_hwnd:
             return None, "尚未授权任何目标窗口，请先在右侧 Computer 面板选择并授权窗口。"
 
+        generation = sess.generation
         windows = self.adapter.list_windows()
+        if sess.generation != generation:
+            return None, "窗口授权已改变，请重新确认。"
         win = next((w for w in windows if w.hwnd == sess.authorized_hwnd), None)
         if win is None:
+            # A different Space, minimized window or failed enumeration is not proof of closure.
+            probe = getattr(self.adapter, "window_present", None)
+            present = probe(sess.authorized_hwnd, sess.authorized_pid) if probe else False
+            if sess.generation != generation:
+                return None, "窗口授权已改变，请重新确认。"
+            if present is not False:
+                sess.state = "paused_focus_lost"
+                sess.pause_reason = ("授权窗口暂不可见，请切回原桌面并恢复该窗口，再手动继续。"
+                                     if present else "无法核实授权窗口状态，请刷新窗口列表后再继续。")
+                return None, sess.pause_reason
             sess.state = "paused_window_closed"
             sess.pause_reason = f"已授权窗口 {sess.authorized_app}#{sess.authorized_hwnd} 已关闭，任务已自动暂停。"
             return None, sess.pause_reason
@@ -377,10 +395,9 @@ class ComputerUseController:
                 # User switched to another application -> treat as user preemption / focus loss!
                 if allow_refocus and fg.app == sess.authorized_app:
                     if self.adapter.focus_window(win.hwnd):
-                        windows = self.adapter.list_windows()
-                        win = next((w for w in windows if w.hwnd == sess.authorized_hwnd), None)
-                        if win is not None and win.active:
-                            return win, None
+                        if sess.generation != generation:
+                            return None, "窗口授权已改变，请重新确认。"
+                        return self._verify_authorized_window(sess, require_focused=True, allow_refocus=False)
                 sess.state = "paused_user_takeover" if fg.app != sess.authorized_app else "paused_focus_lost"
                 sess.pause_reason = (
                     f"检测到用户切换至其他应用（{fg.app}），判定为用户抢占并暂停自动输入。"
@@ -775,6 +792,8 @@ class ComputerUseController:
                 sess.pause_reason = f"目标字段「{ctrl.name or ctrl.control_id}」属于密码/验证码/身份验证字段，禁止自动输入，已交还用户。"
                 entry = self._record_step(sess, action=act, target=ctrl.name or ctrl.control_id, status="handoff_user", started=started, failure_reason=sess.pause_reason)
                 return {"ok": False, "handoff_to_user": True, "reason": sess.pause_reason, "timeline_entry": entry.to_dict()}
+            if not ctrl.enabled or not ctrl.visible:
+                return {"ok": False, "verified": False, "reason": "输入框不可用或不可见，未发送输入。"}
             if not ctrl.focused:
                 entry = self._record_step(sess, action=act, target=ctrl.name or ctrl.control_id, status="paused", started=started, failure_reason=f"输入前焦点核对失败：字段「{ctrl.name or ctrl.control_id}」未获得焦点，已阻止误输入。")
                 sess.state = "paused_focus_lost"
@@ -796,7 +815,8 @@ class ComputerUseController:
 
             if before_input:
                 before_input(ctrl)
-            typed = self.adapter.type_text(text)
+            insert = getattr(self.adapter, "type_into_control", None)
+            typed = insert(win, ctrl, text) if insert else self.adapter.type_text(text)
             controls_after = self.adapter.inspect_controls(win.hwnd)
             after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
             verified = bool(typed and after_ctrl is not None and after_ctrl.value != ctrl.value
@@ -807,6 +827,7 @@ class ComputerUseController:
                 controls_after = self.adapter.inspect_controls(win.hwnd)
                 after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
                 verified = bool(after_ctrl is not None and after_ctrl.value != ctrl.value and text in after_ctrl.value)
+            reason = "" if verified else ("未能核对输入结果，不会重复输入。" if typed else "系统未确认输入，请检查窗口焦点和辅助功能权限。")
             entry = self._record_step(
                 sess,
                 action=act,
@@ -815,9 +836,9 @@ class ComputerUseController:
                 started=started,
                 verified=verified,
                 verification_detail=f"焦点核对通过，已输入 {len(text)} 字符并确认字段值更新" if verified else "",
-                failure_reason="" if verified else "输入后未能验证目标字段内容变化（C16）",
+                failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified, "reason": reason, "timeline_entry": entry.to_dict()}
 
         # C10: Page scroll & visible region check
         if act == "scroll":

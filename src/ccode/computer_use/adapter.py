@@ -456,7 +456,7 @@ class SystemDesktopAdapter:
                 '  const s = screens.objectAtIndex(i);'
                 '  const f = s.frame;'
                 '  out.push({display_id: "display-" + i, name: ObjC.unwrap(s.localizedName || $("Display " + (i+1))), '
-                '    x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height, '
+                '    x: f.origin.x, y: screens.objectAtIndex(0).frame.size.height - f.origin.y - f.size.height, width: f.size.width, height: f.size.height, '
                 '    scale: s.backingScaleFactor, is_primary: i === 0});'
                 '}'
                 'JSON.stringify(out);'
@@ -512,6 +512,9 @@ class SystemDesktopAdapter:
             if sys.platform == "darwin":
                 from ccode import macos_tools
                 raw = macos_tools.list_windows(query, force_refresh=True)
+                # NSWorkspace also reports running apps with no CG window.
+                raw = [w for w in raw if w.get("window_id", w.get("hwnd")) and w.get("pid")]
+                self._resolve_mac_focus(raw)
             elif os.name == "nt":
                 from ccode import windows_tools
                 raw = windows_tools.list_windows(query)
@@ -535,6 +538,63 @@ class SystemDesktopAdapter:
                 )
             )
         return out
+
+    @staticmethod
+    def _resolve_mac_focus(rows: list[dict[str, Any]]) -> None:
+        """CG z-order also includes completion popovers. AX knows the key window."""
+        front = next((row for row in rows if row.get("active")), None)
+        if not front:
+            return
+        pid = int(front["pid"])
+        siblings = [w for w in rows if w["pid"] == pid]
+        if len(siblings) < 2:
+            return
+        for row in siblings:
+            row["active"] = False
+        script = (
+            'const se = Application("System Events");'
+            f'const proc = se.processes.whose({{unixId: {{_equals: {pid}}}}})()[0];'
+            'if (!proc.frontmost()) throw Error("focus changed");'
+            'const win = proc.attributes.byName("AXFocusedWindow").value();'
+            'JSON.stringify(win.position().concat(win.size()));'
+        )
+        try:
+            result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                                    capture_output=True, text=True, timeout=2, check=True)
+            rect = json.loads(result.stdout)
+            keys = ("x", "y", "width", "height")
+            if not isinstance(rect, list) or len(rect) != 4:
+                return
+            matches = [w for w in siblings if all(abs(w[k] - v) < 2 for k, v in zip(keys, rect))]
+            if len(matches) == 1:
+                matches[0]["active"] = True
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            return
+
+    def window_present(self, hwnd: int, pid: int) -> bool | None:
+        """Diagnostic only: a hidden window is not a valid input or capture target."""
+        try:
+            if sys.platform == "darwin":
+                script = (
+                    'ObjC.import("CoreGraphics");'
+                    f'const wid = {int(hwnd)}, pid = {int(pid)};'
+                    'const refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionIncludingWindow, wid);'
+                    'const wins = ObjC.deepUnwrap(ObjC.castRefToObject(refs));'
+                    'String(wins.some(w => w.kCGWindowNumber === wid && w.kCGWindowOwnerPID === pid));'
+                )
+                r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                                   capture_output=True, text=True, timeout=2, check=False)
+                if r.returncode == 0:
+                    return {"true": True, "false": False}.get(r.stdout.strip())
+            elif os.name == "nt":
+                import ctypes
+                import ctypes.wintypes as wt
+                owner = wt.DWORD()
+                thread = ctypes.windll.user32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(owner))
+                return bool(thread and owner.value == pid)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
 
     def focus_window(self, hwnd: int) -> bool:
         try:
@@ -573,11 +633,11 @@ class SystemDesktopAdapter:
             return []
         if sys.platform == "darwin":
             script = (
-                f'const appName = {json.dumps(target.app)};'
+                f'const targetPid = {target.pid};'
                 'const se = Application("System Events");'
                 'const out = [];'
                 'try {'
-                '  const proc = se.processes.byName(appName);'
+                '  const proc = se.processes.whose({unixId: { _equals: targetPid }})()[0];'
                 f'  if (Number(proc.unixId()) !== {target.pid}) throw Error("process changed");'
                 f'  const bounds = {json.dumps([target.x, target.y, target.width, target.height])};'
                 '  const matches = proc.windows().filter(w => {'
@@ -594,8 +654,15 @@ class SystemDesktopAdapter:
                 '      const name = String(e.title() || e.description() || e.name() || "");'
                 '      const pos = e.position(); const sz = e.size();'
                 '      const focused = Boolean(e.focused());'
-                '      const enabled = e.enabled ? Boolean(e.enabled()) : true;'
-                '      const isSecure = role.indexOf("Secure") >= 0;'
+                '      let subrole = "";'
+                '      try { subrole = String(e.subrole() || ""); } catch (_) {}'
+                '      const isSecure = /secure/i.test(role + " " + subrole);'
+                '      const rawEnabled = e.enabled();'
+                '      let enabled = rawEnabled === true;'
+                # TextEdit omits AXEnabled. Never override an explicit false.
+                '      if (rawEnabled == null && focused && !isSecure && /^(AXTextArea|AXTextField)$/.test(role)) {'
+                '        try { enabled = e.attributes.byName("AXValue").settable() === true; } catch (_) {}'
+                '      }'
                 '      let val = "";'
                 '      if (!isSecure) { try { val = String(e.value() || "").slice(0, 120); } catch (_) {} }'
                 '      out.push({control_id: "ax-" + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure});'
@@ -722,17 +789,43 @@ class SystemDesktopAdapter:
 
     def point_in_window(self, hwnd: int, x: float, y: float) -> bool:
         if sys.platform == "darwin":
+            # The Dock can own a transparent display-sized layer above all apps.
+            # Require both an AX hit on the foreground PID and the exact CG window.
+            import ctypes as ct
+            lib = ct.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            lib.AXUIElementCreateSystemWide.restype = ct.c_void_p
+            root = ct.c_void_p(lib.AXUIElementCreateSystemWide())
+            if not root:
+                return False
+            element, pid = ct.c_void_p(), ct.c_int()
+            try:
+                if lib.AXUIElementCopyElementAtPosition(root, ct.c_float(x), ct.c_float(y), ct.byref(element)):
+                    return False
+                if not element or lib.AXUIElementGetPid(element, ct.byref(pid)) or pid.value <= 0:
+                    return False
+            finally:
+                if element:
+                    lib.CFRelease(element)
+                lib.CFRelease(root)
             script = (
-                'ObjC.import("CoreGraphics");'
+                'ObjC.import("AppKit"); ObjC.import("CoreGraphics");'
                 'const refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly'
                 ' | $.kCGWindowListExcludeDesktopElements, 0);'
                 'const wins = ObjC.deepUnwrap(ObjC.castRefToObject(refs));'
-                f'const x={float(x)}, y={float(y)};'
-                'const hit = wins.find(w => {const r=w.kCGWindowBounds;'
-                'return w.kCGWindowAlpha > 0 && x>=r.X && y>=r.Y && x<r.X+r.Width && y<r.Y+r.Height;});'
-                'String(hit ? hit.kCGWindowNumber : 0);'
+                f'const x={float(x)}, y={float(y)}, pid={pid.value};'
+                'const front = Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);'
+                'const hit = wins.find(w => {'
+                '  const r=w.kCGWindowBounds;'
+                '  if (!(w.kCGWindowAlpha > 0 && x>=r.X && y>=r.Y && x<r.X+r.Width && y<r.Y+r.Height)) return false;'
+                '  if (w.kCGWindowLayer === 20 && w.kCGWindowOwnerName === "Dock") {'
+                '    const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(w.kCGWindowOwnerPID);'
+                '    if (ObjC.unwrap(app.bundleIdentifier) === "com.apple.dock") return false;'
+                '  }'
+                '  return true;'
+                '});'
+                'String(hit && front === pid && hit.kCGWindowOwnerPID === pid ? hit.kCGWindowNumber : 0);'
             )
-            result = subprocess.run(["osascript", "-l", "JavaScript", "-e", script],
+            result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
                                     capture_output=True, text=True, timeout=4, check=False)
             return result.returncode == 0 and result.stdout.strip() == str(hwnd)
         if os.name != "nt":
@@ -784,6 +877,41 @@ class SystemDesktopAdapter:
             except Exception:
                 return False
         return False
+
+    def type_into_control(self, win: WindowInfo, ctrl: UIControl, text: str) -> bool:
+        """Insert literal text at the selection, not via the user's active IME."""
+        if not ctrl.focused or ctrl.sensitive or not ctrl.enabled or not ctrl.visible:
+            return False
+        if sys.platform != "darwin":
+            return self.type_text(text)
+        data = dict(pid=win.pid, rect=[win.x, win.y, win.width, win.height],
+                    field=[ctrl.x, ctrl.y, ctrl.width, ctrl.height], role=ctrl.role, text=text)
+        script = "const target = " + json.dumps(data) + ";\n" + """
+        const se = Application('System Events');
+        const proc = se.processes.whose({unixId: {_equals: target.pid}})()[0];
+        function matches(obj, rect) {
+            const box = obj.position().concat(obj.size());
+            return rect.every((v, i) => Math.abs(v - box[i]) < 2);
+        }
+        const win = proc.attributes.byName('AXFocusedWindow').value();
+        const field = proc.attributes.byName('AXFocusedUIElement').value();
+        if (!matches(win, target.rect) || !matches(field, target.field) ||
+            field.role() !== target.role || /secure/i.test(String(field.subrole() || '')) ||
+            field.enabled() === false) throw Error('target changed');
+        const selection = field.attributes.byName('AXSelectedText');
+        if (!proc.frontmost() || !field.focused()) throw Error('focus lost');
+        if (selection.exists() && selection.settable()) {
+            selection.value = target.text;
+        } else {
+            se.keystroke(target.text);
+        }
+        """
+        try:
+            result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-"], input=script,
+                                    capture_output=True, text=True, timeout=5, check=False)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def type_text(self, text: str) -> bool:
         if os.name == "nt":
@@ -864,24 +992,31 @@ class SystemDesktopAdapter:
     def launch_app(self, app_query: str, *, wait_seconds: float = 8.0) -> WindowInfo | None:
         """Find an existing window for app_query or launch the application process and return its WindowInfo."""
         spec = resolve_app_spec(app_query)
-        match_tokens = spec["match"]
         before_wins = self.list_windows()
         before_hwnds = {w.hwnd for w in before_wins}
 
         def _matches(w: WindowInfo) -> bool:
-            app_l = (w.app or "").strip().lower()
-            app_stem = app_l[:-4] if app_l.endswith(".exe") else app_l
-            title_l = (w.title or "").strip().lower()
-            return any(tok and (tok == app_stem or tok in app_l or tok in title_l) for tok in match_tokens)
+            return window_matches_app(w, spec)
+
+        def _focus(chosen: WindowInfo) -> WindowInfo | None:
+            identity = chosen.identity_fingerprint()
+            if not chosen.active or chosen.minimized:
+                if not self.focus_window(chosen.hwnd):
+                    return None
+            for attempt in range(5):
+                if attempt:
+                    time.sleep(.12)
+                current = next((w for w in self.list_windows() if w.hwnd == chosen.hwnd), None)
+                if current is None or current.identity_fingerprint() != identity:
+                    return None
+                if current.active and not current.minimized and _matches(current):
+                    return current
+            return None
 
         existing = [w for w in before_wins if _matches(w)]
         if existing:
             existing.sort(key=lambda w: (not w.active, w.minimized, -(w.width * w.height)))
-            chosen = existing[0]
-            self.focus_window(chosen.hwnd)
-            time.sleep(0.25)
-            refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
-            return refreshed[0] if refreshed else chosen
+            return _focus(existing[0])
 
         launched = False
         if os.name == "nt":
@@ -944,18 +1079,10 @@ class SystemDesktopAdapter:
             now_wins = self.list_windows()
             matched_new = [w for w in now_wins if w.hwnd not in before_hwnds and _matches(w)]
             if matched_new:
-                chosen = matched_new[0]
-                self.focus_window(chosen.hwnd)
-                time.sleep(0.45)
-                refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
-                return refreshed[0] if refreshed else chosen
+                return _focus(matched_new[0])
             matched_any = [w for w in now_wins if _matches(w)]
             if matched_any:
-                chosen = matched_any[0]
-                self.focus_window(chosen.hwnd)
-                time.sleep(0.35)
-                refreshed = [w for w in self.list_windows() if w.hwnd == chosen.hwnd]
-                return refreshed[0] if refreshed else chosen
+                return _focus(matched_any[0])
         return None
 
 
@@ -1016,7 +1143,7 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
         "win_exes": ("calc.exe",),
         "win_paths": (),
         "mac_app": "Calculator",
-        "match": ("calc", "calculator", "计算器", "applicationframehost"),
+        "match": ("calc", "calculator", "calculatorapp", "计算器"),
     },
     {
         "label": "Explorer",
@@ -1079,21 +1206,51 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
 )
 
 
+_MAC_NAMES = {
+    "TextEdit": ("文本编辑", "文字編輯"),
+    "Finder": ("访达", "訪達"),
+    "Preview": ("预览", "預覽"),
+    "System Settings": ("系统设置", "系統設定", "System Preferences", "系统偏好设置"),
+    "Calculator": ("计算器", "計算機"),
+    "Visual Studio Code": ("Code", "VS Code"),
+    "WeChat": ("微信", "Weixin"),
+}
+
+
+def window_matches_app(window: WindowInfo, spec: dict[str, Any]) -> bool:
+    """Never use a document or browser tab title as an application identity."""
+    owner = window.app.strip().casefold().removesuffix(".exe")
+    return (bool(window.hwnd and window.pid and owner)
+            and (window.minimized or (window.width > 0 and window.height > 0))
+            and any(owner == token.casefold().removesuffix(".exe") for token in spec["match"]))
+
+
+def _platform_spec(entry):
+    name = entry.get("mac_app")
+    if sys.platform != "darwin" or not name:
+        return entry
+    names = (name, *_MAC_NAMES.get(name, ()))
+    return {**entry, "label": name, "match": tuple(n.lower() for n in names)}
+
+
 def resolve_app_spec(raw: str) -> dict[str, Any]:
     """Resolve user-provided app name (including common aliases/typos like 'chorme') to launch metadata."""
     cleaned = re.sub(r"[\s,，。！!？?]+$", "", (raw or "").strip()).strip('"\'「」《》')
     low = cleaned.lower()
     for entry in _APP_CATALOG:
-        if low in entry["aliases"] or low == entry["label"].lower():
-            return entry
+        spec = _platform_spec(entry)
+        if (low in entry["aliases"] or low == entry["label"].lower()
+                or (sys.platform == "darwin" and low in spec["match"])):
+            return spec
     if low.isascii() and len(low) >= 4:
         import difflib
         alias_map = {a: entry for entry in _APP_CATALOG for a in entry["aliases"] if a.isascii() and len(a) >= 4}
         close = difflib.get_close_matches(low, list(alias_map.keys()), n=1, cutoff=0.78)
         if close:
-            return alias_map[close[0]]
+            return _platform_spec(alias_map[close[0]])
     return {
         "label": cleaned or "Application",
+        "uncatalogued": True,
         "aliases": (low,),
         "win_exes": (cleaned, f"{cleaned}.exe") if cleaned and not low.endswith(".exe") else ((cleaned,) if cleaned else ()),
         "win_paths": (),

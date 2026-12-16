@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from urllib.parse import urlsplit
 
-from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec
+from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
 from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick
 from .safety import classify_action_risk
 from .visual import locate
@@ -46,6 +46,7 @@ def extract_launch_app(message: str) -> str:
     raw = m.group(1).strip()
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
     raw = re.split(r"(?:并|然后|再|后|截个图|截图|截屏|截一张图|我看看|给我看|看看|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
+    raw = re.split(r"输入(?!法)|键入|点击|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
     if not raw or _LAUNCH_NON_APPS.search(raw):
         return ""
     return raw
@@ -138,10 +139,19 @@ class DesktopRun:
             self.check(authorizing=True)
             if win is None:
                 raise Halt(f"未能自动启动或找到「{label}」窗口，请确认本机已安装该应用，或在右侧 Computer 面板手动选择窗口。")
+            identity, title = win.identity_fingerprint(), win.title
+
+            def validate_launch(current):
+                self.check(authorizing=True)
+                if (current.identity_fingerprint() != identity or current.title != title
+                        or not current.active or current.minimized):
+                    raise Halt("启动后窗口已切换或失焦，请重新选择窗口。")
+
             await asyncio.to_thread(
                 self.ctrl.authorize_window,
                 self.cid,
                 hwnd=win.hwnd,
+                before_authorize=validate_launch,
                 capture_initial_preview=False,
                 purpose=f"用户指令自动打开并授权 {label}",
             )
@@ -215,9 +225,14 @@ class DesktopRun:
         if (not name or name not in self.req.message.casefold() or not _SWITCH.search(self.req.message)
                 or _HANDOFF.search(name) or is_sensitive_control("", name)):
             raise Halt("目标应用必须由用户明确指定。")
-        candidates = [w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
-                      if w.hwnd != source.hwnd and name in
-                      {w.app.casefold(), w.app.casefold().removesuffix(".exe"), w.title.casefold()}]
+        spec = resolve_app_spec(name)
+        others = [w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
+                  if w.hwnd != source.hwnd]
+        candidates = [w for w in others if window_matches_app(w, spec)]
+        # A named document in the same application can be a switch target.
+        # This path still requires a separate approval of its exact window.
+        if not candidates and spec.get("uncatalogued"):
+            candidates = [w for w in others if w.app == source.app and w.title.casefold() == name]
         self.check()
         if len(candidates) == 1:
             dest, = candidates
