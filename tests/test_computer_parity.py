@@ -86,3 +86,57 @@ def test_disabled_field_never_receives_text(monkeypatch, platform):
     desktop.type_text = lambda text: pytest.fail("disabled field")
     monkeypatch.setattr(adapter.subprocess, "run", lambda *a, **kw: pytest.fail("disabled field"))
     assert not desktop.type_into_control(win, field, "text")
+
+
+def test_mac_focus_handles_fullscreen_chrome_and_tcc_denied(monkeypatch):
+    # Fullscreen Chrome splits AXFocusedWindow [0,0,1512,982] into toolbar/notch strips + main 1512x827 content CGWindow
+    rows = [
+        dict(pid=2975, active=True, x=0, y=0, width=1512, height=33),
+        dict(pid=2975, active=True, x=0, y=155, width=1512, height=827),
+        dict(pid=2975, active=True, x=0, y=38, width=1512, height=81),
+    ]
+    monkeypatch.setattr(adapter.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="[0,0,1512,982]", stderr=""))
+    SystemDesktopAdapter._resolve_mac_focus(rows)
+    assert [w["active"] for w in rows] == [False, True, False]
+
+    # When osascript lacks System Events TCC (-25211), keep the single largest main window active instead of wiping all siblings
+    rows2 = [
+        dict(pid=2975, active=True, x=0, y=0, width=1512, height=33),
+        dict(pid=2975, active=True, x=0, y=155, width=1512, height=827),
+    ]
+    monkeypatch.setattr(
+        adapter.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(stdout="", stderr="osascript is not allowed assistive access. (-25211)"),
+    )
+    SystemDesktopAdapter._resolve_mac_focus(rows2)
+    assert [w["active"] for w in rows2] == [False, True]
+
+
+def test_cursor_telemetry_recorded_on_actions_and_preview(tmp_path):
+    from test_computer_use_v013 import FakeDesktopAdapter
+
+    fake = FakeDesktopAdapter()
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=fake)
+    ctrl.authorize_window("c-cur", hwnd=101, capture_initial_preview=True)
+    st0 = ctrl.status("c-cur")
+    assert st0["cursor"] is not None
+    assert st0["cursor"]["action"] == "preview"
+    assert 0.0 <= st0["cursor"]["rel_x"] <= 1.0
+    assert 0.0 <= st0["cursor"]["rel_y"] <= 1.0
+    seq0 = st0["cursor"]["seq"]
+
+    # Approve and execute click -> cursor updates to control center with bumped seq
+    gate = ctrl.execute_action("c-cur", action="click", params={"control_id": "btn-save"})
+    token = gate["approval_card"]["token"]
+    ctrl.resolve_approval(token, "allow_once")
+    res = ctrl.execute_action("c-cur", action="click", params={"control_id": "btn-save"}, approval_token=token)
+    assert res["ok"] is True
+    st1 = ctrl.status("c-cur")
+    assert st1["cursor"]["action"] == "click"
+    assert st1["cursor"]["seq"] > seq0
+    assert st1["session"]["cursor"]["seq"] == st1["cursor"]["seq"]
+
+    # Verify macOS smooth glide JXA snippet contains CGEventMouseMoved
+    jxa = SystemDesktopAdapter._mac_smooth_glide_jxa(420.0, 310.0, steps=6)
+    assert "kCGEventMouseMoved" in jxa and "420.0" in jxa and "310.0" in jxa

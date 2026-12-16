@@ -152,3 +152,111 @@ test('v0.1.3 UI Computer panel renders preview, controls, high-risk approval car
   assert.match(els.cuApprovalList.innerHTML, /data-token="point" disabled/);
   assert.doesNotMatch(els.cuApprovalList.innerHTML, /<tile>/);
 });
+
+test('v0.1.3.4 Floating PiP Mini-Window HUD renders live preview, animated AI cursor, ripple, and native macOS bridge', () => {
+  assert.match(htmlSrc, /id="cuFloatingHud"/);
+  assert.match(htmlSrc, /id="cuHudCursor"/);
+  assert.match(htmlSrc, /id="cuHudRipple"/);
+  assert.match(htmlSrc, /id="cuHudToggleBtn"/);
+
+  const mkClassList = () => {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
+      contains: (c) => set.has(c),
+    };
+  };
+  const mkEl = () => ({
+    textContent: '',
+    className: '',
+    innerHTML: '',
+    src: '',
+    title: '',
+    hidden: true,
+    value: '',
+    offsetWidth: 26,
+    style: {},
+    dataset: {},
+    classList: mkClassList(),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener() {},
+  });
+  const els = {
+    cuFloatingHud: mkEl(),
+    cuHudDot: mkEl(),
+    cuHudApp: mkEl(),
+    cuHudState: mkEl(),
+    cuHudImg: mkEl(),
+    cuHudEmpty: mkEl(),
+    cuHudEmptyText: mkEl(),
+    cuHudRes: mkEl(),
+    cuHudStep: mkEl(),
+    cuHudCursor: mkEl(),
+    cuHudRipple: mkEl(),
+    cuHudCursorTag: mkEl(),
+    cuHudPauseBtn: mkEl(),
+    cuHudEmergencyBtn: mkEl(),
+    cuTaskStatus: mkEl(),
+    cuShareImage: mkEl(),
+  };
+
+  const nativeUpdates = [];
+  const sandbox = {
+    globalThis: {},
+    window: {
+      ccodeNative: {
+        hasNativeComputerHud: false,
+        updateComputerHud: (payload) => nativeUpdates.push(payload),
+      },
+    },
+    lang: 'zh',
+    conversationId: 'c-hud',
+    document: {
+      getElementById: (id) => els[id] || null,
+      addEventListener() {},
+    },
+    Date,
+    Math,
+    Array,
+    String,
+    Number,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(cuSrc, sandbox);
+
+  // Incoming Computer Use progress auto-shows HUD, positions virtual AI cursor & fires click ripple
+  sandbox.ccodeComputerProgress({
+    phase: 'execute',
+    summary: '正在点击 Google Chrome 中的搜索框',
+    app: 'Google Chrome',
+    window_title: 'GitHub',
+    state: 'running',
+    preview_url: '/api/computer/screenshots/abc12345678901',
+    preview_ts: 1700000000,
+    preview_width: 1512,
+    preview_height: 827,
+    cursor: { x: 640, y: 420, rel_x: 0.42, rel_y: 0.35, action: 'click', label: 'Search', seq: 3 },
+  }, 'c-hud');
+
+  assert.equal(els.cuFloatingHud.hidden, false);
+  assert.match(els.cuHudApp.textContent, /Google Chrome/);
+  assert.equal(els.cuHudImg.hidden, false);
+  assert.match(els.cuHudImg.src, /screenshots\/abc12345678901/);
+  assert.equal(els.cuHudCursor.hidden, false);
+  assert.equal(els.cuHudCursor.style.left, '42.0%');
+  assert.equal(els.cuHudCursor.style.top, '35.0%');
+  assert.match(els.cuHudCursorTag.textContent, /点击.*Search/);
+  assert.equal(els.cuHudRipple.classList.contains('is-pop'), true);
+  assert.equal(nativeUpdates.length >= 1, true);
+  assert.equal(nativeUpdates.at(-1).visible, true);
+  assert.equal(nativeUpdates.at(-1).cursor.seq, 3);
+
+  // When running inside native macOS app (hasNativeComputerHud=true), DOM HUD stays hidden to avoid double overlay
+  sandbox.window.ccodeNative.hasNativeComputerHud = true;
+  sandbox.ccodeComputerHudShow();
+  assert.equal(els.cuFloatingHud.hidden, true);
+  assert.equal(nativeUpdates.at(-1).visible, true);
+});

@@ -281,6 +281,25 @@ struct CCodeApp: App {
             openNativeDesktopControl: {
                 open(id: "desktop")
                 NSApp.activate()
+            },
+            updateComputerHud: { payload in
+                let baseURL: URL?
+                if case .running(let url) = srv.phase {
+                    var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    comps?.path = ""
+                    comps?.query = nil
+                    comps?.fragment = nil
+                    baseURL = comps?.url
+                } else {
+                    baseURL = nil
+                }
+                Task { @MainActor in
+                    ComputerHudPanelController.shared.update(
+                        payload: payload,
+                        serverOrigin: baseURL,
+                        authToken: WebViewHub.shared.authToken
+                    )
+                }
             }
         )
     }

@@ -75,6 +75,23 @@ async function setSandboxMode(nextMode, silent = false) {
   if (nextMode === 'computer_use' && !silent) window.ccodeShowComputer?.();
 }
 
+function syncAutoSandboxMode(nextMode, announce = false) {
+  const meta = SANDBOX_MODES_META.find(m => m.id === nextMode);
+  if (!meta) return;
+  const changed = sandboxMode !== nextMode;
+  sandboxMode = nextMode;
+  try { localStorage.setItem('ccode.sandbox_mode', sandboxMode); } catch {}
+  if (sandboxStatusCache && typeof sandboxStatusCache === 'object') {
+    sandboxStatusCache = { ...sandboxStatusCache, mode: nextMode };
+  }
+  updateSandboxButton(sandboxStatusCache);
+  if (announce && changed && typeof toast === 'function') {
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    toast(zh ? `已自动切换至 ${meta.zh} 操控桌面` : `Auto-switched to ${meta.en}`, 'inf');
+  }
+}
+globalThis.ccodeSyncAutoSandboxMode = syncAutoSandboxMode;
+
 async function refreshSandboxStatus(cid) {
   const targetCid = cid || (typeof conversationId === 'string' && conversationId ? conversationId : '');
   if (typeof fetch !== 'function') return null;
@@ -1592,7 +1609,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       const event = JSON.parse(data);
       const sameConversation = conversationId === cid;
       if (kind === 'step' && sameConversation) {
-        if (event.type === 'computer') window.ccodeComputerProgress?.(event, cid);
+        if (event.type === 'computer') {
+          if (event.sandbox_mode === 'computer_use') syncAutoSandboxMode('computer_use', !!event.auto_switched);
+          window.ccodeComputerProgress?.(event, cid);
+        }
         view.step(event);
       }
       else if (kind === 'delta') {
@@ -1632,6 +1652,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         // R07 isolation: never write an old/switched request back into a different active conversation.
         if (event.stale_discarded || !sameConversation) return;
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
+        if(event.sandbox_mode === 'computer_use') syncAutoSandboxMode('computer_use', false);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
         if (!event.local_only && firstTextMs == null && event.response?.trim()) firstTextMs = Math.round(performance.now() - started);
         if (firstTextMs != null) {

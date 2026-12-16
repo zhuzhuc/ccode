@@ -79,6 +79,8 @@ class ComputerSession:
     last_foreground_fingerprint: str = ""
     last_verified_at: float | None = None
     pause_reason: str = ""
+    last_cursor: dict[str, Any] | None = None
+    cursor_seq: int = 0
     timeline: list[TimelineEntry] = field(default_factory=list)
     updated_at: float = field(default_factory=time.time)
 
@@ -94,6 +96,7 @@ class ComputerSession:
             "identity_fingerprint": self.identity_fingerprint,
             "pause_reason": self.pause_reason,
             "last_verified_at": self.last_verified_at,
+            "cursor": dict(self.last_cursor) if self.last_cursor else None,
             "timeline_count": len(self.timeline),
             "updated_at": self.updated_at,
         }
@@ -199,6 +202,38 @@ class ComputerUseController:
         )
         return entry
 
+    def _record_cursor(
+        self,
+        sess: ComputerSession,
+        win: WindowInfo | None,
+        x: float,
+        y: float,
+        *,
+        action: str,
+        label: str = "",
+    ) -> dict[str, Any]:
+        w = float(getattr(win, "width", 0) or 0) if win is not None else 0.0
+        h = float(getattr(win, "height", 0) or 0) if win is not None else 0.0
+        wx = float(getattr(win, "x", 0) or 0) if win is not None else 0.0
+        wy = float(getattr(win, "y", 0) or 0) if win is not None else 0.0
+        rel_x = max(0.0, min(1.0, (float(x) - wx) / w)) if w > 0 else 0.5
+        rel_y = max(0.0, min(1.0, (float(y) - wy) / h)) if h > 0 else 0.5
+        sess.cursor_seq += 1
+        now = time.time()
+        payload = {
+            "x": round(float(x), 1),
+            "y": round(float(y), 1),
+            "rel_x": round(rel_x, 4),
+            "rel_y": round(rel_y, 4),
+            "action": str(action or "move"),
+            "label": str(label or "")[:80],
+            "seq": sess.cursor_seq,
+            "ts": now,
+        }
+        sess.last_cursor = payload
+        sess.updated_at = now
+        return payload
+
     def _check_sandbox_ready(self, conversation_id: str, action: str) -> None:
         if self.sandbox is not None and self.sandbox.is_fail_closed:
             self.sandbox.assert_restricted_allowed(conversation_id=conversation_id, action=f"computer:{action}")
@@ -278,6 +313,15 @@ class ComputerUseController:
                 png_path=raw_png,
                 privacy_boxes=privacy_boxes,
             )
+            if sess.last_cursor is None:
+                self._record_cursor(
+                    sess,
+                    win,
+                    win.x + win.width / 2.0,
+                    win.y + win.height / 2.0,
+                    action="preview",
+                    label=win.app,
+                )
             return rec.to_dict()
         finally:
             if raw_png.exists() and raw_png.parent.name == "_raw":
@@ -453,6 +497,7 @@ class ComputerUseController:
         sess.authorized_pid = 0
         sess.authorized_title = ""
         sess.identity_fingerprint = ""
+        sess.last_cursor = None
         sess.updated_at = time.time()
         cancelled = self.approvals.cancel_conversation(conversation_id)
         wiped = self.screenshots.wipe_conversation(conversation_id)
@@ -558,6 +603,9 @@ class ComputerUseController:
             if not self.adapter.point_in_window(target.shot.hwnd, x, y):
                 raise ValueError("点击位置被遮挡或不属于授权窗口。")
             guard()
+            win_now = WindowInfo(target.shot.hwnd, sess.authorized_pid, sess.authorized_app, sess.authorized_title,
+                                 float(target.window[2]), float(target.window[3]), float(target.window[4]), float(target.window[5]), True)
+            self._record_cursor(sess, win_now, x, y, action="visual_click", label=card.target or "点击")
             sent = True
             if not self.adapter.click(x, y):
                 raise ValueError("系统未确认点击。")
@@ -753,6 +801,7 @@ class ComputerUseController:
             px, py = logical_to_physical(cx, cy, disp)
             if before_input:
                 before_input(ctrl)
+            self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
             clicked = self.adapter.click(cx, cy, button=str(p.get("button") or "left"), double=bool(p.get("double")))
 
             # C16 post-click verification: compare control/window state before vs after
@@ -815,6 +864,8 @@ class ComputerUseController:
 
             if before_input:
                 before_input(ctrl)
+            tcx, tcy = ctrl.center()
+            self._record_cursor(sess, win, tcx, tcy, action="type_text", label=ctrl.name or ctrl.control_id)
             insert = getattr(self.adapter, "type_into_control", None)
             typed = insert(win, ctrl, text) if insert else self.adapter.type_text(text)
             controls_after = self.adapter.inspect_controls(win.hwnd)
@@ -862,6 +913,7 @@ class ComputerUseController:
             sx, sy = window_relative_to_screen(win.width / 2.0, win.height / 2.0, win)
             if before_input:
                 before_input(None)
+            self._record_cursor(sess, win, sx, sy, action="scroll", label="向下滚动" if delta_y < 0 else "向上滚动")
             scrolled = self.adapter.scroll(sx, sy, delta_y)
             after_ctrls = self.adapter.inspect_controls(win.hwnd)
             after_scroll = next((c for c in after_ctrls if c.scrollable), None)
@@ -922,6 +974,7 @@ class ComputerUseController:
 
             src_pt = p.get("src_coords") or [win.x + 40, win.y + 40]
             dst_pt = p.get("dst_coords") or [win.x + win.width / 2.0, win.y + win.height / 2.0]
+            self._record_cursor(sess, win, float(dst_pt[0]), float(dst_pt[1]), action="drag_drop", label=destination)
             dropped = self.adapter.drag_drop(float(src_pt[0]), float(src_pt[1]), float(dst_pt[0]), float(dst_pt[1]))
             entry = self._record_step(
                 sess,
@@ -989,6 +1042,7 @@ class ComputerUseController:
                 entry = self._record_step(sess, action="browser_office", target=target, status="failed", started=started, failure_reason=f"未找到页面元素 {target}")
                 return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
             cx, cy = ctrl.center()
+            self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
             clicked = self.adapter.click(cx, cy)
             entry = self._record_step(sess, action="browser_office", target=ctrl.name or ctrl.control_id, status="ok" if clicked else "failed", started=started, verified=bool(clicked), verification_detail="已点击浏览器办公控件" if clicked else "", failure_reason="" if clicked else "点击失败")
             return {"ok": bool(clicked), "verified": bool(clicked), "timeline_entry": entry.to_dict()}
@@ -1189,6 +1243,7 @@ class ComputerUseController:
         latest_shot = self.screenshots.latest(sess.conversation_id)
         return {
             "session": sess.to_dict(),
+            "cursor": dict(sess.last_cursor) if sess.last_cursor else None,
             "emergency_stopped": self._emergency_stopped_global or sess.state == "emergency_stopped",
             "emergency_hotkey": "Cmd+Shift+Escape (macOS) / Ctrl+Shift+Escape (Windows)",
             "latest_preview": latest_shot.to_dict() if latest_shot else None,

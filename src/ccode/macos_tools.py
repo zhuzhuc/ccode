@@ -538,61 +538,97 @@ for (var i = 0; i < apps.count; i++) {
   appMap[pid] = info;
   regularApps.push(info);
 }
-var cgWindows = [];
+var cgOnscreen = [];
+var cgAll = [];
 try {
   var refs = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0);
-  cgWindows = ObjC.deepUnwrap(ObjC.castRefToObject(refs)) || [];
+  cgOnscreen = ObjC.deepUnwrap(ObjC.castRefToObject(refs)) || [];
 } catch (_) {}
+try {
+  var refsAll = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll | $.kCGWindowListExcludeDesktopElements, 0);
+  cgAll = ObjC.deepUnwrap(ObjC.castRefToObject(refsAll)) || [];
+} catch (_) {}
+var byPid = {};
+var byPidAll = {};
+function collect(list, bucket, onscreenFlag) {
+  for (var j = 0; j < list.length; j++) {
+    var w = list[j];
+    if (w.kCGWindowLayer !== 0 || !(w.kCGWindowAlpha > 0)) continue;
+    var box = w.kCGWindowBounds || {};
+    var bw = Number(box.Width || 0), bh = Number(box.Height || 0);
+    // Skip macOS fullscreen menubar/notch/tab-bar helper strips (e.g. Chrome 1512x33, 1512x41).
+    if (bw < 120 || bh < 60) continue;
+    var pid = Number(w.kCGWindowOwnerPID);
+    if (!appMap[pid]) continue;
+    if (!bucket[pid]) bucket[pid] = [];
+    bucket[pid].push({
+      id: w.kCGWindowNumber,
+      name: w.kCGWindowName ? String(w.kCGWindowName) : '',
+      x: Number(box.X || 0),
+      y: Number(box.Y || 0),
+      w: bw,
+      h: bh,
+      area: bw * bh,
+      onscreen: onscreenFlag
+    });
+  }
+}
+collect(cgOnscreen, byPid, true);
+collect(cgAll, byPidAll, false);
 var out = [];
 var seenPid = {};
-for (var j = 0; j < cgWindows.length; j++) {
-  var w = cgWindows[j];
-  if (w.kCGWindowLayer !== 0 || !(w.kCGWindowAlpha > 0)) continue;
-  var box = w.kCGWindowBounds || {};
-  if (!(box.Width > 0 && box.Height > 0)) continue;
-  var pid = Number(w.kCGWindowOwnerPID);
-  var info = appMap[pid];
-  if (!info) continue;
-  var idx = seenPid[pid] || 0;
-  if (idx >= 8) continue;
-  seenPid[pid] = idx + 1;
-  var rawName = w.kCGWindowName ? String(w.kCGWindowName) : '';
-  out.push({
-    hwnd: w.kCGWindowNumber,
-    window_id: w.kCGWindowNumber,
-    legacy_hwnd: pid * 1000 + idx + 1,
-    ax_title: rawName,
-    pid: pid,
-    process: info.name,
-    title: rawName || info.name,
-    x: Number(box.X || 0),
-    y: Number(box.Y || 0),
-    width: Number(box.Width || 0),
-    height: Number(box.Height || 0),
-    active: info.active && idx === 0,
-    minimized: info.hidden,
-    maximized: false
-  });
-}
 for (var k = 0; k < regularApps.length; k++) {
   var a = regularApps[k];
-  if (seenPid[a.pid]) continue;
-  out.push({
-    hwnd: a.pid * 1000,
-    window_id: null,
-    legacy_hwnd: a.pid * 1000,
-    ax_title: '',
-    pid: a.pid,
-    process: a.name,
-    title: a.name,
-    x: 0,
-    y: 0,
-    width: 0,
-    height: 0,
-    active: a.active,
-    minimized: a.hidden,
-    maximized: false
-  });
+  var rows = byPid[a.pid];
+  var fromOtherSpace = false;
+  if (!rows || !rows.length) {
+    rows = byPidAll[a.pid];
+    fromOtherSpace = Boolean(rows && rows.length);
+  }
+  if (rows && rows.length) {
+    // Largest real content window first so main browser/editor windows beat toolbar strips.
+    rows.sort(function(p, q) { return q.area - p.area; });
+    var lim = Math.min(rows.length, 8);
+    seenPid[a.pid] = lim;
+    for (var idx = 0; idx < lim; idx++) {
+      var cw = rows[idx];
+      out.push({
+        hwnd: cw.id,
+        window_id: cw.id,
+        legacy_hwnd: a.pid * 1000 + idx + 1,
+        ax_title: cw.name,
+        pid: a.pid,
+        process: a.name,
+        title: cw.name || a.name,
+        x: cw.x,
+        y: cw.y,
+        width: cw.w,
+        height: cw.h,
+        active: a.active && idx === 0 && !fromOtherSpace,
+        minimized: a.hidden,
+        maximized: false,
+        other_space: fromOtherSpace
+      });
+    }
+  } else {
+    out.push({
+      hwnd: a.pid * 1000,
+      window_id: null,
+      legacy_hwnd: a.pid * 1000,
+      ax_title: '',
+      pid: a.pid,
+      process: a.name,
+      title: a.name,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      active: a.active,
+      minimized: a.hidden,
+      maximized: false,
+      other_space: false
+    });
+  }
 }
 JSON.stringify(out);
 """
@@ -696,11 +732,41 @@ function run(argv) {
   var action = request.action;
   var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(target.pid);
   if (!app || app.isNil()) throw new Error('窗口所属应用已退出。');
-  if (!target.width || !target.height) {
-    if (action !== 'focus' && action !== 'restore') throw new Error('未找到可操作的独立窗口。');
+  if (action === 'focus' || action === 'restore') {
     app.unhide;
-    if (!app.activateWithOptions(0)) throw new Error('无法聚焦应用。');
+    var activated = Boolean(app.activateWithOptions(3)); // ActivateAllWindows | ActivateIgnoringOtherApps
+    try {
+      var se = Application('System Events');
+      var process = se.applicationProcesses.whose({ unixId: target.pid })[0];
+      var title = target.ax_title || '';
+      var matches = process.windows().filter(function (item) {
+        try {
+          if (title && item.name() !== title) return false;
+          var p = item.position(), s = item.size();
+          var exact = Math.abs(p[0] - target.x) <= 2 && Math.abs(p[1] - target.y) <= 2 &&
+                      Math.abs(s[0] - target.width) <= 2 && Math.abs(s[1] - target.height) <= 2;
+          var contains = target.width >= 150 && target.height >= 120 &&
+                         target.x >= p[0] - 2 && target.y >= p[1] - 2 &&
+                         (target.x + target.width) <= (p[0] + s[0] + 2) &&
+                         (target.y + target.height) <= (p[1] + s[1] + 2);
+          return exact || contains;
+        } catch (_) { return false; }
+      });
+      if (matches.length >= 1) {
+        var win = matches[0];
+        var minAttr = win.attributes.byName('AXMinimized');
+        if (minAttr.exists() && minAttr.value()) minAttr.value = false;
+        process.frontmost = true;
+        win.actions.byName('AXRaise').perform();
+      }
+    } catch (_) {
+      // System Events assistive access may be unavailable; NSRunningApplication activation still focuses the app.
+    }
+    if (!activated && !app.active) throw new Error('无法聚焦应用。');
     return;
+  }
+  if (!target.width || !target.height) {
+    throw new Error('未找到可操作的独立窗口。');
   }
 
   var se = Application('System Events');
@@ -723,18 +789,13 @@ function run(argv) {
     se.click(window.buttons.whose({ subrole: 'AXCloseButton' })[0]);
   } else {
     if (minimized.exists() && minimized.value()) minimized.value = false;
-    if (action === 'focus' || action === 'restore') {
-      process.frontmost = true;
-      window.actions.byName('AXRaise').perform();
-    } else {
-      var frame = action === 'maximize' ? visibleScreenFrame(target) : request.move;
-      var original = [target.x, target.y, target.width, target.height];
-      frame = frame.map(function (component, index) {
-        return component == null ? original[index] : component;
-      });
-      window.size = [Math.max(frame[2], 160), Math.max(frame[3], 120)];
-      window.position = [frame[0], frame[1]];
-    }
+    var frame = action === 'maximize' ? visibleScreenFrame(target) : request.move;
+    var original = [target.x, target.y, target.width, target.height];
+    frame = frame.map(function (component, index) {
+      return component == null ? original[index] : component;
+    });
+    window.size = [Math.max(frame[2], 160), Math.max(frame[3], 120)];
+    window.position = [frame[0], frame[1]];
   }
 }
 """
@@ -1157,6 +1218,11 @@ def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any
     command = ["/usr/sbin/screencapture", "-x", "-t", "png"]
     if hwnd is not None:
         window = _find_desktop_window(list_windows(), hwnd)
+        if not window:
+            try:
+                window = _find_desktop_window(list_windows(force_refresh=True), hwnd)
+            except TypeError:
+                window = None
         window_id = window.get("window_id") if window else None
         if not window_id:
             return {"ok": False, "error": "所选窗口不可截取，请确认窗口可见后刷新列表。"}

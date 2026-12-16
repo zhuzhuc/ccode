@@ -541,7 +541,7 @@ class SystemDesktopAdapter:
 
     @staticmethod
     def _resolve_mac_focus(rows: list[dict[str, Any]]) -> None:
-        """CG z-order also includes completion popovers. AX knows the key window."""
+        """CG z-order also includes completion popovers and fullscreen split bars. AX knows the key window."""
         front = next((row for row in rows if row.get("active")), None)
         if not front:
             return
@@ -558,9 +558,22 @@ class SystemDesktopAdapter:
             'const win = proc.attributes.byName("AXFocusedWindow").value();'
             'JSON.stringify(win.position().concat(win.size()));'
         )
+        def _fallback_main_window() -> None:
+            main_wins = [
+                w for w in siblings
+                if float(w.get("width", 0)) >= 200 and float(w.get("height", 0)) >= 160
+            ]
+            if main_wins:
+                main_wins.sort(key=lambda w: -(float(w.get("width", 0)) * float(w.get("height", 0))))
+                main_wins[0]["active"] = True
+
         try:
             result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
                                     capture_output=True, text=True, timeout=2, check=True)
+            stderr_text = str(getattr(result, "stderr", "") or "")
+            if (not (result.stdout or "").strip()) and ("-25211" in stderr_text or "assistive" in stderr_text.lower()):
+                _fallback_main_window()
+                return
             rect = json.loads(result.stdout)
             keys = ("x", "y", "width", "height")
             if not isinstance(rect, list) or len(rect) != 4:
@@ -568,6 +581,27 @@ class SystemDesktopAdapter:
             matches = [w for w in siblings if all(abs(w[k] - v) < 2 for k, v in zip(keys, rect))]
             if len(matches) == 1:
                 matches[0]["active"] = True
+                return
+            # Fullscreen apps (e.g. Chrome/Electron) split one AXFocusedWindow into toolbar + content CGWindows.
+            ax_x, ax_y, ax_w, ax_h = (float(v) for v in rect)
+            contained = [
+                w for w in siblings
+                if float(w.get("width", 0)) >= 150 and float(w.get("height", 0)) >= 120
+                and float(w.get("x", 0)) >= ax_x - 2
+                and float(w.get("y", 0)) >= ax_y - 2
+                and float(w.get("x", 0)) + float(w.get("width", 0)) <= ax_x + ax_w + 2
+                and float(w.get("y", 0)) + float(w.get("height", 0)) <= ax_y + ax_h + 2
+            ]
+            if contained:
+                contained.sort(key=lambda w: -(float(w.get("width", 0)) * float(w.get("height", 0))))
+                contained[0]["active"] = True
+        except subprocess.CalledProcessError as exc:
+            # When macOS denies System Events assistive access (-25211), keep the dominant
+            # full-size content window active rather than stranding multi-window apps like Chrome.
+            err_text = (exc.stderr or "") + (exc.stdout or "")
+            if "-25211" in err_text or "assistive" in err_text.lower():
+                _fallback_main_window()
+            return
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
             return
 
@@ -839,6 +873,25 @@ class SystemDesktopAdapter:
         hit = ui.WindowFromPoint(wt.POINT(round(x), round(y)))
         return bool(hit and ui.GetAncestor(wt.HWND(hit), 2) == hwnd and ui.GetForegroundWindow() == hwnd)
 
+    @staticmethod
+    def _mac_smooth_glide_jxa(dst_x: float, dst_y: float, steps: int = 12) -> str:
+        """JXA snippet that visibly glides the macOS mouse pointer with cubic ease-out."""
+        return (
+            'ObjC.import("CoreGraphics");ObjC.import("Foundation");'
+            'const __curEv = $.CGEventCreate(null);'
+            'const __cur = $.CGEventGetLocation(__curEv);'
+            f'const __tx = {float(dst_x)}, __ty = {float(dst_y)};'
+            'const __dx = __tx - __cur.x, __dy = __ty - __cur.y;'
+            f'const __steps = (Math.abs(__dx) + Math.abs(__dy) < 4) ? 1 : {int(max(1, steps))};'
+            'for (let __i = 1; __i <= __steps; __i++) {'
+            '  const __t = __i / __steps; const __e = 1 - Math.pow(1 - __t, 3);'
+            '  const __p = $.CGPointMake(__cur.x + __dx * __e, __cur.y + __dy * __e);'
+            '  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, __p, $.kCGMouseButtonLeft));'
+            '  if (__steps > 1) $.NSThread.sleepForTimeInterval(0.011);'
+            '}'
+            'const pt = $.CGPointMake(__tx, __ty);'
+        )
+
     def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool:
         if os.name == "nt":
             try:
@@ -860,16 +913,17 @@ class SystemDesktopAdapter:
             cg_btn = "$.kCGMouseButtonRight" if is_right else "$.kCGMouseButtonLeft"
             clicks = 2 if double else 1
             jxa = (
-                'ObjC.import("CoreGraphics");'
-                f'const pt = $.CGPointMake({float(x)}, {float(y)});'
-                f'for (let c = 1; c <= {clicks}; c++) {{'
-                f'  const down = $.CGEventCreateMouseEvent(null, {ev_down}, pt, {cg_btn});'
-                f'  const up = $.CGEventCreateMouseEvent(null, {ev_up}, pt, {cg_btn});'
-                '  $.CGEventSetIntegerValueField(down, $.kCGMouseEventClickState, c);'
-                '  $.CGEventSetIntegerValueField(up, $.kCGMouseEventClickState, c);'
-                '  $.CGEventPost($.kCGHIDEventTap, down);'
-                '  $.CGEventPost($.kCGHIDEventTap, up);'
-                '}'
+                self._mac_smooth_glide_jxa(x, y, steps=12)
+                + f'for (let c = 1; c <= {clicks}; c++) {{'
+                + f'  const down = $.CGEventCreateMouseEvent(null, {ev_down}, pt, {cg_btn});'
+                + f'  const up = $.CGEventCreateMouseEvent(null, {ev_up}, pt, {cg_btn});'
+                + '  $.CGEventSetIntegerValueField(down, $.kCGMouseEventClickState, c);'
+                + '  $.CGEventSetIntegerValueField(up, $.kCGMouseEventClickState, c);'
+                + '  $.CGEventPost($.kCGHIDEventTap, down);'
+                + '  $.NSThread.sleepForTimeInterval(0.025);'
+                + '  $.CGEventPost($.kCGHIDEventTap, up);'
+                + '  if (c < ' + str(clicks) + ') $.NSThread.sleepForTimeInterval(0.045);'
+                + '}'
             )
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
@@ -932,11 +986,9 @@ class SystemDesktopAdapter:
     def scroll(self, x: float, y: float, delta_y: int) -> bool:
         if sys.platform == "darwin":
             jxa = (
-                'ObjC.import("CoreGraphics");'
-                f'const pt = $.CGPointMake({float(x)}, {float(y)});'
-                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));'
-                f'const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {int(delta_y)});'
-                '$.CGEventPost($.kCGHIDEventTap, ev);'
+                self._mac_smooth_glide_jxa(x, y, steps=8)
+                + f'const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {int(delta_y)});'
+                + '$.CGEventPost($.kCGHIDEventTap, ev);'
             )
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=4, check=False)
@@ -961,12 +1013,17 @@ class SystemDesktopAdapter:
     def drag_drop(self, src_x: float, src_y: float, dst_x: float, dst_y: float) -> bool:
         if sys.platform == "darwin":
             jxa = (
-                'ObjC.import("CoreGraphics");'
-                f'const p1 = $.CGPointMake({float(src_x)}, {float(src_y)});'
-                f'const p2 = $.CGPointMake({float(dst_x)}, {float(dst_y)});'
-                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p1, $.kCGMouseButtonLeft));'
-                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, p2, $.kCGMouseButtonLeft));'
-                '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p2, $.kCGMouseButtonLeft));'
+                self._mac_smooth_glide_jxa(src_x, src_y, steps=10)
+                + f'const __sx = {float(src_x)}, __sy = {float(src_y)}, __ex = {float(dst_x)}, __ey = {float(dst_y)};'
+                + '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));'
+                + '$.NSThread.sleepForTimeInterval(0.025);'
+                + 'for (let k = 1; k <= 14; k++) {'
+                + '  const t = k / 14; const e = 1 - Math.pow(1 - t, 3);'
+                + '  const dp = $.CGPointMake(__sx + (__ex - __sx) * e, __sy + (__ey - __sy) * e);'
+                + '  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, dp, $.kCGMouseButtonLeft));'
+                + '  $.NSThread.sleepForTimeInterval(0.012);'
+                + '}'
+                + '$.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, $.CGPointMake(__ex, __ey), $.kCGMouseButtonLeft));'
             )
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=5, check=False)
@@ -1003,9 +1060,10 @@ class SystemDesktopAdapter:
             if not chosen.active or chosen.minimized:
                 if not self.focus_window(chosen.hwnd):
                     return None
-            for attempt in range(5):
+            max_attempts = 12 if sys.platform == "darwin" else 5
+            for attempt in range(max_attempts):
                 if attempt:
-                    time.sleep(.12)
+                    time.sleep(0.15 if sys.platform == "darwin" else 0.12)
                 current = next((w for w in self.list_windows() if w.hwnd == chosen.hwnd), None)
                 if current is None or current.identity_fingerprint() != identity:
                     return None
@@ -1067,6 +1125,19 @@ class SystemDesktopAdapter:
                 try:
                     res = subprocess.run(["/usr/bin/open", "-a", mac_app], capture_output=True, text=True, timeout=8, check=False)
                     launched = res.returncode == 0
+                    if launched:
+                        # Also activate all windows across Spaces (e.g. fullscreen Chrome on Desktop 2).
+                        act_jxa = (
+                            'ObjC.import("AppKit");'
+                            f'const target = {json.dumps(mac_app.lower())};'
+                            'const apps = $.NSWorkspace.sharedWorkspace.runningApplications;'
+                            'for (let i = 0; i < apps.count; i++) {'
+                            '  const a = apps.objectAtIndex(i);'
+                            '  const nm = String(ObjC.unwrap(a.localizedName) || "").toLowerCase();'
+                            '  if (nm === target || nm.includes(target)) { a.activateWithOptions(3); break; }'
+                            '}'
+                        )
+                        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", act_jxa], capture_output=True, text=True, timeout=3, check=False)
                 except Exception:
                     launched = False
 
@@ -1079,10 +1150,16 @@ class SystemDesktopAdapter:
             now_wins = self.list_windows()
             matched_new = [w for w in now_wins if w.hwnd not in before_hwnds and _matches(w)]
             if matched_new:
-                return _focus(matched_new[0])
+                matched_new.sort(key=lambda w: (not w.active, w.minimized, -(w.width * w.height)))
+                focused = _focus(matched_new[0])
+                if focused is not None:
+                    return focused
             matched_any = [w for w in now_wins if _matches(w)]
             if matched_any:
-                return _focus(matched_any[0])
+                matched_any.sort(key=lambda w: (not w.active, w.minimized, -(w.width * w.height)))
+                focused = _focus(matched_any[0])
+                if focused is not None:
+                    return focused
         return None
 
 

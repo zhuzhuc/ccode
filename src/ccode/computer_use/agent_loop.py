@@ -70,8 +70,17 @@ def intent(request) -> str:
                 or re.search(r"窗口|应用|记事本|浏览器|\b(?:app|window|TextEdit|Notepad)\b", text, re.I))
     if not explicit and not (launch_app or switching or _ACT.search(text) or _LOOK.search(text)):
         return ""
+    clear_desktop = bool(
+        explicit or launch_app or switching or _LOOK.search(text)
+        or re.search(r"窗口|屏幕|界面|按钮|button|window", text, re.I)
+    )
     if request.sandbox_mode != "computer_use":
-        return "enable" if explicit or launch_app or switching or _LOOK.search(text) or re.search(r"窗口|屏幕|界面|按钮|button|window", text, re.I) else ""
+        if not clear_desktop:
+            return ""
+        # Codex-style auto-selection: workspace & office automatically engage Computer Use
+        # for clear desktop commands; restricted sandboxes (read_only, chat_only, isolated) still require explicit switch.
+        if request.sandbox_mode not in {None, "workspace", "office"}:
+            return "enable"
     if _SHOT.fullmatch(text) and _LOOK.search(text):
         return "preview"
     if launch_app and not _ACT.search(text) and not switching and not _OBSERVE_ANALYSIS.search(text):

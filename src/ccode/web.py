@@ -1556,7 +1556,19 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         request = request.model_copy(update={"sandbox_mode": effective_sandbox_mode})
     if not sandbox.is_fail_closed and request.sandbox_mode is not None and cid not in sandbox._modes:
         sandbox._modes[cid] = effective_sandbox_mode
-    desktop_kind = desktop_intent(request)
+    desktop_kind = ""
+    if not (effective_sandbox_mode != "computer_use" and folder_question(request.message)):
+        desktop_kind = desktop_intent(request)
+    auto_switched_computer_use = False
+    if (
+        desktop_kind in {"preview", "observe", "act"}
+        and effective_sandbox_mode in {"workspace", "office"}
+        and not sandbox.is_fail_closed
+    ):
+        sandbox.set_mode(cid, "computer_use")
+        effective_sandbox_mode = "computer_use"
+        request = request.model_copy(update={"sandbox_mode": "computer_use"})
+        auto_switched_computer_use = True
     if not request.file_id and not desktop_kind:
         inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
         if inferred_fid:
@@ -1690,7 +1702,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 names_label = "、".join(i.filename for i in infos[:3])
                 _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
             if desktop_kind:
-                result = await _desktop_turn(request, desktop_kind)
+                result = await _desktop_turn(request, desktop_kind, auto_switched=auto_switched_computer_use)
             else:
                 result = await _chat_turn(request)
             _chat_finishing.add(cid)
@@ -2240,32 +2252,59 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
         _read_prompts.pop(token, None)
 
 
-async def _desktop_turn(request: ChatRequest, kind: str) -> dict[str, object]:
+async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool = False) -> dict[str, object]:
     cid = request.conversation_id
     steps = []
 
-    def report(phase, label, *, ok: bool = True, status: str | None = None):
+    def _hud_snapshot() -> dict[str, object]:
+        try:
+            sess = computer_use._session(cid)
+            shot = computer_use.screenshots.latest(cid)
+            snap: dict[str, object] = {
+                "state": "emergency_stopped" if computer_use._emergency_stopped_global else sess.state,
+                "app": sess.authorized_app,
+                "window_title": sess.authorized_title,
+                "task_active": bool(sess.task_active),
+                "cursor": dict(sess.last_cursor) if sess.last_cursor else None,
+            }
+            if shot is not None:
+                snap["preview_url"] = f"/api/computer/screenshots/{shot.shot_id}"
+                snap["preview_ts"] = shot.created_at
+                snap["preview_width"] = shot.width
+                snap["preview_height"] = shot.height
+            return snap
+        except Exception:
+            return {}
+
+    def report(phase, label, *, ok: bool = True, status: str | None = None, extra: dict[str, object] | None = None):
         if steps and steps[-1]["phase"] == phase and steps[-1]["summary"] == label:
             return
         step_status = status or (
             "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "switch", "focus"}
             else ("completed" if ok else "failed")
         )
-        step = {
+        step: dict[str, object] = {
             "type": "computer",
             "tool": "computer_use",
             "phase": phase,
             "summary": label,
             "ok": ok,
             "status": step_status,
+            "sandbox_mode": request.sandbox_mode,
         }
+        step.update(_hud_snapshot())
+        if extra:
+            step.update(extra)
         steps.append(step)
         if request.stream:
             _progress_add(cid, step)
 
+    if auto_switched:
+        report("auto_mode", "已自动启用 Computer Use 操控桌面", ok=True, status="completed", extra={"auto_switched": True})
+
     run = DesktopRun(computer_use, request, report)
     if kind == "enable":
-        reply = "请先在输入框左下角的沙箱菜单切换至 **Computer Use**，再发送桌面指令（例如「打开 Chrome 截个图我看看」）。尚未读取或操作窗口。"
+        reply = "当前处于受限沙箱模式，请先在输入框左下角的沙箱菜单切换至 **Computer Use** 或 **工作区**，再发送桌面指令（例如「打开 Chrome 截个图我看看」）。尚未读取或操作窗口。"
     else:
         reply = await run.run(kind)
     succeeded = run.status == "completed"
@@ -2283,6 +2322,7 @@ async def _desktop_turn(request: ChatRequest, kind: str) -> dict[str, object]:
         {"role": "assistant", "content": reply, "local_only": True},
     ])
     return {"conversation_id": cid, "response": reply, "mode": request.mode,
+            "sandbox_mode": request.sandbox_mode,
             "usage": run.planner.usage, "steps": steps, "tool_calls": len(run.completed),
             "status": run.status, "local_only": not run.model_called}
 

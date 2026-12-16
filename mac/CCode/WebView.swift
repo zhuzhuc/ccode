@@ -33,6 +33,7 @@ struct NativeShellBridge {
     var toggleAutostart: () -> Void = {}
     var openNativeSettings: () -> Void = {}
     var openNativeDesktopControl: () -> Void = {}
+    var updateComputerHud: ([String: Any]) -> Void = { _ in }
 }
 
 /// Hide the main window without destroying its WebView, while forwarding the
@@ -386,6 +387,8 @@ struct WebView: NSViewRepresentable {
             toggleAutostart: () => post({ type: 'toggleAutostart' }),
             openNativeSettings: () => post({ type: 'openNativeSettings' }),
             openNativeDesktopControl: () => post({ type: 'openNativeDesktopControl' }),
+            hasNativeComputerHud: true,
+            updateComputerHud: (state) => post({ type: 'computerHud', state: state || {} }),
             quit: () => post({ type: 'quitApp' }),
           };
         })();
@@ -670,6 +673,10 @@ struct WebView: NSViewRepresentable {
                 bridge.openNativeSettings()
             case "openNativeDesktopControl":
                 bridge.openNativeDesktopControl()
+            case "computerHud":
+                if let state = body["state"] as? [String: Any] {
+                    bridge.updateComputerHud(state)
+                }
             case "quitApp":
                 NSApp.terminate(nil)
             default:

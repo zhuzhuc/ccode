@@ -1384,6 +1384,25 @@ def ocr_image_winrt(image_path: Path) -> list[dict[str, Any]]:
         return []
 
 
+def _smooth_move_cursor(u32: Any, dst_x: int, dst_y: int, *, steps: int = 12, duration_s: float = 0.14) -> None:
+    """Visibly glide the Windows mouse cursor with cubic ease-out before clicking/scrolling."""
+    pt = wt.POINT()
+    if not u32.GetCursorPos(ctypes.byref(pt)):
+        u32.SetCursorPos(int(dst_x), int(dst_y))
+        return
+    sx, sy = int(pt.x), int(pt.y)
+    dx, dy = int(dst_x) - sx, int(dst_y) - sy
+    if abs(dx) < 3 and abs(dy) < 3:
+        u32.SetCursorPos(int(dst_x), int(dst_y))
+        return
+    delay = max(0.004, duration_s / max(1, steps))
+    for i in range(1, steps + 1):
+        t = i / steps
+        eased = 1.0 - (1.0 - t) ** 3
+        u32.SetCursorPos(int(round(sx + dx * eased)), int(round(sy + dy * eased)))
+        time.sleep(delay)
+
+
 def send_input_action(
     kind: str,
     *,
@@ -1403,7 +1422,7 @@ def send_input_action(
 
     if act in {"move", "click", "double_click", "right_click"}:
         if x is not None and y is not None:
-            u32.SetCursorPos(int(x), int(y))
+            _smooth_move_cursor(u32, int(x), int(y))
         if act == "move":
             return {"ok": True, "action": "move", "x": x, "y": y}
         if act == "right_click" or button == "right":
@@ -1422,7 +1441,7 @@ def send_input_action(
 
     if act == "scroll":
         if x is not None and y is not None:
-            u32.SetCursorPos(int(x), int(y))
+            _smooth_move_cursor(u32, int(x), int(y), steps=8, duration_s=0.09)
         MOUSEEVENTF_WHEEL = 0x0800
         wheel_delta = int(delta) * 120
         u32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_uint32(wheel_delta & 0xFFFFFFFF), 0)
@@ -1433,13 +1452,15 @@ def send_input_action(
             return {"ok": False, "error": "drag 需要提供起点 (x, y) 与终点 (dst_x, dst_y)。"}
         MOUSEEVENTF_LEFTDOWN = 0x0002
         MOUSEEVENTF_LEFTUP = 0x0004
-        u32.SetCursorPos(int(x), int(y))
+        _smooth_move_cursor(u32, int(x), int(y), steps=10, duration_s=0.11)
         time.sleep(0.02)
         u32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        steps = 8
+        steps = 14
         for i in range(1, steps + 1):
-            ix = int(round(x + (dst_x - x) * (i / steps)))
-            iy = int(round(y + (dst_y - y) * (i / steps)))
+            t = i / steps
+            eased = 1.0 - (1.0 - t) ** 3
+            ix = int(round(x + (dst_x - x) * eased))
+            iy = int(round(y + (dst_y - y) * eased))
             u32.SetCursorPos(ix, iy)
             time.sleep(0.012)
         u32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)

@@ -37,8 +37,20 @@ def test_route(message, expected):
     assert not intent(request(message, use_tools=False))
 
 
-def test_workspace_requires_explicit_mode():
-    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="workspace")) == "enable"
+def test_codex_style_auto_computer_use_mode():
+    # Workspace & office auto-route clear desktop intents without manually switching sandbox mode
+    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="workspace")) == "act"
+    assert intent(ChatRequest(message="打开 Chrome 截个图我看看", sandbox_mode="workspace")) == "preview"
+    assert intent(ChatRequest(message="看看当前屏幕显示什么", sandbox_mode="office")) == "observe"
+    assert intent(ChatRequest(message="打开记事本", sandbox_mode=None)) == "preview"
+    # Normal coding / vague messages never get hijacked in workspace mode
+    assert intent(ChatRequest(message="输入 hello", sandbox_mode="workspace")) == ""
+    assert intent(ChatRequest(message="修改输入框样式", sandbox_mode="workspace")) == ""
+    assert intent(ChatRequest(message="运行命令 printf partial", sandbox_mode="workspace")) == ""
+    # Restricted sandboxes never auto-escalate to Computer Use
+    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="isolated")) == "enable"
+    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="read_only")) == "enable"
+    assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="chat_only")) == "enable"
 
 
 @pytest.fixture
