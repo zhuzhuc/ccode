@@ -1569,7 +1569,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         for entry in request.office_files:
             if office.kind(office_file(entry)) not in office.FORMATS:
                 raise HTTPException(415, "仅支持办公附件。")
-    if office_attachment:
+    if office_attachment and not request.folder_path and not request.resume_task_id and not project_store.get(cid):
         request.use_tools = False
         request.mode = "ask"
     if request.provider in {"codex", "antigravity", "claude"}:
@@ -1978,7 +1978,16 @@ async def stream_chat(request: ChatRequest, http_request: Request) -> StreamingR
                     delta_cursor += 1
                 if task.done():
                     try:
-                        yield encode("done", task.result())
+                        # Cancellation can arrive during setup, before chat() installs
+                        # its history handler. Complete the stream, not the parent task.
+                        if task.cancelled():
+                            yield encode("done", {
+                                "conversation_id": cid, "status": "cancelled",
+                                "auto_resend_blocked": True,
+                                "response": "已停止本轮任务。" if re.search(r"[一-鿿]", request.message) else "Turn stopped.",
+                            })
+                        else:
+                            yield encode("done", task.result())
                     except HTTPException as error:
                         err_info = runtime.errors.classify(error, provider=request.provider, model=request.model)
                         yield encode("error", {"detail": error.detail, "status": error.status_code, "error": err_info.to_dict()})
@@ -2654,10 +2663,16 @@ async def restore_documents(file: UploadFile = File(...)):
     import zipfile
     from io import BytesIO
     from ccode import office_archive
-    records = await asyncio.to_thread(office_archive.validate, file.file, MAX_UPLOAD_BYTES)
+    # Python 3.10 SpooledTemporaryFile lacks seekable(), required by ZipFile.
+    # Use a real temporary file on this runtime without copying the ZIP into RAM.
+    stream = file.file
+    if not hasattr(stream, "seekable") and hasattr(stream, "rollover"):
+        await asyncio.to_thread(stream.rollover)
+        stream = stream._file
+    records = await asyncio.to_thread(office_archive.validate, stream, MAX_UPLOAD_BYTES)
     known = {info.sha256 for info in files.values() if Path(info.file_path).is_file()}
     count = 0
-    with zipfile.ZipFile(file.file) as archive:
+    with zipfile.ZipFile(stream) as archive:
         for record in records:
             if record['sha256'] in known:
                 continue

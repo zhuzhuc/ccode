@@ -80,8 +80,12 @@ async function field(selector, value, event = 'input') {
 async function send(message) { await field('#userInput', message); await click('#sendBtn'); }
 async function idle() { await waitFor(() => evaluate('!isChatBusy()'), 'turn settled'); }
 function pass(label) { console.log('PASS ' + label); }
+async function openTerminal() {
+  await evaluate('toggleTerminal(true)');
+  await waitFor(() => evaluate("!document.querySelector('#terminalDrawer').hidden"), 'terminal open');
+}
 async function configure(url = base + '/fixture/v1') {
-  await click('#tbSettings');
+  await click('#irSettings');
   await waitFor(() => evaluate("document.querySelector('#settingsPanel').classList.contains('open')"), 'settings open');
   await field('#providerSelect', 'custom', 'change');
   await field('#customBaseUrl', url);
@@ -131,15 +135,15 @@ try {
   assert.ok(await evaluate("document.querySelector('.harness-step pre').textContent.includes('harness-flow-ok')"));
   pass('real tool start and result share one row; individual command details expand');
   await send('测试审批流程');
-  await waitFor(() => evaluate("!!document.querySelector('.hs-approval:not([hidden]) .hs-allow')"), 'inline approval visible');
+  await waitFor(() => evaluate("!!document.querySelector('.cc-pill-main:not(:disabled)')"), 'inline approval visible');
   assert.ok(await evaluate('isChatBusy()'));
   shot = await cdp('Page.captureScreenshot', {format:'png'});
   writeFileSync(resolve(out,'harness-approval.png'), Buffer.from(shot.data,'base64'));
-  await click('.hs-approval:not([hidden]) .hs-allow'); await idle();
+  await click('.cc-pill-main:not(:disabled)'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('harness-approved')"));
   await send('测试拒绝流程');
-  await waitFor(() => evaluate("!!document.querySelector('.hs-approval:not([hidden]) .hs-deny')"), 'inline denial visible');
-  await click('.hs-approval:not([hidden]) .hs-deny'); await idle();
+  await waitFor(() => evaluate("!!document.querySelector('.cc-pill-deny:not(:disabled)')"), 'inline denial visible');
+  await click('.cc-pill-deny:not(:disabled)'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('命令没有执行')"));
   pass('inline approval resumes the same turn; denial returns without executing');
 
@@ -150,7 +154,7 @@ try {
   pass('custom model URL works; explanatory message does not scan');
   await send('请记住暗号 orange-42'); await idle();
   const first = await evaluate('({cid:conversationId, thread:currentThreadKey})');
-  await click('#tbTerminal');
+  await openTerminal();
   await field('#termInput', 'cd /tmp && pwd'); await click('#termRunBtn');
   await waitFor(() => evaluate('!termInputBusy'), 'terminal command finished');
   await waitFor(() => evaluate("document.querySelector('#termCwd').textContent.includes('/tmp')"), 'cwd updated');
@@ -195,7 +199,7 @@ try {
   assert.ok(requests.some(r=>r.method === 'POST' && /\/api\/runs$/.test(r.url)));
   assert.ok(await evaluate("document.querySelectorAll('.run-timeline').length > 0"));
   pass('explicit scan renders run timeline and finishes');
-  await click('#tbTerminal');
+  await openTerminal();
   await field('#termPolicy', 'safe', 'change');
   await field('#termInput', 'chmod u+x .'); await click('#termRunBtn');
   await waitFor(() => evaluate("!!document.querySelector('[data-approve]')"), 'approval visible');
@@ -205,7 +209,7 @@ try {
   await click('#termCloseBtn');
   await waitFor(() => evaluate("document.querySelector('#terminalDrawer').hidden"), 'terminal drawer closes');
   pass('terminal approval UI resolves pending command');
-  await click('#tbTerminal');
+  await openTerminal();
   await field('#termInput', 'sleep 30'); await click('#termRunBtn');
   await waitFor(() => evaluate("!document.querySelector('#termCancelBtn').hidden"), 'terminal stop available');
   await click('#termCancelBtn');
@@ -214,7 +218,7 @@ try {
   await waitFor(() => evaluate("document.querySelector('#terminalDrawer').hidden"), 'terminal closes after cancellation');
   pass('manual terminal command can be stopped without waiting for timeout');
 
-  await click('#tbSettings');
+  await click('#irSettings');
   await click('#testConnectionBtn');
   await waitFor(() => evaluate("!document.querySelector('#testConnectionBtn').disabled"), 'connection test');
   assert.ok(await evaluate("document.querySelector('#settingsPanel').textContent.includes('接口连接成功')"));
@@ -255,9 +259,9 @@ try {
   assert.ok(await evaluate("!!document.querySelector('.studio-detail h2')"), 'filter preserves open detail');
   await evaluate("[...document.querySelectorAll('.studio-task-rows button')].find(b=>b.textContent==='清除筛选').click()");
   assert.ok(await evaluate("document.querySelectorAll('.studio-task').length>0"));
-  await evaluate("{const stateFilter=document.querySelector('[aria-label=\"筛选任务状态\"]');stateFilter.value='failed';stateFilter.dispatchEvent(new Event('change'));}");
+  await evaluate("{const stateFilter=document.querySelector('select[aria-label=\"筛选任务状态\"]');stateFilter.value='failed';stateFilter.dispatchEvent(new Event('change'));}");
   assert.ok(await evaluate("[...document.querySelectorAll('.studio-task small:first-of-type')].every(n=>n.textContent.startsWith('失败'))"));
-  await evaluate("{const stateFilter=document.querySelector('[aria-label=\"筛选任务状态\"]');stateFilter.value='all';stateFilter.dispatchEvent(new Event('change'));}");
+  await evaluate("{const stateFilter=document.querySelector('select[aria-label=\"筛选任务状态\"]');stateFilter.value='all';stateFilter.dispatchEvent(new Event('change'));}");
   pass('task search and status filters update the list while preserving open evidence');
   let studioShot = await cdp('Page.captureScreenshot', {format:'png'});
   writeFileSync(resolve(out,'studio-tasks.png'), Buffer.from(studioShot.data,'base64'));
@@ -422,26 +426,24 @@ try {
   await evaluate("addChat('user','历史卡片验证');addChat('agent',"+JSON.stringify(restoredCode)+");renderChatRail()");
   const railBox=await evaluate("(()=>{const r=document.querySelector('.rail-mark:last-child').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()");
   await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:railBox.x,y:railBox.y});
-  await delay(250);
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.rail-mark:last-child .rail-pop')).visibility"),'hidden');
+  await waitFor(()=>evaluate("(()=>{const p=document.querySelector('#chatRail .rail-pop');return !!p && !p.hidden && p.classList.contains('is-open');})()"),'history card opens on hover');
   await click('.rail-mark:last-child');
   assert.ok(await evaluate("document.querySelector('.rail-mark:last-child').classList.contains('card-open')"));
-  await waitFor(()=>evaluate("getComputedStyle(document.querySelector('.rail-mark:last-child .rail-pop')).visibility==='visible'"),'history card visible');
-  const pop=await evaluate("(()=>{const e=document.querySelector('.rail-mark:last-child .rail-pop'),r=e.getBoundingClientRect();return {left:r.left,right:r.right,visible:getComputedStyle(e).visibility};})()");
-  assert.equal(pop.visible,'visible');assert.ok(pop.left>=0 && pop.right<=1440);
+  const pop=await evaluate("(()=>{const e=document.querySelector('#chatRail .rail-pop'),r=e.getBoundingClientRect();return {left:r.left,right:r.right,open:!e.hidden && e.classList.contains('is-open')};})()");
+  assert.equal(pop.open,true);assert.ok(pop.left>=0 && pop.right<=1440);
   assert.ok(await evaluate("(()=>{const m=document.querySelector('.msg.a:last-child');return m.querySelector('.msg-tools').getBoundingClientRect().top >= m.querySelector('.md-code').getBoundingClientRect().bottom;})()"));
   const fixesShot=await cdp('Page.captureScreenshot',{format:'png'});
   writeFileSync(resolve(out,'history-card-and-code.png'),Buffer.from(fixesShot.data,'base64'));
   await click('.rail-mark:last-child');
-  await waitFor(()=>evaluate("getComputedStyle(document.querySelector('.rail-mark:last-child .rail-pop')).visibility==='hidden'"),'second click closes card');
+  await waitFor(()=>evaluate("!document.querySelector('.rail-mark:last-child').classList.contains('card-open')"),'second click unpins card');
   await click('.rail-mark:last-child');
   await click('#userInput');
-  await waitFor(()=>evaluate("!document.querySelector('#chatRail .card-open')"),'outside click dismisses card');
+  await waitFor(()=>evaluate("!document.querySelector('#chatRail .card-open') && document.querySelector('#chatRail .rail-pop').hidden"),'outside click dismisses card');
   await click('.rail-mark:last-child');
   await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
-  await waitFor(()=>evaluate("getComputedStyle(document.querySelector('.rail-mark:last-child .rail-pop')).visibility==='hidden'"),'Escape dismisses card despite focus');
-  pass('history cards require a click and close on repeat click, outside click or Escape');
+  await waitFor(()=>evaluate("document.querySelector('#chatRail .rail-pop').hidden"),'Escape dismisses card despite focus');
+  pass('history cards preview on hover, pin on click and close on outside click or Escape');
   pass('history cards stay inside viewport and restored code actions do not overlap');
 
 
@@ -449,20 +451,23 @@ try {
     const states = ['failed', 'not_verified', 'passed'];
     const rows = states.map(status => {
       const view = new HarnessTurn({restored:true});
-      const checks = status === 'not_verified' ? [] : [{command:'python -m unittest',exit_code:status === 'passed' ? 0 : 1,output:status === 'passed' ? 'OK' : 'AssertionError: expected 5'}];
+      const checks = status === 'not_verified' ? [] : [{command:'python -m unittest',ok:status === 'passed',exit_code:status === 'passed' ? 0 : 1,output:status === 'passed' ? 'OK' : 'AssertionError: expected 5'}];
       view.step({type:'verification',status,checks,reason:'自动验证浏览器回归'});
       view.answer('验证状态：' + status);
-      return {tools:view.steps.size,toolRows:view.root.querySelectorAll('.harness-step').length,label:view.root.querySelector('.harness-verification summary').textContent,saved:view.snapshot().verification.status};
+      const summary = view.root.querySelector('.harness-verification summary');
+      return {status,tools:view.steps.size,toolRows:view.root.querySelectorAll('.harness-step').length,label:summary ? summary.textContent : null,saved:view.snapshot()?.verification?.status || null};
     });
     loadThread(currentThreadKey);
-    const restored = [...document.querySelectorAll('.harness-verification')].slice(-3).map(node => ({status:node.dataset.status,label:node.querySelector('summary').textContent,toolRows:node.closest('.harness-turn').querySelectorAll('.harness-step').length}));
+    const restored = [...document.querySelectorAll('.harness-verification')].slice(-2).map(node => ({status:node.dataset.status,label:node.querySelector('summary').textContent,toolRows:node.closest('.harness-turn').querySelectorAll('.harness-step').length}));
     return {rows,restored};
   })()`);
-  assert.deepEqual(verificationResult.rows.map(row => row.saved), ['failed','not_verified','passed']);
-  assert.deepEqual(verificationResult.restored.map(row => row.status), ['failed','not_verified','passed']);
+  assert.deepEqual(verificationResult.rows.map(row => row.saved), ['failed', null, 'passed']);
+  assert.equal(verificationResult.rows[1].label, null, 'empty not_verified must not clutter chat');
+  assert.deepEqual(verificationResult.restored.map(row => row.status), ['failed','passed']);
   assert.ok(verificationResult.rows.every(row => row.tools === 0 && row.toolRows === 0));
   assert.ok(verificationResult.restored.every(row => row.toolRows === 0));
-  assert.deepEqual(verificationResult.restored.map(row => row.label), ['自动验证：未通过','自动验证：未验证','自动验证：已通过']);
+  assert.ok(verificationResult.restored[0].label.startsWith('自动验证：未通过'));
+  assert.ok(verificationResult.restored[1].label.startsWith('自动验证：已通过'));
   await evaluate('scrollDown(true)');
   const verificationShot = await cdp('Page.captureScreenshot',{format:'png'});
   writeFileSync(resolve(out,'verification-states.png'),Buffer.from(verificationShot.data,'base64'));
@@ -490,7 +495,7 @@ try {
   await send('我最开始告诉你的暗号是什么？'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('cobalt-99')"), 'early secret recalled via rolling memory');
   await waitFor(() => evaluate("!document.querySelector('#memoryPill').hidden"), 'memory pill visible');
-  assert.ok(await evaluate("document.querySelector('#memoryPill').textContent.includes('记忆')"));
+  assert.ok(await evaluate("(document.querySelector('#memoryPill').getAttribute('aria-label') || '').includes('记忆')"));
   await click('#memoryPill');
   await waitFor(() => evaluate("!document.querySelector('#memoryPop').hidden && !!document.querySelector('#memoryPop .mem-summary')"), 'memory popover opens');
   assert.ok(await evaluate("document.querySelector('#memoryPop .mem-summary').textContent.includes('cobalt-99')"));
@@ -503,7 +508,7 @@ try {
   await evaluate("CcodeLongform.startEdit(document.querySelectorAll('#chatMessages .msg.u')[198])");
   await waitFor(() => evaluate("!!document.querySelector('.msg.u.is-editing .msg-edit-input')"), 'inline branch editor visible');
   await field('.msg.u.is-editing .msg-edit-input', '分支问题：请记住暗号 cobalt-99 并继续');
-  await click('.msg.u.is-editing .msg-edit-send');
+  await click('.msg.u.is-editing .msg-edit-branch');
   await waitFor(() => evaluate(`currentThreadKey !== ${JSON.stringify(origThread)}`), 'branch thread created');
   await idle();
   const branchThread = await evaluate('currentThreadKey');

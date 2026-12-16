@@ -1537,20 +1537,23 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         wants_list = bool(re.search(
             r"列出|列举|列一下|全部|所有文件|有哪些|什么文件|哪些文件|有什么|清单|文件列表|"
             r"list\s+(all|the)|what.*(files|dirs)", request.message, re.I)) or (dir_match is not None and is_followup_list)
+        synthesized_fallback = False
         if not recovery_exhausted and steps and (
                 is_schema_or_tutorial_dump(response)
                 or not _ls_covered(response, steps, strict=wants_list)):
             synth = _format_ls_answer(steps, cjk) or _tool_synthesised_answer(steps, cjk)
             if synth:
                 response = synth
+                synthesized_fallback = True
         # Still unusable (raw JSON, a dodge, an empty reply)? Build the answer from
         # the tool output itself — honest, verifiable, and always readable.
         if not recovery_exhausted and steps and _answer_unusable(response, steps):
             fallback = _tool_synthesised_answer(steps, cjk)
             if fallback:
                 response = fallback
+                synthesized_fallback = True
 
-        if _looks_like_fabricated_tool_transcript(response):
+        if not synthesized_fallback and _looks_like_fabricated_tool_transcript(response):
             response = _strip_fabricated_tool_transcript(response)
         response = clean_reply(response)
         if verification:

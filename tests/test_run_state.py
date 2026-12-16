@@ -239,7 +239,9 @@ def test_cancel_run_marks_running_state_cancelled(tmp_path: Path, monkeypatch) -
         try:
             response = await web.cancel_run(state.id)
             assert response["status"] == "cancelled"
-            assert task.cancelled() or task.cancelling()
+            # Wait for delivery instead of inspecting Task.cancelling() (3.11+).
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done and task.cancelled()
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -17,8 +17,8 @@ _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
 _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截图|截屏|截一张图|预览|我看看|给我看看|给我看|看看|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
 _LAUNCH_APP = re.compile(
-    r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|运行|拉起|open|launch)\s*(?:一下)?\s*"
-    r"([A-Za-z][A-Za-z0-9 ._+-]{1,28}|[\u4e00-\u9fff]{2,10})",
+    r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
+    r"(?P<app>[A-Za-z][A-Za-z0-9 ._+-]{1,28}|[\u4e00-\u9fff]{2,10})",
     re.I,
 )
 _LAUNCH_NON_APPS = re.compile(
@@ -43,10 +43,13 @@ def extract_launch_app(message: str) -> str:
     m = _LAUNCH_APP.search(text)
     if not m:
         return ""
-    raw = m.group(1).strip()
+    raw = m.group("app").strip()
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
     raw = re.split(r"(?:并|然后|再|后|截个图|截图|截屏|截一张图|我看看|给我看|看看|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
     raw = re.split(r"输入(?!法)|键入|点击|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
+    # "运行" is also used for shell commands and project tasks.
+    if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
+        return ""
     if not raw or _LAUNCH_NON_APPS.search(raw):
         return ""
     return raw

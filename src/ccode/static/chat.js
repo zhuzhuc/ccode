@@ -1427,7 +1427,7 @@ function autoAttachUploadedDocForMessage(msg) {
 
 async function dispatchMessage(msg) {
   autoAttachUploadedDocForMessage(msg);
-  if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) {
+  if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId]) && !window.ccodeFolderPath?.()) {
     return sendToLLM(msg, getModel(), false, {mode:'ask'});
   }
   if (typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider)) {

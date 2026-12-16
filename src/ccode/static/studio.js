@@ -672,5 +672,5 @@
     clearTimeout(timer);
     if (data.evaluations.some(run => run.status === 'running')) timer = setTimeout(() => { if (dialog.open && tab === 'eval') evaluations().catch(error => { if (error.name !== 'AbortError') notice.textContent = error.message; }); }, 2000);
   }
-  dialog.addEventListener('close', () => { epoch++; clearTimeout(timer); stopReplay(); });
+  dialog.addEventListener('close', () => { if (dialog.open) return; epoch++; clearTimeout(timer); stopReplay(); });
 })();

@@ -487,6 +487,19 @@ def _tool_synthesised_answer(steps: list[dict[str, object]], chinese: bool) -> s
     return _format_ls_answer(steps, chinese) or _raw_output_answer(steps, chinese)
 
 
+_TOOL_META_LINE_RE = re.compile(
+    r"(?m)^\s*(?:\[exit\s+-?\d+[^\]]*\]|\[Archived output:[^\]]*\])\s*$"
+)
+
+
+def _strip_tool_output_meta(raw: str) -> str:
+    """Remove terminal harness echo/footer boilerplate so checks inspect real output."""
+    lines = _TOOL_META_LINE_RE.sub("", raw or "").splitlines()
+    if lines and lines[0].startswith("$ "):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
 def _needs_data_rewrite(answer: str, steps: list[dict[str, object]]) -> bool:
     """True when a tool returned real data but the answer just says "done".
 
@@ -497,11 +510,11 @@ def _needs_data_rewrite(answer: str, steps: list[dict[str, object]]) -> bool:
     text = (answer or "").strip()
     if not text:
         return True
-    outputs = [str(s.get("output") or "") for s in steps
+    outputs = [_strip_tool_output_meta(str(s.get("output") or "")) for s in steps
                if s.get("tool") not in {"finish", "host_folder_read", "project_file_read", "project_file_write"} and not _is_think(s)]
     if not outputs:
         return False
-    blob = "\n".join(outputs)
+    blob = "\n".join(o for o in outputs if o)
     if len(blob) < 300:
         return False                      # nothing substantial to repeat
     if len(text) >= 600 or text.count("\n") >= 12:
@@ -528,7 +541,7 @@ def _raw_output_answer(steps: list[dict[str, object]], chinese: bool) -> str:
                  if s.get("tool") != "finish" and s.get("output")), None)
     if not last:
         return ""
-    body = str(last["output"]).strip()
+    body = _strip_tool_output_meta(str(last["output"])) or str(last["output"]).strip()
     if len(body) > 4000:
         body = body[:4000] + ("\n…（已截断，" if chinese else "\n…(truncated, ") + \
             ("完整输出可在右侧产出面板查看）" if chinese else "see the outputs panel)")

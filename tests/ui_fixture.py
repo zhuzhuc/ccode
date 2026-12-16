@@ -64,6 +64,10 @@ async def complete(request: Request):
         content = 'ccode-eval-ok'
     elif latest.strip().split('\n')[0].lower().strip('! 。') in {'hello','你好','hi'}:
         content = 'Hello! What would you like to work on?'
+    elif '解析文件' in latest and 'metrics.csv' in text:
+        # Respond using the actual table supplied in the attachment context.
+        start = text.find('{"filename": "metrics.csv"')
+        content = json.JSONDecoder().raw_decode(text[start:])[0]['document'] if start >= 0 else '未收到表格行'
     elif 'folder-browser-evidence' in text:
         content = '已读取 nested/code.txt，内容为 folder-browser-evidence。'
     elif 'cobalt-99' in text:

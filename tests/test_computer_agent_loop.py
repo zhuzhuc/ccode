@@ -20,6 +20,7 @@ def request(message="点击保存按钮", **kw):
 
 
 @pytest.mark.parametrize("message, expected", [
+    ("运行命令 printf partial", ""), ("运行本地验证", ""), ("运行记事本", "preview"),
     ("点击保存按钮", "act"), ("@computer describe the screen", "observe"),
     ("请帮我截图", "preview"), ("截图分析当前窗口", "observe"),
     ("how to click a button", ""), ("不要截图", ""), ("解释截图功能", ""),

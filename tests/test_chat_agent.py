@@ -135,6 +135,21 @@ def test_needs_data_rewrite_flags_dodges() -> None:
     assert webmod._needs_data_rewrite("好的，请提供路径", steps) is True
     assert webmod._needs_data_rewrite(
         "1 是文件夹，WPScan.docx 与 hy.zip 是文件，另有 .DS_Store", steps) is False
+    # Long cwd/archive footers must not inflate a short command's real stdout into a rewrite.
+    long_footer_steps = [{
+        "tool": "terminal_run",
+        "summary": "printf ccode-eval-ok",
+        "ok": True,
+        "output": (
+            "$ printf ccode-eval-ok\nccode-eval-ok\n"
+            "[exit 0 · 4ms · cwd /private/var/folders/s6/" + "a" * 160 + "/terminal_evidence]\n"
+            "[Archived output: tool_output_read(log_id=\"1234567890abcdef1234567890abcdef\", offset=0); offsets count characters.]"
+        ),
+    }]
+    assert webmod._needs_data_rewrite("ccode-eval-ok", long_footer_steps) is False
+    raw = webmod._raw_output_answer(long_footer_steps, chinese=True)
+    assert "ccode-eval-ok" in raw
+    assert "[exit 0" not in raw and "[Archived output:" not in raw
 
 
 def test_tool_schemas_are_valid_function_definitions() -> None:
