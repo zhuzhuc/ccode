@@ -1575,6 +1575,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
       body:JSON.stringify({message:msg, model, provider:selectedProvider, clear_replies:window.ccodeClearReplies?.() ?? true,
         computer_images: effectiveMode === 'agent' && getSandboxMode() === 'computer_use' && !!$('cuShareImage')?.checked,
+        browser_open: !!window.ccodeIsBrowserOpen?.(),
         ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
         mode: effectiveMode, sandbox_mode: typeof getSandboxMode === 'function' ? getSandboxMode() : 'workspace', approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
         deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
@@ -1612,6 +1613,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if (event.type === 'computer') {
           if (event.sandbox_mode === 'computer_use') syncAutoSandboxMode('computer_use', !!event.auto_switched);
           window.ccodeComputerProgress?.(event, cid);
+        } else if (event.type === 'browser') {
+          window.ccodeBrowserProgress?.(event, cid);
         }
         view.step(event);
       }

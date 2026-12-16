@@ -2566,6 +2566,7 @@ function slashCommands() {
     { cmd: '/report', label: () => t('cmd_report'), run: () => openReportModal() },
     { cmd: '/tools', label: () => t('cmd_tools'), run: () => openDrawer() },
     { cmd: '/terminal', label: () => t('cmd_terminal'), run: () => toggleTerminal(true) },
+    { cmd: '/browser', label: () => lang === 'zh' ? '打开或切换内建浏览器面板（支持持久登录与 AI 操控）' : 'Toggle built-in interactive browser pane', run: () => window.ccodeToggleBrowser?.() },
     { cmd: '/plugins', label: () => t('cmd_plugins'), run: () => { const b = $('navPlugins'); if (b) b.click(); } },
     { cmd: '/skills', label: () => t('cmd_skills'), run: () => { const b = $('navSkills'); if (b) b.click(); } },
     { cmd: '/settings', label: () => t('cmd_settings'), run: () => openSettings() },

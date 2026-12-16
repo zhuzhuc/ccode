@@ -205,7 +205,7 @@
   (document.getElementById('composerMode') || document.getElementById('composerModel')).after(launch);
   const badge = button('', () => show(cached(conversation()) || ''));
   badge.className = 'folder-badge'; badge.hidden = true;
-  document.querySelector('.composer-foot').before(badge);
+  launch.after(badge);
 
   function invalidatePreview() {
     current = null;
@@ -404,11 +404,14 @@
     }
     if (value) {
       const folderName = value.split(/[\\/]/).filter(Boolean).pop() || value;
-      badge.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>' + folderName.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</span>';
+      badge.innerHTML =
+        '<svg class="folder-badge-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>' +
+        '<span class="folder-badge-name">' + folderName.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</span>' +
+        '<svg class="folder-badge-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
     } else {
       badge.textContent = '';
     }
-    badge.title = value || '';
+    badge.title = value ? (english() ? `Workspace: ${value} (click to switch or detach)` : `当前工作区：${value}（点击切换或退出）`) : '';
     const greeting = document.querySelector('.project-start-actions');
     if (typeof drawGreeting === 'function' && greeting && greeting.dataset.project !== (value || '')) drawGreeting();
     if (contextConversation !== conversation() || contextPath !== value) refreshContext();

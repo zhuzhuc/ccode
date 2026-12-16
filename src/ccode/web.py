@@ -119,6 +119,8 @@ sandbox.initialize()
 from ccode.computer_use import ComputerUseController
 from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
+from ccode.browser import BrowserAgentRun, BuiltinBrowserManager, browser_intent
+builtin_browser = BuiltinBrowserManager(base_dir=DATA_DIR)
 from ccode.project_files import set_pre_write_backup_hook as _set_pre_write_backup_hook
 from ccode.runtime import (
     AdapterRequest,
@@ -693,6 +695,7 @@ async def lifespan(_app: FastAPI):
             task.cancel()
         await asyncio.gather(startup, boot_prewarm, *([watchdog] if watchdog is not None else []), *tasks, return_exceptions=True)
         await close_terminals()
+        await builtin_browser.stop()
         sandbox.cleanup_all()
         computer_use.screenshots.wipe_all()
         await mcp_manager.close_all()
@@ -1556,8 +1559,11 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         request = request.model_copy(update={"sandbox_mode": effective_sandbox_mode})
     if not sandbox.is_fail_closed and request.sandbox_mode is not None and cid not in sandbox._modes:
         sandbox._modes[cid] = effective_sandbox_mode
+    browser_kind = ""
+    if not folder_question(request.message):
+        browser_kind = browser_intent(request, browser_open=bool(request.browser_open))
     desktop_kind = ""
-    if not (effective_sandbox_mode != "computer_use" and folder_question(request.message)):
+    if not browser_kind and not (effective_sandbox_mode != "computer_use" and folder_question(request.message)):
         desktop_kind = desktop_intent(request)
     auto_switched_computer_use = False
     if (
@@ -1569,7 +1575,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         effective_sandbox_mode = "computer_use"
         request = request.model_copy(update={"sandbox_mode": "computer_use"})
         auto_switched_computer_use = True
-    if not request.file_id and not desktop_kind:
+    if not request.file_id and not desktop_kind and not browser_kind:
         inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
         if inferred_fid:
             request = request.model_copy(update={"file_id": inferred_fid})
@@ -1627,7 +1633,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     from ccode.project_files import project_root
     from ccode.folders import requested_folder
     folder = request.folder_path
-    if not desktop_kind and not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
+    if not desktop_kind and not browser_kind and not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
         folder = await asyncio.to_thread(requested_folder, request.message, conversations[cid], _terminal(cid).cwd)
     if not folder:
         selected = project_store.get(cid)
@@ -1701,7 +1707,9 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
                 names_label = "、".join(i.filename for i in infos[:3])
                 _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
-            if desktop_kind:
+            if browser_kind:
+                result = await _browser_turn(request, browser_kind)
+            elif desktop_kind:
                 result = await _desktop_turn(request, desktop_kind, auto_switched=auto_switched_computer_use)
             else:
                 result = await _chat_turn(request)
@@ -2250,6 +2258,70 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     finally:
         runtime.streams.end_approval_wait(cid)
         _read_prompts.pop(token, None)
+
+
+async def _browser_turn(request: ChatRequest, kind: str) -> dict[str, object]:
+    cid = request.conversation_id
+    steps: list[dict[str, object]] = []
+
+    def report(phase: str, label: str, *, ok: bool = True, status: str | None = None, extra: dict[str, object] | None = None):
+        if steps and steps[-1]["phase"] == phase and steps[-1]["summary"] == label:
+            return
+        step_status = status or (
+            "running" if phase in {"open", "navigate", "observe", "planning", "execute", "login", "approval", "paused"}
+            else ("completed" if ok else "failed")
+        )
+        step: dict[str, object] = {
+            "type": "browser",
+            "tool": "builtin_browser",
+            "phase": phase,
+            "summary": label,
+            "ok": ok,
+            "status": step_status,
+            "url": builtin_browser._url,
+            "title": builtin_browser._title,
+            "ai_status": builtin_browser.ai_status,
+        }
+        if extra:
+            step.update(extra)
+        steps.append(step)
+        if request.stream:
+            _progress_add(cid, step)
+
+    run = BrowserAgentRun(builtin_browser, request, report)
+    if kind == "enable":
+        reply = "当前处于受限沙箱模式，请先在输入框左下角的沙箱菜单切换至 **工作区**、**办公** 或 **Computer Use**，再使用内建浏览器操作网页。"
+    else:
+        try:
+            reply = await run.run()
+        except asyncio.CancelledError:
+            builtin_browser.abort_agent()
+            raise
+
+    succeeded = run.status == "completed"
+    if succeeded:
+        for st in steps:
+            if st.get("status") == "running":
+                st["status"] = "completed"
+                st["ok"] = True
+    outcome = "已完成" if succeeded else "已停止"
+    detail_suffix = f" · 已执行 {len(run.completed)} 步" if run.completed else ""
+    report("end", f"内建浏览器任务{outcome}{detail_suffix}", ok=succeeded, status="completed" if succeeded else "failed")
+    conversations[cid].extend([
+        {"role": "user", "content": request.message, "local_only": True},
+        {"role": "assistant", "content": reply, "local_only": True},
+    ])
+    return {
+        "conversation_id": cid,
+        "response": reply,
+        "mode": request.mode,
+        "sandbox_mode": request.sandbox_mode,
+        "usage": run.planner.usage,
+        "steps": steps,
+        "tool_calls": len(run.completed),
+        "status": run.status,
+        "local_only": not run.model_called,
+    }
 
 
 async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool = False) -> dict[str, object]:
@@ -5853,6 +5925,219 @@ async def save_file_endpoint(body: FileSaveRequest):
     except Exception:
         pass
     return {'ok': True, 'path': str(target), 'lines': len(body.content.splitlines()), 'backup_id': backup_id}
+
+
+# ── Built-in Interactive Browser (Antigravity-style persistent Chromium + CDP screencast) ──
+
+
+class BrowserStartRequest(BaseModel):
+    url: str | None = Field(default=None, max_length=2000)
+    mode: Literal["embedded", "window"] = "embedded"
+    width: int | None = Field(default=None, ge=320, le=2200)
+    height: int | None = Field(default=None, ge=240, le=1600)
+
+
+class BrowserModeRequest(BaseModel):
+    mode: Literal["embedded", "window"] = "embedded"
+
+
+class BrowserNavigateRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+class BrowserActionRequest(BaseModel):
+    action: Literal["back", "forward", "reload", "new_tab", "activate_tab", "close_tab", "screenshot", "clear_session"]
+    target_id: str = Field(default="", max_length=128)
+    url: str = Field(default="about:blank", max_length=2000)
+
+
+class BrowserApprovalRequest(BaseModel):
+    token: str = Field(min_length=4, max_length=64)
+    decision: Literal["allow", "deny"] = "deny"
+
+
+@app.get("/api/browser/status")
+async def api_browser_status() -> dict[str, object]:
+    if builtin_browser.running:
+        await builtin_browser._refresh_tabs()
+        await builtin_browser._refresh_cookies_summary()
+    return builtin_browser.status_dict()
+
+
+@app.post("/api/browser/start")
+async def api_browser_start(body: BrowserStartRequest) -> dict[str, object]:
+    try:
+        return await builtin_browser.start(mode=body.mode, url=body.url, width=body.width, height=body.height)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/browser/stop")
+async def api_browser_stop() -> dict[str, object]:
+    return await builtin_browser.stop()
+
+
+@app.post("/api/browser/mode")
+async def api_browser_mode(body: BrowserModeRequest) -> dict[str, object]:
+    try:
+        return await builtin_browser.switch_mode(body.mode)
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/browser/navigate")
+async def api_browser_navigate(body: BrowserNavigateRequest) -> dict[str, object]:
+    try:
+        res = await builtin_browser.navigate(body.url)
+        return {**builtin_browser.status_dict(), **res}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/browser/action")
+async def api_browser_action(body: BrowserActionRequest) -> dict[str, object]:
+    try:
+        act = body.action
+        if act == "back":
+            await builtin_browser.back()
+        elif act == "forward":
+            await builtin_browser.forward()
+        elif act == "reload":
+            await builtin_browser.reload()
+        elif act == "new_tab":
+            await builtin_browser.new_tab(body.url or "about:blank")
+        elif act == "activate_tab":
+            await builtin_browser.activate_tab(body.target_id)
+        elif act == "close_tab":
+            await builtin_browser.close_tab(body.target_id)
+        elif act == "screenshot":
+            shot = await builtin_browser.capture_screenshot()
+            return {
+                "ok": True,
+                "shot_id": shot["shot_id"],
+                "url": shot["url"],
+                "page_url": shot["page_url"],
+                "title": shot["title"],
+                "width": shot["width"],
+                "height": shot["height"],
+            }
+        elif act == "clear_session":
+            await builtin_browser.clear_session()
+        return builtin_browser.status_dict()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/api/browser/agent/pause")
+async def api_browser_agent_pause() -> dict[str, object]:
+    builtin_browser.pause_agent("已暂停 AI 操作，你可以自由操作当前网页")
+    return builtin_browser.status_dict()
+
+
+@app.post("/api/browser/agent/resume")
+async def api_browser_agent_resume() -> dict[str, object]:
+    builtin_browser.resume_agent()
+    return builtin_browser.status_dict()
+
+
+@app.post("/api/browser/agent/stop")
+async def api_browser_agent_stop() -> dict[str, object]:
+    builtin_browser.abort_agent()
+    return builtin_browser.status_dict()
+
+
+@app.post("/api/browser/agent/approval")
+async def api_browser_agent_approval(body: BrowserApprovalRequest) -> dict[str, object]:
+    ok = builtin_browser.resolve_approval(body.token, body.decision)
+    if not ok:
+        raise HTTPException(404, "审批已过期或不存在")
+    return {"ok": True, **builtin_browser.status_dict()}
+
+
+@app.get("/api/browser/screenshots/{shot_id}")
+async def api_browser_screenshot_file(shot_id: str):
+    path = builtin_browser.get_screenshot_path(shot_id)
+    if path is None:
+        raise HTTPException(404, "浏览器截图不存在或已过期。")
+    return FileResponse(path=str(path), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.websocket("/ws/browser")
+async def ws_builtin_browser(websocket: WebSocket) -> None:
+    await websocket.accept()
+    queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=12)
+    await builtin_browser.attach_viewer(queue)
+
+    async def _sender() -> None:
+        while True:
+            msg = await queue.get()
+            await websocket.send_json(msg)
+
+    sender_task = asyncio.create_task(_sender())
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = str(ev.get("type") or "")
+            if kind == "resize":
+                await builtin_browser.resize(
+                    int(ev.get("width") or 1280),
+                    int(ev.get("height") or 820),
+                    float(ev.get("dpr") or 1.0),
+                )
+            elif kind == "mouse":
+                await builtin_browser.dispatch_mouse(
+                    str(ev.get("event") or "mouseMoved"),
+                    float(ev.get("x") or 0),
+                    float(ev.get("y") or 0),
+                    button=str(ev.get("button") or "left"),
+                    click_count=int(ev.get("clickCount") or 1),
+                    modifiers=int(ev.get("modifiers") or 0),
+                )
+            elif kind == "wheel":
+                await builtin_browser.dispatch_mouse(
+                    "mouseWheel",
+                    float(ev.get("x") or 0),
+                    float(ev.get("y") or 0),
+                    delta_x=float(ev.get("deltaX") or 0),
+                    delta_y=float(ev.get("deltaY") or 0),
+                    modifiers=int(ev.get("modifiers") or 0),
+                )
+            elif kind == "key":
+                await builtin_browser.dispatch_key(
+                    str(ev.get("event") or "keyDown"),
+                    str(ev.get("key") or ""),
+                    code=str(ev.get("code") or ""),
+                    text=str(ev.get("text") or ""),
+                    modifiers=int(ev.get("modifiers") or 0),
+                    windows_vk=int(ev.get("vk") or 0),
+                )
+            elif kind == "text":
+                await builtin_browser.insert_text(str(ev.get("text") or ""))
+            elif kind == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        sender_task.cancel()
+        try:
+            await sender_task
+        except BaseException:
+            pass
+        await builtin_browser.detach_viewer(queue)
 
 
 if __name__ == "__main__":

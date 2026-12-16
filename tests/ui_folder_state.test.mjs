@@ -34,7 +34,9 @@ function fixture(initialId = 'chat', initialCache = {}) {
   });
   vm.runInContext(readFileSync(new URL('../src/ccode/static/folders.js', import.meta.url), 'utf8'), context);
   const dialog = body.children[0];
-  return {context, calls, storage, dialog, leave, badge: foot.beforeElement, tick: () => tick(),
+  const launch = attach.afterElement;
+  const badge = launch?.afterElement || foot.beforeElement;
+  return {context, calls, storage, dialog, leave, launch, badge, tick: () => tick(),
     actions: dialog.children.find(element => element.className === 'folder-actions').children};
 }
 
