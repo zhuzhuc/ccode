@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261117-ui8">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261215-ui">
-<link rel="stylesheet" href="/static/tokens.css?v=20261216-md1">
+<link rel="stylesheet" href="/static/tokens.css?v=20261216-cu6">
 <link rel="stylesheet" href="/static/settings.css?v=20261215-r1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=1">
@@ -430,7 +430,12 @@
             <span class="cu-app-name" id="cuCurrentApp">未授权窗口</span>
             <span class="cu-state-badge" id="cuStateBadge" role="status">空闲</span>
           </div>
-          <div id="cuTaskStatus" role="status" aria-live="polite">选择窗口并授权后，在对话中描述要完成的操作。</div>
+          <div id="cuTaskStatus" role="status" aria-live="polite">直接输入桌面指令即可自动启用，或先选定目标窗口。</div>
+          <div class="cu-quick-prompts" id="cuQuickPrompts" aria-label="快捷桌面指令">
+            <button type="button" class="cu-qp-chip" data-cu-prompt="打开 Chrome 截个图我看看">打开 Chrome 截图</button>
+            <button type="button" class="cu-qp-chip" data-cu-prompt="看看当前窗口显示了什么内容">分析当前窗口</button>
+            <button type="button" class="cu-qp-chip" data-cu-prompt="向下滚动当前窗口">向下滚动</button>
+          </div>
           <label class="cu-share"><input type="checkbox" id="cuShareImage"> 下次桌面任务申请发送脱敏截图给模型</label>
           <div class="cu-win-row">
             <select id="cuWindowPicker" aria-label="选择要授权的窗口"><option value="">选择要授权的窗口…</option></select>
@@ -495,7 +500,13 @@
           <span class="cu-hud-cursor-tag" id="cuHudCursorTag" hidden></span>
         </div>
         <span class="cu-hud-res" id="cuHudRes" hidden></span>
+        <span class="cu-hud-coord" id="cuHudCoord" hidden></span>
       </div>
+      <div class="cu-hud-picker" id="cuHudPickerWrap" hidden>
+        <select id="cuHudWindowPicker" aria-label="快捷选择授权窗口"><option value="">选择要操控的窗口…</option></select>
+        <button type="button" class="cu-hud-act is-primary" id="cuHudAuthorizeBtn">授权</button>
+      </div>
+      <div class="cu-hud-approval" id="cuHudApproval" hidden></div>
       <div class="cu-hud-step" id="cuHudStep">准备接管桌面操作…</div>
       <div class="cu-hud-actions">
         <button type="button" class="cu-hud-act" id="cuHudRefreshBtn" title="刷新当前画面">刷新</button>
@@ -824,7 +835,7 @@
 <script src="/static/harness.js?v=20261214-workspace4"></script>
 <script src="/static/code-viewer.js?v=20261216-md1"></script>
 <script src="/static/chat.js?v=20261216-cu5"></script>
-<script src="/static/computer-use.js?v=20261216-cu5"></script>
+<script src="/static/computer-use.js?v=20261216-cu6"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-workspace4"></script>
 <script src="/static/files.js?v=20261216-md1"></script>

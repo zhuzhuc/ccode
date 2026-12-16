@@ -9,27 +9,31 @@ mod win32;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::WindowBuilder;
-use wry::{DragDropEvent, PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{
+    DragDropEvent, PageLoadEvent, Rect as WryRect, WebContext, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
+};
 
 use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot};
 use crate::shell_ext::{
-    begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor,
-    install_webview_hit_test_hook, is_autostart_enabled, is_context_menu_enabled,
-    is_window_maximized, minimize_window, read_os_dark_theme, restore_and_focus_window,
-    set_autostart, set_close_to_tray_flag, set_context_menu, set_max_button_rect,
-    set_taskbar_progress, show_tray_notification, toggle_maximize_window, NativeShellGuard,
-    ShellAction,
+    begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor, force_redraw_window,
+    get_client_physical_size, install_webview_hit_test_hook, is_autostart_enabled,
+    is_context_menu_enabled, is_window_maximized, minimize_window, read_os_dark_theme,
+    restore_and_focus_window, set_autostart, set_close_to_tray_flag, set_context_menu,
+    set_max_button_rect, set_shell_theme_dark, set_taskbar_progress, show_tray_notification,
+    toggle_maximize_window, NativeShellGuard, ShellAction,
 };
 use crate::startup::StartupPayload;
 use crate::win32::{
@@ -48,6 +52,7 @@ enum AppEvent {
     PageLoadFailed(String),
     UploadFinished(Result<String, String>),
     Shell(ShellAction),
+    SyncWebViewSurface { generation: u64, pulse: bool },
     RevealInitialWindow,
     CheckStartupExit,
 }
@@ -505,6 +510,7 @@ fn main() {
         }
     }
     apply_embedded_window_icon(hwnd);
+    set_shell_theme_dark(prefs.is_dark);
     set_window_dark_mode(hwnd, prefs.is_dark);
     let shell_proxy = proxy.clone();
     let mut shell_guard = NativeShellGuard::install(
@@ -650,6 +656,8 @@ fn main() {
     let mut navigating_url: Option<String> = None;
     let mut page_attempt: u64 = 0;
     let mut page_error: Option<String> = None;
+    let surface_sync_gen = Arc::new(AtomicU64::new(0));
+    let surface_sync_armed = Arc::new(AtomicBool::new(false));
     let mut latest_snapshot = server.snapshot();
     if let ServerPhase::Running(ref url) = latest_snapshot.phase {
         navigating_url = Some(url.clone());
@@ -691,6 +699,77 @@ fn main() {
                 let _ = webview.evaluate_script(&js);
             }
         };
+
+    fn sync_webview_surface(hwnd: isize, webview: &wry::WebView, pulse: bool) {
+        let Some((w, h)) = get_client_physical_size(hwnd) else {
+            return;
+        };
+        if pulse && h > 2 {
+            // 1px bounds pulse synchronously forces Edge WebView2's ICoreWebView2Controller
+            // to recommit its DirectComposition D3D11 swapchain, preventing persistent black
+            // screens after `Shift+Win+Up` vertical maximize, multi-monitor snaps, or restore.
+            let _ = webview.set_bounds(WryRect {
+                position: PhysicalPosition::new(0i32, 0i32).into(),
+                size: PhysicalSize::new(w, h - 1).into(),
+            });
+        }
+        let _ = webview.set_bounds(WryRect {
+            position: PhysicalPosition::new(0i32, 0i32).into(),
+            size: PhysicalSize::new(w, h).into(),
+        });
+        let _ = webview.set_visible(true);
+        force_redraw_window(hwnd);
+        if pulse {
+            install_webview_hit_test_hook(hwnd);
+            let _ = webview.evaluate_script(
+                "requestAnimationFrame(function(){ window.dispatchEvent(new Event('resize')); });",
+            );
+        }
+    }
+
+    fn schedule_surface_sync(
+        hwnd: isize,
+        webview: &wry::WebView,
+        proxy: &EventLoopProxy<AppEvent>,
+        gen_counter: &Arc<AtomicU64>,
+        armed: &Arc<AtomicBool>,
+        pulse: bool,
+    ) {
+        let generation = gen_counter.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        sync_webview_surface(hwnd, webview, false);
+        if armed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let p = proxy.clone();
+        let gen_ref = Arc::clone(gen_counter);
+        let armed_ref = Arc::clone(armed);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            let latest = gen_ref.load(Ordering::Acquire);
+            let _ = p.send_event(AppEvent::SyncWebViewSurface {
+                generation: latest,
+                pulse,
+            });
+            if pulse {
+                thread::sleep(Duration::from_millis(140));
+                let settled = gen_ref.load(Ordering::Acquire);
+                let _ = p.send_event(AppEvent::SyncWebViewSurface {
+                    generation: settled,
+                    pulse: true,
+                });
+            }
+            armed_ref.store(false, Ordering::Release);
+            let after = gen_ref.load(Ordering::Acquire);
+            if after != generation && !armed_ref.swap(true, Ordering::AcqRel) {
+                thread::sleep(Duration::from_millis(80));
+                let _ = p.send_event(AppEvent::SyncWebViewSurface {
+                    generation: gen_ref.load(Ordering::Acquire),
+                    pulse: true,
+                });
+                armed_ref.store(false, Ordering::Release);
+            }
+        });
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -744,6 +823,14 @@ fn main() {
                 ShellAction::ShowWindow => {
                     window.set_visible(true);
                     restore_and_focus_window(hwnd);
+                    schedule_surface_sync(
+                        hwnd,
+                        &webview,
+                        &proxy,
+                        &surface_sync_gen,
+                        &surface_sync_armed,
+                        true,
+                    );
                     let _ = webview.focus();
                     // Pick up any folder or file path handed off by Explorer context menu / Open With
                     if let Ok(raw) = fs::read_to_string(&handoff_file) {
@@ -835,6 +922,7 @@ fn main() {
                     if prefs.follow_system_theme {
                         prefs.is_dark = dark;
                         prefs.theme = "system".to_string();
+                        set_shell_theme_dark(dark);
                         set_window_dark_mode(hwnd, dark);
                         save_prefs(server.data_dir(), &prefs);
                         let js = format!(
@@ -852,12 +940,58 @@ fn main() {
                     let _ = webview.evaluate_script(&js);
                 }
                 ShellAction::DpiChanged => {
+                    set_shell_theme_dark(prefs.is_dark);
                     set_window_dark_mode(hwnd, prefs.is_dark);
+                    schedule_surface_sync(
+                        hwnd,
+                        &webview,
+                        &proxy,
+                        &surface_sync_gen,
+                        &surface_sync_armed,
+                        true,
+                    );
                     let _ = webview.evaluate_script(
                         "window.__ccodeWinState && window.__ccodeWinState({ dpiChanged: true });",
                     );
                 }
+                ShellAction::SurfaceSync { force_recommit } => {
+                    if window.is_visible() && !window.is_minimized() {
+                        schedule_surface_sync(
+                            hwnd,
+                            &webview,
+                            &proxy,
+                            &surface_sync_gen,
+                            &surface_sync_armed,
+                            force_recommit,
+                        );
+                    }
+                }
             },
+
+            Event::UserEvent(AppEvent::SyncWebViewSurface { generation, pulse }) => {
+                if generation == surface_sync_gen.load(Ordering::Acquire)
+                    && window.is_visible()
+                    && !window.is_minimized()
+                {
+                    sync_webview_surface(hwnd, &webview, pulse);
+                }
+            }
+
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                if window.is_visible() && !window.is_minimized() {
+                    schedule_surface_sync(
+                        hwnd,
+                        &webview,
+                        &proxy,
+                        &surface_sync_gen,
+                        &surface_sync_armed,
+                        true,
+                    );
+                }
+            }
 
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
@@ -1055,6 +1189,7 @@ fn main() {
                                 prefs.is_dark = dark;
                                 prefs.follow_system_theme = preference == "system";
                                 prefs.theme = preference;
+                                set_shell_theme_dark(dark);
                                 set_window_dark_mode(hwnd, dark);
                                 let _ = webview.set_theme(webview_theme(&prefs));
                                 save_prefs(server.data_dir(), &prefs);
@@ -1288,6 +1423,7 @@ fn main() {
                         } else {
                             "light"
                         }.to_owned();
+                        set_shell_theme_dark(prefs.is_dark);
                         set_window_dark_mode(hwnd, prefs.is_dark);
                         let _ = webview.set_theme(webview_theme(&prefs));
                         let script = format!("window.ccodeApplyTheme?.({}, {});", js_str(&prefs.theme), prefs.is_dark);

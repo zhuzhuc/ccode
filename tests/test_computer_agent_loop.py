@@ -313,3 +313,57 @@ def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path):
     assert "![Google Chrome 窗口截图](/api/computer/screenshots/" in reply
     assert any(p == "launch" for p, _ in phases)
     assert ctrl.screenshots.latest(CID) is not None
+
+
+def test_planner_fenced_json_extraction_and_natural_phrases():
+    from ccode.computer_use.adapter import resolve_app_spec
+    from ccode.computer_use.agent_loop import extract_launch_app
+    from ccode.computer_use.planner import _extract_decision_json
+
+    fenced = '```json\n{"action": "click", "target": 2}\n```'
+    dec = DECISION.validate_json(_extract_decision_json(fenced))
+    assert dec.action == "click" and dec.target == 2
+
+    prose = '思考中：\n{"action": "done", "summary": "已完成"}\n完毕'
+    dec2 = DECISION.validate_json(_extract_decision_json(prose))
+    assert dec2.action == "done" and dec2.summary == "已完成"
+
+    with pytest.raises(ValueError, match="Ambiguous"):
+        _extract_decision_json('{"action":"click","target":1} {"action":"done","summary":"x"}')
+
+    # Expanded natural Chinese/English desktop phrases
+    assert intent(ChatRequest(message="打开 Chrome 截张图", sandbox_mode="workspace")) == "preview"
+    assert intent(ChatRequest(message="点一下保存按钮", sandbox_mode="workspace")) == "act"
+    assert intent(ChatRequest(message="右键点击当前窗口的按钮", sandbox_mode="workspace")) == "act"
+    assert intent(ChatRequest(message="打开 Cursor 看下显示什么", sandbox_mode="workspace")) == "observe"
+    assert extract_launch_app("帮我打开 Cursor 截张图") == "Cursor"
+    assert resolve_app_spec("cursor")["label"] == "Cursor"
+    assert resolve_app_spec("飞书")["label"] == "Feishu"
+    assert resolve_app_spec("终端")["label"] == "Terminal"
+
+
+def test_post_approval_auto_refocuses_target_window(desktop):
+    focused_hwnds = []
+
+    def fake_focus(hwnd):
+        focused_hwnds.append(hwnd)
+        for w in desktop.adapter.windows:
+            w.active = (w.hwnd == hwnd)
+        return True
+
+    desktop.adapter.focus_window = fake_focus
+
+    def on_step(phase):
+        # Simulate user clicking "允许一次" inside ccode, temporarily stealing focus from the target app
+        if phase == "approval":
+            desktop.adapter.windows[0].active = False
+
+    reply, _ = drive(
+        desktop,
+        request("点击保存按钮"),
+        [{"action": "click", "target": 1}, {"action": "done", "summary": "自动回焦并点击成功"}],
+        on_step=on_step,
+    )
+    assert reply == "自动回焦并点击成功"
+    assert len(desktop.adapter.click_calls) == 1
+    assert 101 in focused_hwnds

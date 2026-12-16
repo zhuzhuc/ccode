@@ -80,6 +80,42 @@ def messages_for(provider: str, prompt: str, image: Path | None) -> list[dict]:
     return [{"role": "system", "content": PROMPT}, user]
 
 
+def _extract_decision_json(raw: str) -> str:
+    """Extract a single JSON object (tolerating ```json fences or brief wrapper text) before strict validation."""
+    text = (raw or "").strip()
+    if len(text) > 8192:
+        raise ValueError("Oversized decision")
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            text = "\n".join(lines[1:-1]).strip()
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            json.loads(text)
+            return text
+        except json.JSONDecodeError:
+            pass
+    # Safely scan for a single JSON object if the model wrapped it in prose or a markdown fence.
+    decoder = json.JSONDecoder()
+    found: list[str] = []
+    idx = 0
+    while idx < len(text):
+        start = text.find("{", idx)
+        if start < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            idx = start + 1
+            continue
+        if isinstance(obj, dict):
+            found.append(text[start:end])
+            if len(found) > 1:
+                raise ValueError("Ambiguous multiple JSON objects in decision")
+        idx = end
+    return found[0] if len(found) == 1 else text
+
+
 class DesktopPlanner:
     def __init__(self, request):
         self.request = request
@@ -110,7 +146,5 @@ class DesktopPlanner:
                 raise ValueError("Unexpected tools")
             raw = response["content"]
             self.usage = dict(self.client.usage)
-        if len(raw) > 8192:
-            raise ValueError("Oversized decision")
-        return DECISION.validate_json(raw)
+        return DECISION.validate_json(_extract_decision_json(raw))
 

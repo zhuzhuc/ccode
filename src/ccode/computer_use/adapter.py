@@ -1280,6 +1280,76 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
         "mac_app": "System Settings",
         "match": ("settings", "systemsettings", "设置"),
     },
+    {
+        "label": "Terminal",
+        "aliases": ("terminal", "终端", "iterm", "powershell", "cmd", "命令提示符", "wt"),
+        "win_exes": ("wt.exe", "powershell.exe", "cmd.exe"),
+        "win_paths": (),
+        "mac_app": "Terminal",
+        "match": ("terminal", "终端", "iterm2", "windowsterminal", "powershell", "cmd"),
+    },
+    {
+        "label": "Notes",
+        "aliases": ("notes", "备忘录", "便签"),
+        "win_exes": ("notepad.exe",),
+        "win_paths": (),
+        "mac_app": "Notes",
+        "match": ("notes", "备忘录", "notepad"),
+    },
+    {
+        "label": "Cursor",
+        "aliases": ("cursor",),
+        "win_exes": ("Cursor.exe",),
+        "win_paths": (r"%LocalAppData%\Programs\cursor\Cursor.exe",),
+        "mac_app": "Cursor",
+        "match": ("cursor",),
+    },
+    {
+        "label": "Microsoft Word",
+        "aliases": ("word", "winword", "microsoft word"),
+        "win_exes": ("WINWORD.EXE",),
+        "win_paths": (
+            r"%ProgramFiles%\Microsoft Office\root\Office16\WINWORD.EXE",
+            r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\WINWORD.EXE",
+        ),
+        "mac_app": "Microsoft Word",
+        "match": ("winword", "microsoft word", "word"),
+    },
+    {
+        "label": "Microsoft Excel",
+        "aliases": ("excel", "microsoft excel"),
+        "win_exes": ("EXCEL.EXE",),
+        "win_paths": (
+            r"%ProgramFiles%\Microsoft Office\root\Office16\EXCEL.EXE",
+            r"%ProgramFiles(x86)%\Microsoft Office\root\Office16\EXCEL.EXE",
+        ),
+        "mac_app": "Microsoft Excel",
+        "match": ("excel", "microsoft excel"),
+    },
+    {
+        "label": "WPS Office",
+        "aliases": ("wps", "wps office"),
+        "win_exes": ("wps.exe",),
+        "win_paths": (r"%LocalAppData%\Kingsoft\WPS Office\ksolaunch.exe",),
+        "mac_app": "wpsoffice",
+        "match": ("wps", "wpsoffice", "et", "wpp"),
+    },
+    {
+        "label": "Feishu",
+        "aliases": ("feishu", "lark", "飞书"),
+        "win_exes": ("Feishu.exe", "Lark.exe"),
+        "win_paths": (r"%LocalAppData%\Feishu\Feishu.exe",),
+        "mac_app": "Feishu",
+        "match": ("feishu", "lark", "飞书"),
+    },
+    {
+        "label": "DingTalk",
+        "aliases": ("dingtalk", "钉钉"),
+        "win_exes": ("DingTalk.exe",),
+        "win_paths": (r"%ProgramFiles(x86)%\DingDing\DingtalkLauncher.exe",),
+        "mac_app": "DingTalk",
+        "match": ("dingtalk", "钉钉"),
+    },
 )
 
 
@@ -1291,6 +1361,10 @@ _MAC_NAMES = {
     "Calculator": ("计算器", "計算機"),
     "Visual Studio Code": ("Code", "VS Code"),
     "WeChat": ("微信", "Weixin"),
+    "Terminal": ("终端", "終端機"),
+    "Notes": ("备忘录", "備忘錄"),
+    "Feishu": ("飞书", "Lark"),
+    "DingTalk": ("钉钉",),
 }
 
 

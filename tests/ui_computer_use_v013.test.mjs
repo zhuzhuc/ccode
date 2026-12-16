@@ -260,3 +260,118 @@ test('v0.1.3.4 Floating PiP Mini-Window HUD renders live preview, animated AI cu
   assert.equal(els.cuFloatingHud.hidden, true);
   assert.equal(nativeUpdates.at(-1).visible, true);
 });
+
+test('v0.1.3.4 Floating HUD renders inline approval, screen coordinates, quick window picker, and native approval bridge', () => {
+  assert.match(htmlSrc, /id="cuHudCoord"/);
+  assert.match(htmlSrc, /id="cuHudPickerWrap"/);
+  assert.match(htmlSrc, /id="cuHudApproval"/);
+  assert.match(htmlSrc, /id="cuQuickPrompts"/);
+
+  const mkClassList = () => {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
+      contains: (c) => set.has(c),
+    };
+  };
+  const mkEl = () => ({
+    textContent: '',
+    className: '',
+    innerHTML: '',
+    src: '',
+    title: '',
+    hidden: true,
+    value: '',
+    offsetWidth: 26,
+    style: {},
+    dataset: {},
+    classList: mkClassList(),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener() {},
+  });
+  const els = {
+    cuFloatingHud: mkEl(),
+    cuHudDot: mkEl(),
+    cuHudApp: mkEl(),
+    cuHudState: mkEl(),
+    cuHudImg: mkEl(),
+    cuHudEmpty: mkEl(),
+    cuHudEmptyText: mkEl(),
+    cuHudRes: mkEl(),
+    cuHudCoord: mkEl(),
+    cuHudPickerWrap: mkEl(),
+    cuHudWindowPicker: mkEl(),
+    cuHudApproval: mkEl(),
+    cuHudStep: mkEl(),
+    cuHudCursor: mkEl(),
+    cuHudRipple: mkEl(),
+    cuHudCursorTag: mkEl(),
+    cuHudPauseBtn: mkEl(),
+    cuHudEmergencyBtn: mkEl(),
+    cuTaskStatus: mkEl(),
+    cuShareImage: mkEl(),
+    cuStateBadge: mkEl(),
+  };
+
+  const nativeUpdates = [];
+  const sandbox = {
+    globalThis: {},
+    window: {
+      ccodeNative: {
+        hasNativeComputerHud: false,
+        updateComputerHud: (payload) => nativeUpdates.push(payload),
+      },
+    },
+    lang: 'zh',
+    conversationId: 'c-hud-ap',
+    document: {
+      getElementById: (id) => els[id] || null,
+      addEventListener() {},
+    },
+    Date,
+    Math,
+    Array,
+    String,
+    Number,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(cuSrc, sandbox);
+
+  // When unauthorized with windows available, quick picker renders in HUD
+  sandbox.ccodeComputerHudShow();
+  sandbox.ccodeRenderComputerPanel(
+    { emergency_stopped: false, session: { state: 'idle' }, pending_approvals: [], timeline: [] },
+    [{ hwnd: 77, app: 'Safari', title: 'Docs' }]
+  );
+  assert.equal(els.cuHudPickerWrap.hidden, false);
+  assert.match(els.cuHudWindowPicker.innerHTML, /Safari/);
+
+  // Incoming pending approval renders inline in HUD, shows coordinates, and forwards pendingApproval to native macOS HUD
+  sandbox.ccodeComputerProgress({
+    phase: 'approval',
+    summary: '等待你批准桌面操作',
+    app: 'Google Chrome',
+    state: 'running',
+    cursor: { x: 812, y: 304, rel_x: 0.5, rel_y: 0.4, action: 'click', label: 'Submit', seq: 5 },
+    pending_approvals: [{
+      token: 'tok-hud-1',
+      action: 'click',
+      scope: 'Google Chrome#101',
+      purpose: '点击提交按钮',
+      requires_extra_confirm: false,
+      allow_session_scope: false,
+    }],
+  }, 'c-hud-ap');
+
+  assert.equal(els.cuHudCoord.hidden, false);
+  assert.equal(els.cuHudCoord.textContent, '812, 304');
+  assert.equal(els.cuHudApproval.hidden, false);
+  assert.match(els.cuHudApproval.innerHTML, /点击提交按钮/);
+  assert.match(els.cuHudApproval.innerHTML, /data-hud-decision="allow_once"/);
+  assert.equal(els.cuHudState.textContent, '待审批');
+  assert.equal(nativeUpdates.at(-1).pendingApproval?.token, 'tok-hud-1');
+  assert.equal(nativeUpdates.at(-1).stateLabel, '待审批');
+});

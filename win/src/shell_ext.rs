@@ -12,8 +12,9 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,
+    RedrawWindow, ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN,
+    RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -32,17 +33,18 @@ use windows_sys::Win32::UI::Shell::{
     NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, EnumChildWindows, GetCursorPos,
-    GetWindowRect, IsIconic, IsZoomed, LoadImageW, PostMessageW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, GWLP_WNDPROC, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_SIZE, WNDPROC,
+    AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, EnumChildWindows, GetClientRect,
+    GetCursorPos, GetWindowRect, IsIconic, IsZoomed, LoadImageW, PostMessageW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, GWLP_WNDPROC,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
+    SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOWPOS, WM_APP,
+    WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NULL,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_WINDOWPOSCHANGED, WNDPROC,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -58,11 +60,13 @@ pub enum ShellAction {
     OsThemeChanged(bool),
     MaxButtonState { hovered: bool, pressed: bool },
     DpiChanged,
+    SurfaceSync { force_recommit: bool },
 }
 
 const WM_APP_TRAY: u32 = WM_APP + 101;
 const WM_APP_WAKE: u32 = WM_APP + 102;
 const WM_DPICHANGED: u32 = 0x02E0;
+const WVR_REDRAW: LRESULT = 0x0300;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const HOTKEY_SUMMON_ID: i32 = 0xCC01;
 const WEBVIEW_HITTEST_SUBCLASS_ID: usize = 0xCC02;
@@ -81,13 +85,58 @@ struct NccalcsizeParams {
     lppos: *mut std::ffi::c_void,
 }
 
+static LAST_MONITOR: AtomicIsize = AtomicIsize::new(0);
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static CLOSE_TO_TRAY_FLAG: AtomicBool = AtomicBool::new(false);
 static LAST_OS_DARK: AtomicBool = AtomicBool::new(true);
+static SHELL_THEME_DARK: AtomicBool = AtomicBool::new(true);
+static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 static MAX_BTN_HOVERED: AtomicBool = AtomicBool::new(false);
 static MAX_BTN_PRESSED: AtomicBool = AtomicBool::new(false);
 static MAX_BTN_RECT: Mutex<Option<RECT>> = Mutex::new(None);
 static SHELL_CALLBACK: OnceLock<Box<dyn Fn(ShellAction) + Send + Sync>> = OnceLock::new();
+
+/// Keeps the Win32 `WM_ERASEBKGND` fallback brush matched to the active app theme
+/// so rapid Snap / `Shift+Win+Up` resizes never flash a black DWM void behind WebView2.
+pub fn set_shell_theme_dark(dark: bool) {
+    SHELL_THEME_DARK.store(dark, Ordering::Relaxed);
+}
+
+/// Returns the current client area in physical pixels if non-empty.
+pub fn get_client_physical_size(hwnd: isize) -> Option<(i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    unsafe {
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(hwnd as HWND, &mut rc) == 0 {
+            return None;
+        }
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+}
+
+/// Forces immediate invalidation and repaint across the host window and WebView2 child HWNDs.
+pub fn force_redraw_window(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = RedrawWindow(
+            hwnd as HWND,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+        );
+    }
+}
 
 /// Updates the client-relative physical pixel rectangle of the custom Maximize
 /// button so `WM_NCHITTEST` returns `HTMAXBUTTON` (enabling Windows 11 Snap Layouts).
@@ -417,6 +466,61 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     }
 }
 
+// Work areas are in signed physical screen coordinates, including monitors
+// above or to the left of the primary. Never return a client outside the window.
+fn maximized_client_rect(proposed: RECT, work: RECT, monitor: RECT) -> Option<RECT> {
+    let mut client = RECT {
+        left: proposed.left.max(work.left),
+        top: proposed.top.max(work.top),
+        right: proposed.right.min(work.right),
+        bottom: proposed.bottom.min(work.bottom),
+    };
+    // Leave one pixel for the auto-hidden taskbar, only at the monitor edge.
+    if work.left == monitor.left
+        && work.top == monitor.top
+        && work.right == monitor.right
+        && work.bottom == monitor.bottom
+        && client.bottom == monitor.bottom
+    {
+        client.bottom = client.bottom.saturating_sub(1);
+    }
+    (client.left < client.right && client.top < client.bottom).then_some(client)
+}
+
+// `Shift+Win+Up` stretches a non-maximized (`IsZoomed == 0`) window vertically
+// from `work.top` to `work.bottom`, often overhanging by the invisible resize
+// frame (`frame_y`). Clamp top/bottom cleanly without interfering with drags.
+fn vertical_snap_client_rect(
+    proposed: RECT,
+    work: RECT,
+    monitor: RECT,
+    frame_y: i32,
+) -> Option<RECT> {
+    let tol = frame_y.max(4) + 6;
+    let spans_vertical = proposed.top <= work.top
+        && proposed.bottom >= work.bottom
+        && (work.top - proposed.top) <= tol
+        && (proposed.bottom - work.bottom) <= tol;
+    if !spans_vertical {
+        return None;
+    }
+    let mut client = RECT {
+        left: proposed.left,
+        top: proposed.top.max(work.top),
+        right: proposed.right,
+        bottom: proposed.bottom.min(work.bottom),
+    };
+    if work.left == monitor.left
+        && work.top == monitor.top
+        && work.right == monitor.right
+        && work.bottom == monitor.bottom
+        && client.bottom == monitor.bottom
+    {
+        client.bottom = client.bottom.saturating_sub(1);
+    }
+    (client.left < client.right && client.top < client.bottom).then_some(client)
+}
+
 unsafe extern "system" fn subclass_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -425,22 +529,19 @@ unsafe extern "system" fn subclass_wndproc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE if wparam != 0 => {
+            let params = &mut *(lparam as *mut NccalcsizeParams);
+            let proposed = params.rgrc[0];
+            let hmon = MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let has_mi = !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0;
+
             if IsZoomed(hwnd) != 0 {
-                let params = &mut *(lparam as *mut NccalcsizeParams);
-                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut mi: MONITORINFO = std::mem::zeroed();
-                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-                if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
-                    params.rgrc[0] = mi.rcWork;
-                    // If the Windows taskbar is set to auto-hide (rcWork == rcMonitor),
-                    // leave a 1px bottom margin so hovering the screen edge still reveals it.
-                    if mi.rcWork.left == mi.rcMonitor.left
-                        && mi.rcWork.top == mi.rcMonitor.top
-                        && mi.rcWork.right == mi.rcMonitor.right
-                        && mi.rcWork.bottom == mi.rcMonitor.bottom
-                    {
-                        params.rgrc[0].bottom -= 1;
-                    }
+                // During Win+Shift+Arrow the HWND can still be on the source
+                // display. rgrc[0] is the proposed outer rect on the destination.
+                if has_mi {
+                    params.rgrc[0] = maximized_client_rect(proposed, mi.rcWork, mi.rcMonitor)
+                        .unwrap_or(proposed);
                 } else {
                     let dpi = GetDpiForWindow(hwnd);
                     let dpi = if dpi == 0 { 96 } else { dpi };
@@ -453,8 +554,47 @@ unsafe extern "system" fn subclass_wndproc(
                     params.rgrc[0].right -= fx;
                     params.rgrc[0].bottom -= fy;
                 }
+            } else if has_mi {
+                let dpi = GetDpiForWindow(hwnd);
+                let dpi = if dpi == 0 { 96 } else { dpi };
+                let fy = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                if let Some(snapped) =
+                    vertical_snap_client_rect(proposed, mi.rcWork, mi.rcMonitor, fy)
+                {
+                    params.rgrc[0] = snapped;
+                }
             }
-            return 0;
+            // Return WVR_REDRAW (WVR_HREDRAW | WVR_VREDRAW) instead of 0 so Windows
+            // discards stale DWM bits on vertical-only stretches (`Shift+Win+Up`).
+            return WVR_REDRAW;
+        }
+        WM_ERASEBKGND => {
+            // Paint theme-matched background color instead of letting DefWindowProc
+            // expose a black DWM/Mica void while WebView2 reallocates its swapchain.
+            let hdc = wparam as HDC;
+            if !hdc.is_null() {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    // COLORREF 0x00BBGGRR matched to WebView2 background (#181818 / #FCFCFD)
+                    let color: u32 = if SHELL_THEME_DARK.load(Ordering::Relaxed) {
+                        0x0018_1818
+                    } else {
+                        0x00FD_FCFC
+                    };
+                    let brush = CreateSolidBrush(color);
+                    if !brush.is_null() {
+                        let _ = FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush as _);
+                    }
+                }
+            }
+            return 1;
         }
         WM_NCHITTEST => {
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -542,8 +682,24 @@ unsafe extern "system" fn subclass_wndproc(
                 });
             }
         }
+        WM_ENTERSIZEMOVE => {
+            IN_SIZE_MOVE.store(true, Ordering::Relaxed);
+        }
         WM_SIZE => {
             emit(ShellAction::MaximizedChanged(IsZoomed(hwnd) != 0));
+            if wparam != SIZE_MINIMIZED as WPARAM && !IN_SIZE_MOVE.load(Ordering::Relaxed) {
+                emit(ShellAction::SurfaceSync {
+                    force_recommit: true,
+                });
+            }
+        }
+        WM_EXITSIZEMOVE => {
+            IN_SIZE_MOVE.store(false, Ordering::Relaxed);
+            if IsIconic(hwnd) == 0 {
+                emit(ShellAction::SurfaceSync {
+                    force_recommit: true,
+                });
+            }
         }
         WM_APP_TRAY => {
             let ev = (lparam & 0xFFFF) as u32;
@@ -577,12 +733,46 @@ unsafe extern "system" fn subclass_wndproc(
     }
 
     let orig = ORIG_WNDPROC.load(Ordering::Acquire);
-    if orig != 0 {
+    let result = if orig != 0 {
         let orig_fn: WNDPROC = std::mem::transmute(orig);
         CallWindowProcW(orig_fn, hwnd, msg, wparam, lparam)
     } else {
         0
+    };
+
+    // Same-size display moves (`Win+Shift+Arrow`) and vertical snaps (`Shift+Win+Up`)
+    // can leave WebView2's DirectComposition swapchain stale even when GDI thinks
+    // nothing changed. Invalidate + emit a debounced WebView2 bounds re-sync.
+    if matches!(
+        msg,
+        WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_WINDOWPOSCHANGED
+    ) && IsIconic(hwnd) == 0
+    {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) as isize;
+        let monitor_changed = if monitor != 0 {
+            LAST_MONITOR.swap(monitor, Ordering::Relaxed) != monitor
+        } else {
+            false
+        };
+        let pos_resized = msg == WM_WINDOWPOSCHANGED
+            && lparam != 0
+            && ((*(lparam as *const WINDOWPOS)).flags & SWP_NOSIZE) == 0;
+        if monitor_changed
+            || (pos_resized && !IN_SIZE_MOVE.load(Ordering::Relaxed))
+            || matches!(msg, WM_DPICHANGED | WM_DISPLAYCHANGE)
+        {
+            RedrawWindow(
+                hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
+            );
+            emit(ShellAction::SurfaceSync {
+                force_recommit: true,
+            });
+        }
     }
+    result
 }
 
 /// Manages native frameless subclass, system tray icon, and global hotkey lifecycle.
@@ -862,6 +1052,109 @@ mod tests {
         assert_eq!(taskbar_state_flag("normal"), 2);
         assert_eq!(taskbar_state_flag("error"), 4);
         assert_eq!(taskbar_state_flag("paused"), 8);
+    }
+
+    #[test]
+    fn maximized_client_uses_destination_work_area_in_all_directions() {
+        for (x, y, w, h, bar) in [
+            (-2560, 0, 2560, 1440, 60),
+            (1920, 0, 1920, 1080, 40),
+            (0, -1200, 1920, 1200, 50),
+            (0, 1080, 1920, 1080, 0),
+            (0, 0, 1920, 1080, 40),
+        ] {
+            let screen = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            let work = RECT {
+                bottom: screen.bottom - bar,
+                ..screen
+            };
+            let outer = RECT {
+                left: x - 8,
+                top: y - 8,
+                right: x + w + 8,
+                bottom: work.bottom + 8,
+            };
+            let client = maximized_client_rect(outer, work, screen).unwrap();
+            assert_eq!((client.left, client.top), (x, y));
+            assert_eq!((client.right, client.bottom), (x + w, y + h - bar.max(1)));
+        }
+    }
+
+    #[test]
+    fn maximized_client_handles_transient_bounds_during_dpi_change() {
+        let screen = RECT {
+            left: 1920,
+            top: 0,
+            right: 4480,
+            bottom: 1440,
+        };
+        let work = RECT { top: 60, ..screen };
+        let outer = RECT {
+            left: 1908,
+            top: -12,
+            right: 3840,
+            bottom: 1080,
+        };
+        let client = maximized_client_rect(outer, work, screen).unwrap();
+        assert_eq!((client.left, client.top), (1920, 60));
+        assert_eq!((client.right, client.bottom), (3840, 1080));
+        let stale = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(maximized_client_rect(screen, stale, stale).is_none());
+    }
+
+    #[test]
+    fn vertical_snap_clamps_shift_win_up_overhang_without_breaking_normal_drags() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        // Shift+Win+Up stretches height from work.top to work.bottom (+ invisible 8px frame)
+        let snapped = RECT {
+            left: 240,
+            top: -8,
+            right: 1440,
+            bottom: 1048,
+        };
+        let client = vertical_snap_client_rect(snapped, work, screen, 8).unwrap();
+        assert_eq!((client.left, client.top, client.right, client.bottom), (240, 0, 1440, 1040));
+
+        // Normal window (not spanning full vertical height) is left untouched
+        let normal = RECT {
+            left: 240,
+            top: 100,
+            right: 1440,
+            bottom: 900,
+        };
+        assert!(vertical_snap_client_rect(normal, work, screen, 8).is_none());
+
+        // Auto-hide taskbar reserves 1px at bottom monitor edge
+        let full_work = screen;
+        let auto_hide_snap = RECT {
+            left: 200,
+            top: 0,
+            right: 1400,
+            bottom: 1088,
+        };
+        let ah_client = vertical_snap_client_rect(auto_hide_snap, full_work, screen, 8).unwrap();
+        assert_eq!(ah_client.bottom, 1079);
     }
 
     #[test]

@@ -15,7 +15,7 @@ from .visual import locate
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
-_SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截图|截屏|截一张图|预览|我看看|给我看看|给我看|看看|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
+_SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截张图|截个屏|截图|截屏|截一张图|截一张|预览|我看看|给我看看|给我看|看看|看下|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
 _LAUNCH_APP = re.compile(
     r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
     r"(?P<app>[A-Za-z][A-Za-z0-9 ._+-]{1,28}|[\u4e00-\u9fff]{2,10})",
@@ -26,13 +26,13 @@ _LAUNCH_NON_APPS = re.compile(
     r"|\.(?:py|js|ts|tsx|jsx|json|md|txt|html|css|docx?|xlsx?|pptx?|pdf|png|jpe?g|zip|yml|yaml|toml|rs|go|java|c|cpp|h|sh|ps1)$",
     re.I,
 )
-_OBSERVE_ANALYSIS = re.compile(r"分析|描述|读取|识别|总结|检查|看看.{0,6}什么|显示什么|内容是什么|describe|read|analyze|inspect", re.I)
+_OBSERVE_ANALYSIS = re.compile(r"分析|描述|读取|识别|总结|检查|看看.{0,6}什么|看下.{0,6}什么|显示什么|内容是什么|describe|read|analyze|inspect", re.I)
 _QUESTION = re.compile(
     r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动)|禁止|解释|教程|代码中|"
     r"(?:编写|开发|优化|修复|重构|设计|写个|写一个).*(?:代码|功能|组件|脚本|界面|按钮|事件|截图|滚动)|"
     r"\b(?:how (?:to|do|can)|do not|don't|never|explain|implement|example|write (?:a |the )?(?:script|code))\b", re.I)
-_ACT = re.compile(r"点击|单击|点开|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|scroll|type\s|fill)\b", re.I)
-_LOOK = re.compile(r"截图|截屏|截个图|截一张图|(?:查看|看看|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
+_ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|double[- ]?click|scroll|type\s|fill)\b", re.I)
+_LOOK = re.compile(r"截图|截屏|截个图|截张图|截个屏|截一张图|(?:查看|看看|看下|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
 _HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
 _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
 
@@ -45,8 +45,8 @@ def extract_launch_app(message: str) -> str:
         return ""
     raw = m.group("app").strip()
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
-    raw = re.split(r"(?:并|然后|再|后|截个图|截图|截屏|截一张图|我看看|给我看|看看|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
-    raw = re.split(r"输入(?!法)|键入|点击|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
+    raw = re.split(r"(?:并|然后|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
+    raw = re.split(r"输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
     # "运行" is also used for shell commands and project tasks.
     if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
         return ""
@@ -210,6 +210,14 @@ class DesktopRun:
             raise Halt("审批超时，已停止。" if card.status == "timed_out" else "操作未获允许，已停止。")
         return card.token
 
+    async def _refocus_after_approval(self):
+        """Gently refocus the authorized target window once after user clicks approval inside ccode."""
+        pre_win = await asyncio.to_thread(self.window)
+        if not pre_win.active or pre_win.minimized:
+            self.report("focus", f"正在切回授权窗口 · {pre_win.app}…")
+            await asyncio.to_thread(self.ctrl.adapter.focus_window, pre_win.hwnd)
+            await asyncio.sleep(0.12)
+
     async def foreground(self):
         deadline = time.monotonic() + 30
         while True:
@@ -362,6 +370,8 @@ class DesktopRun:
         if req.provider in {"custom", "ollama"}:
             dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
         scope = await self.share(win, dest, MAX_ACTIONS + 1)
+        if kind == "act":
+            await self._refocus_after_approval()
         can_switch = kind == "act" and bool(_SWITCH.search(req.message))
         can_act = kind == "act" and bool(_ACT.search(req.message))
         previous = None
@@ -463,6 +473,7 @@ class DesktopRun:
             raise Halt("目标涉及敏感或高影响操作，已交还用户。")
         token = await self.approve(action, scope, purpose, "仅操作本机授权窗口", target,
                                    visual.marker() if visual else None)
+        await self._refocus_after_approval()
         await self.foreground()
 
         def validate(ctrl):

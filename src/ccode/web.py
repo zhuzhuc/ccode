@@ -2266,6 +2266,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
                 "window_title": sess.authorized_title,
                 "task_active": bool(sess.task_active),
                 "cursor": dict(sess.last_cursor) if sess.last_cursor else None,
+                "pending_approvals": computer_use.approvals.pending_for(cid),
             }
             if shot is not None:
                 snap["preview_url"] = f"/api/computer/screenshots/{shot.shot_id}"

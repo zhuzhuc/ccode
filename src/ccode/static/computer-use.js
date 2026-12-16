@@ -38,9 +38,29 @@
     cursor: null,
     lastRippleSeq: 0,
     emergencyStopped: false,
+    pendingApprovals: [],
+    windows: [],
   };
   let hudPollTimer = null;
   let lastHudImgSrc = '';
+  let lastHudApprovalSig = '';
+
+  async function submitComputerApproval(token, decision, extraConfirmed = false) {
+    try {
+      const r = await fetch('/api/computer/approval', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, decision, extra_confirmed: !!extraConfirmed }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || '审批提交失败');
+      await refreshComputerPanel(false);
+      return true;
+    } catch (e) {
+      if (typeof toast === 'function') toast(e.message, 'err');
+      return false;
+    }
+  }
 
   function isZh() {
     return typeof lang === 'undefined' || lang === 'zh';
@@ -72,12 +92,15 @@
       stateLabel = zh ? '已就绪' : 'Ready';
     }
     try {
+      const topAp = Array.isArray(hudState.pendingApprovals) && hudState.pendingApprovals.length
+        ? hudState.pendingApprovals[0]
+        : null;
       window.ccodeNative.updateComputerHud({
         visible: !!hudState.visible,
         active: !!hudState.active,
         collapsed: !!hudState.collapsed,
         state: stKey,
-        stateLabel,
+        stateLabel: topAp ? (zh ? '待审批' : 'Approval') : stateLabel,
         app: hudState.app || 'Computer Use',
         windowTitle: hudState.windowTitle || '',
         step: hudState.step || '',
@@ -86,6 +109,14 @@
         previewWidth: hudState.previewW || 0,
         previewHeight: hudState.previewH || 0,
         cursor: hudState.cursor ? { ...hudState.cursor } : null,
+        pendingApproval: topAp ? {
+          token: String(topAp.token || ''),
+          action: String(topAp.action || ''),
+          scope: String(topAp.scope || ''),
+          purpose: String(topAp.purpose || ''),
+          requiresExtraConfirm: !!topAp.requires_extra_confirm,
+          allowSessionScope: !!topAp.allow_session_scope,
+        } : null,
         conversationId: activeCid(),
         emergencyStopped: !!hudState.emergencyStopped,
       });
@@ -112,6 +143,10 @@
     const emptyEl = document.getElementById('cuHudEmpty');
     const emptyText = document.getElementById('cuHudEmptyText');
     const resEl = document.getElementById('cuHudRes');
+    const coordEl = document.getElementById('cuHudCoord');
+    const pickerWrap = document.getElementById('cuHudPickerWrap');
+    const hudPicker = document.getElementById('cuHudWindowPicker');
+    const hudApproval = document.getElementById('cuHudApproval');
     const stepEl = document.getElementById('cuHudStep');
     const cursorEl = document.getElementById('cuHudCursor');
     const rippleEl = document.getElementById('cuHudRipple');
@@ -185,6 +220,14 @@
           cursorTag.textContent = tag;
           cursorTag.hidden = !tag;
         }
+        if (coordEl) {
+          if (typeof cur.x === 'number' && typeof cur.y === 'number') {
+            coordEl.hidden = false;
+            coordEl.textContent = `${Math.round(cur.x)}, ${Math.round(cur.y)}`;
+          } else {
+            coordEl.hidden = true;
+          }
+        }
         const seq = Number(cur.seq || 0);
         if (rippleEl && seq > 0 && seq !== hudState.lastRippleSeq) {
           hudState.lastRippleSeq = seq;
@@ -196,6 +239,83 @@
         }
       } else {
         cursorEl.hidden = true;
+        if (coordEl) coordEl.hidden = true;
+      }
+    }
+    const pendingList = Array.isArray(hudState.pendingApprovals) ? hudState.pendingApprovals : [];
+    if (dot && pendingList.length && !hudState.emergencyStopped) {
+      dot.className = 'cu-hud-dot is-warn';
+    }
+    if (stateEl && pendingList.length && !hudState.emergencyStopped) {
+      stateEl.className = 'cu-hud-state is-warn';
+      stateEl.textContent = zh ? '待审批' : 'Approval';
+    }
+    if (hudApproval) {
+      if (!pendingList.length) {
+        hudApproval.hidden = true;
+        if (lastHudApprovalSig) {
+          hudApproval.innerHTML = '';
+          lastHudApprovalSig = '';
+        }
+      } else {
+        const card = pendingList[0];
+        const sig = `${card.token || ''}:${card.action || ''}:${card.purpose || ''}`;
+        hudApproval.hidden = false;
+        if (sig !== lastHudApprovalSig) {
+          lastHudApprovalSig = sig;
+          const pt = card.visual_target;
+          const isVisual = card.action === 'visual_click';
+          const markerHtml = isVisual && /^[a-f0-9]{14}$/.test(pt?.shot_id) &&
+            [pt.x, pt.y].every(n => Number.isInteger(n) && n > 0 && n < 1000)
+            ? `<div class="cu-visual-target"><img alt="${zh ? '待确认点击位置' : 'Proposed click'}" src="/api/computer/screenshots/${pt.shot_id}">` +
+              `<i style="left:${pt.x / 10}%;top:${pt.y / 10}%" aria-hidden="true"></i></div>`
+            : '';
+          const extraHtml = card.requires_extra_confirm
+            ? `<label class="cu-ap-extra"><input type="checkbox" class="cu-hud-extra-cb" data-token="${escapeHtml(card.token)}"><span>${escapeHtml(zh ? '确认高风险操作' : 'Confirm high-risk action')}</span></label>`
+            : '';
+          const sessBtn = card.allow_session_scope
+            ? `<button type="button" class="cu-hud-act" data-hud-decision="allow_session" data-token="${escapeHtml(card.token)}">${zh ? '本次会话' : 'Session'}</button>`
+            : '';
+          hudApproval.innerHTML =
+            `<div class="cu-hud-ap-hdr"><strong>${escapeHtml(card.action)}</strong><span>${escapeHtml(card.scope || '')}</span></div>` +
+            `<div class="cu-hud-ap-purpose">${escapeHtml(card.purpose || '')}</div>` +
+            markerHtml +
+            extraHtml +
+            `<div class="cu-hud-ap-btns">` +
+            `<button type="button" class="cu-hud-act is-danger" data-hud-decision="deny" data-token="${escapeHtml(card.token)}">${zh ? '拒绝' : 'Deny'}</button>` +
+            `<button type="button" class="cu-hud-act is-primary" data-hud-decision="allow_once" data-token="${escapeHtml(card.token)}"${isVisual ? ' disabled' : ''}>${zh ? '允许一次' : 'Allow'}</button>` +
+            sessBtn +
+            `</div>`;
+          hudApproval.querySelectorAll('.cu-visual-target img').forEach(img => {
+            const enable = () => {
+              const btn = hudApproval.querySelector('[data-hud-decision="allow_once"]');
+              if (btn && img.naturalWidth > 0) btn.disabled = false;
+            };
+            if (img.complete) enable();
+            else img.addEventListener('load', enable, { once: true });
+          });
+          hudApproval.querySelectorAll('[data-hud-decision]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const tok = btn.dataset.token;
+              const dec = btn.dataset.hudDecision;
+              const cb = hudApproval.querySelector(`.cu-hud-extra-cb[data-token="${tok}"]`);
+              void submitComputerApproval(tok, dec, cb ? !!cb.checked : false);
+            });
+          });
+        }
+      }
+    }
+    if (pickerWrap && hudPicker) {
+      const showQuickPicker = !hudState.app && !pendingList.length && Array.isArray(hudState.windows) && hudState.windows.length > 0;
+      pickerWrap.hidden = !showQuickPicker;
+      if (showQuickPicker) {
+        const curVal = hudPicker.value || '';
+        hudPicker.innerHTML = `<option value="">${escapeHtml(zh ? '选择要操控的窗口…' : 'Select window…')}</option>` +
+          hudState.windows.slice(0, 30).map(w => {
+            const lbl = `${w.app || 'App'}${w.title ? ' — ' + w.title.slice(0, 28) : ''}`;
+            return `<option value="${w.hwnd}">${escapeHtml(lbl)}</option>`;
+          }).join('');
+        if (curVal) hudPicker.value = curVal;
       }
     }
     if (pauseBtn) {
@@ -381,6 +501,17 @@
     }
     if (cur) hudState.cursor = cur;
     else if (stKey === 'idle' && !hudState.active) hudState.cursor = null;
+    if (Array.isArray(status?.pending_approvals)) {
+      hudState.pendingApprovals = status.pending_approvals;
+      if (hudState.pendingApprovals.length) {
+        hudState.collapsed = false;
+        hudState.dismissed = false;
+        hudState.visible = true;
+      }
+    }
+    if (Array.isArray(windowsList)) {
+      hudState.windows = windowsList;
+    }
     if (hudState.active && !hudState.dismissed) {
       hudState.visible = true;
       startHudPolling();
@@ -656,6 +787,38 @@
       document.getElementById('cuEmergencyBtn')?.addEventListener('click', (ev) => void handleEmergencyClick(ev.currentTarget, '点击右侧 Computer 面板紧急停止按钮'));
 
       // Floating Mini-Window HUD controls
+      document.getElementById('cuHudAuthorizeBtn')?.addEventListener('click', async () => {
+        const picker = document.getElementById('cuHudWindowPicker');
+        const hwnd = Number(picker?.value || 0);
+        if (!hwnd) {
+          if (typeof toast === 'function') toast(isZh() ? '请先在下拉框中选择一个窗口' : 'Select a window first', 'inf');
+          return;
+        }
+        if (typeof ensureConversationId === 'function') ensureConversationId();
+        try {
+          const r = await fetch('/api/computer/authorize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ conversation_id: activeCid(), hwnd, purpose: '悬浮小窗快捷授权窗口' }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.detail || '授权失败');
+          await refreshComputerPanel(false);
+        } catch (e) {
+          if (typeof toast === 'function') toast(e.message, 'err');
+        }
+      });
+      document.getElementById('cuQuickPrompts')?.addEventListener('click', (ev) => {
+        const chip = ev.target.closest?.('[data-cu-prompt]');
+        if (!chip) return;
+        const prompt = chip.dataset.cuPrompt || '';
+        const input = document.getElementById('userInput');
+        if (!prompt || !input) return;
+        input.value = prompt;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        document.getElementById('sendBtn')?.click();
+      });
       document.getElementById('cuHudCollapseBtn')?.addEventListener('click', () => {
         hudState.collapsed = !hudState.collapsed;
         renderFloatingHud();
@@ -694,7 +857,9 @@
     hudState.previewW = 0;
     hudState.previewH = 0;
     hudState.cursor = null;
+    hudState.pendingApprovals = [];
     lastHudImgSrc = '';
+    lastHudApprovalSig = '';
     const share = document.getElementById('cuShareImage');
     const label = document.getElementById('cuTaskStatus');
     const picker = document.getElementById('cuWindowPicker');
@@ -728,9 +893,17 @@
       if (event.preview_height) hudState.previewH = event.preview_height;
     }
     if (event.cursor) hudState.cursor = event.cursor;
+    if (Array.isArray(event.pending_approvals)) {
+      hudState.pendingApprovals = event.pending_approvals;
+      if (hudState.pendingApprovals.length) {
+        hudState.collapsed = false;
+        hudState.dismissed = false;
+      }
+    }
 
     if (phase === 'end') {
       hudState.active = false;
+      hudState.pendingApprovals = [];
       stopHudPolling();
       if (!hudState.dismissed && (hudState.previewUrl || hudState.app)) hudState.visible = true;
       renderFloatingHud();
@@ -742,10 +915,9 @@
         startHudPolling();
       }
       renderFloatingHud();
-      if (phase === 'approval' || (phase === 'authorize' && !event.app)) {
-        globalThis.ccodeShowComputer();
-      }
-      if (['authorize', 'approval', 'preview', 'verified', 'planning', 'execute', 'switch'].includes(phase)) {
+      if (phase === 'authorize' && !event.app) {
+        void refreshComputerPanel(true);
+      } else if (['authorize', 'approval', 'preview', 'verified', 'planning', 'execute', 'switch'].includes(phase)) {
         void refreshComputerPanel(false);
       }
     }

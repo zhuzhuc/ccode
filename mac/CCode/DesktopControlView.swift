@@ -373,10 +373,21 @@ final class ComputerHudModel: ObservableObject {
     @Published var previewHeight = 0
     @Published var cursorRelX: Double?
     @Published var cursorRelY: Double?
+    @Published var cursorScreenX: Int?
+    @Published var cursorScreenY: Int?
     @Published var cursorTag = ""
     @Published var cursorRippleTick = 0
     @Published var emergencyStopped = false
     @Published var conversationId = "default"
+    @Published var approvalToken = ""
+    @Published var approvalAction = ""
+    @Published var approvalScope = ""
+    @Published var approvalPurpose = ""
+    @Published var approvalHighRisk = false
+
+    var hasPendingApproval: Bool {
+        !approvalToken.isEmpty
+    }
 
     var isPaused: Bool {
         state.hasPrefix("paused") || state == "awaiting_user_auth"
@@ -426,6 +437,8 @@ final class ComputerHudPanelController {
            let relY = (cur["rel_y"] as? NSNumber)?.doubleValue {
             model.cursorRelX = min(max(relX, 0.02), 0.98)
             model.cursorRelY = min(max(relY, 0.02), 0.98)
+            model.cursorScreenX = (cur["x"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
+            model.cursorScreenY = (cur["y"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
             let act = cur["action"] as? String ?? "move"
             let lbl = (cur["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let actText: String
@@ -452,7 +465,25 @@ final class ComputerHudPanelController {
         } else if !model.active && model.state == "idle" {
             model.cursorRelX = nil
             model.cursorRelY = nil
+            model.cursorScreenX = nil
+            model.cursorScreenY = nil
             model.cursorTag = ""
+        }
+
+        if let ap = payload["pendingApproval"] as? [String: Any],
+           let tok = ap["token"] as? String, !tok.isEmpty {
+            model.approvalToken = tok
+            model.approvalAction = ap["action"] as? String ?? ""
+            model.approvalScope = ap["scope"] as? String ?? ""
+            model.approvalPurpose = ap["purpose"] as? String ?? ""
+            model.approvalHighRisk = ap["requiresExtraConfirm"] as? Bool ?? false
+            model.collapsed = false
+        } else {
+            model.approvalToken = ""
+            model.approvalAction = ""
+            model.approvalScope = ""
+            model.approvalPurpose = ""
+            model.approvalHighRisk = false
         }
 
         let previewPath = payload["previewUrl"] as? String ?? ""
@@ -507,6 +538,24 @@ final class ComputerHudPanelController {
                     } else {
                         self.postComputerAction("emergency-stop", extra: ["reason": "点击原生悬浮小窗急停按钮"])
                     }
+                },
+                onApprovalDecision: { [weak self] decision in
+                    guard let self else { return }
+                    let token = self.model.approvalToken
+                    guard !token.isEmpty else { return }
+                    if decision != "deny" && (self.model.approvalHighRisk || self.model.approvalAction == "visual_click") {
+                        NSApp.activate(ignoringOtherApps: true)
+                        WebViewHub.shared.webView?.window?.makeKeyAndOrderFront(nil)
+                        WebViewHub.shared.evaluate("window.ccodeShowComputer?.(); window.ccodeRefreshComputerPanel?.(false);")
+                        return
+                    }
+                    self.model.approvalToken = ""
+                    self.resizePanelForState()
+                    self.postComputerAction("approval", extra: [
+                        "token": token,
+                        "decision": decision,
+                        "extra_confirmed": false
+                    ])
                 }
             )
             let hosting = NSHostingView(rootView: view)
@@ -541,7 +590,8 @@ final class ComputerHudPanelController {
 
     private func resizePanelForState() {
         guard let panel else { return }
-        let targetSize = model.collapsed ? NSSize(width: 260, height: 46) : NSSize(width: 328, height: 274)
+        let targetHeight: CGFloat = model.collapsed ? 46 : (model.hasPendingApproval ? 360 : 274)
+        let targetSize = model.collapsed ? NSSize(width: 260, height: targetHeight) : NSSize(width: 328, height: targetHeight)
         var frame = panel.frame
         if abs(frame.width - targetSize.width) > 1 || abs(frame.height - targetSize.height) > 1 {
             let topY = frame.maxY
@@ -668,10 +718,11 @@ private struct ComputerHudView: View {
     let onTogglePause: () -> Void
     let onTakeover: () -> Void
     let onEmergency: () -> Void
+    let onApprovalDecision: (String) -> Void
 
     private var statusColor: Color {
         if model.emergencyStopped || model.state == "paused_window_closed" { return .red }
-        if model.isPaused { return .orange }
+        if model.hasPendingApproval || model.isPaused { return .orange }
         if model.active || model.state == "running" { return .green }
         return .secondary
     }
@@ -770,9 +821,9 @@ private struct ComputerHudView: View {
                             .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: ry)
                         }
 
-                        // Resolution + LIVE pill
-                        if model.previewWidth > 0 && model.previewHeight > 0 {
-                            VStack {
+                        // Resolution + LIVE pill (top-right) and screen coordinates (bottom-left)
+                        VStack {
+                            if model.previewWidth > 0 && model.previewHeight > 0 {
                                 HStack {
                                     Spacer()
                                     Text("\(model.previewWidth)×\(model.previewHeight)\(model.active ? " · LIVE" : "")")
@@ -783,7 +834,19 @@ private struct ComputerHudView: View {
                                         .background(Color.black.opacity(0.62), in: Capsule())
                                         .padding(6)
                                 }
-                                Spacer()
+                            }
+                            Spacer()
+                            if let sx = model.cursorScreenX, let sy = model.cursorScreenY {
+                                HStack {
+                                    Text("\(sx), \(sy)")
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.86))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.62), in: Capsule())
+                                        .padding(6)
+                                    Spacer()
+                                }
                             }
                         }
                     }
@@ -794,6 +857,42 @@ private struct ComputerHudView: View {
                     )
                 }
                 .frame(height: 178)
+
+                // Inline Pending Approval Banner (1-click allow/deny without switching windows)
+                if model.hasPendingApproval {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(model.approvalAction.uppercased())
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.orange)
+                            if !model.approvalScope.isEmpty {
+                                Text(model.approvalScope)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        Text(model.approvalPurpose.isEmpty ? "请确认本次桌面操作" : model.approvalPurpose)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        HStack(spacing: 5) {
+                            hudButton("拒绝", danger: true) { onApprovalDecision("deny") }
+                            hudButton(
+                                (model.approvalHighRisk || model.approvalAction == "visual_click") ? "前往核对" : "允许一次",
+                                primary: true
+                            ) { onApprovalDecision("allow_once") }
+                        }
+                    }
+                    .padding(7)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Color.orange.opacity(0.32), lineWidth: 1)
+                    )
+                }
 
                 // Live step line
                 Text(model.step.isEmpty ? "已连接到桌面画面" : model.step)
@@ -820,15 +919,15 @@ private struct ComputerHudView: View {
         )
     }
 
-    private func hudButton(_ title: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
+    private func hudButton(_ title: String, danger: Bool = false, primary: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11, weight: primary ? .semibold : .medium))
                 .frame(maxWidth: .infinity)
                 .frame(height: 25)
-                .foregroundStyle(danger ? Color.red : Color.primary)
+                .foregroundStyle(danger ? Color.red : (primary ? Color.white : Color.primary))
                 .background(
-                    (danger ? Color.red.opacity(0.12) : Color.primary.opacity(0.07)),
+                    (danger ? Color.red.opacity(0.12) : (primary ? Color.accentColor : Color.primary.opacity(0.07))),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
         }
