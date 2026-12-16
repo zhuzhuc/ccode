@@ -38,7 +38,7 @@
   function upgradePendingMath() {
     if (typeof document === 'undefined' || !root.katex) return;
     blockCache.clear();
-    document.querySelectorAll('.msg-body .math-pending, .harness-answer .math-pending, .text .math-pending, .artifact-preview-content .math-pending, span.math-pending').forEach(node => {
+    document.querySelectorAll('.msg-body .math-pending, .harness-answer .math-pending, .text .math-pending, .artifact-preview-content .math-pending, .cv-md-doc .math-pending, span.math-pending').forEach(node => {
       const tex = node.dataset.tex || '';
       const display = node.dataset.display === '1';
       const raw = node.textContent || tex;
@@ -88,26 +88,62 @@
     return '<span class="md-file-badge ext-' + cls + '" aria-hidden="true">' + escape(label) + '</span>';
   }
 
-  function inline(text, depth=0) {
+  function slugifyHeading(raw) {
+    return String(raw || '')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_~]+/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'section';
+  }
+
+  function inline(text, depth=0, opts=null) {
     if(depth>5)return escape(text);
-    const pattern=/`([^`\n]+)`|!\[([^\]\n]*)\]\(([^\s)]+)\)|\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|~~([^~]+)~~/g;
+    const pattern=/`([^`\n]+)`|\[!\[([^\]\n]*)\]\(([^\s)]+)\)\]\(([^\s)]+)\)|!\[([^\]\n]*)\]\(([^\s)]+)\)|\[([^\]\n]+)\]\(([^\s)]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|~~([^~]+)~~/g;
     let html='',from=0,match;
     while((match=pattern.exec(text))){
       html+=escape(text.slice(from,match.index));
       if(match[1]!==undefined){const badge=fileBadge(match[1]);html+='<code'+(badge?' class="md-file-code"':'')+'>'+badge+escape(match[1])+'</code>';}
       else if(match[2]!==undefined){
-        const alt=match[2], url=match[3];
-        if(/^\/api\/(?:computer\/screenshots\/[A-Za-z0-9_-]+|files\/[A-Za-z0-9_-]+\/image|file-raw\?[^\s"'<>]+)$/.test(url)){
+        const alt=match[2], imgUrl=match[3], href=match[4];
+        const resolvedImg = typeof opts?.resolveImage === 'function' ? opts.resolveImage(imgUrl, alt) : null;
+        const safeHref = /^(https?:\/\/|mailto:)/i.test(href) ? href : '';
+        if (resolvedImg && /^(?:\/api\/|https?:\/\/)/i.test(resolvedImg)) {
+          const imgHtml = '<img class="md-inline-img" src="'+escape(resolvedImg)+'" alt="'+escape(alt||'')+'" loading="lazy">';
+          html += safeHref ? '<a class="md-badge-link" href="'+escape(safeHref)+'" target="_blank" rel="noopener noreferrer">'+imgHtml+'</a>' : imgHtml;
+        } else {
+          html += safeHref ? '<a href="'+escape(safeHref)+'" target="_blank" rel="noopener noreferrer">'+escape(alt||href)+'</a>' : escape(alt||href);
+        }
+      }
+      else if(match[5]!==undefined){
+        const alt=match[5], url=match[6];
+        const resolvedImg = typeof opts?.resolveImage === 'function' ? opts.resolveImage(url, alt) : null;
+        if (resolvedImg && /^(?:\/api\/|https?:\/\/)/i.test(resolvedImg)) {
+          html+='<figure class="md-shot-card cv-md-figure"><img class="md-shot-img cv-md-img" src="'+escape(resolvedImg)+'" alt="'+escape(alt||'')+'" loading="lazy">'+(alt?'<figcaption class="md-shot-cap">'+escape(alt)+'</figcaption>':'')+'</figure>';
+        } else if(/^\/api\/(?:computer\/screenshots\/[A-Za-z0-9_-]+|files\/[A-Za-z0-9_-]+\/image|file-raw\?[^\s"'<>]+)$/.test(url)){
           html+='<figure class="md-shot-card"><img class="md-shot-img" src="'+escape(url)+'" alt="'+escape(alt||'窗口截图')+'" loading="lazy">'+(alt?'<figcaption class="md-shot-cap">'+escape(alt)+'</figcaption>':'')+'</figure>';
         } else {
           html+=escape(alt||url);
         }
-      } else if(match[4]!==undefined){
-        const url=match[5];
-        html+=/^(https?:\/\/|mailto:|\/[^/]|#)/i.test(url)?'<a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">'+inline(match[4],depth+1)+'</a>':inline(match[4],depth+1);
-      } else if(match[6]!==undefined||match[7]!==undefined)html+='<strong>'+inline(match[6]??match[7],depth+1)+'</strong>';
-      else if(match[8]!==undefined)html+='<em>'+inline(match[8],depth+1)+'</em>';
-      else html+='<del>'+inline(match[9],depth+1)+'</del>';
+      } else if(match[7]!==undefined){
+        const url=match[8];
+        const linkInfo = typeof opts?.resolveLink === 'function' ? opts.resolveLink(url) : null;
+        if (linkInfo?.anchor) {
+          html+='<a href="#'+escape(linkInfo.anchor)+'" data-md-anchor="'+escape(linkInfo.anchor)+'">'+inline(match[7],depth+1,opts)+'</a>';
+        } else if (linkInfo?.local) {
+          html+='<a href="#" data-md-local-link="'+escape(linkInfo.local)+'">'+inline(match[7],depth+1,opts)+'</a>';
+        } else if (linkInfo?.href && /^(https?:\/\/|mailto:)/i.test(linkInfo.href)) {
+          html+='<a href="'+escape(linkInfo.href)+'" target="_blank" rel="noopener noreferrer">'+inline(match[7],depth+1,opts)+'</a>';
+        } else {
+          html+=/^(https?:\/\/|mailto:|\/[^/]|#)/i.test(url)?'<a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">'+inline(match[7],depth+1,opts)+'</a>':inline(match[7],depth+1,opts);
+        }
+      } else if(match[9]!==undefined||match[10]!==undefined)html+='<strong>'+inline(match[9]??match[10],depth+1,opts)+'</strong>';
+      else if(match[11]!==undefined)html+='<em>'+inline(match[11],depth+1,opts)+'</em>';
+      else html+='<del>'+inline(match[12],depth+1,opts)+'</del>';
       from=pattern.lastIndex;
     }
     return html+escape(text.slice(from));
@@ -327,9 +363,10 @@
       renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }
 
-  function renderBlocks(normalized) {
+  function renderBlocks(normalized, opts=null, slugCounts=null) {
     const math=protectMath(normalized);
     const lines=math.text.split('\n');
+    const seenSlugs = slugCounts || (opts?.headingIds ? Object.create(null) : null);
     let i=0,html='';
     const starts=n=>/^(\s*```|\s*<svg\b|#{1,6}\s|\s*[-+*]\s|\s*\d+\.\s|>\s?|\s*(?:---+|\*\*\*+)\s*$)/i.test(lines[n]||'')||divider(lines[n+1]);
     while(i<lines.length){
@@ -351,18 +388,29 @@
           if(closeMatch){
             html+=codeBlock('svg', closeMatch[1].trim());
             const trailing=closeMatch[2].trim();
-            if(trailing)html+='<p>'+inline(trailing)+'</p>';
+            if(trailing)html+='<p>'+inline(trailing,0,opts)+'</p>';
             i=endIdx+1;continue;
           }
         }
       }
       const heading=line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
-      if(heading){const level=heading[1].length;html+='<h'+level+'>'+inline(heading[2])+'</h'+level+'>';i++;continue;}
+      if(heading){
+        const level=heading[1].length;
+        let hAttr='';
+        if (seenSlugs) {
+          const base = slugifyHeading(heading[2]);
+          const count = (seenSlugs[base] || 0) + 1;
+          seenSlugs[base] = count;
+          const slug = count > 1 ? `${base}-${count}` : base;
+          hAttr = ' data-md-heading="' + escape(slug) + '"';
+        }
+        html+='<h'+level+hAttr+'>'+inline(heading[2],0,opts)+'</h'+level+'>';i++;continue;
+      }
       if(/^\s*(?:---+|\*\*\*+)\s*$/.test(line)){html+='<hr>';i++;continue;}
       if(divider(lines[i+1])){
         const headers=cells(line);i+=2;let rows='';
-        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){const row=cells(lines[i++]);rows+='<tr>'+headers.map((_,n)=>'<td>'+inline(row[n]||'')+'</td>').join('')+'</tr>';}
-        html+='<div class="md-table-wrap"><div class="md-table-tools"><button type="button" data-copy-table="tsv" title="复制为制表符表格（可直接粘贴到 Excel）">复制表格</button><button type="button" data-copy-table="md" title="复制为 Markdown 表格">复制 MD</button></div><table><thead><tr>'+headers.map(h=>'<th>'+inline(h)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';continue;
+        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){const row=cells(lines[i++]);rows+='<tr>'+headers.map((_,n)=>'<td>'+inline(row[n]||'',0,opts)+'</td>').join('')+'</tr>';}
+        html+='<div class="md-table-wrap"><div class="md-table-tools"><button type="button" data-copy-table="tsv" title="复制为制表符表格（可直接粘贴到 Excel）">复制表格</button><button type="button" data-copy-table="md" title="复制为 Markdown 表格">复制 MD</button></div><table><thead><tr>'+headers.map(h=>'<th>'+inline(h,0,opts)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';continue;
       }
       if(/^>\s?/.test(line)){
         const quote=[];while(i<lines.length&&/^>\s?/.test(lines[i]))quote.push(lines[i++].replace(/^>\s?/,''));
@@ -376,13 +424,13 @@
             warning:{label:'注意',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'},
             caution:{label:'警告',ico:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'},
           }[kind];
-          const titleHtml=calloutMatch[2]?meta.label+' · '+inline(calloutMatch[2]):meta.label;
+          const titleHtml=calloutMatch[2]?meta.label+' · '+inline(calloutMatch[2],0,opts):meta.label;
           const bodyLines=quote.slice(1);
-          const bodyHtml=bodyLines.length?'<div class="md-callout-body">'+renderBlocks(bodyLines.join('\n'))+'</div>':'';
+          const bodyHtml=bodyLines.length?'<div class="md-callout-body">'+renderBlocks(bodyLines.join('\n'),opts,seenSlugs)+'</div>':'';
           html+='<div class="md-callout is-'+kind+'"><div class="md-callout-head"><span class="md-callout-ico" aria-hidden="true">'+meta.ico+'</span><span class="md-callout-title">'+titleHtml+'</span></div>'+bodyHtml+'</div>';
           continue;
         }
-        html+='<blockquote>'+renderBlocks(quote.join('\n'))+'</blockquote>';continue;
+        html+='<blockquote>'+renderBlocks(quote.join('\n'),opts,seenSlugs)+'</blockquote>';continue;
       }
       const list=line.match(/^(\s*)([-+*]|\d+\.)\s+(.+)$/);
       if(list){
@@ -396,7 +444,7 @@
           if(!item||item[1].length!==indent||/\d/.test(item[2])!==ordered)break;
           i=peek;
           const taskMatch=!ordered?item[3].match(/^\[([ xX])\]\s+(.+)$/):null;
-          let body=taskMatch?inline(taskMatch[2]):inline(item[3]);
+          let body=taskMatch?inline(taskMatch[2],0,opts):inline(item[3],0,opts);
           i++;const nested=[];
           while(i<lines.length){
             if(!lines[i].trim()){
@@ -415,7 +463,7 @@
               break;
             }
           }
-          if(nested.length)body+=renderBlocks(nested.join('\n'));
+          if(nested.length)body+=renderBlocks(nested.join('\n'),opts,seenSlugs);
           if(taskMatch){
             hasTask=true;
             const checked=taskMatch[1].toLowerCase()==='x';
@@ -429,15 +477,15 @@
       }
       const paragraph=[line];i++;
       while(i<lines.length&&lines[i].trim()&&!starts(i))paragraph.push(lines[i++]);
-      html+='<p>'+inline(paragraph.join('\n')).replace(/ {2,}\n/g,'<br>')+'</p>';
+      html+='<p>'+inline(paragraph.join('\n'),0,opts).replace(/ {2,}\n/g,'<br>')+'</p>';
     }
     return math.restore(html);
   }
 
-  function render(input){
+  function render(input, opts=null){
     const normalized=String(input??'').replace(/\r\n?/g,'\n');
     if(!normalized)return '';
-    const cacheable = normalized.length <= 16384;
+    const cacheable = !opts && normalized.length <= 16384;
     const cacheKey = cacheable ? ((root.katex ? '1:' : '0:') + normalized) : '';
     if (cacheable && blockCache.has(cacheKey)) {
       const hit = blockCache.get(cacheKey);
@@ -445,7 +493,7 @@
       blockCache.set(cacheKey, hit);
       return hit;
     }
-    const html = renderBlocks(normalized);
+    const html = renderBlocks(normalized, opts);
     if (cacheable) {
       if (blockCache.size >= BLOCK_CACHE_MAX) blockCache.delete(blockCache.keys().next().value);
       blockCache.set(cacheKey, html);
@@ -453,5 +501,5 @@
     return html;
   }
 
-  root.CCodeMarkdown={render,inline,codeBlock,safeSvgDataUri};
+  root.CCodeMarkdown={render,inline,codeBlock,safeSvgDataUri,slugifyHeading};
 })(globalThis);

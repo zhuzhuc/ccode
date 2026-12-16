@@ -285,10 +285,17 @@ function selectFile(id) {
   selectedFileId = id;
   const info = uploadedFiles[id];
   if ($('officeOpen')) {
-    const image = /\.(png|jpe?g|bmp|webp)$/i.test(info?.filename || '');
-    $('officeOpen').hidden = !image && !window.ccodeOffice?.supports(info);
+    const fname = info?.filename || '';
+    const image = /\.(png|jpe?g|bmp|webp)$/i.test(fname);
+    const isMd = /\.(md|markdown|mdx)$/i.test(fname);
+    $('officeOpen').hidden = !image && !isMd && !window.ccodeOffice?.supports(info);
     if (image) $('officeOpen').textContent = 'OCR';
-    $('officeOpen').onclick = () => image ? window.ccodeOffice.recognize(info) : window.ccodeOffice.open(info);
+    else if (isMd) $('officeOpen').textContent = (typeof lang === 'undefined' || lang === 'zh') ? '预览' : 'Preview';
+    $('officeOpen').onclick = () => {
+      if (image) window.ccodeOffice.recognize(info);
+      else if (isMd) window.ccodeOpenMarkdownAttachment?.(info);
+      else window.ccodeOffice.open(info);
+    };
   }
   if (info && $('fileChipName')) $('fileChipName').textContent = info.filename;
   const thumb = $('fileChipThumb');

@@ -263,6 +263,10 @@
               '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
               '<button type="button" class="cv-pill-btn is-accept" id="cvAcceptBtn" hidden title="接受此文件变更" aria-label="接受此文件变更">采用</button>' +
               '<button type="button" class="cv-pill-btn is-revert" id="cvRevertBtn" hidden title="撤销此文件变更" aria-label="撤销此文件变更">撤销</button>' +
+              '<div class="cv-md-seg" id="cvMdModeGroup" role="group" aria-label="' + (zh ? 'Markdown 视图模式' : 'Markdown view mode') + '" hidden>' +
+                '<button type="button" class="cv-md-seg-btn" id="cvMdPreviewBtn" title="' + (zh ? '渲染预览 Markdown 文档' : 'Rendered Markdown preview') + '">' + (zh ? '预览' : 'Preview') + '</button>' +
+                '<button type="button" class="cv-md-seg-btn" id="cvMdSourceBtn" title="' + (zh ? '查看 Markdown 源码与行号' : 'Raw Markdown source') + '">' + (zh ? '源码' : 'Source') + '</button>' +
+              '</div>' +
               '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="' + (zh ? '编辑文件 (或双击代码行)' : 'Edit file (or double-click code)') + '" aria-label="编辑文件">' + (zh ? '编辑' : 'Edit') + '</button>' +
               '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="' + (zh ? '保存' : 'Save') + ' (' + modKey + 'S)" aria-label="保存">' + (zh ? '保存' : 'Save') + '</button>' +
               '<button type="button" class="cv-pill-btn is-discard" id="cvDiscardBtn" hidden title="' + (zh ? '放弃未保存的修改' : 'Discard unsaved changes') + '" aria-label="放弃修改">' + (zh ? '放弃' : 'Discard') + '</button>' +
@@ -396,10 +400,10 @@
 
     linesHost.addEventListener('dblclick', ev => {
       if (diffMode || ev.target.closest('.cv-ln-add')) return;
-      const current = openTabs.find(t => t.path === activeTabPath);
-      if (!current || current.kind === 'image') return;
       const row = ev.target.closest('.cv-line');
-      const ln = Number(row?.dataset.line || selStartLine || 1);
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!row || !current || current.kind !== 'text' || current.truncated || current.virtual) return;
+      const ln = Number(row.dataset.line || selStartLine || 1);
       editMode = true;
       diffMode = false;
       setInspectOpen(false);
@@ -982,15 +986,25 @@
         return;
       }
       if (!linesEl) return;
-      linesEl.querySelectorAll('.cv-line.is-search-match, .cv-line.is-search-current').forEach(el => {
+      linesEl.querySelectorAll('.cv-line.is-search-match, .cv-line.is-search-current, .cv-md-body .is-search-match, .cv-md-body .is-search-current').forEach(el => {
         el.classList.remove('is-search-match', 'is-search-current');
       });
       searchMatches = [];
       searchIndex = -1;
       const q = String(query || '').trim();
+      const mdBody = linesEl.querySelector('.cv-md-body');
       if (q.startsWith(':')) {
         const ln = parseInt(q.slice(1), 10);
         if (ln > 0) {
+          if (mdBody) {
+            const cur = openTabs.find(t => t.path === activeTabPath);
+            if (cur) {
+              cur._mdMode = 'source';
+              renderActiveTab({ startLine: ln });
+              if (countEl) countEl.textContent = 'L' + ln;
+              return;
+            }
+          }
           const row = linesEl.querySelector(`.cv-line[data-line="${ln}"]`);
           if (row) {
             row.classList.add('is-search-current');
@@ -1007,13 +1021,23 @@
         return;
       }
       const needle = q.toLowerCase();
-      linesEl.querySelectorAll('.cv-line').forEach(row => {
-        const txt = row.querySelector('.cv-code')?.textContent || '';
-        if (txt.toLowerCase().includes(needle)) {
-          row.classList.add('is-search-match');
-          searchMatches.push(row);
-        }
-      });
+      if (mdBody) {
+        mdBody.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr,.md-callout').forEach(block => {
+          const txt = block.textContent || '';
+          if (txt.toLowerCase().includes(needle)) {
+            block.classList.add('is-search-match');
+            searchMatches.push(block);
+          }
+        });
+      } else {
+        linesEl.querySelectorAll('.cv-line').forEach(row => {
+          const txt = row.querySelector('.cv-code')?.textContent || '';
+          if (txt.toLowerCase().includes(needle)) {
+            row.classList.add('is-search-match');
+            searchMatches.push(row);
+          }
+        });
+      }
       if (searchMatches.length) {
         searchIndex = 0;
         searchMatches[0].classList.add('is-search-current');
@@ -1107,6 +1131,24 @@
     pane.querySelector('#cvSearchPrev').addEventListener('click', () => stepSearch(-1));
     pane.querySelector('#cvSearchNext').addEventListener('click', () => stepSearch(1));
     pane.querySelector('#cvSearchClose').addEventListener('click', () => toggleSearchBar(false));
+    pane.querySelector('#cvMdPreviewBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      current._mdMode = 'preview';
+      editMode = false;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab();
+    });
+    pane.querySelector('#cvMdSourceBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      current._mdMode = 'source';
+      editMode = false;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab();
+    });
     pane.querySelector('#cvEditBtn').addEventListener('click', () => {
       editMode = !editMode;
       diffMode = false;
@@ -1567,7 +1609,8 @@
     const isMedia = current.kind === 'media';
     const isBinary = current.kind === 'binary';
     const isNonText = isImage || isOffice || isMedia || isBinary;
-    const isEditableText = !isNonText && !current.truncated;
+    const isMarkdownFile = !isNonText && (ext === 'md' || ext === 'markdown' || ext === 'mdx');
+    const isEditableText = !isNonText && !current.truncated && !current.virtual;
     const zhLoc = typeof lang === 'undefined' || lang === 'zh';
     const formatImgBytes = (bytes) => {
       const n = Number(bytes || 0);
@@ -1615,6 +1658,9 @@
     const diffBtn = pane.querySelector('#cvDiffBtn');
     const splitBtn = pane.querySelector('#cvSplitDiffBtn');
     const runBtn = pane.querySelector('#cvRunBtn');
+    const mdModeGroup = pane.querySelector('#cvMdModeGroup');
+    const mdPreviewBtn = pane.querySelector('#cvMdPreviewBtn');
+    const mdSourceBtn = pane.querySelector('#cvMdSourceBtn');
     const editBtn = pane.querySelector('#cvEditBtn');
     const saveBtn = pane.querySelector('#cvSaveBtn');
     const discardBtn = pane.querySelector('#cvDiscardBtn');
@@ -1627,10 +1673,26 @@
     const linesEl = pane.querySelector('#cvLines');
     const scrollEl = pane.querySelector('#cvCodeScroll');
     const sbState = pane.querySelector('#cvSbState');
+    if (isMarkdownFile && !current._mdMode) current._mdMode = 'preview';
+    const mdPreviewActive = isMarkdownFile && !editMode && !(diffText && diffMode) && current._mdMode !== 'source';
     pane.classList.toggle('is-image-view', isNonText);
+    pane.classList.toggle('is-md-preview', mdPreviewActive);
     if (scrollEl) {
       scrollEl.classList.toggle('is-image-scroll', isNonText);
+      scrollEl.classList.toggle('is-md-scroll', mdPreviewActive);
       scrollEl.classList.toggle('is-editing', isEditableText && editMode);
+    }
+    if (mdModeGroup) {
+      mdModeGroup.hidden = !isMarkdownFile;
+    }
+    if (mdPreviewBtn) {
+      mdPreviewBtn.classList.toggle('is-active', mdPreviewActive);
+      mdPreviewBtn.setAttribute('aria-pressed', String(mdPreviewActive));
+    }
+    if (mdSourceBtn) {
+      const mdSourceActive = isMarkdownFile && !editMode && !(diffText && diffMode) && !mdPreviewActive;
+      mdSourceBtn.classList.toggle('is-active', mdSourceActive);
+      mdSourceBtn.setAttribute('aria-pressed', String(mdSourceActive));
     }
     if (diffBtn) {
       diffBtn.hidden = isNonText || !diffText;
@@ -1654,7 +1716,7 @@
     }
     if (discardBtn) discardBtn.hidden = !isEditableText || !current.dirty;
     if (copyBtn) copyBtn.hidden = isNonText;
-    if (wrapBtn) wrapBtn.hidden = isNonText;
+    if (wrapBtn) wrapBtn.hidden = isNonText || mdPreviewActive;
     if (searchBtn) searchBtn.hidden = isNonText;
     const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
     if (sbThemeSel) sbThemeSel.hidden = isNonText;
@@ -2274,6 +2336,204 @@
       return;
     }
 
+    if (mdPreviewActive) {
+      const mdRaw = String(current.draftContent ?? current.content ?? '');
+      const mdLines = mdRaw.split('\n').length;
+      const mdChars = mdRaw.replace(/\s+/g, '').length;
+      if (sbLines) sbLines.textContent = zhLoc ? `${mdLines} 行 · ${mdChars.toLocaleString()} 字` : `${mdLines} lines · ${mdChars.toLocaleString()} chars`;
+      if (sbPos) sbPos.textContent = zhLoc ? '预览模式' : 'Preview';
+
+      const resolveSiblingPath = (baseFilePath, relUrl) => {
+        const cleanUrl = String(relUrl || '').trim().split('#')[0].split('?')[0];
+        if (!cleanUrl || current.virtual) return '';
+        let decoded = cleanUrl;
+        try { decoded = decodeURIComponent(cleanUrl); } catch {}
+        if (/^([a-zA-Z]:[\\/]|\/)/.test(decoded)) return decoded;
+        const rawBase = String(baseFilePath || '').replace(/\\/g, '/');
+        const slashIdx = rawBase.lastIndexOf('/');
+        const baseDir = slashIdx >= 0 ? rawBase.slice(0, slashIdx) : '';
+        const isAbs = baseDir.startsWith('/') || /^[a-zA-Z]:/.test(baseDir);
+        const prefix = baseDir.startsWith('/') ? '/' : '';
+        const parts = (baseDir ? baseDir.split('/') : []).concat(decoded.split('/'));
+        const stack = [];
+        for (const seg of parts) {
+          if (!seg || seg === '.') continue;
+          if (seg === '..') {
+            if (stack.length && !(stack.length === 1 && /^[a-zA-Z]:$/.test(stack[0]))) stack.pop();
+          } else {
+            stack.push(seg);
+          }
+        }
+        return (isAbs && prefix ? prefix : '') + stack.join('/');
+      };
+
+      // Parse optional YAML frontmatter (---\n...\n---) into a sleek metadata strip
+      let bodyText = mdRaw.replace(/\r\n?/g, '\n');
+      const fmEntries = [];
+      const fmMatch = bodyText.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+      if (fmMatch) {
+        const fmLines = fmMatch[1].split('\n');
+        let validFm = true;
+        for (const fl of fmLines) {
+          const trimmed = fl.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          const kv = trimmed.match(/^([A-Za-z0-9_-]{1,32})\s*:\s*(.*)$/);
+          if (kv) fmEntries.push([kv[1], kv[2].replace(/^['"]|['"]$/g, '').trim()]);
+          else if (!/^\s+[-*]/.test(fl)) { validFm = false; break; }
+        }
+        if (validFm && fmEntries.length) {
+          bodyText = bodyText.slice(fmMatch[0].length);
+        } else {
+          fmEntries.length = 0;
+        }
+      }
+
+      // Safely normalize common GitHub README HTML layout tags outside fenced code blocks
+      // (still rendered exclusively through CCodeMarkdown's strict HTML escaper — zero raw HTML injection).
+      const isDarkUi = typeof document !== 'undefined' && document.body.classList.contains('theme-dark');
+      const normalizeReadmeHtmlOutsideFences = (src) => {
+        const parts = src.split(/(^```[^\n]*\n[\s\S]*?^```\s*$)/gm);
+        return parts.map((seg, idx) => {
+          if (idx % 2 === 1) return seg;
+          let s = seg;
+          // <picture> with dark/light <source> + fallback <img> -> Markdown image
+          s = s.replace(/<picture\b[^>]*>([\s\S]*?)<\/picture>/gi, (_, inner) => {
+            const scheme = isDarkUi ? 'dark' : 'light';
+            const sourceRe = new RegExp(`<source[^>]*prefers-color-scheme:\\s*${scheme}[^>]*srcset=["']([^"']+)["'][^>]*>`, 'i');
+            const sourceRe2 = new RegExp(`<source[^>]*srcset=["']([^"']+)["'][^>]*prefers-color-scheme:\\s*${scheme}[^>]*>`, 'i');
+            const imgSrc = (inner.match(sourceRe) || inner.match(sourceRe2) || inner.match(/<img[^>]*src=["']([^"']+)["']/i) || [])[1] || '';
+            const alt = (inner.match(/<img[^>]*alt=["']([^"']*)["']/i) || [])[1] || '';
+            return imgSrc ? `\n![${alt}](${imgSrc})\n` : '';
+          });
+          // Standalone <img src="..." alt="..."> -> Markdown image
+          s = s.replace(/<img\b([^>]*)\/?>/gi, (_, attrs) => {
+            const imgSrc = (attrs.match(/\bsrc=["']([^"']+)["']/i) || [])[1] || '';
+            const alt = (attrs.match(/\balt=["']([^"']*)["']/i) || [])[1] || '';
+            return imgSrc ? `![${alt}](${imgSrc})` : '';
+          });
+          // <br> tags -> clean line break
+          s = s.replace(/<br\s*\/?>/gi, '  \n');
+          // Alignment wrapper tags (<div align="center">, </p>, etc.)
+          s = s.replace(/<\/?(?:div|p|center|section|header|footer|span|sub|sup)\b[^>]*>/gi, '\n');
+          return s;
+        }).join('');
+      };
+      bodyText = normalizeReadmeHtmlOutsideFences(bodyText);
+
+      const mdOpts = {
+        headingIds: true,
+        resolveImage: (url) => {
+          const u = String(url || '').trim();
+          if (!u) return null;
+          if (/^https?:\/\//i.test(u)) return u;
+          if (/^\/api\//i.test(u)) return u;
+          const resolved = resolveSiblingPath(current.path, u);
+          if (!resolved) return null;
+          const qImg = new URLSearchParams({ path: resolved });
+          if (typeof conversationId === 'string' && conversationId) qImg.set('conversation_id', conversationId);
+          return '/api/file-raw?' + qImg.toString();
+        },
+        resolveLink: (url) => {
+          const u = String(url || '').trim();
+          if (!u) return null;
+          if (u.startsWith('#')) {
+            const rawAnchor = u.slice(1);
+            let decodedAnchor = rawAnchor;
+            try { decodedAnchor = decodeURIComponent(rawAnchor); } catch {}
+            const slug = globalThis.CCodeMarkdown?.slugifyHeading?.(decodedAnchor) || decodedAnchor;
+            return { anchor: slug };
+          }
+          if (/^(https?:\/\/|mailto:)/i.test(u)) return { href: u };
+          const resolved = resolveSiblingPath(current.path, u);
+          return resolved ? { local: resolved } : null;
+        },
+      };
+
+      const docWrap = document.createElement('article');
+      docWrap.className = 'cv-md-doc';
+
+      if (current.truncated) {
+        const banner = document.createElement('div');
+        banner.className = 'cv-trunc-banner';
+        banner.textContent = zhLoc
+          ? `文件较大（${formatImgBytes(current.size)}），当前仅预览前 256 KB 内容。`
+          : `Large file (${formatImgBytes(current.size)}) — previewing first 256 KB.`;
+        docWrap.appendChild(banner);
+      }
+
+      if (fmEntries.length) {
+        const fmCard = document.createElement('div');
+        fmCard.className = 'cv-md-frontmatter';
+        fmCard.innerHTML = fmEntries.slice(0, 12).map(([k, v]) =>
+          '<span class="cv-md-fm-chip"><strong>' + escHtml(k) + '</strong><span>' + escHtml(v || '—') + '</span></span>'
+        ).join('');
+        docWrap.appendChild(fmCard);
+      }
+
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'cv-md-body';
+      if (bodyText.trim()) {
+        bodyEl.innerHTML = globalThis.CCodeMarkdown?.render
+          ? globalThis.CCodeMarkdown.render(bodyText, mdOpts)
+          : '<pre>' + escHtml(bodyText) + '</pre>';
+      } else {
+        bodyEl.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '（空 Markdown 文档）' : '(Empty Markdown document)') + '</div>';
+      }
+
+      // Build collapsible Table of Contents when document has >= 3 headings
+      const headings = Array.from(bodyEl.querySelectorAll('h1[data-md-heading],h2[data-md-heading],h3[data-md-heading]'));
+      if (headings.length >= 3) {
+        const toc = document.createElement('details');
+        toc.className = 'cv-md-toc';
+        const sum = document.createElement('summary');
+        sum.textContent = (zhLoc ? '目录大纲' : 'Table of Contents') + ` (${headings.length})`;
+        const list = document.createElement('nav');
+        list.className = 'cv-md-toc-list';
+        for (const h of headings.slice(0, 60)) {
+          const lvl = Number(h.tagName.slice(1)) || 1;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'cv-md-toc-item is-h' + lvl;
+          btn.textContent = h.textContent.trim();
+          btn.addEventListener('click', () => {
+            h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+          list.appendChild(btn);
+        }
+        toc.append(sum, list);
+        docWrap.appendChild(toc);
+      }
+
+      // Handle interactive anchors, local relative file links, and click-to-zoom images
+      bodyEl.addEventListener('click', ev => {
+        const anchor = ev.target.closest?.('a[data-md-anchor]');
+        if (anchor) {
+          ev.preventDefault();
+          const slug = anchor.dataset.mdAnchor || '';
+          const target = Array.from(bodyEl.querySelectorAll('[data-md-heading]')).find(
+            el => (el.dataset.mdHeading || '') === slug
+          );
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        const localLink = ev.target.closest?.('a[data-md-local-link]');
+        if (localLink) {
+          ev.preventDefault();
+          const targetPath = localLink.dataset.mdLocalLink;
+          if (targetPath) openFile(targetPath);
+          return;
+        }
+        const img = ev.target.closest?.('img.cv-md-img');
+        if (img && img.src && typeof window.ccodeOpenImageLightbox === 'function') {
+          window.ccodeOpenImageLightbox(img.src, img.alt || current.name);
+        }
+      });
+
+      docWrap.appendChild(bodyEl);
+      linesEl.replaceChildren(docWrap);
+      return;
+    }
+
     const rawLines = current._lines || (current._lines = String(current.content || '').split('\n'));
     const startLine = options.startLine ?? current.startLine ?? null;
     const endLine = options.endLine ?? current.endLine ?? startLine;
@@ -2349,7 +2609,13 @@
         editMode = existing.kind === 'text' && !existing.truncated && !!existing.dirty;
       }
       if (options.diff) existing.diff = options.diff;
-      if (options.startLine) { existing.startLine = options.startLine; existing.endLine = options.endLine; }
+      if (options.startLine) {
+        existing.startLine = options.startLine;
+        existing.endLine = options.endLine;
+        existing._mdMode = 'source';
+      } else if (options.mdMode) {
+        existing._mdMode = options.mdMode;
+      }
       if (!options.silent || !document.getElementById('codeViewerPane')?.hidden) renderActiveTab(options);
       return;
     }
@@ -2365,9 +2631,21 @@
       const data = await r.json();
       if (options.treeVersion != null && options.treeVersion !== treeVersion) return;
       const idx = openTabs.findIndex(t => t.path === data.path);
-      const entry = {...data, _lines: null, _loadedAt: Date.now(), diff: options.diff || '', startLine: options.startLine || null, endLine: options.endLine || null};
+      const extLow = String(data.name || '').includes('.') ? String(data.name).split('.').pop().toLowerCase() : '';
+      const defaultMdMode = (extLow === 'md' || extLow === 'markdown' || extLow === 'mdx')
+        ? (options.startLine ? 'source' : (options.mdMode || 'preview'))
+        : undefined;
+      const entry = {
+        ...data,
+        _lines: null,
+        _loadedAt: Date.now(),
+        _mdMode: defaultMdMode,
+        diff: options.diff || '',
+        startLine: options.startLine || null,
+        endLine: options.endLine || null,
+      };
       if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;
-      if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned};
+      if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned, _mdMode: options.startLine ? 'source' : (openTabs[idx]._mdMode || defaultMdMode)};
       else openTabs.push(entry);
       activeTabPath = data.path;
       editMode = options.edit === true && entry.kind === 'text' && !entry.truncated;
@@ -2376,8 +2654,41 @@
     } catch {}
   }
 
+  async function openMarkdownAttachment(fileInfo) {
+    if (!fileInfo?.file_id) return;
+    try {
+      const r = await fetch('/api/files/' + encodeURIComponent(fileInfo.file_id) + '/raw');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const text = await r.text();
+      const vPath = 'attachment://' + fileInfo.file_id + '/' + (fileInfo.filename || 'document.md');
+      const idx = openTabs.findIndex(t => t.path === vPath);
+      const entry = {
+        path: vPath,
+        name: fileInfo.filename || 'document.md',
+        kind: 'text',
+        virtual: true,
+        truncated: false,
+        size: fileInfo.size || text.length,
+        content: text,
+        breadcrumbs: [lang === 'zh' ? '上传附件' : 'Attachment', fileInfo.filename || 'document.md'],
+        _lines: null,
+        _loadedAt: Date.now(),
+        _mdMode: 'preview',
+      };
+      if (idx >= 0) openTabs[idx] = { ...entry, pinned: openTabs[idx].pinned };
+      else openTabs.push(entry);
+      activeTabPath = vPath;
+      editMode = false;
+      diffMode = false;
+      renderActiveTab();
+    } catch (err) {
+      if (typeof toast === 'function') toast((lang === 'zh' ? '无法预览 Markdown 附件：' : 'Failed to preview Markdown: ') + (err?.message || ''), 'err');
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.ccodeOpenFile = openFile;
+    window.ccodeOpenMarkdownAttachment = openMarkdownAttachment;
     window.ccodeCloseCodeViewer = closeViewer;
     window.ccodeSyncTerminalPane = syncTerminalPane;
     window.ccodeToggleWorkspacePane = toggleWorkspacePane;

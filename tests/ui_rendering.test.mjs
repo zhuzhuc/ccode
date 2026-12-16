@@ -1711,3 +1711,41 @@ test('Beta release UI: Groq removed, active tree border artifact removed, 10 ope
   assert.equal(h.fmtDuration(44 * 60000 + 33000), '44m 33s');
   assert.equal(h.sliceDaily(Array.from({ length: 365 }, (_, i) => ({ date: `2026-01-${i}`, tokens: i })), '7d').length, 7);
 });
+
+test('Markdown files render rich preview by default with heading anchors, local images/links, and Preview/Source switcher', () => {
+  const mdCtx = vm.createContext({});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/markdown.js', import.meta.url), 'utf8'), mdCtx);
+  const md = mdCtx.CCodeMarkdown;
+
+  const sample = '# 快速开始\n\n参见 [中文说明](README.zh-CN.md) 或 [跳转](#快速开始)。\n\n![演示截图](docs/demo.png)\n\n| 项目 | 状态 |\n| --- | --- |\n| 预览 | 正常 |\n';
+
+  // Default chat mode keeps strict security (no arbitrary external/relative images or local link attributes)
+  const chatHtml = md.render(sample);
+  assert.ok(chatHtml.includes('<h1>快速开始</h1>'));
+  assert.ok(!chatHtml.includes('data-md-local-link'));
+  assert.ok(!chatHtml.includes('<img '));
+
+  // Local document preview options enable heading anchors, safe relative images, and relative file links
+  const docHtml = md.render(sample, {
+    headingIds: true,
+    resolveImage: (u) => `/api/file-raw?path=${encodeURIComponent(u)}`,
+    resolveLink: (u) => u.startsWith('#') ? { anchor: md.slugifyHeading(u.slice(1)) } : { local: u },
+  });
+  assert.ok(docHtml.includes('data-md-heading="快速开始"'));
+  assert.ok(docHtml.includes('data-md-local-link="README.zh-CN.md"'));
+  assert.ok(docHtml.includes('data-md-anchor="快速开始"'));
+  assert.ok(docHtml.includes('src="/api/file-raw?path=docs%2Fdemo.png"'));
+  assert.ok(docHtml.includes('<table>'));
+
+  // Code viewer, files, and artifacts expose Preview/Source switcher & uploaded .md preview
+  const cvSrc = readFileSync(new URL('../src/ccode/static/code-viewer.js', import.meta.url), 'utf8');
+  const filesSrc = readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8');
+  const artSrc = readFileSync(new URL('../src/ccode/static/artifacts.js', import.meta.url), 'utf8');
+  assert.ok(cvSrc.includes('id="cvMdModeGroup"'));
+  assert.ok(cvSrc.includes('id="cvMdPreviewBtn"'));
+  assert.ok(cvSrc.includes('id="cvMdSourceBtn"'));
+  assert.ok(cvSrc.includes("defaultMdMode = (extLow === 'md'"));
+  assert.ok(cvSrc.includes('window.ccodeOpenMarkdownAttachment = openMarkdownAttachment'));
+  assert.ok(filesSrc.includes('ccodeOpenMarkdownAttachment'));
+  assert.ok(artSrc.includes('ap-md-expand-btn'));
+});

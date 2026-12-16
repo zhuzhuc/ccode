@@ -1067,6 +1067,29 @@
       image.alt = file.filename;
       image.src = link.href;
       host.append(image);
+    } else if (/\.(md|markdown|mdx)$/i.test(file.filename || '')) {
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'ap-md-expand-btn';
+      expandBtn.textContent = lang === 'zh' ? '全屏预览' : 'Open';
+      expandBtn.addEventListener('click', () => window.ccodeOpenMarkdownAttachment?.(file));
+      head.insertBefore(expandBtn, link);
+      const mdWrap = document.createElement('div');
+      mdWrap.className = 'artifact-preview-content ap-md-body';
+      mdWrap.textContent = lang === 'zh' ? '正在加载 Markdown 预览…' : 'Loading Markdown preview…';
+      host.append(mdWrap);
+      fetch(link.href)
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+        .then(rawText => {
+          if (selected !== 'source:' + file.file_id) return;
+          mdWrap.innerHTML = globalThis.CCodeMarkdown?.render
+            ? globalThis.CCodeMarkdown.render(rawText)
+            : '<pre>' + esc(rawText) + '</pre>';
+        })
+        .catch(() => {
+          if (selected !== 'source:' + file.file_id) return;
+          mdWrap.textContent = lang === 'zh' ? '无法加载预览，请点击导出下载查看。' : 'Unable to load preview. Export to view.';
+        });
     } else {
       const text = document.createElement('p');
       text.className = 'artifact-preview-content';
