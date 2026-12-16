@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.3.4)'
+        description: 'Release tag (e.g. v0.1.3.5)'
         required: true
-        default: 'v0.1.3.4'
+        default: 'v0.1.3.5'
 
 permissions:
   contents: write
@@ -195,17 +195,13 @@ jobs:
 
           ### 本次核心更新（${TAG}）
 
-          - **修复 Windows \`Shift + Win + ↑\` 纵向最大化 / 跨屏切换黑屏 Bug**：
-            - 补全无边框自定义非客户区对纵向最大化（\`IsZoomed == 0\`）的上下阴影溢出裁切与 \`WM_NCCALCSIZE\` 返回 \`WVR_REDRAW\`，彻底清除残留 DWM 位图；
-            - 新增与当前明暗主题一致的 \`WM_ERASEBKGND\` 背景刷绘制，避免 WebView2 DirectComposition SwapChain 重建瞬间露出纯黑底色；
-            - 在窗口尺寸变化、退出拖拽、跨屏/DPI 变更及显示拓扑变更后，引入防抖合并的双阶段 Surface Sync（含同步 1px bounds pulse 强制 \`ICoreWebView2Controller\` 重提交 SwapChain 与重挂载命中测试钩子）。
-          - **Computer Use 使用逻辑与交互体验全面升级**：
-            - **无需手动切换模式**：工作区 / 办公模式下识别到明确桌面指令即可自动启用 Computer Use；支持平滑操作系统鼠标轨迹移动与实时落点光环；修复 macOS 全屏 Chrome 窗口识别；
-            - **实时悬浮小窗（PiP HUD + macOS 原生浮窗）**：支持直接内联展示并一键审批待确认操作（拒绝 / 允许一次）、实时屏幕坐标读数、未授权时快捷选择目标窗口，以及右侧面板一键快捷指令芯片；
-            - **批准后自动回焦 & 更稳健的模型规划**：点击「允许一次」后自动切回授权窗口避免 30 秒卡等待；Planner 兼容解析带 \`\`\`json 代码块或简短前后文的模型返回（同时严格拒绝多对象歧义输出）；扩充 Cursor、Terminal、Notes、WPS、飞书、钉钉等常用应用映射与自然口语触发词。
-          - **Markdown 文件默认富文本预览**：
-            - 代码查看器打开 \`.md\` / \`.markdown\` / \`.mdx\` 文件默认渲染富文本（含 YAML Frontmatter 标签、自动折叠 TOC 目录、本地相对图片与文档链接跳转），并支持顶部「预览 / 源码」一键切换。
-          - **基础能力延续（v0.1.1 – v0.1.3.3）**：包含苹果同心圆角（\`标准 / 圆润 / 利落\`）无缝分栏 UI、\`ccode.runtime\` 统一运行时与 \`ccode.sandbox\` 6 模式沙箱隔离。
+          - **全新 Antigravity 同款内建交互式浏览器（持久化登录 + AI 全模型操控）**：
+            - **无 \`iframe\` 拦截限制 & 持久登录态**：基于纯异步 CDP 驱动本机 Chromium（macOS Chrome/Edge/Brave、Windows 内置 Edge/Chrome），独立持久化配置目录（\`browser_profile\`）自动保存全部 Cookie 与登录会话，重启 \`ccode\` 无需重复登录；
+            - **右侧无缝同心圆角分屏视图**：支持顶栏/侧栏地球按钮、\`⌘⇧B\` / \`Ctrl+Shift+B\` 与 \`/browser\` 一键开关；内置多标签栏、地址栏、Retina 实时画布（完整鼠标/滚轮/快捷键/中文输入法）、**「已登录站点」会话管理弹窗**，以及一键**「弹出窗口」**切换真实浏览器完成 OAuth / Passkey / 扫码登录再切回内建视图；
+            - **AI 操控已登录网页 & 人工接管闭环**：支持全部模型通道（Antigravity、Codex、Claude、DeepSeek、Ollama、OpenAI/自定义），执行点击/输入/滚动时实时展示蓝色虚拟 AI 光标与点击波纹；遇到登录页、密码框、2FA 或人机验证自动暂停并提示「我已登录，继续 AI」，涉及删除/支付/下单/外发等高风险按钮需顶部人工确认。
+          - **输入框项目文件夹胶囊布局优化**：
+            - 将项目工作区胶囊并入输入框底部工具栏单行排布，恢复利落两层输入体验，紧凑自适应宽度与同心圆角，窄屏及移动端自动收缩无溢出。
+          - **延续 v0.1.1 – v0.1.3.4 全部能力**：包含 Windows \`Shift + Win + ↑\` 纵向最大化黑屏修复、Computer Use 自动选型与悬浮小窗内联审批、Markdown 文件默认富文本预览（TOC / Frontmatter / 本地图片跳转）、苹果同心圆角工作区 UI 与 6 模式沙箱隔离。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
