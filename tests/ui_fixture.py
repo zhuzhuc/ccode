@@ -5,6 +5,7 @@ import json
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from ccode.web import app, conversations, conversation_store
+from ccode.context_policy import owner
 
 model_requests = []
 
@@ -13,12 +14,13 @@ async def state():
     return {'requests': model_requests}
 
 @app.post('/fixture/seed-long/{cid}')
-async def seed_long(cid: str, turns: int = 200):
+async def seed_long(cid: str, request: Request, turns: int = 200):
+    source = owner("custom", "fixture-model", str(request.base_url) + "fixture/v1")
     messages = []
     for i in range(turns):
         q = '请记住暗号 cobalt-99，以后会问你' if i == 0 else f'第 {i} 轮长对话测试问题'
-        messages.append({'role': 'user', 'content': q})
-        messages.append({'role': 'assistant', 'content': f'第 {i} 轮长对话回复内容。'})
+        messages.append({'role': 'user', 'content': q, '_origin': source})
+        messages.append({'role': 'assistant', 'content': f'第 {i} 轮长对话回复内容。', '_origin': source})
     conversations[cid] = messages
     conversation_store.save(cid, messages)
     conversation_store.clear_memory(cid)
