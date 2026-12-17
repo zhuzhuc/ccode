@@ -2129,3 +2129,57 @@ test('multimodal M2-M6 UI: detail switcher, audio card, Ollama vision map, PDF v
   c.selectFile('pdf-1');
   assert.equal(pdfVisualBtn.hidden, false);
 });
+
+test('subagent control states, dependencies and unknown usage are rendered without invented charges', () => {
+  const list = {innerHTML:''};
+  const ctx = vm.createContext({window:{}, lang:'zh', setInterval:()=>1, clearInterval:()=>{},
+    document:{readyState:'complete',getElementById:id=>id==='subagentsList'?list:null}});
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/subagents-pane.js',import.meta.url),'utf8'),ctx);
+  const render = ctx.window.ccodeRenderSubagentsList;
+  for (const [status, action] of [['queued','pause'],['running','pause'],['paused','resume'],['failed','retry']]) {
+    render([{subagent_id:'safe',status,task:'a',depends_on:['b'],prompt:'hello',acceptance:'<script>',usage:{tokens:null}}]);
+    assert.ok(list.innerHTML.includes('data-sa-action="' + action + '"'));
+    assert.ok(list.innerHTML.includes('← b'));
+    assert.ok(list.innerHTML.includes('用量未报告'));
+    assert.ok(!list.innerHTML.includes('<script>'));
+  }
+  render([{subagent_id:'safe',status:'completed',prompt:'hello',usage:{tokens:21,estimated_usd:0.02}}]);
+  assert.match(list.innerHTML,/21 tok/);
+  assert.ok(!list.innerHTML.includes('data-sa-action='));
+});
+
+test('automatic subagents preview before dispatch and preserve per-task acceptance and budgets', async () => {
+  const calls = [];
+  const listeners = {};
+  const elements = {
+    saSpawnRole: {value:'auto', addEventListener(){}},
+    saSpawnPrompt: {value:'inspect', addEventListener(){}},
+    saSpawnBtn: {addEventListener:(key, f)=>{listeners[key]=f;}},
+    saPreview: {}, subagentsPanel:{dataset:{}}, saTokens:{value:'100'},
+    apiKey:{value:'private-key'},
+  };
+  const ctx = vm.createContext({
+    window:{}, lang:'zh', conversationId:'cid', selectedProvider:'custom', getModel:()=> 'example',
+    document:{readyState:'complete',getElementById:id=>elements[id] || null,
+      querySelector:()=>({querySelectorAll:q=>q==='[data-field]'?
+        [{dataset:{field:'required'},value:'one,two'}]:[{dataset:{limit:'tokens'},value:'30'}]})},
+    fetch:async (url, opts)=>{
+      calls.push([url,JSON.parse(opts?.body || '{}')]);
+      return {ok:true,json:async()=>({models:{research:'example'},tasks:[
+        {key:'a',role:'research',depends_on:[],prompt:'<task>',acceptance:'cite'}]})};
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/subagents-pane.js',import.meta.url),'utf8'),ctx);
+  listeners.click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],'/api/subagents/preview');
+  assert.equal(calls[0][1].api_key,undefined);
+  assert.ok(elements.saPreview.innerHTML.includes('&lt;task&gt;'));
+  listeners.click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls[1][0],'/api/subagents/plans');
+  assert.deepEqual(calls[1][1].tasks[0].required,['one','two']);
+  assert.equal(calls[1][1].tasks[0].budget.tokens,30);
+  assert.equal(calls[1][1].api_key,'private-key');
+});

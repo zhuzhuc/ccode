@@ -86,7 +86,8 @@ def test_subagent_roles_worktree_and_message_resume(tmp_path) -> None:
     progress_events: list[tuple[str, dict]] = []
 
     class FakeWorkspaces:
-        def create(self, sid: str, root: str) -> dict:
+        def create(self, root: str) -> dict:
+            sid = "isolated"
             created_worktrees.append((sid, root))
             wt = tmp_path / "wt" / sid
             wt.mkdir(parents=True, exist_ok=True)
@@ -131,8 +132,8 @@ def test_subagent_roles_worktree_and_message_resume(tmp_path) -> None:
         )
         assert r_coder.status == "completed"
         assert r_coder.workspace_mode == "worktree"
-        assert created_worktrees and created_worktrees[0][0] == r_coder.subagent_id
-        assert r_coder.workspace_root and r_coder.subagent_id in r_coder.workspace_root
+        assert created_worktrees == [("isolated", str(tmp_path))]
+        assert r_coder.workspace_root == str(tmp_path / "wt" / "isolated")
 
         # Follow-up message resumes completed subagent in-place
         resumed = await mgr.send_message(r_res.subagent_id, "Also check JWT expiry", wait=True)
@@ -181,18 +182,12 @@ def test_subagent_sandbox_boundaries_concurrency_and_cascade_cancel() -> None:
                 parent_sandbox_mode="read_only",
                 wait=False,
             ))
-        with pytest.raises(RuntimeError, match="上限"):
-            await mgr.spawn(
-                parent_conversation_id="c-cap",
-                subagent_type="research",
-                prompt="task overflow",
-                parent_sandbox_mode="read_only",
-                wait=False,
-            )
-
-        # Cascade cancel stops all running children for conversation
+        overflow = await mgr.spawn(parent_conversation_id="c-cap", subagent_type="research",
+                                   prompt="task overflow", parent_sandbox_mode="read_only")
+        assert overflow.status == "queued"
         killed = await mgr.cancel_for_conversation("c-cap")
-        assert killed == MAX_CONCURRENT_SUBAGENTS
+        assert killed == MAX_CONCURRENT_SUBAGENTS + 1
+        assert overflow.status == "cancelled"
         for r in recs:
             assert r.status == "cancelled"
 

@@ -60,6 +60,10 @@ def write_project_file(relative, content, expected_sha256=None):
     data = content.encode('utf-8')
     if len(data) > LIMIT:
         raise ValueError('文件内容超过 1 MiB')
+    from ccode.subagents.control import active
+    agent = active.get()
+    if agent is not None:
+        claimed = agent.claim(path)
     before_data = None
     if path.exists():
         current = read_project_file(relative)
@@ -95,6 +99,8 @@ def write_project_file(relative, content, expected_sha256=None):
             except Exception:
                 pass
         replace_file_atomic(temporary, path)
+        if agent is not None:
+            agent.changed.add(claimed)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

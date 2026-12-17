@@ -131,6 +131,7 @@ from contextvars import ContextVar
 from ccode.browser import BrowserAgentRun, BuiltinBrowserManager, browser_intent
 builtin_browser = BuiltinBrowserManager(base_dir=DATA_DIR)
 from ccode.subagents import SUBAGENT_SPECS, SubagentManager
+from ccode.subagents.planning import Budget, TaskSpec, decompose, route_models
 from ccode.tools import register_runtime_services as _register_tool_runtime_services
 
 active_chat_request: ContextVar[ChatRequest | None] = ContextVar("active_chat_request", default=None)
@@ -152,7 +153,7 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
             "folder_path": rec.workspace_root,
             "use_tools": True,
             "stream": False,
-            "file_id": None,
+            "file_id": None, "media_ids": [],
             "office_files": [],
             "resume_task_id": None,
             "approved_app": None,
@@ -185,12 +186,12 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
                 subagents._emit_parent_progress(rec, detail=str(text)[:96])
 
             if sub_req.provider == "antigravity":
-                reply, _ = await antigravity.generate(sub_req, [], _emit, activity=_act)
+                reply, usage = await antigravity.generate(sub_req, [], _emit, activity=_act)
             elif sub_req.provider == "claude":
-                reply, _ = await claude_provider.generate(sub_req, [], _emit, activity=_act)
+                reply, usage = await claude_provider.generate(sub_req, [], _emit, activity=_act)
             else:
-                reply, _ = await codex_provider.generate(sub_req, [], _emit, activity=_act)
-            return {"response": reply or "".join(chunks), "steps": list(rec.steps), "status": "completed"}
+                reply, usage = await codex_provider.generate(sub_req, [], _emit, activity=_act)
+            return {"response": reply or "".join(chunks), "usage": usage, "status": "completed"}
 
         sub_convs: dict[str, list] = {rec.subagent_id: []}
         return await run_chat_turn(
@@ -6567,6 +6568,13 @@ class SubagentSpawnBody(BaseModel):
     ollama_url: str = ""
     folder_path: str | None = None
     sandbox_mode: str | None = None
+    budget: Budget | None = None
+
+
+class CollaborationBody(SubagentSpawnBody):
+    candidates: list[str] = Field(default_factory=list, max_length=256)
+    tasks: list[TaskSpec] | None = Field(default=None, max_length=32)
+    models: dict[str, str] = Field(default_factory=dict, max_length=4)
 
 
 class SubagentMessageBody(BaseModel):
@@ -6574,8 +6582,7 @@ class SubagentMessageBody(BaseModel):
     wait: bool = False
 
 
-@app.post("/api/subagents/spawn")
-async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
+def _subagent_parent(body: SubagentSpawnBody):
     cid = body.conversation_id
     eff_mode = (
         "chat_only"
@@ -6587,7 +6594,9 @@ async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
         )
     )
     selected = project_store.get(cid)
-    folder = body.folder_path or (selected["root"] if selected else None)
+    folder = selected["root"] if selected else None
+    if body.folder_path and (not folder or Path(body.folder_path).resolve() != Path(folder).resolve()):
+        raise HTTPException(403, "任务目录与当前对话授权项目不匹配，请重新选择项目")
     parent_req = ChatRequest(
         conversation_id=cid,
         message=body.prompt,
@@ -6601,16 +6610,62 @@ async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
         use_tools=True,
         stream=False,
     )
+    return parent_req
+
+
+@app.post("/api/subagents/preview")
+async def api_preview_plan(body: CollaborationBody):
+    try:
+        readonly = body.sandbox_mode == "read_only" or sandbox.get_mode(body.conversation_id) == "read_only"
+        return {"tasks": decompose(body.prompt, read_only=readonly),
+                "models": route_models(body.candidates, body.model)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/subagents/plans")
+async def api_submit_plan(body: CollaborationBody):
+    req = _subagent_parent(body)
+    try:
+        if any(k not in SUBAGENT_SPECS or not v.strip() or len(v) > 160 for k, v in body.models.items()):
+            raise ValueError("请指定有效的角色模型")
+        tasks = body.tasks if body.tasks is not None else decompose(
+            body.prompt, read_only=req.sandbox_mode == "read_only")
+        pid = subagents.submit(tasks, cid=body.conversation_id, request=req,
+                               mode=req.sandbox_mode, root=req.folder_path, workspace=body.workspace,
+                               models={**route_models(body.candidates, body.model), **body.models}, budget=body.budget)
+        return {"plan_id": pid, "count": len(tasks)}
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/subagents/{subagent_id}/control")
+async def api_control_subagent(subagent_id: str, action: str, conversation_id: str):
+    rec = subagents.get(subagent_id)
+    if not rec or rec.parent_conversation_id != conversation_id:
+        raise HTTPException(404, "未找到当前对话的子代理")
+    try:
+        return subagents.control_task(subagent_id, action).to_dict()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/subagents/spawn")
+async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
+    parent_req = _subagent_parent(body)
     try:
         rec = await subagents.spawn(
-            parent_conversation_id=cid,
+            parent_conversation_id=body.conversation_id,
             subagent_type=body.subagent_type,
             prompt=body.prompt,
             role=body.role,
             workspace=body.workspace,
             parent_request=parent_req,
-            parent_sandbox_mode=eff_mode,
-            parent_folder_path=folder,
+            parent_sandbox_mode=parent_req.sandbox_mode,
+            parent_folder_path=parent_req.folder_path,
+            budget=body.budget,
             wait=False,
         )
     except PermissionError as exc:
@@ -6626,6 +6681,7 @@ async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
 async def api_list_subagents(conversation_id: str | None = None) -> dict[str, object]:
     return {
         "subagents": subagents.list_for(conversation_id),
+        "plans": subagents.reports(conversation_id),
         "roles": {
             k: {"label_zh": v["label_zh"], "label_en": v["label_en"], "read_only": v["read_only"]}
             for k, v in SUBAGENT_SPECS.items()

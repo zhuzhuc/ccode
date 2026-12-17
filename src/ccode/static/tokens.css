@@ -6149,3 +6149,26 @@ body .audio-lightbox-body {
 body .audio-lightbox-body audio {
   width: 100%;
 }
+
+/* Subagent plan, per-task controls and evidence */
+body .app .sa-options, body .app .sa-plan, body .app .sa-controls {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+body .app .sa-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+body .app .sa-controls span { flex: 1; }
+body .app .sa-options summary, body .app .sa-plan summary { cursor: pointer; }
+body .app .sa-plan section { padding: 6px 9px; border-left: 2px solid color-mix(in srgb, var(--ink) 15%, transparent); }
+body .app .sa-plan strong { color: var(--ink); }
+body .app .sa-plan small { display: block; }
+body .app .sa-followup[hidden], body .app .sa-wt-toggle[hidden] { display: none; }
+body .app .sa-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 6px 0; }
+body .app .sa-plan .sa-options label { display: block; }
+body .app .sa-limits input,
+body .app .sa-plan .sa-options :is(input, textarea) {
+  width: 100%; padding: 4px 6px; box-sizing: border-box; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: var(--canvas); color: var(--ink); font-size: inherit;
+}

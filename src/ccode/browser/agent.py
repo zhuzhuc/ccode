@@ -287,7 +287,7 @@ class BrowserPlanner:
             ]
             resp = await self.client.chat_tools(messages, [])
             raw = resp.get("content") or ""
-            self._merge_usage(getattr(self.client, "usage", None) or {})
+            self.usage = dict(getattr(self.client, "usage", None) or {})
         return BROWSER_DECISION.validate_json(_extract_json_object(raw))
 
     def _merge_usage(self, usage: dict[str, Any]) -> None:
@@ -401,7 +401,11 @@ class BrowserAgentRun:
 
                 self.report("planning", f"第 {step_idx + 1} 步 · 规划下一步网页操作…", extra={"open_browser": True})
                 self.model_called = True
+                from ccode.subagents.control import checkpoint
+                await checkpoint(before_action=True)
                 decision = await self.planner(observation)
+                await checkpoint(getattr(self.planner, "usage", {}) or {},
+                                 before_action=not isinstance(decision, DoneAction))
 
                 if self.browser._abort_requested:
                     self.status = "cancelled"
