@@ -1,7 +1,8 @@
 [project]
 name = "ccode"
 version = "0.1.3"
-description = "Local CTF/lab assistant with chat, analysis and terminal workflows."
+description = "Local-first cross-platform AI coding & workspace desktop assistant (macOS SwiftUI + Windows Rust WebView2) with built-in browser and Computer Use."
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.111.0",

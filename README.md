@@ -20,6 +20,7 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 [![macOS](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?logo=apple)](https://github.com/zhuzhuc/ccode/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078d4?logo=windows)](https://github.com/zhuzhuc/ccode/releases)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
 
 </div>
 
@@ -179,3 +180,9 @@ ccode/
 
 - **Local-First Storage**: Conversations, task snapshots, token ledgers, and archived tool logs stay strictly on your machine (macOS: `~/Library/Application Support/CyberFox`; Windows: `%LOCALAPPDATA%\ccode`; override via `CCODE_DATA_DIR`).
 - **Authorized Use Only**: Built-in terminal, local inspection, and authorized web/CTF testing tools are intended strictly for environments you own or have explicit written permission to test. Terminal `safe` mode and Git worktree isolation are approval/workflow guards, not OS-level sandboxes.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

@@ -20,6 +20,7 @@
 [![macOS](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?logo=apple)](https://github.com/zhuzhuc/ccode/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078d4?logo=windows)](https://github.com/zhuzhuc/ccode/releases)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
 
 </div>
 
@@ -179,3 +180,9 @@ ccode/
 
 - **本地优先**：对话历史、任务快照、Token 统计与工具日志默认仅保存在本机数据目录（macOS：`~/Library/Application Support/CyberFox`；Windows：`%LOCALAPPDATA%\ccode`；可通过 `CCODE_DATA_DIR` 自定义），不上传第三方服务器。
 - **授权使用声明**：内置终端、本地检查与 Web/CTF 安全检测工具仅限用于您本人拥有或已获得明确书面授权的目标环境。终端 `safe` 模式与 Git Worktree 隔离属于辅助审批与工作流保护机制，并非操作系统级安全沙箱。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
