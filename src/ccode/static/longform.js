@@ -342,11 +342,12 @@
 
   function setMemory(status) {
     memoryState = status || null;
+    if (!status) resetSharing();
     const pill = ensurePill();
     if (!pill) return;
     const memLbl = memoryLabel(memoryState);
     const total = Number(memoryState?.total || 0);
-    const label = memLbl || (total >= 12 ? (isZh() ? `${total} 条` : `${total} msgs`) : '');
+    const label = memLbl || (isZh() ? '上下文与记忆' : 'Context and memory');
     pill.hidden = !label;
     if (label) {
       pill.innerHTML = ICON_MEMORY + '<span>' + esc(String(memoryState?.covers || total)) + '</span>';
@@ -359,44 +360,101 @@
           ? `当前共 ${total} 条消息，点击查看上下文窗口并可手动压缩记忆`
           : `${total} messages in this conversation; click to inspect context window or compact memory`);
     }
+  }
+
+  function target() {
+    return { provider: selectedProvider, model: getModel() || '', ollama_url: getBaseUrl() || '' };
+  }
+
+  function scopeKey(cid) {
+    return JSON.stringify([cid, target(), typeof accountSlot === 'function' ? accountSlot(selectedProvider) : '1']);
+  }
+
+  let grant = '';
+  function resetSharing() {
+    grant = '';
     const pop = document.getElementById('memoryPop');
-    if (pop && !label) pop.hidden = true;
+    if (pop) pop.hidden = true;
+  }
+  function consumeSharing(cid) {
+    const allowed = grant && grant === scopeKey(cid);
+    grant = '';
+    const checkbox = document.getElementById('memShare');
+    if (checkbox) checkbox.checked = false;
+    return allowed ? 'text' : 'private';
+  }
+
+  function postContext(url, fields = {}) {
+    return apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json',
+      ...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {}) },
+      body: JSON.stringify({ ...target(), ...fields }) });
   }
 
   function renderMemoryPop(pop, data) {
-    const stats = isZh()
-      ? `共 ${data.total} 条 · 上下文窗口 ${data.in_window} 条 · 已压缩 ${data.covers} 条`
-      : `${data.total} messages · ${data.in_window} in context · ${data.covers} summarized`;
-    const pct = data.total ? Math.round((data.covers / data.total) * 100) : 0;
-    const canCompact = (data.total || 0) >= 8;
+    const key = scopeKey(conversationId);
+    const zh = isZh();
+    const plan = data.plan;
+    const source = data.context_source === 'manual' ? (zh ? '手动设置' : 'manual') : data.context_source;
+    const capacity = data.context_tokens ? data.context_tokens.toLocaleString() + ' tokens · ' + source :
+      (zh ? '服务未上报窗口，当前使用估算预算' : 'Window unknown, using an estimated budget');
+    const range = plan.start ? (zh ?
+      '将压缩第 ' + plan.start + '–' + plan.end + ' 条，保留最近 ' + plan.keep + ' 条，预计节省约 ' + plan.released_chars.toLocaleString() + ' 字符' :
+      'Summarize ' + plan.start + '–' + plan.end + ', keep ' + plan.keep + ' recent messages, save ≈' + plan.released_chars.toLocaleString() + ' characters') :
+      (zh ? '暂无需要压缩的新消息' : 'No new messages to compact');
+    const stats = zh ? '共 ' + data.total + ' 条 · 已压缩 ' + data.covers + ' 条' : data.total + ' messages · ' + data.covers + ' compacted';
     pop.innerHTML =
-      '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (isZh() ? '对话记忆与上下文' : 'Conversation memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
-      '<div class="mem-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div>' +
+      '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (zh ? '上下文与记忆' : 'Context and memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
+      '<div class="mem-preview">' + esc(getModel() + ' · ' + capacity) + '<br>' + esc(range) +
+      (data.stale.length ? '<br>' + esc((zh ? '已排除旧文件信息 · ' : 'Stale files excluded · ') + data.stale.join(', ')) : '') + '</div>' +
       '<pre class="mem-summary"></pre>' +
       '<div class="mem-actions">' +
-        '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (canCompact ? '' : ' disabled') + '>' + (isZh() ? '立即压缩整理' : 'Compact now') + '</button>' +
-        '<button type="button" class="mem-act-btn" id="memCopyBtn"' + (data.summary ? '' : ' disabled') + '>' + (isZh() ? '复制摘要' : 'Copy summary') + '</button>' +
+        '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (plan.start ? '' : ' disabled') + '>' + (zh ? '确认压缩' : 'Confirm compaction') + '</button>' +
+        '<button type="button" class="mem-act-btn" id="memCopyBtn"' + (data.summary ? '' : ' disabled') + '>' + (zh ? '复制摘要' : 'Copy summary') + '</button>' +
       '</div>' +
-      '<p class="mem-note">' + (isZh() ? '较早的消息不再逐字发送给模型，而是以此摘要形式保留。长对话可随时手动压缩整理以降低上下文噪声。' : 'Older messages are kept as this rolling summary instead of verbatim text. Compact anytime to keep long chats crisp.') + '</p>';
-    pop.querySelector('.mem-summary').textContent = data.summary || (isZh() ? '（尚未压缩；点击“立即压缩整理”可提炼早期对话要点）' : '(not compacted yet; click "Compact now" to summarize earlier turns)');
-    pop.querySelector('#memCompactBtn')?.addEventListener('click', async ev => {
-      const btn = ev.currentTarget;
-      if (btn.disabled) return;
-      btn.disabled = true;
-      btn.textContent = isZh() ? '正在压缩…' : 'Compacting…';
+      '<div class="mem-options">' +
+      '<label><input id="memShare" type="checkbox">' + (zh ? '仅下一条共享本对话其他模型的用户和助手文字' : 'Share user and assistant text from other models on the next turn only') + '</label>' +
+      '<small>' + (zh ? '默认隔离其他模型和来源未知的旧记录。历史附件、工具记录及仅本机消息不共享。' : 'Other models and legacy history are private by default. No past attachments, tools or local-only messages.') + '</small>' +
+      '<label><input id="memEnabled" type="checkbox">' + (zh ? '允许当前模型和账号跨对话使用以下长期记忆' : 'Use these notes across chats for this model and profile') + '</label>' +
+      '<textarea id="memNotes" maxlength="4000" rows="3" aria-label="Memory" placeholder="' + (zh ? '每行一条，删除对应行后保存。关闭后停止发送。' : 'One note per line. Remove a line and save to delete.') + '"></textarea>' +
+      '<label>' + (zh ? '未上报时的窗口上限' : 'Fallback window') + '<input id="memTokens" type="number" min="512" max="100000000" placeholder="tokens"></label>' +
+      '<button class="mem-act-btn" type="button" id="memSave">' + (zh ? '保存设置' : 'Save settings') + '</button></div>';
+    pop.querySelector('.mem-summary').textContent = data.summary || (zh ? '尚无摘要' : 'No summary yet');
+    const check = pop.querySelector('#memShare');
+    check.checked = grant === key;
+    check.onchange = () => { grant = check.checked ? key : ''; };
+    const enabled = pop.querySelector('#memEnabled');
+    const notes = pop.querySelector('#memNotes');
+    const tokens = pop.querySelector('#memTokens');
+    enabled.checked = data.preferences.enabled;
+    notes.value = data.preferences.notes.join('\n');
+    tokens.value = data.preferences.window_tokens || '';
+    pop.querySelector('#memSave').onclick = async () => {
+      if (key !== scopeKey(conversationId)) return togglePop(true);
+      if (!tokens.reportValidity()) return;
       try {
-        const cid = conversationId;
-        const updated = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory/compact', { method: 'POST' });
-        if (cid !== conversationId) return;
+        await postContext('/api/context/preferences', {enabled: enabled.checked, notes: notes.value.split('\n'),
+          window_tokens: tokens.value ? Number(tokens.value) : null});
+        if (key === scopeKey(conversationId)) {
+          toast(zh ? '已保存记忆设置' : 'Memory settings saved', 'ok');
+          if (!pop.hidden) await togglePop(true);
+        }
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    pop.querySelector('#memCompactBtn').onclick = async ev => {
+      const btn = ev.currentTarget;
+      if (key !== scopeKey(conversationId)) return togglePop(true);
+      btn.disabled = true;
+      try {
+        const updated = await postContext('/api/chat/' + encodeURIComponent(conversationId) + '/memory/compact', {preview_id: data.preview_id});
+        if (key !== scopeKey(conversationId)) return;
         setMemory(updated);
         renderMemoryPop(pop, updated);
-        if (typeof toast === 'function') toast(isZh() ? `已压缩前 ${updated.covers} 条对话记忆` : `Compacted ${updated.covers} messages`, 'ok');
+        toast(zh ? '已压缩，原始记录仍可检索' : 'Compacted. Originals remain searchable.', 'ok');
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = isZh() ? '立即压缩整理' : 'Compact now';
-        if (typeof toast === 'function') toast(err?.message || 'Compact failed', 'err');
+        toast(err.message, 'err');
       }
-    });
+    };
     pop.querySelector('#memCopyBtn')?.addEventListener('click', async () => {
       if (!data.summary) return;
       try {
@@ -406,16 +464,17 @@
     });
   }
 
-  async function togglePop() {
+  async function togglePop(force = false) {
     const pop = ensurePop();
     if (!pop) return;
-    if (!pop.hidden) { pop.hidden = true; return; }
+    if (!pop.hidden && !force) { pop.hidden = true; return; }
     pop.hidden = false;
     pop.innerHTML = '<div class="mem-loading">' + (isZh() ? '正在读取记忆…' : 'Loading memory…') + '</div>';
-    const cid = conversationId;
+    const cid = conversationId || ensureConversationId();
+    const key = scopeKey(cid);
     try {
-      const data = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory');
-      if (cid !== conversationId || pop.hidden) return;
+      const data = await postContext('/api/chat/' + encodeURIComponent(cid) + '/memory/preview');
+      if (key !== scopeKey(conversationId) || pop.hidden) return;
       setMemory(data);
       renderMemoryPop(pop, data);
     } catch (err) {
@@ -752,34 +811,14 @@
   });
 
   async function compactNow() {
-    const cid = typeof conversationId === 'string' ? conversationId : '';
-    if (!cid) {
-      if (typeof toast === 'function') toast(isZh() ? '当前对话尚无已保存记录可压缩' : 'No saved messages to compact yet', 'inf');
-      return null;
-    }
-    try {
-      const updated = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/memory/compact', { method: 'POST' });
-      if (cid !== conversationId) return null;
-      setMemory(updated);
-      const pop = document.getElementById('memoryPop');
-      if (pop && !pop.hidden) renderMemoryPop(pop, updated);
-      if (typeof toast === 'function') {
-        if (updated.covers > 0) {
-          toast(isZh() ? `已压缩整理前 ${updated.covers} 条对话记忆` : `Compacted first ${updated.covers} messages`, 'ok');
-        } else {
-          toast(isZh() ? '当前对话轮次较少，暂无需压缩' : 'Conversation is still short; no compaction needed', 'inf');
-        }
-      }
-      return updated;
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || 'Compact failed', 'err');
-      return null;
-    }
+    // Let the invoking menu click finish before opening the preview.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return togglePop(true);
   }
 
-  g.CcodeLongform = { resetSearch, decorate, refresh, fork, editInPlace, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, get memory() { return memoryState; } };
+  g.CcodeLongform = { resetSearch, decorate, refresh, fork, editInPlace, startEdit, setMemory, toggleSearch, exportMarkdown, exportDocument, compactNow, consumeSharing, resetSharing, get memory() { return memoryState; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => {
-    if (!refreshSeq && chatHistory.length) refresh();
+    if (!refreshSeq) refresh();
   });
   else setTimeout(refresh, 0);
 })();

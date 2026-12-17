@@ -2187,7 +2187,8 @@ function highlightCodeLine(line, ext) {
       ring.title = zh
         ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
         : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
-      if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
+      if (metrics?.context_tokens) ring.title += ' · ' + Number(metrics.context_tokens).toLocaleString() + ' tokens · ' + metrics.context_source;
+      else if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
       if (budget) ring.title += zh ? ' 含当前草稿，按字符估算。' : ' Character estimate including draft.';
       if (nearLimit) {
         ring.title += zh ? ' 长对话将自动压缩，原文保留。' : ' Long chats are condensed automatically. Originals stay available.';

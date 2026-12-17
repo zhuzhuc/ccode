@@ -10,6 +10,46 @@ function loadCore(lang = 'zh') {
   return context.CcodeLongformCore;
 }
 
+test('memory preview never compresses on open and text sharing is bound to one turn and model', async () => {
+  const controls = new Map();
+  const control = id => {
+    if (!controls.has(id)) controls.set(id, {addEventListener() {}, setAttribute() {}});
+    return controls.get(id);
+  };
+  const pop = control('memoryPop');
+  pop.hidden = true;
+  pop.querySelector = control;
+  let model = 'alpha';
+  const calls = [];
+  const context = vm.createContext({
+    lang: 'zh', conversationId: 'demo', selectedProvider: 'custom',
+    getModel: () => model, getBaseUrl: () => 'http://localhost:9000',
+    esc: String, setTimeout, toast() {},
+    document: { readyState: 'loading', addEventListener() {}, getElementById: control },
+    apiJson: async (url, opts) => {
+      calls.push([url, JSON.parse(opts.body)]);
+      return {plan: {start: 1, end: 4, keep: 8, released_chars: 500}, preview_id: 'p',
+        preferences: {enabled: false, notes: []}, total: 12, covers: 0, stale: []};
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/longform.js', import.meta.url), 'utf8'), context);
+  const ui = context.CcodeLongform;
+  await ui.compactNow();
+  assert.deepEqual(calls.map(c => c[0]), ['/api/chat/demo/memory/preview']);
+  assert.match(pop.innerHTML, /1–4.*500/);
+  const share = control('#memShare');
+  share.checked = true;
+  share.onchange();
+  assert.equal(ui.consumeSharing('demo'), 'text');
+  assert.equal(ui.consumeSharing('demo'), 'private');
+  share.onchange();
+  model = 'beta';
+  assert.equal(ui.consumeSharing('demo'), 'private');
+  model = 'alpha';
+  await control('#memCompactBtn').onclick({currentTarget: {}});
+  assert.equal(calls[1][1].preview_id, 'p');
+});
+
 test('forkPlan locates branch cut and disambiguates duplicate user messages', () => {
   const core = loadCore();
   const history = [

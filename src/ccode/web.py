@@ -66,6 +66,8 @@ from ccode.chat_support import (
 from ccode.build_info import BUILD_ID
 from ccode.configuration import connect_sqlite, data_dir, env as cfg_env
 from ccode.conversations import ConversationStore, compact_memory, context_window, fork_cut, memory_status, model_context_budget
+from ccode.conversations import compression_plan, memory_prompt, refresh_memory
+from ccode import context_policy as policy
 from ccode.forensics import analyze_file_header as _forensic_header, determine_file_type, extract_strings
 from ccode.terminal import terminal_context, close_terminals
 from ccode.api_models import (StartRunRequest, ChatRequest, QuickScanRequest,
@@ -1716,7 +1718,7 @@ async def account_bootstrap(provider: str):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
-def _infer_uploaded_office_file_id(message: str, cid: str) -> str | None:
+def _infer_uploaded_office_file_id(message: str, cid: str, *, owner=None) -> str | None:
     """When the user asks to read an uploaded PDF/Office doc without file_id attached,
     auto-match the relevant recently uploaded document instead of letting the agent scan disk."""
     if not files:
@@ -1752,7 +1754,8 @@ def _infer_uploaded_office_file_id(message: str, cid: str) -> str | None:
     # 1. Exact filename mention in message or recent conversation history
     recent_text = msg.lower()
     if cid in conversations:
-        recent_text += "\n" + "\n".join(str(m.get("content") or "").lower() for m in conversations[cid][-8:])
+        recent_text += "\n" + "\n".join(str(m.get("content") or "").lower() for m in conversations[cid][-8:]
+                                          if not m.get("local_only") and (owner is None or m.get("_origin") == owner))
     for info in candidates:
         if info.filename.lower() in recent_text or Path(info.filename).stem.lower() in recent_text:
             return info.id
@@ -1850,8 +1853,16 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         effective_sandbox_mode = "computer_use"
         request = request.model_copy(update={"sandbox_mode": "computer_use"})
         auto_switched_computer_use = True
-    if not request.file_id and not has_media_attachment and not desktop_kind and not browser_kind:
-        inferred_fid = _infer_uploaded_office_file_id(request.message, cid)
+    key = policy.target_id(request)
+    if cid not in conversations:
+        conversations[cid] = conversation_store.open_history(cid)
+    last_origin = conversations[cid][-1].get("_origin") if conversations[cid] else None
+    switched = bool(conversations[cid] and last_origin != key)
+    if not switched and not request.file_id and not has_media_attachment and not desktop_kind and not browser_kind:
+        inferred_fid = _infer_uploaded_office_file_id(request.message, cid, owner=key)
+        if conversations[cid] and not any(inferred_fid in m.get("_office_ids", [])
+                                           for m in conversations[cid][-16:] if m.get("_origin") == key):
+            inferred_fid = None
         if inferred_fid:
             request = request.model_copy(update={"file_id": inferred_fid})
 
@@ -1903,14 +1914,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             'Do not replay historical commands or reuse old approvals. Verify unknown outcomes and current state before choosing further actions. '
             'Preserve existing work, read current hashes before edits, and rerun appropriate verification after new changes. '
             'Recorded success does not prove the environment is unchanged. Snapshot coverage is bounded.\n' + json.dumps(checkpoint, ensure_ascii=False))
-    if cid not in conversations:
-        conversations[cid] = conversation_store.open_history(cid)
     # Resolve the selected project before taking the task snapshot or running tools.
     from ccode.project_files import project_root
     from ccode.folders import requested_folder
     folder = request.folder_path
     if not desktop_kind and not browser_kind and not folder and request.use_tools and request.provider not in {"codex", "antigravity", "claude"}:
-        folder = await asyncio.to_thread(requested_folder, request.message, conversations[cid], _terminal(cid).cwd)
+        recent = [m for m in conversations[cid][-16:] if m.get("_origin") == key and not m.get("local_only")]
+        folder = await asyncio.to_thread(requested_folder, request.message, recent, _terminal(cid).cwd)
     if not folder:
         selected = project_store.get(cid)
         folder = selected['root'] if selected else None
@@ -1924,6 +1934,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 sandbox.authorize_directory(cid, root)
             except Exception:
                 pass
+    prefs = policy.preferences(conversation_store, key)
     current_task = asyncio.current_task()
     project_token = project_root.set(request.folder_path)
     req_token = active_chat_request.set(request)
@@ -1950,6 +1961,10 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     studio_finished = False
     stale_discarded = False
     display_result = None
+    model_limit = policy.limit_for(key, prefs, request)
+    limit_token = policy.active_limit.set(model_limit["context_tokens"])
+    reads = {}
+    reads_token = policy.file_reads.set(reads)
     try:
         try:
             task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
@@ -1999,7 +2014,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             effective_detail = getattr(request, "media_detail", "auto") or "auto"
             if not effective_media_ids and not office_attachment and not browser_kind and not desktop_kind:
                 prev_media = _recent_turn_media.get(cid)
-                if prev_media:
+                if prev_media and prev_media.get("owner") == key and not switched:
                     turns_since = max(0, (history_start - int(prev_media.get("history_len") or 0)) // 2)
                     ref_visual = bool(re.search(
                         r"图|照片|截图|画面|上面|刚才|这张|那张|里面|左上|右上|左下|右下|框|文字|字|颜色|视频|帧|"
@@ -2099,7 +2114,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 if not is_memory_carry:
                     img_ids = [mid for mid in ordered_media_ids if detect_media_kind(files[mid].filename, files[mid].file_type) == "image"]
                     if img_ids:
-                        _recent_turn_media[cid] = {"image_ids": img_ids[:2], "history_len": history_start + 2}
+                        _recent_turn_media[cid] = {"image_ids": img_ids[:2], "history_len": history_start + 2, "owner": key}
                         if len(_recent_turn_media) > 128:
                             _recent_turn_media.pop(next(iter(_recent_turn_media)))
             if browser_kind:
@@ -2214,6 +2229,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 "reported_tok_per_sec": reported_tps,
                 "reported_cache_hit_rate": min(100, round(real_cached / real_in * 100, 1))
                 if real_in and (raw_usage.get("cache_reported") or real_cached) else None,
+                **policy.limit_for(key, prefs, request),
                 "context_budget": model_context_budget(request.model, provider=request.provider)[0],
                 "context_chars": win_chars,
                 "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
@@ -2324,6 +2340,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 from ccode.conversations import StoredConversation
                 history = conversations.get(cid)
                 if history is not None and not stale_discarded:
+                    new_rows = history.pending if isinstance(history, StoredConversation) else history[history_start:]
+                    for msg in new_rows:
+                        msg["_origin"] = key
+                        if office_attachment:
+                            msg["_office_ids"] = [request.file_id, *request.office_files]
+                        if reads:
+                            msg["_sources"] = dict(reads)
                     if isinstance(history, StoredConversation):
                         try:
                             history.flush()
@@ -2348,7 +2371,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                     _chat_tasks.pop(cid, None)
                 _chat_finishing.discard(cid)
                 _chat_steering.pop(cid, None)
-                for var, tok in ((active_task, studio_token), (active_chat_request, req_token), (terminal_context, token), (project_root, project_token)):
+                for var, tok in ((policy.active_limit, limit_token), (policy.file_reads, reads_token),
+                                 (active_task, studio_token), (active_chat_request, req_token), (terminal_context, token), (project_root, project_token)):
                     if tok is not None:
                         try:
                             var.reset(tok)
@@ -2474,6 +2498,16 @@ async def cancel_chat(conversation_id: str) -> dict[str, object]:
 
 def account_context(history, stats=None):
     """Bounded excerpts from this chat only. Never include local-only or tool messages."""
+    if policy.active_limit.get():
+        budget, _ = model_context_budget()
+        selected = [m for m in history[-160:] if m.get("role") in ("user", "assistant") and not m.get("local_only")]
+        current = context_window(selected)
+        chars = sum(len(m["content"]) for m in current)
+        if stats is not None:
+            stats.update(context_scope="history", context_budget=budget, context_chars=chars,
+                         context_messages=len(current), context_compacted=len(current) < len(selected),
+                         context_pct=min(100, round(100 * chars / budget)))
+        return [{"role": m["role"], "content": m["content"]} for m in current]
     messages = [{"role": m["role"], "content": str(m.get("content") or "")}
                 for m in history[-64:] if not m.get("local_only") and m.get("role") in ("user", "assistant")]
     chars = sum(len(m["content"]) for m in messages)
@@ -2801,9 +2835,29 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
 
 
 async def _chat_turn(request: ChatRequest) -> dict[str, object]:
+    cid = request.conversation_id
+    key = policy.target_id(request)
+    original = conversations[cid]
+    history, stale, restricted = await asyncio.to_thread(
+        policy.scoped_history, original, key, request.context_share, request.folder_path)
+    prefs = policy.preferences(conversation_store, key)
+    request._memory_extra = policy.extra_context(prefs, stale)
+    if stale:
+        _progress_add(cid, {"type": "context", "summary": "已排除旧文件上下文 · " + "、".join(stale[:8]), "ok": True})
+    store = policy.ScopedMemory(conversation_store, history, restricted, original)
+    before = len(history)
+    try:
+        result = await _run_scoped_turn(request, history, store)
+        result["context_stale"] = stale
+        return result
+    finally:
+        if history is not original:
+            original.extend(history[before:])
+
+
+async def _run_scoped_turn(request, history, store):
     if request.provider in {"codex", "antigravity", "claude"}:
         cid = request.conversation_id
-        history = conversations[cid]
         steps = []
 
         def activity(text, key="activity"):
@@ -2960,7 +3014,12 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
                 return {"conversation_id": cid, "response": reply, "mode": "agent",
                         "steps": steps, "tool_calls": len(steps), "local_only": True}
         context_stats = {}
-        context = account_context(history, context_stats)
+        memory = await refresh_memory(store, cid, history, None, model=request.model, provider=request.provider)
+        covered = (memory or {}).get("covers", 0)
+        context = account_context(history[covered:], context_stats)
+        extra = memory_prompt(memory) + request._memory_extra
+        if extra:
+            context.insert(0, {"role": "user", "content": extra})
         if context_stats["context_compacted"]:
             activity("历史较长，本轮使用早期消息摘录，原文保留", "context")
         if request._office_text:
@@ -3000,7 +3059,8 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
             last_read_payload = None
             try:
                 if use_agy_warm:
-                    need_reset = bool(request._office_text or request._media_note or context_stats.get("context_compacted"))
+                    need_reset = bool(store.restricted or extra or request._office_text or request._media_note
+                                      or context_stats.get("context_compacted"))
                     agy_session, agy_is_cont = await antigravity.acquire_conversation_session(
                         request, cid, reset=need_reset, history_len=len(history)
                     )
@@ -3043,6 +3103,7 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
                         reply, stats = await codex_provider.bounded(
                             codex_provider.generate(request, context, output, progress=report,
                                                     on_limits=windows.extend, activity=activity), 600)
+                    policy.record_limit(request.provider, request.model, stats, request.provider + "/usage")
                     for key, value in (stats or {}).items():
                         if isinstance(value, (int, float)):
                             usage[key] = usage.get(key, 0) + value
@@ -3117,14 +3178,14 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
         if use_agy_warm and agy_session is not None and agy_turn_ok:
             await antigravity.finish_conversation_session(
                 cid, agy_session,
-                keep=bool(not host_private_read and not request._office_text and not request._media_note),
+                keep=bool(not store.restricted and not extra and not host_private_read and not request._office_text and not request._media_note),
                 history_len=len(history),
             )
         return {"conversation_id": cid, "response": reply, "usage": usage, "steps": steps,
                 "mode": request.mode, "tool_calls": len(seen), "codexLimits": windows}
     await antigravity.invalidate_conversation(request.conversation_id)
-    return await run_chat_turn(request, conversations=conversations, files=files, create_llm=create_llm,
-                               memory_store=conversation_store)
+    return await run_chat_turn(request, conversations={request.conversation_id: history}, files=files,
+                               create_llm=create_llm, memory_store=store)
 
 
 class ForkRequest(BaseModel):
@@ -4261,11 +4322,62 @@ async def chat_memory(conversation_id: str) -> dict[str, object]:
                          include_summary=True)
 
 
+@app.post("/api/context/preferences")
+async def context_preferences(body: policy.Preferences):
+    try:
+        return policy.preferences(conversation_store, policy.target_id(body), body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def _preview_context(cid, target):
+    raw = _conversation(cid)
+    key = policy.target_id(target)
+    prefs = policy.preferences(conversation_store, key)
+    limit = policy.limit_for(key, prefs, target)
+    project = project_store.get(cid)
+    messages, stale, restricted = policy.scoped_history(
+        raw, key, "private", project["root"] if project else None)
+    store = policy.ScopedMemory(conversation_store, messages, restricted, raw)
+    token = policy.active_limit.set(limit["context_tokens"])
+    try:
+        args = dict(provider=target.provider, model=target.model)
+        plan = compression_plan(store, cid, messages, target.keep_recent, **args)
+        status = memory_status(store, cid, messages, include_summary=True)
+        status["in_window"] = len(context_window(messages[status["covers"]:], **args))
+        fingerprint = [cid, key, len(raw), getattr(raw, "revision", None), status["covers"], plan, stale]
+        preview_id = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False).encode()).hexdigest()
+        plan.pop("summary")
+        return {**status, **limit, "plan": plan, "preview_id": preview_id,
+                "preferences": prefs, "stale": stale, "restricted": restricted}
+    finally:
+        policy.active_limit.reset(token)
+
+
+@app.post("/api/chat/{conversation_id}/memory/preview")
+async def chat_memory_preview(conversation_id: str, target: policy.ModelTarget):
+    return await asyncio.to_thread(_preview_context, conversation_id, target)
+
+
 @app.post("/api/chat/{conversation_id}/memory/compact")
-async def chat_memory_compact(conversation_id: str, keep_recent: int = 8) -> dict[str, object]:
+async def chat_memory_compact(conversation_id: str, keep_recent: int = 8,
+                              target: policy.ModelTarget | None = None) -> dict[str, object]:
     if await _await_settling_chat_task(conversation_id) is not None:
         raise HTTPException(status_code=409, detail="This conversation already has a running turn")
     conv = _conversation(conversation_id)
+    if target:
+        preview = _preview_context(conversation_id, target)
+        if target.preview_id != preview["preview_id"]:
+            raise HTTPException(409, "上下文已变化，请重新预览压缩范围")
+        token = policy.active_limit.set(preview["context_tokens"])
+        try:
+            if preview["plan"]["start"]:
+                await compact_memory(conversation_store, conversation_id, conv, keep_recent=target.keep_recent,
+                                     model=target.model, provider=target.provider, end=preview["plan"]["end"])
+        finally:
+            policy.active_limit.reset(token)
+        await antigravity.invalidate_conversation(conversation_id)
+        return _preview_context(conversation_id, target)
     await compact_memory(conversation_store, conversation_id, conv, client=None, keep_recent=keep_recent)
     await antigravity.invalidate_conversation(conversation_id)
     return memory_status(conversation_store, conversation_id, conv, include_summary=True)

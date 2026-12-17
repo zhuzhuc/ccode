@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -589,6 +590,11 @@ def model_context_budget(model: str | None = None, provider: str | None = None) 
     """Return adaptive (char_budget, max_messages) matched to the active model's context size."""
     import os
     prov = (provider or "").strip().lower()
+    from ccode.context_policy import active_limit
+    tokens = active_limit.get()
+    if tokens:
+        # A conservative history allowance, distinct from the server's token ceiling.
+        return min(300000, int(tokens * 1.5)), max(4, min(160, tokens // 256))
     if prov == "ollama":
         raw_ctx = os.environ.get("CCODE_OLLAMA_NUM_CTX") or os.environ.get("OLLAMA_CONTEXT_LENGTH") or ""
         try:
@@ -644,6 +650,8 @@ def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
         if rev_idx >= 4 and role in {"observation", "tool"} and len(content) > 2200:
             content = _compact_old_tool_output(content)
             message = {**message, "content": content}
+        if eff_budget <= 0:
+            break
         if len(content) > eff_budget:
             if not result:
                 result.append({**message, "content": content[-eff_budget:]})
@@ -656,7 +664,16 @@ def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
 def overflow_count(messages: list[dict[str, str]], *, model: str | None = None,
                    provider: str | None = None) -> int:
     """How many leading messages are no longer sent verbatim to the model."""
-    return max(0, len(messages) - len(context_window(messages, model=model, provider=provider)))
+    tail = context_window(messages, model=model, provider=provider)
+    if not tail:
+        return len(messages)
+    remaining = len(tail)
+    for offset, msg in enumerate(reversed(messages), 1):
+        if not msg.get("local_only"):
+            remaining -= 1
+            if remaining == 0:
+                return len(messages) - offset
+    return 0
 
 
 def fork_cut(messages: list[dict[str, str]], user_text: str, same_after: int = 0,
@@ -701,6 +718,8 @@ def _render_memory(sections: dict[str, list[str]]) -> str:
     chunks = []
     for name in MEMORY_SECTIONS:
         lines = list(dict.fromkeys(sections[name]))
+        pins = [line for line in lines if line.startswith("- [source] ")]
+        lines = [line for line in lines if not line.startswith("- [source] ")]
         budget = 540
         kept = []
         # Keep both the earliest anchor and recent updates when space runs out.
@@ -714,7 +733,7 @@ def _render_memory(sections: dict[str, list[str]]) -> str:
                     recent.append(line)
                     budget -= len(line) + 1
             kept = [anchor, *reversed(recent)]
-        chunks.append('## ' + name + '\n' + '\n'.join(kept))
+        chunks.append('## ' + name + '\n' + '\n'.join(pins + kept))
     return '\n'.join(chunks)
 
 
@@ -722,10 +741,27 @@ def extractive_summary(previous: str, messages: list[dict[str, str]]) -> str:
     """Bounded, source-labelled fallback with separate budgets per category."""
     sections = _memory_sections(previous)
     for message in messages:
+        if message.get("local_only"):
+            continue
         text = ' '.join(str(message.get('content', '')).split())
         if not text:
             continue
         role = message.get('role', '')
+        if role in {"user", "assistant"}:
+            current = None
+            for line in re.split(r"[\n；;]", str(message["content"])):
+                line = line.strip()
+                if not line:
+                    current = None
+                    continue
+                if re.search(r"待办|未完成|尚未|未解决|下一步|待处理|\[\s\]|\b(todo|pending|unresolved|next steps?|open tasks?)\b", line, re.I):
+                    current = MEMORY_SECTIONS[2]
+                elif re.search(r"决定|决策|选定|采用|约定|确定使用|\b(decisions?|decided|agreed|chosen)\b", line, re.I):
+                    current = MEMORY_SECTIONS[1]
+                elif not re.match(r"^([-*+]|\d+[.)])\s", line):
+                    current = None
+                if current:
+                    sections[current].append(f"- [source] {_role_label(role)}: {line}")
         if role == 'user':
             category = MEMORY_SECTIONS[0]
         elif role in {'observation', 'tool'}:
@@ -768,7 +804,7 @@ def _summary_prompt(previous: str, messages: list[dict[str, str]]) -> str:
 
 async def refresh_memory(store: ConversationStore | None, cid: str,
                          messages: list[dict[str, str]], client, *,
-                         timeout: float = 45.0, model: str | None = None) -> dict | None:
+                         timeout: float = 45.0, model: str | None = None, provider: str | None = None) -> dict | None:
     """Fold messages that left the context window into the rolling summary."""
     if store is None or not cid:
         return None
@@ -777,7 +813,7 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
         # History was rewritten (fork/truncation); the old summary is stale.
         store.clear_memory(cid)
         memory = {"summary": "", "covers": 0}
-    dropped = overflow_count(messages, model=model)
+    dropped = overflow_count(messages, model=model, provider=provider)
     pending = dropped - memory["covers"]
     if pending <= 0:
         return memory if memory["summary"] else None
@@ -809,15 +845,33 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
     return {"summary": summary, "covers": dropped}
 
 
+def compression_plan(store, cid, messages, keep_recent=8, *, model=None, provider=None, end=None):
+    saved = store.load_memory(cid) or {"summary": "", "covers": 0}
+    start = min(saved["covers"], len(messages))
+    if end is None:
+        end = max(start, overflow_count(messages, model=model, provider=provider),
+                  len(messages) - max(2, min(int(keep_recent), 20)))
+    batch = list(messages[start:end])
+    summary = extractive_summary(saved["summary"], batch) if batch else saved["summary"]
+    before = len(saved["summary"]) + sum(len(m["content"]) for m in batch if not m.get("local_only"))
+    return {"start": start + 1 if batch else None, "end": end, "keep": len(messages) - end,
+            "released_chars": max(0, before - len(summary)), "summary": summary}
+
+
 async def compact_memory(store: ConversationStore | None, cid: str,
                          messages: list[dict[str, str]], client=None, *,
-                         keep_recent: int = 8, timeout: float = 30.0) -> dict | None:
+                         keep_recent: int = 8, timeout: float = 30.0, model=None, provider=None, end=None) -> dict | None:
     """Manually compact earlier turns into rolling memory even before overflow occurs."""
     if store is None or not cid:
         return None
+    if client is None:
+        plan = compression_plan(store, cid, messages, keep_recent, model=model, provider=provider, end=end)
+        if plan["start"]:
+            store.save_memory(cid, plan["summary"], plan["end"])
+        return store.load_memory(cid)
     total = len(messages)
     keep = max(2, min(int(keep_recent), 20))
-    target_covers = max(overflow_count(messages), max(0, total - keep))
+    target_covers = max(overflow_count(messages, model=model, provider=provider), max(0, total - keep))
     if target_covers <= 0:
         existing = store.load_memory(cid)
         return existing if existing and existing.get("summary") else None
@@ -866,7 +920,7 @@ def memory_status(store: ConversationStore | None, cid: str,
     memory = (store.load_memory(cid) if store else None) or {"summary": "", "covers": 0}
     status = {
         "total": len(messages),
-        "in_window": len(context_window(messages)),
+        "in_window": len(context_window(messages[memory["covers"]:])),
         "covers": memory["covers"] if memory["summary"] else 0,
         "summary_chars": len(memory["summary"]),
     }

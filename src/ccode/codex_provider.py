@@ -282,6 +282,7 @@ async def account(rpc, *, reuse=False):
 
 
 async def catalog(rpc):
+    from ccode.context_policy import record_limit
     models = []
     cursor = None
     for _ in range(20):
@@ -289,6 +290,7 @@ async def catalog(rpc):
         for item in page["data"]:
             if not item.get("hidden") and item.get("model"):
                 models.append({"name": item["model"], "label": item.get("displayName") or item["model"],
+                               **record_limit("codex", item["model"], item, "codex/catalog"),
                                "default": bool(item.get("isDefault")),
                                "defaultEffort": item.get("defaultReasoningEffort"),
                                "efforts": [e["reasoningEffort"] for e in item.get("supportedReasoningEfforts", [])]})
@@ -532,6 +534,8 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
             elif name == "item/completed" and data["item"]["type"] == "agentMessage":
                 final = data["item"].get("text") or final
             elif name == "thread/tokenUsage/updated":
+                from ccode.context_policy import record_limit
+                record_limit("codex", request.model, data.get("tokenUsage"), "codex/usage")
                 stats = data.get("tokenUsage", {}).get("last") or {}
                 usage = {"prompt_tokens": stats.get("inputTokens"), "completion_tokens": stats.get("outputTokens"),
                          "cached_tokens": stats.get("cachedInputTokens")}

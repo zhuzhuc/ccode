@@ -404,8 +404,10 @@ def parse_models_payload(payload: object) -> list[dict[str, object]]:
             continue
         seen.add(mid)
         thinking = _supports_thinking(mid)
+        from ccode.context_policy import record_limit
         models.append({
             "name": mid,
+            **record_limit("claude", mid, item, "claude/models"),
             "label": _friendly_model_label(mid, str(item.get("display_name") or "")),
             "default": False,
             "defaultEffort": "medium" if thinking else None,

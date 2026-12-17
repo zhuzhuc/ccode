@@ -126,9 +126,10 @@ def test_followup_list_uses_prior_directory_and_replaces_schema_dump(monkeypatch
     from ccode import web
 
     cid = "ls-followup-test"
+    key = web.policy.target_id(web.ChatRequest(message="fixture"))
     web.conversations[cid] = [
-        {"role": "user", "content": "桌面有哪些文件？"},
-        {"role": "assistant", "content": "你可以使用以下命令：\n```bash\nls ~/Desktop\n```"},
+        {"role": "user", "content": "桌面有哪些文件？", "_origin": key},
+        {"role": "assistant", "content": "你可以使用以下命令：\n```bash\nls ~/Desktop\n```", "_origin": key},
     ]
     web.conversation_store.save(cid, web.conversations[cid])
 

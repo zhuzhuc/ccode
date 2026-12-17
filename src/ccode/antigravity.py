@@ -772,7 +772,8 @@ async def _run_stream_turn(child, text, delta, *, activity=None, progress=None, 
             if result.get("status") != "SUCCESS" or not reply.strip():
                 break
             stats = result.get("usage") or {}
-            return reply, {"prompt_tokens": stats.get("input_tokens"), "completion_tokens": stats.get("output_tokens"),
+            return reply, {**{k: stats[k] for k in ("context_window", "context_length", "inputTokenLimit") if k in stats},
+                           "prompt_tokens": stats.get("input_tokens"), "completion_tokens": stats.get("output_tokens"),
                            "cached_tokens": stats.get("cache_read_tokens")}
     return None
 

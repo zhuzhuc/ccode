@@ -93,7 +93,7 @@ def test_account_directory_turn(tmp_path, monkeypatch):
     (folder / "子目录").mkdir()
     (folder / "子目录" / "nested").touch()
     monkeypatch.setattr(web, "_desktop_tools_module", lambda: (object(), "macos"))
-    monkeypatch.setattr(web, "conversation_store", MagicMock())
+    monkeypatch.setattr(web, "conversation_store", web.ConversationStore(tmp_path / "chat.sqlite3"))
     monkeypatch.setattr(web, "studio", MagicMock(start=lambda *args: "test", get_meta=lambda *_: {}))
     monkeypatch.setattr(web, "project_store", MagicMock(get=lambda cid: None))
     monkeypatch.setattr(web, "_terminal", lambda cid: MagicMock(cwd=str(tmp_path)))

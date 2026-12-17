@@ -52,7 +52,10 @@ def read_project_file(relative):
     if not path.is_file() or path.stat().st_size > LIMIT:
         raise ValueError('文件不存在、不是普通文件或超过 1 MiB')
     data = path.read_bytes()
-    return {'path': str(path), 'content': data.decode('utf-8'), 'sha256': hashlib.sha256(data).hexdigest()}
+    from ccode.context_policy import remember_file
+    digest = hashlib.sha256(data).hexdigest()
+    remember_file(path, digest)
+    return {'path': str(path), 'content': data.decode('utf-8'), 'sha256': digest}
 
 
 def write_project_file(relative, content, expected_sha256=None):
@@ -310,6 +313,8 @@ def read_project_file_slice(relative, *, start_line=None, end_line=None, offset=
         meta['sha256'] = _stream_sha256(path)
     else:
         meta['read_only_large'] = True
+    from ccode.context_policy import remember_file
+    remember_file(path, meta.get('sha256'))
     return meta
 
 

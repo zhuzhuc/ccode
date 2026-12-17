@@ -9,7 +9,7 @@ from ccode import account_tools, web
 
 @pytest.fixture
 def request_chat(monkeypatch, tmp_path):
-    monkeypatch.setattr(web, 'conversation_store', MagicMock())
+    monkeypatch.setattr(web, 'conversation_store', web.ConversationStore(tmp_path / "chat.sqlite3"))
     monkeypatch.setattr(web, 'studio', MagicMock(start=lambda *args: 'test', get_meta=lambda *_: {}))
     monkeypatch.setattr(web, 'project_store', MagicMock(get=lambda cid: None))
     monkeypatch.setattr(web, '_terminal', lambda cid: MagicMock(cwd=str(tmp_path)))
@@ -215,7 +215,7 @@ def test_switch_model_preserves_project_file_discussion_and_ignores_failed_turns
     with pytest.raises(HTTPException):
         asyncio.run(web.chat(req_fail))
 
-    # Turn 3 switches to Codex in the EXACT SAME conversation — must see Turn 1's full discussion!
+    # Turn 3 switches to Codex with explicit permission for previous chat text.
     codex_seen_context = []
     async def codex_gen(request, context, delta, **kwargs):
         codex_seen_context.extend(context)
@@ -225,6 +225,7 @@ def test_switch_model_preserves_project_file_discussion_and_ignores_failed_turns
     req3 = req1.model_copy(update={
         "provider": "codex",
         "model": "gpt-5.4",
+        "context_share": "text",
         "message": "还有其他方面的呢？",
     })
     res3 = asyncio.run(web.chat(req3))

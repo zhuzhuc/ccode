@@ -744,7 +744,9 @@ class OllamaProvider(LLMProvider):
                 return list(cached[1])
         installed: list[dict[str, Any]] = []
         running: set[str] = set()
+        from ccode.context_policy import record_limit
         vision_map: dict[str, bool] = {}
+        limits = {}
         async with client_session(self.base_url, timeout=8) as client:
             tags_task = client.get(f"{self.base_url}/api/tags", timeout=8)
             ps_task = client.get(f"{self.base_url}/api/ps", timeout=8)
@@ -760,6 +762,9 @@ class OllamaProvider(LLMProvider):
                 raise LlmError(f"cannot reach Ollama: {error}") from error
             if not isinstance(ps_res, Exception) and ps_res.status_code == 200:
                 running = {m.get("name") for m in ps_res.json().get("models", []) if m.get("name")}
+                for row in ps_res.json().get("models", []):
+                    name = row.get("name")
+                    limits[name] = record_limit("ollama", name, row, "ollama/ps", self.base_url)
 
             # Probe Ollama /api/show capabilities (cached) so UI & backend know true vision support
             to_probe: list[str] = []
@@ -770,7 +775,7 @@ class OllamaProvider(LLMProvider):
                 known = get_ollama_vision_capability(mname)
                 if known is not None:
                     vision_map[mname] = known
-                elif len(to_probe) < 12:
+                if len(to_probe) < 12 and (known is None or not limits.get(mname)):
                     to_probe.append(mname)
 
             async def _probe_one(model_name: str) -> tuple[str, bool | None]:
@@ -778,6 +783,8 @@ class OllamaProvider(LLMProvider):
                     resp = await client.post(f"{self.base_url}/api/show", json={"name": model_name}, timeout=2.5)
                     if resp.status_code == 200:
                         body = resp.json() or {}
+                        if not limits.get(model_name):
+                            limits[model_name] = record_limit("ollama", model_name, body, "ollama/show", self.base_url)
                         caps = body.get("capabilities")
                         if isinstance(caps, list):
                             return model_name, any(str(c).lower() == "vision" for c in caps)
@@ -810,6 +817,7 @@ class OllamaProvider(LLMProvider):
                 "size": item.get("size"),
                 "modified_at": item.get("modified_at"),
                 "vision": has_vision,
+                **limits.get(mname, {}),
             })
         models.sort(key=lambda item: (not item["running"], item["name"]))
         if make_client is _DEFAULT_MAKE_CLIENT:
@@ -1161,7 +1169,7 @@ class OpenAICompatProvider(LLMProvider):
                     return
 
     @staticmethod
-    def _extract_model_names(payload: Any) -> list[str]:
+    def _extract_model_names(payload: Any, metadata=None) -> list[str]:
         candidates: Any = []
         if isinstance(payload, list):
             candidates = payload
@@ -1191,6 +1199,8 @@ class OpenAICompatProvider(LLMProvider):
                         raw_name = val.strip()
                         break
             if raw_name and raw_name not in seen:
+                if metadata is not None and isinstance(item, dict):
+                    metadata[raw_name] = item
                 seen.add(raw_name)
                 names.append(raw_name)
         names.sort()
@@ -1241,8 +1251,12 @@ class OpenAICompatProvider(LLMProvider):
                         last_status = response.status_code
                         last_detail = self._extract_error_detail(response)
                         return None, last_status, last_detail
-                    names = self._extract_model_names(response.json())
-                    return [{"name": n, "running": False} for n in names], response.status_code, ""
+                    from ccode.context_policy import record_limit
+                    metadata = {}
+                    names = self._extract_model_names(response.json(), metadata)
+                    return [{"name": n, "running": False, **record_limit(
+                        self.provider_id, n, metadata.get(n), "models", self.base_url
+                    )} for n in names], response.status_code, ""
             return None, last_status, last_detail
 
         want_env = not is_loopback_url(self.base_url)
@@ -1564,6 +1578,8 @@ class GeminiProvider(LLMProvider):
                 resp = await client.get(url, timeout=12)
                 resp.raise_for_status()
                 items = (resp.json() or {}).get("models") or []
+                from ccode.context_policy import record_limit
+                limits = {}
                 names: list[str] = []
                 for it in items:
                     methods = it.get("supportedGenerationMethods") or []
@@ -1571,10 +1587,12 @@ class GeminiProvider(LLMProvider):
                     short = raw_name.split("/", 1)[-1] if "/" in raw_name else raw_name
                     if "generateContent" in methods and short.startswith("gemini"):
                         names.append(short)
+                        limits[short] = record_limit("gemini", short, it, "gemini/inputTokenLimit")
                 if names:
                     seen: set[str] = set()
                     ordered = [m for m in CLOUD_MODELS["gemini"] if m in names] + [m for m in names if m not in CLOUD_MODELS["gemini"]]
-                    return [{"name": m, "running": False} for m in ordered if not (m in seen or seen.add(m))][:40]
+                    return [{"name": m, "running": False, **limits.get(m, {})}
+                            for m in ordered if not (m in seen or seen.add(m))][:40]
         except Exception:
             pass
         return [{"name": m, "running": False} for m in CLOUD_MODELS["gemini"]]
