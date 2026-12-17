@@ -706,6 +706,16 @@ class BuiltinBrowserManager:
     async def _stop_unlocked(self) -> None:
         self._screencast_active = False
         if self._cdp is not None:
+            # Give Chromium time to flush the persistent profile before the process fallback.
+            if self._cdp.connected and self._proc and self._proc.poll() is None:
+                try:
+                    await self._cdp.send("Browser.close", timeout=2.0)
+                except CdpError:
+                    pass  # The socket can close before the command response.
+                try:
+                    await asyncio.to_thread(self._proc.wait, 4.0)
+                except subprocess.TimeoutExpired:
+                    pass
             try:
                 await self._cdp.close()
             except Exception:
