@@ -170,6 +170,14 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
             stream=False,
         )
 
+    # A model chosen for a child task must not inherit the parent's one-turn grant,
+    # private attributes or mutable file provenance via model_copy/create_task.
+    sub_req.context_share = "private"
+    sub_req._memory_extra = sub_req._resume_context = sub_req._office_text = sub_req._media_note = ""
+    sub_req._media_bundle = None
+    sub_req.media_ids = []
+    read_token = policy.file_reads.set(None)
+    ctx_token = policy.active_limit.set(None)
     p_tok = project_root.set(sub_req.folder_path)
     t_tok = terminal_context.set(rec.subagent_id)
     r_tok = active_chat_request.set(sub_req)
@@ -203,7 +211,8 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
             memory_store=None,
         )
     finally:
-        for var, tok in ((active_chat_request, r_tok), (terminal_context, t_tok), (project_root, p_tok)):
+        for var, tok in ((policy.file_reads, read_token), (policy.active_limit, ctx_token),
+                         (active_chat_request, r_tok), (terminal_context, t_tok), (project_root, p_tok)):
             try:
                 var.reset(tok)
             except ValueError:

@@ -170,3 +170,26 @@ def test_notes_default_off_manage_scope_delete_and_injection(store, monkeypatch)
     assert not other["preferences"]["notes"] and not other["context_tokens"]
     assert client.post(url, json=dict(target, notes=[])).json()["notes"] == []
     assert client.post(url, json=dict(target, notes=["a"*4001])).status_code == 400
+
+
+def test_child_model_cannot_inherit_parent_memory_or_grant(monkeypatch):
+    from types import SimpleNamespace
+    parent = web.ChatRequest(message="parent", conversation_id="p", context_share="text", media_ids=["pic"])
+    parent._memory_extra = "private"
+    parent._media_bundle = object()
+    parent._resume_context = "old checkpoint"
+    record = SimpleNamespace(subagent_type="coder", subagent_id="child", sandbox_mode="workspace",
+                             workspace_root=None)
+    async def turn(request, **kwargs):
+        assert request.context_share == "private" and not request._memory_extra
+        assert not request._resume_context and not request._media_bundle and not request.media_ids
+        assert policy.file_reads.get() is None and policy.active_limit.get() is None
+        return {"response": "ok"}
+    monkeypatch.setattr(web, "run_chat_turn", turn)
+    async def scenario():
+        policy.file_reads.set({})
+        policy.active_limit.set(4096)
+        assert (await web._run_subagent_turn(record, "child goal", parent))["response"] == "ok"
+        assert parent._memory_extra == "private" and parent.media_ids == ["pic"]
+        assert policy.active_limit.get() == 4096 and policy.file_reads.get() == {}
+    asyncio.run(scenario())
