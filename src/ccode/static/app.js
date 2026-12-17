@@ -97,7 +97,7 @@ const I = {
     scan_history:'扫描历史',
     report_title:'漏洞报告',
     drop_hint:'释放文件以上传分析',
-    drop_sub:'支持图片、二进制、文档等',
+    drop_sub:'支持图片、视频、文档、代码等',
     share:'分享',
     new_thread:'新建对话',
     thread_history:'对话历史',
@@ -288,7 +288,7 @@ const I = {
     scan_history:'Scan History',
     report_title:'Vulnerability Report',
     drop_hint:'Drop files to upload for analysis',
-    drop_sub:'Supports images, binaries, documents, etc.',
+    drop_sub:'Supports images, videos, documents, code, etc.',
     share:'Share',
     new_thread:'New chat',
     thread_history:'Conversation history',
@@ -609,7 +609,7 @@ function renderHistoryList(list, prependTo, threads) {
   window.__ccodeBulkRender = true;
   try {
     batch.forEach(m => {
-      addChatDOM(m.type, m.text, null, m.activity, m.directory);
+      addChatDOM(m.type, m.text, null, m.activity, m.directory, m.media);
       const node = box?.lastElementChild;
       if (m.seq && node) node.dataset.historySeq = m.seq;
       if (first?.parentNode === box && node) box.insertBefore(node, first);
@@ -625,8 +625,18 @@ function renderHistoryList(list, prependTo, threads) {
 
 function threadTitle(messages) {
   const firstUser = (messages || []).find(m => m && (m.type === 'user' || m.t === 'user'));
-  const text = (firstUser && (firstUser.text || firstUser.x)) || (lang === 'zh' ? '新的对话' : 'New conversation');
-  return String(text).replace(/\s+/g, ' ').trim().slice(0, 44) || (lang === 'zh' ? '新的对话' : 'New conversation');
+  let text = (firstUser && (firstUser.text || firstUser.x)) || '';
+  if (!String(text).trim() && Array.isArray(firstUser?.media) && firstUser.media.length) {
+    const firstM = firstUser.media[0];
+    const tag = firstM.kind === 'video'
+      ? (lang === 'zh' ? '[视频] ' : '[Video] ')
+      : firstM.kind === 'audio'
+        ? (lang === 'zh' ? '[音频] ' : '[Audio] ')
+        : (lang === 'zh' ? '[图片] ' : '[Image] ');
+    const extra = firstUser.media.length > 1 ? ` +${firstUser.media.length - 1}` : '';
+    text = tag + (firstM.filename || 'media') + extra;
+  }
+  return String(text || (lang === 'zh' ? '新的对话' : 'New conversation')).replace(/\s+/g, ' ').trim().slice(0, 44) || (lang === 'zh' ? '新的对话' : 'New conversation');
 }
 
 function threadSummary(messages) {
@@ -1059,7 +1069,7 @@ function loadThread(id) {
   window.ccodeOffice?.restore(selectedFileId, found.office_scope);
   if (selectedFileId && uploadedFiles[selectedFileId]) selectFile(selectedFileId);
   lastUserMsg = "";
-  chatHistory = (found.messages || []).map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+  chatHistory = (found.messages || []).map(m => ({type: m.type || m.t, text: m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq, media:m.media}));
   const fromSearch = window.CCodeWorkspace?.closeThreadSearch();
   renderHistoryList(chatHistory);
   saveChatHistory();
@@ -1092,7 +1102,7 @@ function loadChatHistory(threads = readThreads()) {
     const messages = thread ? thread.messages : JSON.parse(localStorage.getItem('cyberfox_chat') || '[]');
     if (!Array.isArray(messages) || !messages.length) throw Error('Empty history');
     conversationId = (thread ? thread.conv_id : localStorage.getItem('cyberfox_conv_id')) || null;
-    chatHistory = messages.map(m => ({type:m.type || m.t, text:m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq}));
+    chatHistory = messages.map(m => ({type:m.type || m.t, text:m.text || m.x || '', activity:m.activity, directory:m.directory, seq:m.seq, media:m.media}));
     selectedFileId = thread?.file_id || null;
     window.ccodeOffice?.restore(selectedFileId, thread?.office_scope);
     renderHistoryList(chatHistory, null, threads);
@@ -1439,6 +1449,7 @@ function providerDisplayName(prov) {
   const zh = typeof lang === 'undefined' || lang === 'zh';
   switch (prov) {
     case 'ollama': return zh ? 'Ollama (本地)' : 'Ollama (Local)';
+    case 'gemini': return 'Google Gemini (API)';
     case 'antigravity': return 'Google Antigravity';
     case 'codex': return 'Codex · ChatGPT';
     case 'claude': return 'Claude · Anthropic';
@@ -1741,8 +1752,12 @@ function updateProviderUI() {
     if ($('cloudModelStatus')) $('cloudModelStatus').textContent = '';
   }
   if (p !== 'ollama') {
-    $('modelCustom').placeholder = (p === 'deepseek') ? 'deepseek-chat' : '输入模型名（或点右侧获取模型）';
+    $('modelCustom').placeholder = (p === 'deepseek') ? 'deepseek-chat'
+      : (p === 'gemini') ? 'gemini-2.5-flash'
+      : '输入模型名（或点右侧获取模型）';
   }
+  window.ccodeRenderComposerMediaTray?.();
+  if (p === 'custom') void window.ccodeSyncCustomVisionPref?.();
 }
 
 window.ccodeSyncCloudModelPicker = function (prov, state) {
@@ -1821,6 +1836,8 @@ function openSettings(focusId) {
   closeSidebar();
   if ($('settingsPanel')) $('settingsPanel').classList.add('open');
   if ($('settingsOverlay')) $('settingsOverlay').classList.add('open');
+  void window.ccodeSyncCustomVisionPref?.();
+  void window.ccodeRefreshMediaCache?.();
   requestAnimationFrame(() => {
     const panel = $('settingsPanel');
     if (!panel?.classList.contains('open') || panel.contains(document.activeElement)) return;
@@ -1937,7 +1954,7 @@ function syncPanelToggle() {
 
 // The right panel uses Codex segmented tabs (Artifacts / Outputs / Sources / Tools).
 // Legacy call sites still pass 'tools' | 'files' | 'runs' — map them onto sections.
-const RB_TAB_TO_SEC = { artifacts: 'artifacts', tools: 'tools', files: 'sources', sources: 'sources', runs: 'outputs', outputs: 'outputs', computer: 'computer' };
+const RB_TAB_TO_SEC = { artifacts: 'artifacts', tools: 'tools', files: 'sources', sources: 'sources', runs: 'outputs', outputs: 'outputs', agents: 'agents', subagents: 'agents', computer: 'computer' };
 
 // Which section the panel is currently showing — drives the rail & tab highlight.
 let rbActiveSec = 'artifacts';
@@ -1964,6 +1981,7 @@ function activateRightbarTab(tab) {
   }
   syncPanelToggle();
   if (sec === 'computer') window.ccodeRefreshComputerPanel?.(true);
+  if (sec === 'agents') window.ccodeRefreshSubagentsPanel?.(true);
 }
 
 function setRightbarSection(sec, collapsed) {
@@ -3067,6 +3085,7 @@ function setupEvents() {
     selectedModel = e.target.value;
     saveSettings();
     updateModelBadge();
+    window.ccodeRenderComposerMediaTray?.();
     if (selectedModel) window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: selectedModel });
   });
 
@@ -3123,6 +3142,97 @@ function setupEvents() {
       window.ccodeRefreshCloudModels?.('custom', true);
     }
   });
+  if ($('customUrlPresets')) {
+    $('customUrlPresets').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-preset-url]');
+      if (!btn) return;
+      const url = btn.dataset.presetUrl || '';
+      const defModel = btn.dataset.presetModel || '';
+      if (url && $('customBaseUrl')) $('customBaseUrl').value = url;
+      if (defModel && $('modelCustom') && !$('modelCustom').value.trim()) $('modelCustom').value = defModel;
+      else if (defModel && $('modelCustom')) $('modelCustom').value = defModel;
+      saveSettings();
+      updateComposerModelLabel();
+      void window.ccodeSyncCustomVisionPref?.();
+      window.ccodeRenderComposerMediaTray?.();
+      window.ccodeRefreshRuntimeCapabilities?.();
+      if ($('apiKey')?.value?.trim()) window.ccodeRefreshCloudModels?.('custom', true);
+      toast((lang === 'zh' ? '已填充接口预设：' : 'Applied preset: ') + btn.textContent.trim(), 'ok');
+    });
+  }
+  async function syncCustomVisionPref() {
+    if (selectedProvider !== 'custom') return;
+    const sel = $('customVisionMode');
+    const hint = $('customVisionHint');
+    const base = $('customBaseUrl')?.value?.trim() || '';
+    const mod = $('modelCustom')?.value?.trim() || selectedModel || '';
+    if (!sel || !mod) return;
+    try {
+      const r = await fetch('/api/media/vision-pref?base_url=' + encodeURIComponent(base) + '&model=' + encodeURIComponent(mod));
+      if (!r.ok) return;
+      const d = await r.json();
+      sel.value = d.mode || 'auto';
+      window.ccodeSetCustomVisionEffective?.(Boolean(d.effective));
+      if (hint) {
+        const zh = lang === 'zh';
+        if (d.mode === 'force_on') hint.textContent = zh ? '已强制启用 image_url 原生视觉直传' : 'Forced image_url vision ON';
+        else if (d.mode === 'force_off') hint.textContent = zh ? '已强制关闭视觉直传，图片将走本机 OCR' : 'Forced OCR-only fallback';
+        else if (d.learned === false) hint.textContent = zh ? '已自动学习：该模型拒绝 image_url，已记住直接回退 OCR（可切换强制启用）' : 'Learned: model rejects image_url (auto OCR)';
+        else if (d.learned === true) hint.textContent = zh ? '已自动学习：该模型支持 image_url 原生视觉' : 'Learned: native image_url supported';
+        else hint.textContent = d.hinted ? (zh ? '模型名含视觉标识，将直接启用原生识图' : 'Vision model detected') : (zh ? '首次发图自动探测，不支持时无痛回退并记住' : 'Auto-probed on first image turn');
+      }
+      window.ccodeRenderComposerMediaTray?.();
+    } catch {}
+  }
+  window.ccodeSyncCustomVisionPref = syncCustomVisionPref;
+  $('customVisionMode')?.addEventListener('change', async () => {
+    const sel = $('customVisionMode');
+    const base = $('customBaseUrl')?.value?.trim() || '';
+    const mod = $('modelCustom')?.value?.trim() || selectedModel || '';
+    if (!sel || !mod) return;
+    try {
+      const r = await fetch('/api/media/vision-pref', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ base_url: base, model: mod, mode: sel.value }),
+      });
+      if (r.ok) {
+        await syncCustomVisionPref();
+        window.ccodeRefreshRuntimeCapabilities?.();
+        toast(lang === 'zh' ? '已保存当前模型视觉直传策略' : 'Saved model vision policy', 'ok');
+      }
+    } catch {}
+  });
+  async function refreshMediaCacheStatus() {
+    const status = $('mediaCacheStatus');
+    if (!status) return;
+    try {
+      const r = await fetch('/api/media/cache');
+      if (!r.ok) return;
+      const d = await r.json();
+      const cnt = Number(d.files || 0);
+      const sz = typeof fmtSize === 'function' ? fmtSize(Number(d.bytes || 0)) : `${d.bytes || 0} B`;
+      status.textContent = lang === 'zh'
+        ? (cnt ? `当前本地媒体缓存：${cnt} 个文件（${sz}）` : '当前本地媒体缓存为空（0 B）')
+        : (cnt ? `Local media cache: ${cnt} files (${sz})` : 'Local media cache is empty (0 B)');
+    } catch {}
+  }
+  window.ccodeRefreshMediaCache = refreshMediaCacheStatus;
+  $('mediaCacheClearBtn')?.addEventListener('click', async () => {
+    const btn = $('mediaCacheClearBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch('/api/media/cache', { method: 'DELETE' });
+      const d = r.ok ? await r.json() : {};
+      const freed = typeof fmtSize === 'function' ? fmtSize(Number(d.freed_bytes || 0)) : '0 B';
+      toast(lang === 'zh' ? `已清理 ${d.removed_files || 0} 个媒体缓存文件（释放 ${freed}）` : `Cleared ${d.removed_files || 0} cached media files (${freed})`, 'ok');
+      await refreshMediaCacheStatus();
+    } catch (err) {
+      toast((lang === 'zh' ? '清理失败：' : 'Clear failed: ') + (err?.message || ''), 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
   if ($('cloudFetchModelsBtn')) {
     $('cloudFetchModelsBtn').addEventListener('click', async () => {
       const typedKey = $('apiKey')?.value?.trim() || '';
@@ -3147,9 +3257,10 @@ function setupEvents() {
   $('maxSteps').addEventListener('input', saveSettings);
   $('proxyUrl').addEventListener('input', saveSettings);
   $('playbookSelect').addEventListener('change', saveSettings);
-  $('modelCustom').addEventListener('input', function() { selectedModel = this.value; saveSettings(); updateModelBadge(); });
+  $('modelCustom').addEventListener('input', function() { selectedModel = this.value; saveSettings(); updateModelBadge(); window.ccodeRenderComposerMediaTray?.(); });
   $('modelCustom').addEventListener('change', function() {
     const val = this.value.trim();
+    if (selectedProvider === 'custom') void window.ccodeSyncCustomVisionPref?.();
     if (val) window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: val });
   });
   $('maxOutputTokens')?.addEventListener('change', () => {
@@ -3373,15 +3484,25 @@ function estimateComposerTokens(text) {
 function updateComposerStatus(label) {
   const send = $('sendBtn');
   const stoppable = chatRequestActive || !!activeRunId;
-  const hasText=!!$('userInput')?.value.trim();
-  const mode=stoppable ? (hasText?'queue':'stop') : 'send';
+  const hasText = !!$('userInput')?.value.trim();
+  const mediaItems = typeof globalThis.ccodeGetComposerMediaItems === 'function' ? globalThis.ccodeGetComposerMediaItems() : [];
+  const hasMedia = mediaItems.length > 0;
+  const hasPayload = hasText || hasMedia;
+  const mode = stoppable ? (hasText ? 'queue' : 'stop') : 'send';
   if (send) {
-    send.disabled = !hasText && !stoppable;
+    send.disabled = !hasPayload && !stoppable;
     const modeChanged = send.dataset.mode !== mode;
-    send.dataset.mode=mode;
-    send.setAttribute('aria-label',mode==='stop'?(lang==='zh'?'停止生成':'Stop generating'):mode==='queue'?(lang==='zh'?'追加问题':'Queue question'):(lang==='zh'?'发送消息':'Send message'));
-    send.title=send.getAttribute('aria-label');
-    if (modeChanged || !send.firstElementChild) send.innerHTML=mode==='stop'?'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>':'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
+    send.dataset.mode = mode;
+    const sendLabel = mode === 'stop'
+      ? (lang === 'zh' ? '停止生成' : 'Stop generating')
+      : mode === 'queue'
+        ? (lang === 'zh' ? '追加问题' : 'Queue question')
+        : (!hasText && hasMedia
+          ? (lang === 'zh' ? '直接发送图片 / 视频 (Enter)' : 'Send media directly (Enter)')
+          : (lang === 'zh' ? '发送消息' : 'Send message'));
+    send.setAttribute('aria-label', sendLabel);
+    send.title = sendLabel;
+    if (modeChanged || !send.firstElementChild) send.innerHTML = mode === 'stop' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
   }
   if ($('composerStopBtn')) $('composerStopBtn').hidden=!(stoppable && hasText);
   const showHint = chatRequestActive && hasText;
@@ -3999,7 +4120,7 @@ function updateConnectionStatus(state, message) {
       : selectedProvider === 'antigravity' ? $('agyStatus').textContent
       : selectedProvider === 'claude' ? ($('claudeStatus')?.textContent || t('model_missing'))
       : t('model_missing');
-  } else if (selectedProvider === 'deepseek' && !hasProviderKey(selectedProvider)) {
+  } else if (['deepseek', 'gemini', 'openai'].includes(selectedProvider) && !hasProviderKey(selectedProvider)) {
     nextState = 'warn';
     nextMessage = t('key_missing');
   }
@@ -4106,17 +4227,18 @@ window.ccodeRefreshRuntimeCapabilities = async function () {
     badge.className = 'cap-health-badge' + (meta.cls ? ' ' + meta.cls : '');
     badge.textContent = healthLabel;
 
+    const caps = data.capabilities || {};
     const labels = [
       ['streaming_chat', zh ? '流式聊天' : 'Streaming'],
       ['reasoning_summary', zh ? '推理摘要' : 'Reasoning'],
       ['file_read', zh ? '文件读取' : 'File Read'],
       ['office_analysis', zh ? '办公文档' : 'Office Docs'],
       ['image_understanding', zh ? '图片理解' : 'Vision'],
+      ...(caps.video_understanding ? [['video_understanding', zh ? '视频理解' : 'Video']] : []),
       ['desktop_control', zh ? '桌面操控' : 'Computer Use'],
       ['multi_agent', zh ? '多 Agent' : 'Multi-Agent'],
       ['sandbox_isolation', zh ? '沙箱边界' : 'Sandbox'],
     ];
-    const caps = data.capabilities || {};
     const reasonGroups = new Map();
     grid.replaceChildren();
     for (const [key, label] of labels) {
@@ -4197,11 +4319,17 @@ async function loadModels() {
     if (version !== modelLoadVersion || prov !== selectedProvider) return;
     if (d.live === false) throw Error('offline');
     $('modelSelect').innerHTML = '';
+    const visionMap = {};
     (d.models || []).forEach(m => {
       const o = document.createElement('option');
-      o.value = m.name; o.textContent = m.running ? m.name + ' (running)' : m.name;
+      o.value = m.name;
+      if (typeof m.vision === 'boolean') visionMap[m.name] = m.vision;
+      const visTag = m.vision ? ' 👁' : '';
+      o.textContent = (m.running ? m.name + ' (running)' : m.name) + visTag;
       $('modelSelect').appendChild(o);
     });
+    window.ccodeSetOllamaVisionMap?.(visionMap);
+    window.ccodeRenderComposerMediaTray?.();
     if (d.models && d.models.length > 0) {
       selectedModel = d.models.some(m => m.name === preferred) ? preferred : d.models[0].name;
       $('modelSelect').value = selectedModel;
@@ -5112,20 +5240,23 @@ async function loadRunHistory() {
 }
 
 // ---- Chat Rendering ----
-function addChat(type, text, id) {
+function addChat(type, text, id, extra) {
   window.CcodeHistoryPages?.returnLatest();
   if (type === 'agent' && harnessTurn && !harnessTurn.committed) { harnessTurn.answer(text); return; }
   // Save to history (skip temporary/working messages)
   let trimmed = false;
   if (text == null) text = '';
   text = String(text);
-  if (text && text !== '_Typing..._' && !text.includes('_正在提取') && !text.includes('_Extracting')) {
-    chatHistory.push({type: type, text: text});
+  const media = Array.isArray(extra?.media) && extra.media.length ? extra.media : null;
+  if ((text || media) && text !== '_Typing..._' && !text.includes('_正在提取') && !text.includes('_Extracting')) {
+    const entry = { type: type, text: text };
+    if (media) entry.media = media;
+    chatHistory.push(entry);
     if (chatHistory.length > 400) { chatHistory.splice(0, chatHistory.length - 400); trimmed = true; }
     saveChatHistory();
   }
   if (trimmed) { renderHistoryList(chatHistory); return; }
-  addChatDOM(type, text, id);
+  addChatDOM(type, text, id, null, null, media);
 }
 
 function formatUserMessageHtml(text) {
@@ -5152,7 +5283,50 @@ function formatUserMessageHtml(text) {
   return out;
 }
 
-function addChatDOM(type, text, id, activity, directory) {
+function formatUserMediaHtml(media) {
+  if (!Array.isArray(media) || !media.length) return '';
+  const imgItems = media.filter(m => m && m.kind !== 'video' && m.kind !== 'audio');
+  const cls = media.length === 1 ? 'user-media-grid is-single' : 'user-media-grid is-multi';
+  const zh = typeof lang === 'undefined' || lang === 'zh';
+  let imgIdx = 0;
+  const cards = media.map(m => {
+    const fid = String(m.file_id || '');
+    const rawUrl = String(m.url || (fid ? '/api/files/' + encodeURIComponent(fid) + '/raw' : ''));
+    const name = String(m.filename || 'media');
+    const needsCompat = Boolean(m.compat_preview) || /\.(heic|heif|tif|tiff|bmp)$/i.test(name);
+    const compatUrl = needsCompat ? (rawUrl + (rawUrl.includes('?') ? '&compat=1' : '?compat=1')) : rawUrl;
+    const thumbUrl = String(m.thumb_url || (fid ? '/api/files/' + encodeURIComponent(fid) + '/thumb' : compatUrl));
+    const reattachBtn = fid
+      ? '<button type="button" class="user-media-reattach" data-reattach-media="' + esc(fid) + '" title="' + esc(zh ? '再次引用到输入框' : 'Attach to composer') + '">' + (zh ? '+ 引用' : '+ Reuse') + '</button>'
+      : '';
+    if (m.kind === 'video') {
+      const poster = String(m.poster_url || (fid ? '/api/files/' + encodeURIComponent(fid) + '/poster' : ''));
+      const dur = m.duration_s ? `${Math.floor(m.duration_s / 60)}:${String(Math.round(m.duration_s % 60)).padStart(2, '0')}` : '';
+      return '<div class="user-media-video-card">' +
+        '<video class="user-media-video" controls preload="metadata" playsinline' + (poster ? ' poster="' + esc(poster) + '"' : '') + ' src="' + esc(rawUrl) + '"></video>' +
+        '<div class="user-media-meta"><span>' + esc(name) + '</span>' + (dur ? '<em>' + esc(dur) + '</em>' : '') + reattachBtn + '</div>' +
+      '</div>';
+    }
+    if (m.kind === 'audio') {
+      const dur = m.duration_s ? `${Math.floor(m.duration_s / 60)}:${String(Math.round(m.duration_s % 60)).padStart(2, '0')}` : '';
+      return '<div class="user-media-audio-card">' +
+        '<div class="user-media-audio-head"><span class="uma-ico" aria-hidden="true">♪</span><span class="uma-name">' + esc(name) + '</span>' + (dur ? '<em>' + esc(dur) + '</em>' : '') + reattachBtn + '</div>' +
+        '<audio class="user-media-audio" controls preload="metadata" src="' + esc(rawUrl) + '"></audio>' +
+      '</div>';
+    }
+    const thisIdx = imgIdx++;
+    const previewSrc = media.length > 1 ? thumbUrl : compatUrl;
+    return '<div class="user-media-img-wrap">' +
+      '<button type="button" class="user-media-img-btn" data-lightbox-img="' + esc(compatUrl) + '" data-lightbox-raw="' + esc(rawUrl) + '" data-lightbox-cap="' + esc(name) + '" data-lightbox-idx="' + thisIdx + '" title="' + esc(name) + '">' +
+        '<img class="user-media-img" src="' + esc(previewSrc) + '" alt="' + esc(name) + '" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src=\'' + esc(compatUrl) + '\';}">' +
+      '</button>' +
+      reattachBtn +
+    '</div>';
+  }).join('');
+  return '<div class="' + cls + '" data-img-count="' + imgItems.length + '">' + cards + '</div>';
+}
+
+function addChatDOM(type, text, id, activity, directory, media) {
   if (type === "agent" && (activity?.task_id || activity?.steps?.length || activity?.verification || activity?.changes?.length || directory)) { renderSavedHarness(text, activity, directory); return; }
   if (text == null || text === undefined) text = '';
   text = String(text);
@@ -5163,7 +5337,32 @@ function addChatDOM(type, text, id, activity, directory) {
   el.dataset.rawText = text;
 
   if (type === 'user') {
-    el.innerHTML = '<div class="b">' + formatUserMessageHtml(text) + '</div>';
+    const mediaHtml = formatUserMediaHtml(media);
+    const textHtml = text ? '<div class="b">' + formatUserMessageHtml(text) + '</div>' : '';
+    el.innerHTML = mediaHtml + textHtml;
+    if (mediaHtml) {
+      el.classList.add('has-media');
+      el.addEventListener('click', (ev) => {
+        const reBtn = ev.target.closest('[data-reattach-media]');
+        if (reBtn && typeof globalThis.ccodeReattachMedia === 'function') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          globalThis.ccodeReattachMedia(reBtn.dataset.reattachMedia);
+          return;
+        }
+        const imgBtn = ev.target.closest('[data-lightbox-img]');
+        if (imgBtn && typeof globalThis.ccodeOpenImageLightbox === 'function') {
+          const allBtns = Array.from(el.querySelectorAll('[data-lightbox-img]'));
+          const gallery = allBtns.map(b => ({
+            src: b.dataset.lightboxImg,
+            rawSrc: b.dataset.lightboxRaw || b.dataset.lightboxImg,
+            caption: b.dataset.lightboxCap || '',
+          }));
+          const startIdx = Math.max(0, allBtns.indexOf(imgBtn));
+          globalThis.ccodeOpenImageLightbox(imgBtn.dataset.lightboxImg, imgBtn.dataset.lightboxCap || '', { items: gallery, index: startIdx });
+        }
+      });
+    }
   } else if (type === 'system') {
     if (isModelError(text)) {
       el.className = 'msg err-card';
@@ -5202,6 +5401,7 @@ function addChatDOM(type, text, id, activity, directory) {
 
 function addMessageTools(el, type, text, ts) {
   if (!el || type === 'system' || type === 'action') return;
+  if (type === 'user' && !String(text || '').trim()) return;
   const tools = document.createElement('div');
   tools.className = 'msg-tools';
   const stamp = type === 'agent' ? '<span class="msg-time" data-ts="' + Number(ts || Date.now()) + '">' + esc(fmtRunTime(ts || Date.now())) + '</span>' : '';

@@ -108,9 +108,10 @@ def connect_sqlite(path: str | Path, timeout: float = 10.0) -> sqlite3.Connectio
 
 # ─── Encrypted Local Provider API Key Vault ─────────────────────────────────
 
-_CREDENTIAL_PROVIDERS = ("openai", "deepseek", "groq", "custom")
+_CREDENTIAL_PROVIDERS = ("openai", "gemini", "deepseek", "groq", "custom")
 _PROVIDER_ENV_KEYS = {
     "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "groq": "GROQ_API_KEY",
 }

@@ -123,9 +123,16 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
     "openai": {
         "label": "OpenAI",
         "base_url": "https://api.openai.com/v1",
-        "default_model": "gpt-4o-mini",
+        "default_model": "gpt-4o",
         "needs_key": True,
         "env_key": "OPENAI_API_KEY",
+    },
+    "gemini": {
+        "label": "Google Gemini",
+        "base_url": "https://generativelanguage.googleapis.com",
+        "default_model": "gemini-2.5-flash",
+        "needs_key": True,
+        "env_key": "GEMINI_API_KEY",
     },
     "groq": {
         "label": "Groq",
@@ -151,7 +158,8 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
 
 # Models advertised when a provider does not expose a listing endpoint.
 CLOUD_MODELS: dict[str, list[str]] = {
-    "openai":   ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini", "gpt-4-turbo"],
+    "openai":   ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "o3", "o4-mini"],
+    "gemini":   ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-2.5-flash-lite"],
     "groq":     ["llama-3.3-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it", "llama-3.1-8b-instant"],
     "deepseek": ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
     "custom":   ["default"],
@@ -605,19 +613,35 @@ class OllamaProvider(LLMProvider):
         self._record_usage(data)
         return data.get("response", "").strip()
 
+    def _normalize_ollama_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Attach native Ollama 'images': [base64, ...] on user messages carrying a MediaBundle."""
+        from ccode.multimodal import OLLAMA_VISION_RE
+        can_vision = bool(OLLAMA_VISION_RE.search(self.model or ""))
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            item = {k: v for k, v in m.items() if k != "_media_bundle"}
+            bundle = m.get("_media_bundle")
+            if bundle is not None and can_vision and hasattr(bundle, "all_visual_images"):
+                imgs = [im.b64 for im in bundle.all_visual_images()[:8] if getattr(im, "b64", "")]
+                if imgs:
+                    item["images"] = imgs
+            out.append(item)
+        return out
+
     async def chat_tools(self, messages: list[dict[str, Any]],
                          tools: list[dict[str, Any]]) -> dict[str, Any]:
-        """Native tool calling through /api/chat."""
+        """Native tool calling & multimodal vision through /api/chat."""
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
-            "tools": tools,
+            "messages": self._normalize_ollama_messages(messages),
             "stream": False,
             "keep_alive": "15m",
-            "options": {"temperature": 0.1, "num_predict": budget},
+            "options": {"temperature": 0.1 if tools else 0.7, "num_predict": budget},
         }
+        if tools:
+            payload["tools"] = tools
         think_flag = self._ollama_think_param()
         if think_flag is not None:
             payload["think"] = think_flag
@@ -647,17 +671,18 @@ class OllamaProvider(LLMProvider):
 
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
-        """Stream native tool-calling turns through /api/chat."""
+        """Stream native tool-calling & multimodal vision turns through /api/chat."""
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
-            "tools": tools,
+            "messages": self._normalize_ollama_messages(messages),
             "stream": True,
             "keep_alive": "15m",
-            "options": {"temperature": 0.1, "num_predict": budget},
+            "options": {"temperature": 0.1 if tools else 0.7, "num_predict": budget},
         }
+        if tools:
+            payload["tools"] = tools
         think_flag = self._ollama_think_param()
         if think_flag is not None:
             payload["think"] = think_flag
@@ -710,6 +735,8 @@ class OllamaProvider(LLMProvider):
                     return
 
     async def list_models(self) -> list[dict[str, Any]]:
+        from ccode.multimodal import OLLAMA_VISION_RE, get_ollama_vision_capability, set_ollama_vision_capability
+
         now = time.monotonic()
         if make_client is _DEFAULT_MAKE_CLIENT:
             cached = _OLLAMA_MODELS_CACHE.get(self.base_url)
@@ -717,6 +744,7 @@ class OllamaProvider(LLMProvider):
                 return list(cached[1])
         installed: list[dict[str, Any]] = []
         running: set[str] = set()
+        vision_map: dict[str, bool] = {}
         async with client_session(self.base_url, timeout=8) as client:
             tags_task = client.get(f"{self.base_url}/api/tags", timeout=8)
             ps_task = client.get(f"{self.base_url}/api/ps", timeout=8)
@@ -732,15 +760,57 @@ class OllamaProvider(LLMProvider):
                 raise LlmError(f"cannot reach Ollama: {error}") from error
             if not isinstance(ps_res, Exception) and ps_res.status_code == 200:
                 running = {m.get("name") for m in ps_res.json().get("models", []) if m.get("name")}
-        models = [
-            {
-                "name": item.get("name"),
-                "running": item.get("name") in running,
+
+            # Probe Ollama /api/show capabilities (cached) so UI & backend know true vision support
+            to_probe: list[str] = []
+            for item in installed:
+                mname = str(item.get("name") or "")
+                if not mname:
+                    continue
+                known = get_ollama_vision_capability(mname)
+                if known is not None:
+                    vision_map[mname] = known
+                elif len(to_probe) < 12:
+                    to_probe.append(mname)
+
+            async def _probe_one(model_name: str) -> tuple[str, bool | None]:
+                try:
+                    resp = await client.post(f"{self.base_url}/api/show", json={"name": model_name}, timeout=2.5)
+                    if resp.status_code == 200:
+                        body = resp.json() or {}
+                        caps = body.get("capabilities")
+                        if isinstance(caps, list):
+                            return model_name, any(str(c).lower() == "vision" for c in caps)
+                        details = body.get("details") or {}
+                        fams = [str(f).lower() for f in (details.get("families") or [])]
+                        if any("clip" in f or "mllama" in f or "vl" in f or "vision" in f for f in fams):
+                            return model_name, True
+                except Exception:
+                    pass
+                return model_name, None
+
+            if to_probe:
+                probed_results = await asyncio.gather(*(_probe_one(n) for n in to_probe), return_exceptions=True)
+                for res in probed_results:
+                    if isinstance(res, tuple):
+                        mname, cap = res
+                        if cap is not None:
+                            set_ollama_vision_capability(mname, cap)
+                            vision_map[mname] = cap
+
+        models = []
+        for item in installed:
+            mname = item.get("name")
+            if not mname:
+                continue
+            has_vision = vision_map[mname] if mname in vision_map else bool(OLLAMA_VISION_RE.search(str(mname)))
+            models.append({
+                "name": mname,
+                "running": mname in running,
                 "size": item.get("size"),
                 "modified_at": item.get("modified_at"),
-            }
-            for item in installed if item.get("name")
-        ]
+                "vision": has_vision,
+            })
         models.sort(key=lambda item: (not item["running"], item["name"]))
         if make_client is _DEFAULT_MAKE_CLIENT:
             _OLLAMA_MODELS_CACHE[self.base_url] = (now, models)
@@ -829,31 +899,139 @@ class OpenAICompatProvider(LLMProvider):
         self._record_usage(data)
         return (data["choices"][0]["message"].get("content") or "").strip()
 
+    def _normalize_openai_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert user messages carrying a MediaBundle into OpenAI multimodal content arrays (image_url)."""
+        from ccode.multimodal import get_custom_vision_pref
+
+        allow_vision = self.provider_id != "deepseek"
+        if self.provider_id == "custom":
+            allow_vision = bool(get_custom_vision_pref(self.base_url, self.model)["effective"])
+        if not allow_vision and any(m.get("_media_bundle") is not None for m in messages):
+            return self._flatten_multimodal_messages(messages)
+
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            item = {k: v for k, v in m.items() if k not in {"_media_bundle", "_media_progress"}}
+            bundle = m.get("_media_bundle")
+            if bundle is not None and allow_vision and hasattr(bundle, "all_visual_images"):
+                visuals = bundle.all_visual_images()[:8]
+                if visuals and isinstance(item.get("content"), str):
+                    parts: list[dict[str, Any]] = [{"type": "text", "text": item["content"]}]
+                    for im in visuals:
+                        if getattr(im, "b64", ""):
+                            lbl = getattr(im, "label", "")
+                            if lbl:
+                                prefix = "Video frame @ " if im.source_kind == "video_frame" else ""
+                                parts.append({"type": "text", "text": f"[{prefix}{lbl}]"})
+                            detail_val = getattr(im, "detail", None) or getattr(bundle, "detail", "auto") or "auto"
+                            parts.append({
+                                "type": "image_url",
+                                "image_url": {"url": im.data_url, "detail": detail_val},
+                            })
+                    item["content"] = parts
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _has_multimodal_parts(payload_messages: list[dict[str, Any]]) -> bool:
+        for m in payload_messages:
+            content = m.get("content")
+            if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+                return True
+        return False
+
+    @staticmethod
+    def _strip_image_detail(payload_messages: list[dict[str, Any]]) -> bool:
+        stripped = False
+        for m in payload_messages:
+            content = m.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    iu = part.get("image_url")
+                    if isinstance(iu, dict) and "detail" in iu:
+                        iu.pop("detail", None)
+                        stripped = True
+        return stripped
+
+    @staticmethod
+    def _is_multimodal_rejected(status_code: int, raw_err: str) -> bool:
+        if status_code not in {400, 422}:
+            return False
+        return bool(re.search(
+            r"image_url|image\s*(?:input|content|format|not\s+support|unsupport)|"
+            r"does\s+not\s+support\s+(?:image|vision|multimodal)|"
+            r"vision\s+not\s+supported|multimodal|invalid\s+(?:content|message\s+content)|"
+            r"content\b.{0,40}(?:must\s+be\s+a?\s*string|expected\s+a?\s*string|string\s+type)|"
+            r"不支持图片|不支持图像|不支持多模态|仅支持文本",
+            raw_err or "",
+            re.IGNORECASE,
+        ))
+
+    def _flatten_multimodal_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Downgrade multimodal user messages to plain text + local OCR/metadata if a custom API rejects image_url."""
+        from ccode.multimodal import build_fallback_media_context
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            item = {k: v for k, v in m.items() if k != "_media_bundle"}
+            bundle = m.get("_media_bundle")
+            if bundle is not None and getattr(bundle, "has_media", False):
+                fallback = build_fallback_media_context(bundle)
+                note = (
+                    f"[注：当前接口模型 {self.model} 不支持 image_url 视觉直传，已自动回退本机 OCR 与媒体元数据分析。"
+                    "如需原生像素识图，请切换支持视觉的模型（如 glm-4v-plus / qwen-vl / gpt-4o / gemini-2.5-flash）。]\n"
+                )
+                base_text = str(item.get("content") or "")
+                item["content"] = (base_text + "\n\n" + note + fallback).strip()
+            out.append(item)
+        return out
+
     async def chat_tools(self, messages: list[dict[str, Any]],
                          tools: list[dict[str, Any]]) -> dict[str, Any]:
-        """Native tool calling through OpenAI-compatible /chat/completions."""
+        """Native tool calling & multimodal vision through OpenAI-compatible /chat/completions."""
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._normalize_openai_messages(messages),
             "temperature": 0.1 if tools else 0.7,
             **self._completion_limit(mode),
         }
         if tools:
             payload["tools"] = tools
-        try:
-            response = await self._post_with_retry(
-                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
-                timeout=TEXT_TIMEOUT)
-        except LlmError as exc:
-            clamped = self._clamp_max_tokens_from_error(payload, str(exc))
-            if clamped is None:
+        flattened_vision = False
+        response = None
+        for retry_attempt in range(4):
+            try:
+                response = await self._post_with_retry(
+                    f"{self.base_url}/chat/completions", payload, headers=self._headers(),
+                    timeout=TEXT_TIMEOUT)
+                break
+            except LlmError as exc:
+                if retry_attempt >= 3:
+                    raise
+                clamped = self._clamp_max_tokens_from_error(payload, str(exc))
+                if clamped is not None:
+                    budget = clamped
+                    continue
+                cause = exc.__cause__
+                status = cause.response.status_code if isinstance(cause, httpx.HTTPStatusError) else 0
+                raw_err = cause.response.text if isinstance(cause, httpx.HTTPStatusError) else str(exc)
+                if status in {400, 422} and self._strip_image_detail(payload["messages"]):
+                    continue
+                if not flattened_vision and self._has_multimodal_parts(payload["messages"]) and self._is_multimodal_rejected(status, raw_err):
+                    if self.provider_id == "custom":
+                        from ccode.multimodal import record_custom_vision_outcome
+                        record_custom_vision_outcome(self.base_url, self.model, False)
+                    payload["messages"] = self._flatten_multimodal_messages(messages)
+                    flattened_vision = True
+                    continue
                 raise
-            budget = clamped
-            response = await self._post_with_retry(
-                f"{self.base_url}/chat/completions", payload, headers=self._headers(),
-                timeout=TEXT_TIMEOUT)
+        assert response is not None
+        if self.provider_id == "custom" and not flattened_vision and self._has_multimodal_parts(payload["messages"]):
+            from ccode.multimodal import record_custom_vision_outcome
+            record_custom_vision_outcome(self.base_url, self.model, True)
         data = response.json()
         check_generation(data, mode, budget=budget)
         self._record_usage(data)
@@ -868,12 +1046,12 @@ class OpenAICompatProvider(LLMProvider):
 
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
-        """Stream native tool-calling turns through OpenAI-compatible /chat/completions."""
+        """Stream native tool-calling & multimodal vision turns through OpenAI-compatible /chat/completions."""
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._normalize_openai_messages(messages),
             "stream": True,
             "temperature": 0.1 if tools else 0.7,
             **self._completion_limit(mode),
@@ -885,23 +1063,36 @@ class OpenAICompatProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
         endpoint = f"{self.base_url}/chat/completions"
+        flattened_vision = False
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            for retry_attempt in range(3):
+            for retry_attempt in range(4):
                 async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
                     if response.status_code >= 400:
                         raw_err = (await response.aread()).decode("utf-8", errors="ignore")
-                        if retry_attempt < 2 and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                        if retry_attempt < 3 and "reasoning_effort" in payload and response.status_code in {400, 422}:
                             payload.pop("reasoning_effort", None)
                             continue
-                        if retry_attempt < 2 and response.status_code in {400, 422}:
+                        if retry_attempt < 3 and response.status_code in {400, 422}:
                             clamped = self._clamp_max_tokens_from_error(payload, raw_err)
                             if clamped is not None:
                                 budget = clamped
+                                continue
+                            if self._strip_image_detail(payload["messages"]):
+                                continue
+                            if not flattened_vision and self._has_multimodal_parts(payload["messages"]) and self._is_multimodal_rejected(response.status_code, raw_err):
+                                if self.provider_id == "custom":
+                                    from ccode.multimodal import record_custom_vision_outcome
+                                    record_custom_vision_outcome(self.base_url, self.model, False)
+                                payload["messages"] = self._flatten_multimodal_messages(messages)
+                                flattened_vision = True
                                 continue
                         try:
                             response.raise_for_status()
                         except httpx.HTTPStatusError as error:
                             raise format_provider_error(error, self.provider_id) from error
+                    if self.provider_id == "custom" and not flattened_vision and self._has_multimodal_parts(payload["messages"]):
+                        from ccode.multimodal import record_custom_vision_outcome
+                        record_custom_vision_outcome(self.base_url, self.model, True)
                     if "application/json" in response.headers.get("content-type", ""):
                         data = json.loads(await response.aread())
                         check_generation(data, mode, budget=budget)
@@ -1098,6 +1289,297 @@ class OpenAICompatProvider(LLMProvider):
         return headers
 
 
+# ---- Native Google Gemini Provider (Multimodal Images + Native Video via inline_data & Files API) ----
+
+def _sanitize_gemini_schema(schema: Any) -> Any:
+    """Strip JSON Schema keys Gemini functionDeclarations rejects (e.g. additionalProperties)."""
+    if isinstance(schema, list):
+        return [_sanitize_gemini_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for k, v in schema.items():
+        if k in {"additionalProperties", "$schema", "default", "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"}:
+            continue
+        out[k] = _sanitize_gemini_schema(v)
+    return out
+
+
+class GeminiProvider(LLMProvider):
+    """Native Google Gemini API client supporting inline images, Files API native video, streaming & tool calls."""
+
+    def __init__(self, model: str, base_url: str = "https://generativelanguage.googleapis.com",
+                 api_key: str = "", provider_id: str = "gemini", **kwargs: Any):
+        clean = (base_url or "https://generativelanguage.googleapis.com").strip().rstrip("/")
+        if clean.endswith("/v1beta"):
+            clean = clean[:-7]
+        super().__init__(model=model, base_url=clean, api_key=api_key, provider_id=provider_id, **kwargs)
+
+    def _model_path(self) -> str:
+        m = (self.model or "gemini-2.5-flash").strip()
+        return m if m.startswith("models/") else f"models/{m}"
+
+    def _record_gemini_usage(self, data: dict[str, Any]) -> None:
+        meta = data.get("usageMetadata")
+        if not isinstance(meta, dict):
+            return
+        pt = int(meta.get("promptTokenCount") or 0)
+        ct = int(meta.get("candidatesTokenCount") or 0)
+        cached = int(meta.get("cachedContentTokenCount") or 0)
+        self.usage["prompt_tokens"] = self.usage.get("prompt_tokens", 0) + pt
+        self.usage["completion_tokens"] = self.usage.get("completion_tokens", 0) + ct
+        self.usage["total_tokens"] = self.usage.get("total_tokens", 0) + pt + ct
+        if cached:
+            self.usage["cached_tokens"] = self.usage.get("cached_tokens", 0) + cached
+
+    async def _build_gemini_payload(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        temperature: float = 0.7,
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        from ccode.multimodal import gemini_prepare_media_part
+
+        sys_parts: list[str] = []
+        contents: list[dict[str, Any]] = []
+
+        for m in messages:
+            role = str(m.get("role") or "user")
+            if role == "system":
+                txt = str(m.get("content") or "").strip()
+                if txt:
+                    sys_parts.append(txt)
+                continue
+
+            if role == "tool":
+                fn_name = str(m.get("name") or "tool")
+                parts = [{"functionResponse": {"name": fn_name, "response": {"output": str(m.get("content") or "")}}}]
+                contents.append({"role": "user", "parts": parts})
+                continue
+
+            gem_role = "model" if role == "assistant" else "user"
+            parts = []
+            bundle = m.get("_media_bundle")
+            progress_cb = m.get("_media_progress")
+            if bundle is not None and gem_role == "user":
+                for im in getattr(bundle, "images", [])[:8]:
+                    if getattr(im, "b64", ""):
+                        if getattr(im, "label", ""):
+                            parts.append({"text": f"[{im.filename} · {im.label}]"})
+                        parts.append({"inline_data": {"mime_type": im.mime_type, "data": im.b64}})
+                for vid in getattr(bundle, "videos", [])[:2]:
+                    if getattr(vid, "path", None) and vid.path.is_file():
+                        vid_part = await gemini_prepare_media_part(
+                            vid.path,
+                            mime_type=vid.mime_type,
+                            api_key=self.api_key,
+                            base_url=self.base_url,
+                            sha256=getattr(vid, "sha256", ""),
+                            on_progress=progress_cb,
+                        )
+                        parts.append(vid_part)
+                for aud in getattr(bundle, "audios", [])[:2]:
+                    if getattr(aud, "path", None) and aud.path.is_file():
+                        aud_part = await gemini_prepare_media_part(
+                            aud.path,
+                            mime_type=aud.mime_type,
+                            api_key=self.api_key,
+                            base_url=self.base_url,
+                            sha256=getattr(aud, "sha256", ""),
+                            on_progress=progress_cb,
+                        )
+                        parts.append(aud_part)
+
+            txt = str(m.get("content") or "")
+            if txt:
+                parts.append({"text": txt})
+
+            for tc in (m.get("tool_calls") or []):
+                fn = tc.get("function") if isinstance(tc, dict) else None
+                if isinstance(fn, dict) and fn.get("name"):
+                    raw_args = fn.get("arguments") or {}
+                    if isinstance(raw_args, str):
+                        try:
+                            raw_args = json.loads(raw_args)
+                        except ValueError:
+                            raw_args = {}
+                    parts.append({"functionCall": {"name": str(fn["name"]), "args": raw_args if isinstance(raw_args, dict) else {}}})
+
+            if not parts:
+                continue
+            if contents and contents[-1]["role"] == gem_role:
+                contents[-1]["parts"].extend(parts)
+            else:
+                contents.append({"role": gem_role, "parts": parts})
+
+        if not contents:
+            contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
+
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "temperature": temperature,
+                **({"maxOutputTokens": max_tokens} if max_tokens else {}),
+            },
+        }
+        if sys_parts:
+            payload["system_instruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
+        if tools:
+            decls = []
+            for t in tools:
+                fn = (t or {}).get("function")
+                if not isinstance(fn, dict) or not fn.get("name"):
+                    continue
+                decl: dict[str, Any] = {
+                    "name": str(fn["name"]),
+                    "description": str(fn.get("description") or "")[:600],
+                }
+                params = fn.get("parameters")
+                if isinstance(params, dict) and params.get("properties"):
+                    decl["parameters"] = _sanitize_gemini_schema(params)
+                decls.append(decl)
+            if decls:
+                payload["tools"] = [{"functionDeclarations": decls}]
+        return payload
+
+    @staticmethod
+    def _extract_gemini_parts(data: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
+        text_out: list[str] = []
+        thought_out: list[str] = []
+        calls: list[dict[str, Any]] = []
+        cands = data.get("candidates") or []
+        if not cands:
+            return "", "", []
+        parts = ((cands[0].get("content") or {}).get("parts")) or []
+        for idx, part in enumerate(parts):
+            if not isinstance(part, dict):
+                continue
+            if part.get("thought") and part.get("text"):
+                thought_out.append(str(part["text"]))
+            elif part.get("text"):
+                text_out.append(str(part["text"]))
+            elif isinstance(part.get("functionCall"), dict):
+                fc = part["functionCall"]
+                calls.append({
+                    "id": f"gem_{idx}_{int(time.time() * 1000)}",
+                    "type": "function",
+                    "function": {
+                        "name": str(fc.get("name") or ""),
+                        "arguments": json.dumps(fc.get("args") or {}, ensure_ascii=False),
+                    },
+                })
+        return "".join(text_out), "".join(thought_out), calls
+
+    async def complete_json(self, prompt: str) -> dict[str, Any]:
+        payload = await self._build_gemini_payload(
+            [
+                {"role": "system", "content": "Return ONLY a valid JSON object. No markdown fences."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.1,
+            max_tokens=self._effective_output_budget("tool"),
+        )
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+        url = f"{self.base_url}/v1beta/{self._model_path()}:generateContent?key={self.api_key}"
+        response = await self._post_with_retry(url, payload, headers={"Content-Type": "application/json"}, timeout=JSON_TIMEOUT)
+        data = response.json()
+        self._record_gemini_usage(data)
+        raw, _, _ = self._extract_gemini_parts(data)
+        return self._extract_json(raw)
+
+    async def complete_text(self, prompt: str) -> str:
+        res = await self.chat_tools([{"role": "user", "content": prompt}], [])
+        return str(res.get("content") or "").strip()
+
+    async def stream_text(self, prompt: str):
+        async for ch in self.stream_chat_tools([{"role": "user", "content": prompt}], []):
+            if ch.get("reasoning_delta") and self._reasoning_sink:
+                try:
+                    self._reasoning_sink(str(ch["reasoning_delta"]))
+                except Exception:
+                    pass
+            if ch.get("delta"):
+                yield str(ch["delta"])
+
+    async def chat_tools(self, messages: list[dict[str, Any]],
+                         tools: list[dict[str, Any]]) -> dict[str, Any]:
+        mode = "tool" if tools else "text"
+        payload = await self._build_gemini_payload(
+            messages, tools, temperature=0.1 if tools else 0.7, max_tokens=self._effective_output_budget(mode),
+        )
+        url = f"{self.base_url}/v1beta/{self._model_path()}:generateContent?key={self.api_key}"
+        response = await self._post_with_retry(url, payload, headers={"Content-Type": "application/json"}, timeout=TEXT_TIMEOUT)
+        data = response.json()
+        self._record_gemini_usage(data)
+        txt, thought, calls = self._extract_gemini_parts(data)
+        out: dict[str, Any] = {"content": txt.strip(), "tool_calls": calls}
+        if thought.strip():
+            out["reasoning_content"] = thought.strip()
+        return out
+
+    async def stream_chat_tools(self, messages: list[dict[str, Any]],
+                                tools: list[dict[str, Any]]):
+        mode = "tool" if tools else "text"
+        payload = await self._build_gemini_payload(
+            messages, tools, temperature=0.1 if tools else 0.7, max_tokens=self._effective_output_budget(mode),
+        )
+        url = f"{self.base_url}/v1beta/{self._model_path()}:streamGenerateContent?alt=sse&key={self.api_key}"
+        async with client_session(url, timeout=TEXT_TIMEOUT) as client:
+            async with client.stream("POST", url, json=payload, headers={"Content-Type": "application/json"}, timeout=TEXT_TIMEOUT) as response:
+                if response.status_code >= 400:
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as error:
+                        raise format_provider_error(error, self.provider_id) from error
+                all_calls: list[dict[str, Any]] = []
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        data = json.loads(raw)
+                    except ValueError:
+                        continue
+                    self._record_gemini_usage(data)
+                    txt, thought, calls = self._extract_gemini_parts(data)
+                    if calls:
+                        all_calls.extend(calls)
+                    if txt or thought:
+                        chunk: dict[str, Any] = {"delta": txt, "tool_calls": [], "done": False}
+                        if thought:
+                            chunk["reasoning_delta"] = thought
+                        yield chunk
+                yield {"delta": "", "tool_calls": all_calls, "done": True}
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        if not self.api_key:
+            return [{"name": m, "running": False} for m in CLOUD_MODELS["gemini"]]
+        url = f"{self.base_url}/v1beta/models?key={self.api_key}"
+        try:
+            async with client_session(url, timeout=12) as client:
+                resp = await client.get(url, timeout=12)
+                resp.raise_for_status()
+                items = (resp.json() or {}).get("models") or []
+                names: list[str] = []
+                for it in items:
+                    methods = it.get("supportedGenerationMethods") or []
+                    raw_name = str(it.get("name") or "")
+                    short = raw_name.split("/", 1)[-1] if "/" in raw_name else raw_name
+                    if "generateContent" in methods and short.startswith("gemini"):
+                        names.append(short)
+                if names:
+                    seen: set[str] = set()
+                    ordered = [m for m in CLOUD_MODELS["gemini"] if m in names] + [m for m in names if m not in CLOUD_MODELS["gemini"]]
+                    return [{"name": m, "running": False} for m in ordered if not (m in seen or seen.add(m))][:40]
+        except Exception:
+            pass
+        return [{"name": m, "running": False} for m in CLOUD_MODELS["gemini"]]
+
+
 # ---- Factory ----
 
 def create_llm(
@@ -1109,7 +1591,7 @@ def create_llm(
     """Create an LLM provider instance.
 
     Args:
-        provider: one of 'ollama', 'openai', 'groq', 'deepseek', 'custom'
+        provider: one of 'ollama', 'openai', 'gemini', 'groq', 'deepseek', 'custom'
         model: model name (uses default if empty)
         api_key: API key (reads from env if empty)
         base_url: override base URL (uses default if empty)
@@ -1126,6 +1608,8 @@ def create_llm(
 
     if provider == "ollama":
         return OllamaProvider(model=model, base_url=base_url, provider_id="ollama")
+    if provider == "gemini":
+        return GeminiProvider(model=model, base_url=base_url, api_key=api_key, provider_id="gemini")
     return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key, provider_id=provider)
 
 

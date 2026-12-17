@@ -2743,6 +2743,7 @@
   };
   const PROVIDERS = [
     {id: 'ollama', label: 'Ollama'},
+    {id: 'gemini', label: 'Gemini API'},
     {id: 'antigravity', label: 'Antigravity'},
     {id: 'codex', label: 'Codex'},
     {id: 'claude', label: 'Claude'},

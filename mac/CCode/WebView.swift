@@ -512,7 +512,7 @@ struct WebView: NSViewRepresentable {
         static let maxUploadBytes: Int64 = 50 * 1024 * 1024
 
         enum UploadResult: Equatable {
-            case uploaded(name: String, id: String?)
+            case uploaded(name: String, id: String?, payloadJSON: String? = nil)
             case failed(String)
         }
 
@@ -913,23 +913,32 @@ struct WebView: NSViewRepresentable {
                     continue
                 }
                 uploadFile(url, to: origin) { [weak webView] result in
-                    let message: String
-                    let kind: String
                     switch result {
-                    case .uploaded(let filename, _):
-                        message = "文件已上传: " + filename
-                        kind = "ok"
+                    case .uploaded(let filename, let fileId, let payloadJSON):
+                        let payloadLiteral = jsStringLiteral(payloadJSON ?? "")
+                        let idLiteral = jsStringLiteral(fileId ?? "")
+                        let msgLiteral = jsStringLiteral("文件已上传: " + filename)
+                        let script = """
+                        (function(){
+                          var handled = false;
+                          if (\(payloadLiteral) && typeof window.ccodeHandleUploadedFile === 'function') {
+                            handled = Boolean(window.ccodeHandleUploadedFile(\(payloadLiteral), { source: 'native_drop' }));
+                          }
+                          if (!handled) {
+                            var after = function() {
+                              if (\(idLiteral) && typeof selectFile === 'function') selectFile(\(idLiteral));
+                              if (typeof toast === 'function') toast(\(msgLiteral), 'ok');
+                            };
+                            if (typeof loadFiles === 'function') Promise.resolve(loadFiles()).then(after, after);
+                            else after();
+                          }
+                        })()
+                        """
+                        webView?.evaluateJavaScript(script)
                     case .failed(let reason):
-                        message = reason
-                        kind = "err"
+                        let msgLiteral = jsStringLiteral(reason)
+                        webView?.evaluateJavaScript("(function(){ if (typeof toast === 'function') toast(\(msgLiteral), 'err'); })()")
                     }
-                    let msgLiteral = jsStringLiteral(message)
-                    let kindLiteral = jsStringLiteral(kind)
-                    let script = """
-                    (function(){ if (\(kindLiteral) === 'ok' && typeof loadFiles === 'function') loadFiles();
-                    if (typeof toast === 'function') toast(\(msgLiteral), \(kindLiteral)); })()
-                    """
-                    webView?.evaluateJavaScript(script)
                 }
             }
         }
@@ -950,14 +959,20 @@ struct WebView: NSViewRepresentable {
                     try? FileManager.default.removeItem(at: file)
                     guard let webView, let current = webView.url, WebViewHub.sameOrigin(current, origin) else { return }
                     switch result {
-                    case .uploaded(let name, let id):
-                        let arguments = ["cid": cid, "id": id ?? "", "name": name]
+                    case .uploaded(let name, let id, let payloadJSON):
+                        let arguments = ["cid": cid, "id": id ?? "", "name": name, "payload": payloadJSON ?? ""]
                         let script = """
-                            await window.loadFiles?.();
-                            if (id && typeof conversationId !== 'undefined' && conversationId === cid) {
-                              window.selectFile?.(id);
+                            let handled = false;
+                            if (payload && typeof window.ccodeHandleUploadedFile === 'function') {
+                              handled = Boolean(window.ccodeHandleUploadedFile(payload, { source: 'screenshot', expectedCid: cid }));
                             }
-                            window.toast?.('已上传截屏：' + name, 'ok');
+                            if (!handled) {
+                              await window.loadFiles?.();
+                              if (id && typeof conversationId !== 'undefined' && conversationId === cid) {
+                                window.selectFile?.(id);
+                              }
+                              window.toast?.('已上传截屏：' + name, 'ok');
+                            }
                             """
                         webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
                     case .failed(let reason):
@@ -1008,8 +1023,9 @@ struct WebView: NSViewRepresentable {
                         }
                         return
                     }
+                    let payloadJSON = String(data: data, encoding: .utf8)
                     DispatchQueue.main.async {
-                        completion(.uploaded(name: name, id: json["file_id"] as? String))
+                        completion(.uploaded(name: name, id: json["file_id"] as? String, payloadJSON: payloadJSON))
                     }
                 }.resume()
             }

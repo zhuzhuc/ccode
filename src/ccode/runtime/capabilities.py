@@ -60,7 +60,7 @@ class CapabilityRegistry:
             auth_reason = (
                 f"尚未登录 {prov.title()} 账号"
                 if is_account
-                else ("未配置 API Key" if prov in {"deepseek", "openai", "custom"} else "本地模型服务未就绪")
+                else ("未配置 API Key" if prov in {"deepseek", "openai", "gemini", "custom"} else "本地模型服务未就绪")
             )
             streaming_chat = cap(False, auth_reason)
         elif not mod:
@@ -112,29 +112,16 @@ class CapabilityRegistry:
                 + ("（当前已挂载办公文档）" if has_office_attachment else ""),
             )
 
-        # 5. Image understanding (strictly truthful per provider/model)
+        # 5. Image & Video understanding (strictly truthful per provider/model)
+        from ccode.multimodal import supports_video, supports_vision
         if not streaming_chat["available"]:
             image_understanding = cap(False, streaming_chat["reason"])
-        elif (sb_mode == "computer_use" and mode_l == "agent" and not sandbox_fail_closed
-              and prov in {"ollama", "custom", "openai", "codex"}):
-            image_understanding = cap(
-                False, "Computer Use 已接入按任务授权的窗口图片传输，当前模型的视觉能力未经验证。", verified=False)
-        elif prov == "deepseek":
-            image_understanding = cap(False, "DeepSeek 文本对话接口不支持多模态图片输入")
-        elif prov == "ollama":
-            if _VISION_MODEL_RE.search(mod):
-                image_understanding = cap(
-                    False,
-                    f"模型 {mod} 具备视觉权重，但当前聊天客户端尚未接入图片多模态载荷（可用本地 OCR 与图像取证分析）",
-                )
-            else:
-                image_understanding = cap(False, f"当前 Ollama 模型 {mod} 为纯文本模型，暂不支持图片多模态输入")
-        elif prov == "claude":
-            image_understanding = cap(False, "当前 Messages 客户端仅封装文本与办公文档上下文，暂未开放多模态图片块输入")
-        elif prov in {"codex", "antigravity"}:
-            image_understanding = cap(False, "当前 CLI 会话桥接仅传输文本消息，暂未开放图片附件多模态输入")
+            video_understanding = cap(False, streaming_chat["reason"])
         else:
-            image_understanding = cap(False, "自定义 OpenAI 兼容客户端当前仅发送文本消息")
+            v_ok, v_reason, v_ver = supports_vision(prov, mod)
+            image_understanding = cap(v_ok, v_reason, verified=v_ver)
+            vid_ok, vid_reason, vid_ver = supports_video(prov, mod)
+            video_understanding = cap(vid_ok, vid_reason, verified=vid_ver)
 
         # 6. Desktop control / Computer Use (Stage 3 — v0.1.3)
         if sandbox_fail_closed:
@@ -177,6 +164,7 @@ class CapabilityRegistry:
             "file_read": file_read,
             "office_analysis": office_analysis,
             "image_understanding": image_understanding,
+            "video_understanding": video_understanding,
             "desktop_control": desktop_control,
             "multi_agent": multi_agent,
             "sandbox_isolation": sandbox_isolation,

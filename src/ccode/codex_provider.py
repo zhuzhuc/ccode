@@ -137,16 +137,26 @@ def private_environment():
     return apply_account_proxy(env, probe_ports=True)
 
 
+def _local_mcp_cli_args() -> list[str]:
+    from ccode.mcp import active_local_mcp_url
+    url = active_local_mcp_url()
+    if not url:
+        return []
+    return ["-c", f'mcp_servers.ccode.url="{url}"']
+
+
 @asynccontextmanager
 async def session():
     binary = executable()
     env = private_environment()
+    mcp_args = _local_mcp_cli_args()
     with tempfile.TemporaryDirectory(prefix="ccode-chat-") as cwd:
         try:
             proc = await asyncio.create_subprocess_exec(
                 binary, "app-server", "--listen", "stdio://", "-c", 'model_provider="openai"',
                 "-c", 'cli_auth_credentials_store="file"', "-c", _HTTP_CONFIG,
                 "-c", "features.shell_tool=false", "-c", 'web_search="disabled"',
+                *mcp_args,
                 cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=8*1024*1024,
                 creationflags=0x08000000 if os.name == "nt" else 0)
@@ -454,6 +464,11 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         if desktop_prompt and desktop_image is not None:
             # Only the internal observer can supply a registered, masked image.
             params["input"].append({"type": "localImage", "path": str(desktop_image.resolve())})
+        elif getattr(request, "_media_bundle", None) is not None:
+            bundle = request._media_bundle
+            for im in bundle.all_visual_images()[:8]:
+                if getattr(im, "path", None) and Path(im.path).is_file():
+                    params["input"].append({"type": "localImage", "path": str(Path(im.path).resolve())})
         effort = getattr(request, "codex_effort", None) or request.reasoning_effort
         if effort in model["efforts"]:
             params["effort"] = effort

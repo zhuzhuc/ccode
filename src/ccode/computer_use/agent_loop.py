@@ -22,7 +22,9 @@ _LAUNCH_APP = re.compile(
     re.I,
 )
 _LAUNCH_NON_APPS = re.compile(
-    r"^(?:文件|文件夹|目录|项目|代码|网页|链接|地址|路径|设置面板|控制台|侧边栏|右侧栏|这个|那个|当前|窗口|屏幕|一下|一个|某|file|folder|dir|project|code|url|link)$"
+    r"^(?:文件|文件夹|目录|项目|代码|网页|链接|地址|路径|设置面板|控制台|侧边栏|右侧栏|这个|那个|当前|窗口|屏幕|一下|一个|某|"
+    r"服务|后端|前端|服务器|开发服务器|本地服务|后台|进程|终端|子代理|代理|内建浏览器|内置浏览器|"
+    r"file|folder|dir|project|code|url|link|server|service|backend|frontend|dev\s+server|daemon|subagent)$"
     r"|\.(?:py|js|ts|tsx|jsx|json|md|txt|html|css|docx?|xlsx?|pptx?|pdf|png|jpe?g|zip|yml|yaml|toml|rs|go|java|c|cpp|h|sh|ps1)$",
     re.I,
 )

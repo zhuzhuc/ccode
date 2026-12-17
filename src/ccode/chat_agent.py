@@ -101,6 +101,10 @@ _HOST_CORE_TOOLS = {
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
     "office_word_create", "office_word_edit", "office_excel_create", "office_ppt_create",
     "office_pdf_create", "office_pdf_edit", "office_read",
+    "invoke_subagent", "subagent_status", "send_subagent_message", "kill_subagent",
+    "browser_open", "browser_snapshot", "browser_click", "browser_type",
+    "browser_scroll", "browser_screenshot", "browser_delegate",
+    "computer_use_task",
     "http_request", "note", "finish",
 }
 
@@ -272,9 +276,21 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     wants_network = bool(re.search(r"端口|监听|网络|连接|服务|网速|代理|ping|port|listen|netstat|network|socket|ip\b", msg, re.I))
     wants_window = bool(re.search(r"窗口|最小化|最大化|置顶|切换|关闭窗口|打开|启动|关掉|截图|截屏|剪贴板|通知|点击|按键|快捷键|软件|应用|记事本|浏览器|window|screenshot|clipboard|notify|hotkey|click|launch|open|app", msg, re.I))
     wants_files = bool(re.search(r"文件|目录|桌面|下载|文档|主目录|文件夹|路径|列出|读取|创建|新建|建一个|删除|删掉|移动|复制|重命名|压缩|解压|整理|清理|file|dir|folder|desktop|downloads|documents|home|list|read|create|mkdir|delete|remove|copy|move", msg, re.I))
-    wants_bg_term = bool(re.search(r"后台|日志|已安装|有哪些工具|background|logs?|installed tools", msg, re.I))
+    wants_bg_term = bool(re.search(r"后台|守护|常驻|服务|启动|开发服务器|日志|已安装|有哪些工具|background|daemon|server|dev\s+server|logs?|installed tools|localhost:\d+", msg, re.I))
     wants_http = bool(re.search(r"https?://|\b(?:http|curl|api|request|fetch|url)\b", msg, re.I))
+    wants_browser = bool(
+        getattr(request, "browser_open", False)
+        or re.search(r"内建浏览器|内置浏览器|浏览器|网页|网站|页面|网址|预览|localhost:\d+|127\.0\.0\.1:\d+|https?://|\b(?:browser|webpage|website|preview|click|snapshot)\b", msg, re.I)
+    )
+    wants_subagent = bool(re.search(
+        r"子代理|并行|分工|多任务|同时|调研|深入研究|代码审查|审计|审阅|\b(?:subagent|spawn|delegate|parallel|research|review(?:er)?)\b",
+        msg,
+        re.I,
+    ))
     wants_office = is_office_task(msg)
+
+    # Routine background terminal tools accompany terminal_run in coding/server/default workflows (Phase 1.2).
+    bg_term_tools = {"terminal_start", "terminal_logs", "terminal_stop", "terminal_list", "tool_output_read"}
 
     if host_machine_query:
         selected.update({sys_tool, "host_info", "terminal_run"})
@@ -287,34 +303,47 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if wants_process and os_prefix:
         selected.update({f"{os_prefix}process_list", f"{os_prefix}process_kill", sys_tool, "terminal_run"})
     if wants_network and os_prefix:
-        selected.update({f"{os_prefix}network_services", f"{os_prefix}process_list", "terminal_run"})
+        selected.update({f"{os_prefix}network_services", f"{os_prefix}process_list", "terminal_run"} | bg_term_tools)
     if wants_window and os_prefix:
         selected.update({
             f"{os_prefix}window_list", f"{os_prefix}window_control",
             f"{os_prefix}open", f"{os_prefix}clipboard",
-            f"{os_prefix}screenshot", f"{os_prefix}notify", "terminal_run",
+            f"{os_prefix}screenshot", f"{os_prefix}notify", "computer_use_task", "terminal_run",
         })
         if os_prefix == "win_":
             selected.add("win_input")
     if wants_files:
-        selected.update({"host_file_list", "host_file_read", "host_folder_read", "terminal_run"})
+        selected.update({"host_file_list", "host_file_read", "host_folder_read", "terminal_run"} | bg_term_tools)
     if wants_bg_term:
-        selected.update({"terminal_run", "terminal_start", "terminal_logs", "terminal_stop", "terminal_list", "terminal_tools", "tool_output_read"})
+        selected.update({"terminal_run", "terminal_tools"} | bg_term_tools)
     if wants_http:
         selected.update({"http_request", "terminal_run"})
+    if wants_browser:
+        selected.update({
+            "browser_open", "browser_snapshot", "browser_click", "browser_type",
+            "browser_scroll", "browser_screenshot", "browser_delegate", "terminal_run",
+        } | bg_term_tools)
+    if wants_subagent:
+        selected.update({
+            "invoke_subagent", "subagent_status", "send_subagent_message", "kill_subagent",
+            "terminal_run",
+        })
 
     if not selected:
-        selected.update({sys_tool, "terminal_run", "host_file_list", "host_file_read", "host_folder_read"})
+        selected.update({sys_tool, "terminal_run", "host_file_list", "host_file_read", "host_folder_read"} | bg_term_tools)
         if os_prefix:
             selected.update({f"{os_prefix}process_list", f"{os_prefix}network_services"})
     else:
         selected.add("terminal_run")
 
-    return [
-        d for d in descriptions
-        if (str(d.get("tool") or "") in selected and str(d.get("tool") or "") in _HOST_CORE_TOOLS)
-        or str(d.get("tool") or "").startswith("mcp__")
-    ]
+    return sorted(
+        (
+            d for d in descriptions
+            if (str(d.get("tool") or "") in selected and str(d.get("tool") or "") in _HOST_CORE_TOOLS)
+            or str(d.get("tool") or "").startswith("mcp__")
+        ),
+        key=lambda d: str(d.get("tool") or ""),
+    )
 
 
 def _find_named_project_file(root_p: Path, message: str) -> str | None:
@@ -392,8 +421,20 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
         office_task = is_office_task(request.message)
+        has_media_bundle = bool(getattr(request, "_media_bundle", None) and getattr(request._media_bundle, "has_media", False))
+        # When an image/video is attached without a project folder and the user isn't asking for
+        # CTF forensics (EXIF/LSB/strings) or local OS/browser actions, answer directly via native multimodal vision.
+        wants_media_forensics = bool(re.search(r"exif|lsb|隐写|元数据|metadata|strings|字符串|hex|二进制", request.message or "", re.I))
+        pure_multimodal_qa = bool(
+            has_media_bundle
+            and not request.folder_path
+            and not wants_media_forensics
+            and not host_machine_query
+            and not office_task
+            and not re.search(r"终端|命令|文件|目录|浏览器|子代理|https?://|\b(?:run|terminal|shell|browser|subagent)\b", request.message or "", re.I)
+        )
         tools = None
-        if not is_ask_mode and not pure_chitchat and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and not pure_chitchat and not pure_multimodal_qa and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
@@ -472,8 +513,15 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
             descriptions = _select_host_tools(request, descriptions, host_machine_query)
         if is_plan_mode:
             # Plan mode stays strictly read-only: inspect files/status, never mutate files or run write commands.
-            _mutating = {"project_file_write", "project_file_patch", "terminal_run"}
+            _mutating = {
+                "project_file_write", "project_file_patch", "terminal_run",
+                "terminal_start", "terminal_stop",
+                "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_delegate",
+                "computer_use_task",
+            }
             descriptions = [d for d in descriptions if d.get("tool") not in _mutating]
+        # Deterministic tool ordering keeps tool schemas and text tool listings byte-stable across turns (Prompt Cache).
+        descriptions = sorted(descriptions, key=lambda d: str(d.get("tool") or ""))
 
         schemas = (project_tool_schemas(descriptions) if (request.folder_path and not host_machine_query) else _tool_schemas(descriptions)) if tools is not None else []
         native = bool(schemas) and hasattr(client, "chat_tools") and not config_path
@@ -517,6 +565,13 @@ Only reply in plain text without tools for pure greetings, casual conversation, 
                     + "\n\n".join(blocks) + "\n"
                 )
 
+        if getattr(request, "_media_note", ""):
+            base_system_prompt += (
+                "\nThe user attached image(s)/video directly to their message as multimodal inputs. "
+                "Inspect the visual content directly and answer the user's question — do NOT search disk "
+                "or run shell commands to locate the attached media:\n"
+                + request._media_note + "\n"
+            )
         if getattr(request, "_office_text", ""):
             base_system_prompt += (
                 "\nThe user's uploaded document content has ALREADY been extracted and provided below "
@@ -524,7 +579,7 @@ Only reply in plain text without tools for pure greetings, casual conversation, 
                 "this extracted text — do NOT search disk, do NOT run shell commands, and do NOT ask where the file is:\n"
                 + request._office_text
             )
-        elif request.file_id:
+        elif request.file_id and not getattr(request, "_media_note", ""):
             attached = files.get(request.file_id)
             if attached:
                 base_system_prompt += (
@@ -554,7 +609,8 @@ Only reply in plain text without tools for pure greetings, casual conversation, 
         )
         behavioral_rules = f"""
 Rules:
-- **DO IT, DON'T ADVISE**: You are running directly on the user's local machine with real tools (e.g. win_system_info / mac_system_info / host_info, terminal_run, win_process_list, win_window_control, win_open, host_file_list, host_file_read, project_file_*). Whenever the user tells you to do something or asks about their computer, files, apps, processes, ports, or workspace, IMMEDIATELY call the appropriate tool and execute it yourself — NEVER give manual instructions like "请打开终端输入…" or "你可以运行 systeminfo / mkdir / ls…".
+- **DO IT, DON'T ADVISE**: You are running directly on the user's local machine with real tools (e.g. win_system_info / mac_system_info / host_info, terminal_run, terminal_start, browser_open / browser_snapshot / browser_click / browser_delegate, invoke_subagent, win_process_list, win_window_control, win_open, host_file_list, host_file_read, project_file_*). Whenever the user tells you to do something or asks about their computer, files, apps, processes, ports, web pages, or workspace, IMMEDIATELY call the appropriate tool and execute it yourself — NEVER give manual instructions like "请打开终端输入…" or "你可以运行 systeminfo / mkdir / ls…".
+- **Unified multi-tool workflow**: Within a single turn you can freely combine background dev servers (`terminal_start` with `daemon=true`), code edits (`project_file_patch`/`project_file_write`), Built-in Browser verification (`browser_open` / `browser_snapshot` / `browser_click` / `browser_screenshot` / `browser_delegate`), and isolated child agents (`invoke_subagent` with roles `research`, `browser`, `coder`, `reviewer`; set `wait=false` to fan out up to 3 in parallel and inspect with `subagent_status`).
 - Prefer terminal_* tools for hands-on work (probe targets, run installed CLI tools, process files). Use terminal_tools first to see what is installed.{win_shell_rule}
 - To read a folder/project recursively, use host_folder_read; follow next_offset for more pages. A directory listing alone does not read file contents.
 - One tool call per reply. The shell belongs to this conversation and is persistent: `cd` sticks.
@@ -820,6 +876,70 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     return result
 
         if tools is None:
+            media_bundle = getattr(request, "_media_bundle", None)
+            if media_bundle is not None and getattr(media_bundle, "has_media", False) and (hasattr(client, "stream_chat_tools") or hasattr(client, "chat_tools")):
+                # Native multimodal path (OpenAI / Gemini / Ollama-VL / Custom Vision) without tool overhead
+                mm_msgs: list[dict[str, object]] = [{"role": "system", "content": native_system_prompt}]
+                for past in context_window(conversation[:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
+                    r = past.get("role")
+                    c = str(past.get("content") or "")
+                    if r in {"user", "assistant"} and c:
+                        mm_msgs.append({"role": r, "content": c})
+                def _on_gemini_media_progress(stage: str, pct: int) -> None:
+                    stage_map = {
+                        "uploading": f"正在上传媒体到 Gemini Files API（{pct}%）…",
+                        "processing": "Gemini 正在云端处理视频/音频（PROCESSING -> ACTIVE）…",
+                        "active": "Gemini 云端媒体处理完成，开始多模态理解",
+                        "cached": "已命中 Gemini Files API 48h 复用缓存",
+                    }
+                    label = stage_map.get(stage)
+                    if label:
+                        _progress_add(conversation_id, {
+                            "type": "attachment", "id": "gemini-media-upload", "replace": True,
+                            "tool": "read_attachment", "summary": label, "ok": True,
+                        })
+
+                mm_user: dict[str, object] = {
+                    "role": "user",
+                    "content": request.message + getattr(request, "reply_note", ""),
+                    "_media_bundle": media_bundle,
+                    "_media_progress": _on_gemini_media_progress,
+                }
+                mm_msgs.append(mm_user)
+                response = ""
+                if request.stream and hasattr(client, "stream_chat_tools"):
+                    r_parts: list[str] = []
+                    r_id = uuid.uuid4().hex[:8]
+                    content_parts: list[str] = []
+                    async for ev in client.stream_chat_tools(mm_msgs, []):
+                        r_delta = ev.get("reasoning_delta") or ev.get("reasoning_content")
+                        if r_delta:
+                            r_parts.append(str(r_delta))
+                            joined_r = "".join(r_parts)
+                            _progress_add(conversation_id, {
+                                "type": "reasoning", "id": r_id, "replace": True, "tool": "reasoning",
+                                "summary": joined_r.strip().splitlines()[0][:120] if joined_r.strip() else "",
+                                "output": joined_r[:6000], "ok": True,
+                            })
+                        delta_s = str(ev.get("delta") or "")
+                        if delta_s:
+                            content_parts.append(delta_s)
+                            _progress_delta(conversation_id, delta_s)
+                    response = clean_reply("".join(content_parts).strip())
+                    if r_parts:
+                        full_r = "".join(r_parts).strip()
+                        r_step = {"type": "reasoning", "id": r_id, "replace": True, "tool": "reasoning",
+                                  "summary": full_r.splitlines()[0][:120], "output": full_r[:6000], "ok": True}
+                        steps.append(r_step)
+                        _progress_add(conversation_id, r_step)
+                else:
+                    out_mm = await client.chat_tools(mm_msgs, [])
+                    response = clean_reply(str(out_mm.get("content") or "").strip())
+                conversation.append({"role": "assistant", "content": response})
+                return {"response": response, "conversation_id": conversation_id,
+                        "mode": chat_mode,
+                        "steps": steps, "tool_calls": 0, "usage": getattr(client, "usage", None)}
+
             prompt = system_prompt + "\n\n" + _history_text() + "\n\nCCode:"
             response = ""
             if request.stream and hasattr(client, "stream_text"):
@@ -923,6 +1043,32 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                      "Simplified Chinese (简体中文), including list items.") if cjk else ""
 
         lang_note += getattr(request, "reply_note", "")
+
+        # Phase 4.1: Append dynamic live runtime state (browser URL / active subagents)
+        # to the current turn's tail instead of mutating the static system prefix, preserving Prompt Cache hits.
+        dynamic_state_lines: list[str] = []
+        try:
+            from ccode.tools import get_runtime_services
+            rt_svc = get_runtime_services()
+            br = rt_svc.get("browser")
+            if br is not None and getattr(br, "running", False):
+                br_url = getattr(br, "_url", "") or ""
+                br_title = getattr(br, "_title", "") or ""
+                if br_url:
+                    dynamic_state_lines.append(f"- Built-in Browser active: {br_title} ({br_url})")
+            sa_mgr = rt_svc.get("subagents")
+            if sa_mgr is not None:
+                sa_list = sa_mgr.list_for(conversation_id)[:5]
+                if sa_list:
+                    sa_summary = "; ".join(f"{it['subagent_id']}[{it['subagent_type']}:{it['status']}]" for it in sa_list)
+                    dynamic_state_lines.append(f"- Conversation subagents: {sa_summary}")
+        except Exception:
+            pass
+        dynamic_state_block = (
+            "\n\n<runtime_state>\n" + "\n".join(dynamic_state_lines) + "\n</runtime_state>"
+            if dynamic_state_lines else ""
+        )
+
         native_msgs: list[dict[str, object]] | None = None
         if native:
             native_msgs = [{"role": "system", "content": native_system_prompt +
@@ -949,7 +1095,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     hist_excerpt = _format_hist_observation(str(past.get("content", "")), 2400)
                     if hist_excerpt:
                         _append_native_user(hist_excerpt)
-            _append_native_user(request.message + lang_note)
+            _append_native_user(request.message + dynamic_state_block + lang_note)
+            if has_media_bundle and native_msgs and native_msgs[-1].get("role") == "user":
+                native_msgs[-1]["_media_bundle"] = request._media_bundle
 
         def add_observation(text, observation, pending_call=None, reasoning_content=None):
             conversation.append({'role': 'assistant', 'content': text})
@@ -1059,11 +1207,16 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         data = {"tool": sys_tool, "reason": "读取本机系统与硬件配置信息"}
                         text = json.dumps(data, ensure_ascii=False)
                 elif request.folder_path and turn == 0:
+                    skip_auto_folder = bool(
+                        not named_file
+                        and re.search(r"https?://|localhost:\d+|127\.0\.0\.1:\d+|内建浏览器|内置浏览器|子代理|\bsubagent\b", request.message, re.I)
+                    )
                     if named_file:
                         data = {"tool": "project_file_read", "reason": f"读取目标文件 {named_file}", "path": named_file, "offset": 0}
-                    else:
+                        text = json.dumps(data, ensure_ascii=False)
+                    elif not skip_auto_folder:
                         data = {"tool": "host_folder_read", "reason": "读取用户选择的文件夹和子目录", "path": request.folder_path, "offset": 0}
-                    text = json.dumps(data, ensure_ascii=False)
+                        text = json.dumps(data, ensure_ascii=False)
                 if config_path and turn == 0:
                     data = {"tool": "host_file_read", "reason": "读取用户指定的本地配置文件", "path": config_path}
                     text = json.dumps(data, ensure_ascii=False)
@@ -1132,7 +1285,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     if final_round and steps:
                         prompt += ("\n\n**No more tool calls are allowed now. "
                                    "Give your final text answer immediately, no JSON.**")
-                    prompt += "\n\n" + _history_text() + lang_note + "\n\nCCode:"
+                    prompt += "\n\n" + _history_text() + dynamic_state_block + lang_note + "\n\nCCode:"
                     response = (await guided_complete(prompt) or "").strip()
                     text = response
                     data = None if final_round else _extract_tool_call(response)
@@ -1293,12 +1446,23 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
 
                 # Repeat guard: small models re-run the same command instead of
                 # reading its output. Point at the existing result and move on.
-                signature = f"{action.tool}|{action.command or action.path or action.message or ''}|{action.offset}"
+                # Stateful polling/navigation tools may legitimately repeat across steps.
+                _repeatable_tools = {
+                    "browser_snapshot", "browser_screenshot", "browser_scroll",
+                    "subagent_status", "terminal_logs", "terminal_list",
+                }
+                signature = (
+                    f"{action.tool}|"
+                    f"{action.command or action.path or action.url or action.subagent_id or action.prompt or action.message or ''}|"
+                    f"{action.offset}|{action.ref or ''}|{action.selector or ''}|{action.text or ''}|{action.subagent_type or ''}"
+                )
                 if action.tool in {'project_file_write', 'project_file_patch'}:
                     signature += '|' + str(hash((action.content, json.dumps(action.edits, sort_keys=True), action.expected_sha256)))
                 elif action.tool == 'project_file_read':
                     signature += f"|{action.start_line or ''}:{action.end_line or ''}|" + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
-                if any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
+                elif action.tool in _repeatable_tools:
+                    signature += f"|turn:{turn}"
+                if action.tool not in _repeatable_tools and any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
                     repeat_note = ("You already ran exactly this call — its output is above. "
                                    "Do not repeat it. Read that output and either continue with "
                                    "a different step or give the final answer now.")
@@ -1335,10 +1499,26 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     continue
 
                 call_id = uuid.uuid4().hex[:10]
-                _progress_add(conversation_id, {"type": "tool_start", "call_id": call_id,
+                start_summary = (
+                    action.command or action.path or action.url
+                    or (f"{action.role or action.subagent_type}: {action.prompt}" if action.tool == "invoke_subagent" else "")
+                    or action.prompt or action.subagent_id or action.reason
+                )
+                start_event: dict[str, object] = {
+                    "type": "tool_start", "call_id": call_id,
                     "tool": action.tool, "reason": action.reason, "path": action.path,
-                    "summary": str(action.command or action.path or action.reason)[:200],
-                    "status": "running", "output": "", "duration_ms": 0})
+                    "summary": str(start_summary)[:200],
+                    "status": "running", "output": "", "duration_ms": 0,
+                }
+                if action.url:
+                    start_event["url"] = action.url
+                if action.subagent_type:
+                    start_event["subagent_type"] = action.subagent_type
+                if action.subagent_id:
+                    start_event["subagent_id"] = action.subagent_id
+                if action.role:
+                    start_event["role"] = action.role
+                _progress_add(conversation_id, start_event)
                 started = time.monotonic()
                 result = None
                 try:
@@ -1348,7 +1528,11 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     ok, output = False, f"Tool execution failed: {tool_error}"
                 duration_ms = int((time.monotonic() - started) * 1000)
 
-                summary = action.command or action.path or action.message or action.reason or ""
+                summary = (
+                    action.command or action.path or action.url
+                    or (f"{action.role or action.subagent_type}: {action.prompt}" if action.tool == "invoke_subagent" else "")
+                    or action.prompt or action.subagent_id or action.message or action.reason or ""
+                )
                 meta = getattr(result, "metadata", {}) or {}
                 generated_files: list[dict[str, object]] = []
                 if ok and action.tool in {
@@ -1366,18 +1550,25 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                 "kind": gp_path.suffix.lstrip(".").lower() or "file",
                                 "size_human": str(meta.get(sz_key) or ""),
                             })
-                steps.append({"tool": action.tool, "call_id": call_id, "reason": action.reason,
-                              "path": meta.get("path") or action.path,
-                              "added": meta.get("added"), "removed": meta.get("removed"),
-                              "start_line": meta.get("start_line"), "end_line": meta.get("end_line"),
-                              **({"generated_files": generated_files} if generated_files else {}),
-                              "status": "pending" if meta.get("status") == "pending" else ("completed" if ok else "failed"),
-                              "approval_id": meta.get("approval_id"),
-                              **({"command": str(action.command)[:4000]} if action.command else {}),
-                              "exit_code": meta.get("exit_code"),
-                              "log_id": meta.get("log_id"),
-                              "summary": str(summary)[:200], "offset": action.offset, "signature": signature, "ok": ok,
-                              "output": preview(output, 8000), "duration_ms": duration_ms})
+                step_record: dict[str, object] = {
+                    "tool": action.tool, "call_id": call_id, "reason": action.reason,
+                    "path": meta.get("path") or action.path,
+                    "added": meta.get("added"), "removed": meta.get("removed"),
+                    "start_line": meta.get("start_line"), "end_line": meta.get("end_line"),
+                    **({"generated_files": generated_files} if generated_files else {}),
+                    "status": "pending" if meta.get("status") == "pending" else ("completed" if ok else "failed"),
+                    "approval_id": meta.get("approval_id"),
+                    **({"command": str(action.command)[:4000]} if action.command else {}),
+                    "exit_code": meta.get("exit_code"),
+                    "log_id": meta.get("log_id"),
+                    "summary": str(summary)[:200], "offset": action.offset, "signature": signature, "ok": ok,
+                    "output": preview(output, 8000), "duration_ms": duration_ms,
+                }
+                for extra_k in ("url", "title", "open_browser", "screenshot_url", "subagent_id", "subagent_type", "role", "workspace_mode"):
+                    val = meta.get(extra_k) if meta.get(extra_k) not in (None, "") else getattr(action, extra_k, None)
+                    if val not in (None, ""):
+                        step_record[extra_k] = val
+                steps.append(step_record)
                 _progress_add(conversation_id, steps[-1])
                 approval_id = steps[-1].get("approval_id")
                 if steps[-1]["status"] == "pending" and approval_id:
@@ -1455,6 +1646,26 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     else:
                         observation += f"\n\n[User task]: {request.message}"
                 add_observation(text, observation, pending_call, locals().get("pending_reasoning"))
+                # M5.3: Feed agent-produced screenshots (browser / desktop / chart PNGs) directly back into vision models
+                if ok and native and native_msgs is not None:
+                    shot_candidate = meta.get("image_path") or meta.get("screenshot_path") or meta.get("preview_path")
+                    if shot_candidate:
+                        try:
+                            from ccode.multimodal import MediaBundle, prepare_image, supports_vision
+                            shot_p = Path(str(shot_candidate))
+                            vis_ok, _, _ = supports_vision(request.provider, request.model, base_url=request.ollama_url)
+                            if vis_ok and shot_p.is_file() and shot_p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+                                prep_shot = await asyncio.to_thread(
+                                    prepare_image, shot_p, filename=shot_p.name, max_dim=1280,
+                                    label=f"{action.tool} 视觉截图", source_kind="tool_screenshot", detail="auto",
+                                )
+                                native_msgs.append({
+                                    "role": "user",
+                                    "content": f"[工具视觉回流：{action.tool} 生成了截图 {shot_p.name}，请结合真实画面检查结果并决定下一步。]",
+                                    "_media_bundle": MediaBundle(images=[prep_shot], detail="auto"),
+                                })
+                        except Exception:
+                            pass
 
             if verification and verification.dirty:
                 await run_verification()

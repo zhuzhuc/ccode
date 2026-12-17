@@ -38,6 +38,42 @@ def _err_text(e: BaseException) -> str:
     return f"{type(e).__name__}: {detail}"
 
 
+# ---- Shared Runtime Service Registry (Browser, Subagents, Computer Use, Sandbox) ----
+# Registered once by web.py so ToolRegistry & CCodeMcpServer can access live
+# runtime services without circular imports.
+_RUNTIME_SERVICES: dict[str, Any] = {
+    "browser": None,
+    "subagents": None,
+    "computer_use": None,
+    "sandbox": None,
+    "active_request_var": None,
+}
+
+
+def register_runtime_services(
+    *,
+    browser: Any = None,
+    subagents: Any = None,
+    computer_use: Any = None,
+    sandbox: Any = None,
+    active_request_var: Any = None,
+) -> None:
+    if browser is not None:
+        _RUNTIME_SERVICES["browser"] = browser
+    if subagents is not None:
+        _RUNTIME_SERVICES["subagents"] = subagents
+    if computer_use is not None:
+        _RUNTIME_SERVICES["computer_use"] = computer_use
+    if sandbox is not None:
+        _RUNTIME_SERVICES["sandbox"] = sandbox
+    if active_request_var is not None:
+        _RUNTIME_SERVICES["active_request_var"] = active_request_var
+
+
+def get_runtime_services() -> dict[str, Any]:
+    return _RUNTIME_SERVICES
+
+
 
 # ---- Flag & Secrets Patterns ----
 # Bare 32/40/64 hex strings match ordinary ETags, CSRF tokens, and asset hashes,
@@ -285,6 +321,22 @@ class Action(BaseModel):
     page_size: str | None = None
     append_to_existing: bool = False
     metadata: dict[str, str] | None = None
+    # Background terminal, Subagents & Built-in Browser arguments
+    daemon: bool = False
+    subagent_type: str | None = None
+    subagent_id: str | None = None
+    role: str | None = None
+    prompt: str | None = None
+    workspace: str | None = None
+    wait: bool = True
+    url: str | None = None
+    ref: int | None = None
+    selector: str | None = None
+    clear: bool = False
+    submit: bool = False
+    direction: str | None = None
+    amount: int | None = None
+    label: str | None = None
 
 
 @dataclass
@@ -305,7 +357,7 @@ PROJECT_TOOL_ARGS = {
     'project_file_write': ({'path', 'content', 'expected_sha256'}, {'path', 'content'}),
     'host_folder_read': ({'path', 'offset'}, {'path'}),
     'terminal_run': ({'command', 'timeout'}, {'command'}),
-    'terminal_start': ({'command'}, {'command'}),
+    'terminal_start': ({'command', 'daemon'}, {'command'}),
     'terminal_logs': ({'job_id', 'timeout'}, {'job_id'}),
     'terminal_stop': ({'job_id', 'signal'}, {'job_id'}),
     'terminal_list': (set(), set()),
@@ -320,6 +372,20 @@ PROJECT_TOOL_ARGS = {
     'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size'}, {'path'}),
     'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata'}, {'operation'}),
     'office_read': ({'path', 'page', 'sheet'}, {'path'}),
+    # Subagents (isolated child agents)
+    'invoke_subagent': ({'subagent_type', 'role', 'prompt', 'workspace', 'wait', 'timeout'}, {'subagent_type', 'prompt'}),
+    'subagent_status': ({'subagent_id'}, set()),
+    'send_subagent_message': ({'subagent_id', 'message', 'wait'}, {'subagent_id', 'message'}),
+    'kill_subagent': ({'subagent_id'}, {'subagent_id'}),
+    # Built-in Interactive Browser & Desktop tools (Unified Tool Loop)
+    'browser_open': ({'url'}, {'url'}),
+    'browser_snapshot': (set(), set()),
+    'browser_click': ({'ref', 'selector', 'x', 'y', 'label'}, set()),
+    'browser_type': ({'text', 'ref', 'selector', 'clear', 'submit', 'label'}, {'text'}),
+    'browser_scroll': ({'direction', 'amount'}, set()),
+    'browser_screenshot': (set(), set()),
+    'browser_delegate': ({'prompt', 'url'}, {'prompt'}),
+    'computer_use_task': ({'prompt'}, {'prompt'}),
     'note': ({'message'}, set()),
     'finish': ({'message'}, set()),
 }
@@ -339,9 +405,12 @@ def validate_project_action(data: dict) -> Action:
     missing = (required | {'reason'}) - set(data)
     if missing:
         raise ValueError('缺少参数：' + ', '.join(sorted(missing)))
-    for key in ('reason', 'path', 'command', 'job_id'):
-        if key in data and (not isinstance(data[key], str) or not data[key].strip()):
+    for key in ('reason', 'path', 'command', 'job_id', 'url', 'prompt', 'subagent_type', 'subagent_id'):
+        if key in data and data[key] is not None and (not isinstance(data[key], str) or not data[key].strip()):
             raise ValueError(f'{key} 必须是非空字符串')
+    for coord in ('x', 'y'):
+        if coord in data and isinstance(data[coord], int) and not isinstance(data[coord], bool):
+            data[coord] = float(data[coord])
     if 'content' in data and not isinstance(data['content'], str):
         raise ValueError('content 必须是字符串')
     sha = data.get('expected_sha256')
@@ -352,6 +421,10 @@ def validate_project_action(data: dict) -> Action:
         raise ValueError('timeout 必须在 1–900 秒之间')
     if action.signal is not None and action.signal not in {'TERM', 'KILL', 'INT'}:
         raise ValueError('signal 必须是 TERM、KILL 或 INT')
+    if action.direction is not None and action.direction not in {'down', 'up'}:
+        raise ValueError('direction 必须是 down 或 up')
+    if action.workspace is not None and action.workspace not in {'inherit', 'worktree'}:
+        raise ValueError('workspace 必须是 inherit 或 worktree')
     return action
 
 
@@ -372,6 +445,16 @@ def project_tool_schemas(descriptions: list[dict]) -> list[dict]:
             params['properties']['offset'] = {'type': 'integer', 'minimum': 0}
         if 'timeout' in allowed:
             params['properties']['timeout'] = {'type': 'integer', 'minimum': 1, 'maximum': 900}
+        if 'ref' in allowed:
+            params['properties']['ref'] = {'type': 'integer', 'minimum': 1, 'maximum': 500}
+        if 'amount' in allowed:
+            params['properties']['amount'] = {'type': 'integer', 'minimum': 80, 'maximum': 2000}
+        if 'subagent_type' in allowed:
+            params['properties']['subagent_type'] = {'type': 'string', 'enum': ['research', 'browser', 'coder', 'reviewer']}
+        if 'workspace' in allowed:
+            params['properties']['workspace'] = {'type': 'string', 'enum': ['inherit', 'worktree']}
+        if 'direction' in allowed:
+            params['properties']['direction'] = {'type': 'string', 'enum': ['down', 'up']}
     return schemas
 
 
@@ -836,7 +919,19 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             {"tool": "crawl_js", "description": "Crawl JS files for endpoints, keys, and internal hosts.", "args": {"path": "/"}},
             {"tool": "host_control", "description": "Execute a shell command on the local ccode host machine (desktop 'control computer' feature). Use with care.", "args": {"command": "ls -la"}},
             {"tool": "terminal_run", "description": "Run a command in the persistent local terminal. Working directory and shell state carry over between calls (cd is remembered), output includes exit code. Use this for exploration: ls, cat, grep, file, strings, python3 one-liners, git, curl to local services.", "args": {"command": "ls -la", "timeout": 120}},
-            {"tool": "terminal_start", "description": "Start a long-running command in the background (e.g. a local HTTP server, a listener, a log tail). Returns a job_id; read output with terminal_logs and stop it with terminal_stop.", "args": {"command": "python3 -m http.server 9000"}},
+            {"tool": "terminal_start", "description": "Start a long-running command in the background (e.g. a local dev server, listener, or log tail; set daemon=true for persistent dev servers). Returns a job_id; read output with terminal_logs and stop it with terminal_stop.", "args": {"command": "python3 -m http.server 9000", "daemon": False}},
+            {"tool": "invoke_subagent", "description": "Spawn an isolated subagent with its own context window (roles: research=read-only exploration, browser=built-in browser web task, coder=scoped edits with optional Git worktree isolation, reviewer=read-only audit). Set wait=false to fan out up to 3 subagents in parallel and poll with subagent_status.", "args": {"subagent_type": "research", "role": "", "prompt": "Task goal and expected return format", "workspace": "inherit", "wait": True, "timeout": 180}},
+            {"tool": "subagent_status", "description": "Inspect the status, progress steps, and output of a specific subagent (by subagent_id) or list all subagents in the current conversation.", "args": {"subagent_id": ""}},
+            {"tool": "send_subagent_message", "description": "Send follow-up guidance to an existing subagent (resumes completed/stopped subagents in-place with accumulated context).", "args": {"subagent_id": "sa-xxxx", "message": "Follow-up instructions", "wait": True}},
+            {"tool": "kill_subagent", "description": "Terminate a running subagent immediately by subagent_id.", "args": {"subagent_id": "sa-xxxx"}},
+            {"tool": "browser_open", "description": "Open or navigate ccode's persistent Built-in Interactive Browser to a URL (cookies and logins persist across turns; auto-opens the side browser pane).", "args": {"url": "http://127.0.0.1:3000"}},
+            {"tool": "browser_snapshot", "description": "Read the current Built-in Browser page URL, title, visible text, login/CAPTCHA flags, and interactive elements with [ref] IDs.", "args": {}},
+            {"tool": "browser_click", "description": "Click an interactive element in the Built-in Browser by ref ID (from browser_snapshot), CSS selector, or viewport coordinates (x, y).", "args": {"ref": 1, "selector": "", "x": 0.0, "y": 0.0, "label": ""}},
+            {"tool": "browser_type", "description": "Type text into an input element in the Built-in Browser (ref or selector). Refuses password fields so users enter credentials themselves.", "args": {"text": "query", "ref": 1, "selector": "", "clear": False, "submit": False, "label": ""}},
+            {"tool": "browser_scroll", "description": "Scroll the current Built-in Browser page down or up by pixel amount (80-2000).", "args": {"direction": "down", "amount": 520}},
+            {"tool": "browser_screenshot", "description": "Capture a PNG screenshot of the current Built-in Browser viewport and return its preview URL.", "args": {}},
+            {"tool": "browser_delegate", "description": "Delegate a multi-step web browsing workflow to ccode's dedicated Browser Subagent (handles snapshot-plan-act loops and login/CAPTCHA handoff automatically).", "args": {"prompt": "Web task goal", "url": ""}},
+            {"tool": "computer_use_task", "description": "Execute a desktop GUI observation or interaction task via ccode Computer Use (macOS/Windows foreground window capture, visual click/type/scroll with safety approvals).", "args": {"prompt": "Desktop task goal"}},
             {"tool": "tool_output_read", "description": "Read archived tool output in this conversation. Start at offset 0 and continue with next_offset until null. Offsets count characters. Never claim omitted pages were read.", "args": {"log_id": "output-id", "offset": 0}},
             {"tool": "terminal_logs", "description": "Read the collected output of a background terminal job.", "args": {"job_id": "abc12345", "timeout": 120}},
             {"tool": "terminal_stop", "description": "Stop a background terminal job (TERM by default, KILL/INT supported).", "args": {"job_id": "abc12345", "signal": "TERM"}},
@@ -1057,6 +1152,18 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "office_pdf_create": self._office_tool,
             "office_pdf_edit": self._office_tool,
             "office_read": self._office_tool,
+            "invoke_subagent": self._invoke_subagent,
+            "subagent_status": self._subagent_status,
+            "send_subagent_message": self._send_subagent_message,
+            "kill_subagent": self._kill_subagent,
+            "browser_open": self._browser_open,
+            "browser_snapshot": self._browser_snapshot,
+            "browser_click": self._browser_click,
+            "browser_type": self._browser_type,
+            "browser_scroll": self._browser_scroll,
+            "browser_screenshot": self._browser_screenshot,
+            "browser_delegate": self._browser_delegate,
+            "computer_use_task": self._computer_use_task,
         }
         handler = tool_map.get(action.tool)
         if handler is None:
@@ -3905,6 +4012,427 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         header = f"{target}  ({len(rows)} entries)\n"
         return ToolResult(ok=True, output=header + "\n".join(rows),
                           metadata={"path": str(target), "count": len(rows)})
+
+    # ---- Runtime Subagents, Built-in Browser & Computer Use Tools ----
+
+    def _runtime_ctx(self) -> dict[str, Any]:
+        from ccode.project_files import project_root
+        from ccode.terminal import terminal_context
+
+        req_var = _RUNTIME_SERVICES.get("active_request_var")
+        req = req_var.get() if req_var is not None else None
+        cid = (
+            getattr(req, "conversation_id", None)
+            or self.terminal_session_id
+            or terminal_context.get()
+            or "default"
+        )
+        sandbox = _RUNTIME_SERVICES.get("sandbox")
+        mode = getattr(req, "sandbox_mode", None)
+        if not mode and sandbox is not None:
+            try:
+                mode = sandbox.get_mode(cid, fallback_chat_mode=getattr(req, "mode", "agent"))
+            except Exception:
+                mode = "workspace"
+        return {
+            "request": req,
+            "conversation_id": str(cid),
+            "sandbox": sandbox,
+            "sandbox_mode": str(mode or "workspace"),
+            "chat_mode": str(getattr(req, "mode", "agent") or "agent").strip().lower(),
+            "folder_path": getattr(req, "folder_path", None) or project_root.get(),
+            "browser": _RUNTIME_SERVICES.get("browser"),
+            "subagents": _RUNTIME_SERVICES.get("subagents"),
+            "computer_use": _RUNTIME_SERVICES.get("computer_use"),
+        }
+
+    def _check_browser_permission(self, ctx: dict[str, Any], *, mutating: bool) -> str | None:
+        sandbox = ctx["sandbox"]
+        if sandbox is not None and getattr(sandbox, "is_fail_closed", False):
+            return "沙箱隔离未就绪（失败封闭），禁止访问内建浏览器。"
+        mode = ctx["sandbox_mode"]
+        if mode in {"chat_only", "isolated"}:
+            return f"当前沙箱模式（{mode}）禁止使用内建浏览器，请切换至工作区、办公或 Computer Use 模式。"
+        if mutating and (mode == "read_only" or ctx["chat_mode"] == "plan"):
+            return "只读 / 规划模式下不允许对网页执行导航、点击或输入操作（仅允许 browser_snapshot / browser_screenshot）。"
+        return None
+
+    @staticmethod
+    def _format_browser_snapshot(snap: dict[str, Any]) -> str:
+        url = str(snap.get("url") or "")
+        title = str(snap.get("title") or "")
+        lines = [f"URL: {url}", f"Title: {title}"]
+        flags: list[str] = []
+        if snap.get("looks_like_login_page") or snap.get("has_password_field"):
+            flags.append("LOGIN_PAGE_DETECTED (let user sign in manually in Built-in Browser)")
+        if snap.get("looks_like_captcha"):
+            flags.append("CAPTCHA_DETECTED (stop and ask user to complete verification)")
+        if flags:
+            lines.append("Flags: " + " | ".join(flags))
+        elements = snap.get("elements") or []
+        if elements:
+            lines.append(f"\nInteractive elements ({len(elements)}):")
+            for el in elements[:60]:
+                ref = el.get("ref")
+                tag = el.get("tag") or ""
+                role = el.get("role") or ""
+                etype = el.get("type") or ""
+                label = str(el.get("text") or el.get("label") or el.get("placeholder") or el.get("aria_label") or "").strip()[:80]
+                href = str(el.get("href") or "")[:90]
+                meta_tag = "/".join(p for p in (tag, role, etype) if p)
+                row = f"  [{ref}] <{meta_tag}> {label}"
+                if href:
+                    row += f" -> {href}"
+                lines.append(row)
+        text = str(snap.get("text") or "").strip()
+        if text:
+            lines.append("\nVisible text:\n" + text)
+        return "\n".join(lines)
+
+    async def _invoke_subagent(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        mgr = ctx["subagents"]
+        if mgr is None:
+            return ToolResult(ok=False, output="子代理编排器尚未初始化。")
+        stype = (action.subagent_type or "research").strip().lower()
+        prompt = (action.prompt or action.message or "").strip()
+        if not prompt:
+            return ToolResult(ok=False, output="invoke_subagent 需要提供 prompt 参数。")
+        if ctx["chat_mode"] == "plan" and stype not in {"research", "reviewer"}:
+            return ToolResult(ok=False, output=f"规划模式（只读）仅允许启动 research / reviewer 子代理，不允许 {stype}。")
+        try:
+            rec = await mgr.spawn(
+                parent_conversation_id=ctx["conversation_id"],
+                subagent_type=stype,
+                prompt=prompt,
+                role=action.role or "",
+                workspace=action.workspace or "inherit",
+                parent_request=ctx["request"],
+                parent_sandbox_mode=ctx["sandbox_mode"],
+                parent_folder_path=ctx["folder_path"],
+                wait=bool(action.wait),
+                timeout=float(action.timeout or 180),
+            )
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"启动子代理失败：{_err_text(exc)}")
+        meta = {
+            "subagent_id": rec.subagent_id,
+            "subagent_type": rec.subagent_type,
+            "role": rec.role,
+            "status": rec.status,
+            "workspace_mode": rec.workspace_mode,
+            "workspace_root": rec.workspace_root,
+            "duration_ms": rec.duration_ms,
+        }
+        if not action.wait and rec.status in {"queued", "running"}:
+            return ToolResult(
+                ok=True,
+                output=(
+                    f"已启动后台子代理 {rec.subagent_id}（类型：{rec.subagent_type}，角色：{rec.role}，"
+                    f"工作区：{rec.workspace_mode}）。使用 subagent_status(subagent_id={rec.subagent_id!r}) 查询进度与结果。"
+                ),
+                metadata=meta,
+            )
+        ok = rec.status == "completed"
+        body = rec.output if ok else (rec.error or rec.output or f"子代理状态：{rec.status}")
+        header = (
+            f"[Subagent {rec.subagent_id} · {rec.subagent_type} ({rec.role}) · {rec.status} · {rec.duration_ms}ms]\n"
+        )
+        return ToolResult(ok=ok, output=header + body, metadata=meta)
+
+    async def _subagent_status(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        mgr = ctx["subagents"]
+        if mgr is None:
+            return ToolResult(ok=False, output="子代理编排器尚未初始化。")
+        sid = (action.subagent_id or "").strip()
+        if sid:
+            rec = mgr.get(sid)
+            if rec is None:
+                return ToolResult(ok=False, output=f"未找到子代理：{sid}")
+            d = rec.to_dict(include_output=True)
+            lines = [
+                f"Subagent: {d['subagent_id']} ({d['subagent_type']} · {d['role']})",
+                f"Status: {d['status']} · {d['duration_ms']}ms · workspace={d['workspace_mode']}",
+            ]
+            if d.get("summary"):
+                lines.append(f"Summary: {d['summary']}")
+            if d.get("error"):
+                lines.append(f"Error: {d['error']}")
+            if d.get("output"):
+                lines.append("\nOutput:\n" + str(d["output"]))
+            return ToolResult(ok=True, output="\n".join(lines), metadata=d)
+        items = mgr.list_for(ctx["conversation_id"])
+        if not items:
+            return ToolResult(ok=True, output="当前对话尚未创建任何子代理。", metadata={"subagents": []})
+        lines = [f"当前对话共 {len(items)} 个子代理："]
+        for it in items:
+            lines.append(
+                f"- {it['subagent_id']} [{it['status']}] {it['subagent_type']} ({it['role']}) · "
+                f"{it['duration_ms']}ms · {it.get('summary', '')[:90]}"
+            )
+        return ToolResult(ok=True, output="\n".join(lines), metadata={"subagents": items})
+
+    async def _send_subagent_message(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        mgr = ctx["subagents"]
+        if mgr is None:
+            return ToolResult(ok=False, output="子代理编排器尚未初始化。")
+        sid = (action.subagent_id or "").strip()
+        msg = (action.message or action.prompt or "").strip()
+        if not sid or not msg:
+            return ToolResult(ok=False, output="send_subagent_message 需要提供 subagent_id 与 message。")
+        try:
+            rec = await mgr.send_message(sid, msg, parent_request=ctx["request"], wait=bool(action.wait))
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"向子代理发送消息失败：{_err_text(exc)}")
+        ok = rec.status == "completed" or (not action.wait and rec.status == "running")
+        meta = {"subagent_id": rec.subagent_id, "subagent_type": rec.subagent_type, "role": rec.role, "status": rec.status}
+        body = rec.output if rec.output else (rec.error or f"状态：{rec.status}")
+        return ToolResult(ok=ok, output=f"[Subagent {rec.subagent_id} · {rec.status}]\n{body}", metadata=meta)
+
+    async def _kill_subagent(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        mgr = ctx["subagents"]
+        if mgr is None:
+            return ToolResult(ok=False, output="子代理编排器尚未初始化。")
+        sid = (action.subagent_id or "").strip()
+        if not sid:
+            return ToolResult(ok=False, output="kill_subagent 需要提供 subagent_id。")
+        killed = await mgr.kill(sid)
+        if not killed:
+            return ToolResult(ok=False, output=f"未找到子代理：{sid}")
+        return ToolResult(ok=True, output=f"已终止子代理 {sid}。", metadata={"subagent_id": sid, "status": "cancelled"})
+
+    async def _browser_open(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=True)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        raw_url = (action.url or action.path or "").strip()
+        if not raw_url:
+            return ToolResult(ok=False, output="browser_open 需要提供 url 参数。")
+        try:
+            nav = await browser.navigate(raw_url)
+            snap = await browser.snapshot(max_elements=45, max_text=3200)
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"内建浏览器打开页面失败：{_err_text(exc)}")
+        final_url = str(snap.get("url") or nav.get("url") or raw_url)
+        title = str(snap.get("title") or nav.get("title") or "")
+        return ToolResult(
+            ok=True,
+            output=self._format_browser_snapshot(snap),
+            metadata={"open_browser": True, "url": final_url, "title": title},
+        )
+
+    async def _browser_snapshot(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=False)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        try:
+            snap = await browser.snapshot(max_elements=80, max_text=4500)
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"读取内建浏览器页面快照失败：{_err_text(exc)}")
+        return ToolResult(
+            ok=True,
+            output=self._format_browser_snapshot(snap),
+            metadata={"open_browser": True, "url": str(snap.get("url") or ""), "title": str(snap.get("title") or "")},
+        )
+
+    async def _browser_click(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=True)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        try:
+            res = await browser.click(
+                ref=action.ref,
+                selector=action.selector,
+                x=action.x,
+                y=action.y,
+                label=action.label or "",
+            )
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"点击页面元素失败：{_err_text(exc)}")
+        out = (
+            f"已点击「{res.get('label') or action.label or action.ref or action.selector or '坐标'}」"
+            f" -> 当前页面：{res.get('title') or ''} ({res.get('url') or ''})"
+        )
+        return ToolResult(
+            ok=bool(res.get("ok", True)),
+            output=out,
+            metadata={"open_browser": True, "url": str(res.get("url") or ""), "title": str(res.get("title") or ""), "navigated": bool(res.get("navigated"))},
+        )
+
+    async def _browser_type(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=True)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        text = action.text if action.text is not None else (action.content or "")
+        if not text:
+            return ToolResult(ok=False, output="browser_type 需要提供 text 参数。")
+        try:
+            res = await browser.type_text(
+                text,
+                ref=action.ref,
+                selector=action.selector,
+                clear=bool(action.clear),
+                submit=bool(action.submit),
+                label=action.label or "",
+            )
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"输入网页文本失败：{_err_text(exc)}")
+        out = f"已输入文本（submit={bool(action.submit)}）-> 当前页面：{res.get('title') or ''} ({res.get('url') or ''})"
+        return ToolResult(
+            ok=bool(res.get("ok", True)),
+            output=out,
+            metadata={"open_browser": True, "url": str(res.get("url") or ""), "title": str(res.get("title") or "")},
+        )
+
+    async def _browser_scroll(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=True)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        direction = "up" if (action.direction or "down").lower() == "up" else "down"
+        amount = max(80, min(int(action.amount or 520), 2000))
+        try:
+            res = await browser.scroll(direction=direction, amount=amount)
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"滚动网页失败：{_err_text(exc)}")
+        return ToolResult(
+            ok=bool(res.get("ok", True)),
+            output=f"已向{'上' if direction == 'up' else '下'}滚动 {amount}px。",
+            metadata={"open_browser": True, "direction": direction, "amount": amount},
+        )
+
+    async def _browser_screenshot(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=False)
+        if err:
+            return ToolResult(ok=False, output=err)
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        try:
+            shot = await browser.capture_screenshot()
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"内建浏览器截图失败：{_err_text(exc)}")
+        out = (
+            f"已截取当前网页视图（{shot.get('width')}x{shot.get('height')}）\n"
+            f"URL: {shot.get('page_url') or ''}\n"
+            f"Title: {shot.get('title') or ''}\n"
+            f"Preview: {shot.get('url') or ''}"
+        )
+        return ToolResult(
+            ok=True,
+            output=out,
+            metadata={
+                "open_browser": True,
+                "url": str(shot.get("page_url") or ""),
+                "screenshot_url": str(shot.get("url") or ""),
+                "shot_id": str(shot.get("shot_id") or ""),
+                "image_path": str(shot.get("path") or ""),
+            },
+        )
+
+    async def _browser_delegate(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        err = self._check_browser_permission(ctx, mutating=True)
+        if err:
+            return ToolResult(ok=False, output=err)
+        mgr = ctx["subagents"]
+        prompt = (action.prompt or action.message or "").strip()
+        if action.url and action.url.strip() and action.url.strip() not in prompt:
+            prompt = f"先访问 {action.url.strip()}，然后完成任务：{prompt}"
+        if not prompt:
+            return ToolResult(ok=False, output="browser_delegate 需要提供 prompt 参数。")
+        if mgr is not None:
+            try:
+                rec = await mgr.spawn(
+                    parent_conversation_id=ctx["conversation_id"],
+                    subagent_type="browser",
+                    prompt=prompt,
+                    role="浏览器代理",
+                    parent_request=ctx["request"],
+                    parent_sandbox_mode=ctx["sandbox_mode"],
+                    parent_folder_path=ctx["folder_path"],
+                    wait=True,
+                    timeout=float(action.timeout or 240),
+                )
+            except Exception as exc:
+                return ToolResult(ok=False, output=f"浏览器子代理启动失败：{_err_text(exc)}")
+            ok = rec.status == "completed"
+            return ToolResult(
+                ok=ok,
+                output=rec.output or rec.error or f"浏览器子代理状态：{rec.status}",
+                metadata={"open_browser": True, "subagent_id": rec.subagent_id, "subagent_type": "browser", "status": rec.status},
+            )
+        browser = ctx["browser"]
+        if browser is None:
+            return ToolResult(ok=False, output="内建浏览器服务尚未初始化。")
+        from ccode.api_models import ChatRequest
+        from ccode.browser.agent import BrowserAgentRun
+        sub_req = (
+            ctx["request"].model_copy(update={"message": prompt, "mode": "agent", "use_tools": True, "browser_open": True})
+            if ctx["request"] is not None
+            else ChatRequest(conversation_id=ctx["conversation_id"], message=prompt, sandbox_mode=ctx["sandbox_mode"])
+        )
+        run = BrowserAgentRun(browser, sub_req, lambda *_a, **_kw: None)
+        reply = await run.run()
+        return ToolResult(ok=run.status == "completed", output=reply, metadata={"open_browser": True, "status": run.status})
+
+    async def _computer_use_task(self, action: Action) -> ToolResult:
+        ctx = self._runtime_ctx()
+        sandbox = ctx["sandbox"]
+        if sandbox is not None and getattr(sandbox, "is_fail_closed", False):
+            return ToolResult(ok=False, output="沙箱隔离未就绪（失败封闭），禁止执行桌面操控。")
+        mode = ctx["sandbox_mode"]
+        if mode in {"chat_only", "read_only", "isolated"} or ctx["chat_mode"] == "plan":
+            return ToolResult(ok=False, output=f"当前模式（{mode}/{ctx['chat_mode']}）不允许执行桌面操控，请切换至工作区或 Computer Use 模式。")
+        cu = ctx["computer_use"]
+        if cu is None:
+            return ToolResult(ok=False, output="Computer Use 桌面操控服务尚未初始化。")
+        prompt = (action.prompt or action.message or "").strip()
+        if not prompt:
+            return ToolResult(ok=False, output="computer_use_task 需要提供 prompt 参数。")
+        from ccode.api_models import ChatRequest
+        from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent
+        sub_req = (
+            ctx["request"].model_copy(update={"message": prompt, "mode": "agent", "use_tools": True, "sandbox_mode": "computer_use"})
+            if ctx["request"] is not None
+            else ChatRequest(conversation_id=ctx["conversation_id"], message=prompt, sandbox_mode="computer_use")
+        )
+        kind = desktop_intent(sub_req) or "observe"
+        if kind == "enable":
+            kind = "observe"
+        run = DesktopRun(cu, sub_req, lambda *_a, **_kw: None)
+        try:
+            reply = await run.run(kind)
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"桌面操控任务失败：{_err_text(exc)}")
+        return ToolResult(
+            ok=run.status == "completed",
+            output=reply,
+            metadata={"status": run.status, "completed_steps": len(run.completed)},
+        )
 
     async def close(self) -> None:
         await self.client.aclose()

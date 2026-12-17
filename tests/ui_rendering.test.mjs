@@ -647,7 +647,9 @@ test('harness deduplicates matching think/tool rows, hides redundant live footer
       className: '',
       hidden: false,
       open: false,
-      textContent: '',
+      _text: '',
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v ?? ''); this.children = []; },
       _html: '',
       dataset: {},
       children: [],
@@ -740,6 +742,151 @@ test('harness deduplicates matching think/tool rows, hides redundant live footer
   assert.ok(ctx.formatStepRichHtml({ tool: 'win_process_list' }, false, false).includes('本机运行进程'));
   assert.ok(ctx.formatStepRichHtml({ tool: 'win_network_services' }, false, false).includes('监听端口与网络服务'));
   assert.ok(ctx.formatStepRichHtml({ tool: 'project_file_search', summary: 'run_chat_turn' }, false, false).includes('已搜索'));
+  // Phase 3: semantic icons & natural hints for browser, desktop, subagent, office, mcp, bg terminal
+  assert.ok(ctx.stepIconFor({ tool: 'builtin_browser' }).includes('is-browser'));
+  assert.ok(ctx.stepIconFor({ tool: 'computer_use' }).includes('is-desktop'));
+  assert.ok(ctx.stepIconFor({ tool: 'invoke_subagent', role: 'research' }).includes('is-subagent'));
+  assert.ok(ctx.stepIconFor({ tool: 'office_excel_create' }).includes('is-excel'));
+  assert.ok(ctx.stepIconFor({ tool: 'mcp__github__list_prs' }).includes('is-mcp'));
+  assert.ok(ctx.stepIconFor({ tool: 'terminal_start' }).includes('is-bgterm'));
+  const bpHtml = ctx.formatStepRichHtml({ tool: 'builtin_browser', phase: 'navigate', url: 'https://github.com/zhuzhuc/ccode', summary: '打开仓库' }, false, false);
+  assert.ok(bpHtml.includes('已打开网页') && bpHtml.includes('github.com') && !bpHtml.includes('builtin_browser'));
+  const cuHtml = ctx.formatStepRichHtml({ tool: 'computer_use', app: 'Google Chrome', summary: '截取当前窗口' }, false, false);
+  assert.ok(cuHtml.includes('桌面操控') && cuHtml.includes('Google Chrome') && !cuHtml.includes('computer_use'));
+  const subHtml = ctx.formatStepRichHtml({ tool: 'invoke_subagent', subagent_type: 'browser', summary: '检查页面登录态' }, true, false);
+  assert.ok(subHtml.includes('浏览器代理') && subHtml.includes('hs-role-badge'));
+  const mcpHtml = ctx.formatStepRichHtml({ tool: 'mcp__github__list_prs', summary: '列出 PR' }, false, false);
+  assert.ok(mcpHtml.includes('hs-mcp-pill') && mcpHtml.includes('github') && mcpHtml.includes('list_prs') && !mcpHtml.includes('mcp__'));
+  const xlsHtml = ctx.formatStepRichHtml({ tool: 'office_excel_create', summary: '销售报表.xlsx' }, false, false);
+  assert.ok(xlsHtml.includes('已生成 Excel') && !xlsHtml.includes('office_excel_create'));
+  // Phase 2.3: live subagent card exposes inline Stop button while running, and cleans it on completion
+  const turn2 = ctx.startHarness({ mode: 'agent' });
+  turn2.step({
+    type: 'subagent',
+    tool: 'invoke_subagent',
+    call_id: 'sub-sa-demo1',
+    subagent_id: 'sa-demo1',
+    subagent_type: 'research',
+    role: '调研代理',
+    status: 'running',
+    summary: '扫描认证路由',
+  });
+  const liveRow = turn2.rows.get('sub-sa-demo1');
+  const stopBtn = liveRow.querySelector('.hs-status').children.find(c => c.className === 'hs-subagent-stop');
+  assert.ok(stopBtn && stopBtn.dataset.killSubagent === 'sa-demo1');
+  turn2.step({
+    type: 'subagent',
+    tool: 'invoke_subagent',
+    call_id: 'sub-sa-demo1',
+    subagent_id: 'sa-demo1',
+    subagent_type: 'research',
+    role: '调研代理',
+    status: 'completed',
+    ok: true,
+    duration_ms: 820,
+    summary: '找到 4 条认证路由',
+    output: 'GET /api/auth/status ...',
+  });
+  assert.equal(liveRow.querySelector('.hs-status').textContent, '完成 · 820ms');
+  assert.equal(liveRow.querySelector('.hs-status').children.filter(c => c.className === 'hs-subagent-stop').length, 0);
+
+  // Phase 2.3 full: Subagents right-sidebar panel renders role badges, worktree pill, stop button, and escapes prompt
+  const badgeEl = mkEl('span');
+  const summaryEl = mkEl('span');
+  const listEl = mkEl('div');
+  const saWin = {};
+  const saCtx = vm.createContext({
+    window: saWin,
+    lang: 'zh',
+    conversationId: 'conv-sa-panel',
+    setInterval: () => 99,
+    clearInterval: () => {},
+    document: {
+      readyState: 'complete',
+      getElementById: (id) => ({ rbTabAgentsCount: badgeEl, saStatusSummary: summaryEl, subagentsList: listEl }[id] || null),
+    },
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/subagents-pane.js', import.meta.url), 'utf8'), saCtx);
+  saWin.ccodeRenderSubagentsList([
+    {
+      subagent_id: 'sa-run1',
+      subagent_type: 'coder',
+      role: '编码代理',
+      workspace_mode: 'worktree',
+      status: 'running',
+      duration_ms: 1500,
+      prompt: '修复 <script> 边界',
+      summary: '正在修改文件',
+      step_count: 2,
+      steps: [{ summary: '读取 web.py' }],
+    },
+    {
+      subagent_id: 'sa-done1',
+      subagent_type: 'research',
+      role: '调研代理',
+      workspace_mode: 'inherit',
+      status: 'completed',
+      duration_ms: 620,
+      prompt: '扫描路由',
+      summary: '找到 8 条路由',
+      step_count: 1,
+      steps: [],
+    },
+  ]);
+  assert.equal(badgeEl.textContent, '1/2');
+  assert.ok(badgeEl.classList.contains('is-live'));
+  assert.ok(listEl.innerHTML.includes('Worktree'));
+  assert.ok(listEl.innerHTML.includes('data-sa-kill="sa-run1"'));
+  assert.ok(!listEl.innerHTML.includes('data-sa-kill="sa-done1"'));
+  assert.ok(listEl.innerHTML.includes('data-sa-send="sa-done1"'));
+  assert.ok(listEl.innerHTML.includes('&lt;script&gt;') && !listEl.innerHTML.includes('<script>'));
+});
+
+test('multimodal composer media tray and user chat bubble render images, videos, and capability hints safely', () => {
+  const tray = { hidden: true, innerHTML: '', dataset: {}, addEventListener() {} };
+  const fCtx = vm.createContext({
+    lang: 'zh',
+    selectedProvider: 'gemini',
+    getModel: () => 'gemini-2.5-flash',
+    selectedFileId: null,
+    uploadedFiles: {
+      img1: { file_id: 'img1', filename: 'shot<1>.png', file_type: 'PNG image', media_kind: 'image', width: 1280, height: 720, size: 102400 },
+      vid1: { file_id: 'vid1', filename: 'demo.mp4', file_type: 'Video (MP4)', media_kind: 'video', duration_s: 18, poster_url: '/api/files/vid1/poster', size: 2048000 },
+    },
+    $: (id) => id === 'composerMediaTray' ? tray : null,
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    updateComposerStatus() {},
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8'), fCtx);
+  fCtx.addComposerMedia('img1');
+  fCtx.addComposerMedia('vid1');
+  assert.equal(tray.hidden, false);
+  assert.ok(tray.innerHTML.includes('/api/files/img1/raw'));
+  assert.ok(tray.innerHTML.includes('/api/files/vid1/poster'));
+  assert.ok(tray.innerHTML.includes('0:18'));
+  assert.ok(tray.innerHTML.includes('Gemini 原生视频 + 音频理解'));
+  assert.ok(!tray.innerHTML.includes('<1>'));
+
+  // Switching to text-only DeepSeek switches capability hint honestly to warning
+  fCtx.selectedProvider = 'deepseek';
+  fCtx.renderComposerMediaTray();
+  assert.ok(tray.innerHTML.includes('is-warn') && tray.innerHTML.includes('OCR'));
+
+  // Chat bubble user media gallery renders images + inline HTML5 video player
+  const appSrc = readFileSync(new URL('../src/ccode/static/app.js', import.meta.url), 'utf8');
+  const mStart = appSrc.indexOf('function formatUserMediaHtml(');
+  const mEnd = appSrc.indexOf('\nfunction addChatDOM(');
+  const mc = vm.createContext({
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+  });
+  vm.runInContext(appSrc.slice(mStart, mEnd), mc);
+  const singleImgHtml = mc.formatUserMediaHtml([{ file_id: 'img1', filename: 'ui.png', kind: 'image', url: '/api/files/img1/raw' }]);
+  assert.ok(singleImgHtml.includes('user-media-grid is-single') && singleImgHtml.includes('data-lightbox-img="/api/files/img1/raw"'));
+  const mixedHtml = mc.formatUserMediaHtml([
+    { file_id: 'img1', filename: 'ui.png', kind: 'image', url: '/api/files/img1/raw' },
+    { file_id: 'vid1', filename: 'demo.mp4', kind: 'video', url: '/api/files/vid1/raw', poster_url: '/api/files/vid1/poster', duration_s: 18 },
+  ]);
+  assert.ok(mixedHtml.includes('user-media-grid is-multi') && mixedHtml.includes('<video class="user-media-video"') && mixedHtml.includes('poster="/api/files/vid1/poster"'));
 });
 
 test('Markdown auto-wraps bare SVG blocks and renders sanitized data-URI preview', () => {
@@ -1748,4 +1895,237 @@ test('Markdown files render rich preview by default with heading anchors, local 
   assert.ok(cvSrc.includes('window.ccodeOpenMarkdownAttachment = openMarkdownAttachment'));
   assert.ok(filesSrc.includes('ccodeOpenMarkdownAttachment'));
   assert.ok(artSrc.includes('ap-md-expand-btn'));
+});
+
+test('native desktop drag-drop upload renders image thumbnail inside composer tray across custom and text-only models', () => {
+  const tray = { hidden: true, innerHTML: '', dataset: {}, addEventListener() {} };
+  const fileChip = { style: { display: 'inline-flex' } };
+  const fileList = { children: [], appendChild(el) { this.children.push(el); } };
+  const userInput = { focused: false, focus() { this.focused = true; } };
+  const toasts = [];
+  const uploadedFiles = {};
+  const els = { composerMediaTray: tray, fileChip, fileList, userInput };
+  const c = vm.createContext({
+    console, Date, Promise,
+    lang: 'zh',
+    selectedProvider: 'custom',
+    selectedFileId: null,
+    conversationId: 'cid-native-drop',
+    uploadedFiles,
+    document: {
+      createElement() { return { className: '', id: '', dataset: {}, innerHTML: '', classList: { add() {}, remove() {} }, addEventListener() {} }; },
+      getElementById: id => els[id] || null,
+      addEventListener() {},
+    },
+    $: id => els[id] || null,
+    getModel: () => 'glm5.3',
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    fmtRunTime: () => '09:15',
+    ensureConversationId: () => 'cid-native-drop',
+    updateRightbarCounts() {},
+    persistThreadSnapshot() {},
+    appendRunLog() {},
+    updateComposerStatus() {},
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    t: k => k,
+  });
+  c.window = c;
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8'), c);
+
+  const payload = JSON.stringify({
+    file_id: 'img-drop-1480',
+    filename: 'IMG_1480.JPG',
+    size: 4512000,
+    file_type: 'JPEG image data',
+    media_kind: 'image',
+    width: 1920,
+    height: 1080,
+    uploaded_at: '2026-12-17T09:15:26',
+  });
+  const ok = c.ccodeHandleUploadedFile(payload, { source: 'native_drop' });
+  assert.equal(ok, true);
+  assert.equal(tray.hidden, false);
+  assert.ok(tray.innerHTML.includes('/api/files/img-drop-1480/raw'));
+  assert.ok(tray.innerHTML.includes('IMG_1480.JPG'));
+  assert.ok(tray.innerHTML.includes('API Key 视觉直传'));
+  assert.equal(fileChip.style.display, 'none');
+  assert.equal(userInput.focused, true);
+  assert.equal(c.ccodeGetComposerMediaItems().length, 1);
+  assert.ok(toasts.some(x => x.kind === 'ok' && x.msg.includes('IMG_1480.JPG') && x.msg.includes('输入框')));
+
+  // Switching to a text-only model keeps the thumbnail visible in composer and updates capability badge
+  c.selectedProvider = 'deepseek';
+  c.ccodeRenderComposerMediaTray();
+  assert.equal(tray.hidden, false);
+  assert.ok(tray.innerHTML.includes('IMG_1480.JPG'));
+  assert.ok(tray.innerHTML.includes('纯文本模型'));
+});
+
+test('attaching an image enables Send immediately with zero text and sends clean media-only user bubble', async () => {
+  const sendBtn = { disabled: true, dataset: {}, title: '', innerHTML: '', firstElementChild: null, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ''; } };
+  const userInput = { value: '', placeholder: '向 ccode 发送消息...', dataset: {}, focus() {} };
+  const tray = { hidden: true, innerHTML: '', dataset: {}, addEventListener() {} };
+  const fileChip = { style: { display: 'none' } };
+  const fileList = { children: [], appendChild(el) { this.children.push(el); } };
+  const composerStatus = { hidden: true, textContent: '', title: '', classList: { add() {}, remove() {}, toggle() {} } };
+  const els = { sendBtn, userInput, composerMediaTray: tray, fileChip, fileList, composerStatus, modelCustom: { value: 'glm5.3' } };
+  const addedChats = [];
+  const llmCalls = [];
+  const c = vm.createContext({
+    console, Date, Promise, queueMicrotask, crypto: globalThis.crypto,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    lang: 'zh',
+    selectedProvider: 'custom',
+    selectedModel: 'glm5.3',
+    selectedFileId: null,
+    conversationId: 'cid-zero-text',
+    chatRequestActive: false,
+    activeRunId: null,
+    lastUserMsg: '',
+    termInputBusy: false,
+    termApprovalsBusy: new Set(),
+    uploadedFiles: {},
+    document: {
+      createElement() { return { className: '', id: '', dataset: {}, innerHTML: '', classList: { add() {}, remove() {} }, addEventListener() {} }; },
+      getElementById: id => els[id] || null,
+      addEventListener() {},
+    },
+    $: id => els[id] || null,
+    getModel: () => 'glm5.3',
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    fmtRunTime: () => '09:47',
+    ensureConversationId: () => 'cid-zero-text',
+    updateRightbarCounts() {},
+    persistThreadSnapshot() {},
+    appendRunLog() {},
+    autosizeComposer() {},
+    hideSlashMenu() {},
+    saveChatHistory() {},
+    beginTurn() {},
+    endTurn() {},
+    toast() {},
+    openSettings() {},
+    runSlashText() { return false; },
+    t: k => k,
+    CCodeIntent: { classifyMessage: () => ({ action: 'chat', useTools: false }) },
+    addChat: (type, text, id, extra) => addedChats.push({ type, text, extra }),
+  });
+  c.window = c;
+  c.globalThis = c;
+  // Pull real updateComposerStatus from app.js by slicing its function body
+  const appSrc = readFileSync(new URL('../src/ccode/static/app.js', import.meta.url), 'utf8');
+  const startIdx = appSrc.indexOf('function updateComposerStatus(');
+  const endIdx = appSrc.indexOf('\nfunction ', startIdx + 10);
+  vm.runInContext(appSrc.slice(startIdx, endIdx), c);
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8'), c);
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/chat.js', import.meta.url), 'utf8'), c);
+  c.sendToLLM = async (msg, model, useTools, opts) => { llmCalls.push({ msg, model, useTools, opts }); };
+
+  // Initially empty composer -> send button disabled
+  c.updateComposerStatus();
+  assert.equal(sendBtn.disabled, true);
+
+  // Drop image with NO text typed -> send button immediately enabled & placeholder updated!
+  c.ccodeHandleUploadedFile({
+    file_id: 'img-zero-1',
+    filename: 'IMG_1480.JPG',
+    size: 120000,
+    file_type: 'JPEG image data',
+    media_kind: 'image',
+  }, { source: 'native_drop' });
+  assert.equal(sendBtn.disabled, false);
+  assert.ok(userInput.placeholder.includes('直接按 Enter 发送图片'));
+
+  // Clicking send / pressing Enter with zero text sends cleanly with empty display bubble + valid LLM prompt!
+  await c.sendMessage();
+  assert.equal(addedChats.length, 1);
+  assert.equal(addedChats[0].type, 'user');
+  assert.equal(addedChats[0].text, '');
+  assert.equal(addedChats[0].extra.media.length, 1);
+  assert.equal(addedChats[0].extra.media[0].file_id, 'img-zero-1');
+  assert.equal(llmCalls.length, 1);
+  assert.ok(llmCalls[0].msg.includes('图片'));
+  assert.deepEqual(Array.from(llmCalls[0].opts.mediaIds), ['img-zero-1']);
+  // After sending, tray clears, send button disables again, and original placeholder is restored!
+  assert.equal(tray.hidden, true);
+  assert.equal(sendBtn.disabled, true);
+  assert.equal(userInput.placeholder, '向 ccode 发送消息...');
+});
+
+test('multimodal M2-M6 UI: detail switcher, audio card, Ollama vision map, PDF visual button, and re-attach work cleanly', async () => {
+  const tray = { hidden: true, innerHTML: '', dataset: {}, addEventListener() {} };
+  const fileChip = { style: { display: 'none' } };
+  const pdfVisualBtn = { hidden: true, onclick: null };
+  const userInput = { value: '', placeholder: '向 ccode 发送消息...', dataset: {}, focus() {} };
+  const store = new Map();
+  const els = { composerMediaTray: tray, fileChip, pdfVisualBtn, userInput, modelCustom: { value: '' } };
+  const uploadedFiles = {};
+  const c = vm.createContext({
+    console, Date, Promise,
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    lang: 'zh',
+    selectedProvider: 'ollama',
+    selectedModel: 'my-custom-box:latest',
+    selectedFileId: null,
+    conversationId: 'cid-m2m6',
+    uploadedFiles,
+    document: {
+      createElement() { return { className: '', id: '', dataset: {}, innerHTML: '', classList: { add() {}, remove() {} }, addEventListener() {} }; },
+      getElementById: id => els[id] || null,
+      addEventListener() {},
+    },
+    $: id => els[id] || null,
+    getModel: () => c.selectedModel,
+    esc: s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    fmtRunTime: () => '10:15',
+    ensureConversationId: () => 'cid-m2m6',
+    updateRightbarCounts() {},
+    persistThreadSnapshot() {},
+    appendRunLog() {},
+    updateComposerStatus() {},
+    toast() {},
+    t: k => k,
+  });
+  c.window = c;
+  c.globalThis = c;
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/files.js', import.meta.url), 'utf8'), c);
+
+  // 1. Ollama /api/show vision map overrides regex fallback
+  assert.equal(c.ccodeIsVisionCapable(), false);
+  c.ccodeSetOllamaVisionMap({ 'my-custom-box:latest': true });
+  assert.equal(c.ccodeIsVisionCapable(), true);
+
+  // 2. Detail switcher updates token estimate & persists in localStorage
+  c.ccodeHandleUploadedFile({
+    file_id: 'img-hd-1', filename: 'screen.png', size: 400000,
+    file_type: 'PNG image', media_kind: 'image', width: 1920, height: 1080,
+  }, { source: 'native_drop' });
+  assert.ok(tray.innerHTML.includes('data-cm-detail="high"'));
+  c.ccodeSetMediaDetail('low');
+  assert.equal(store.get('ccode.media_detail'), 'low');
+  assert.equal(c.ccodeGetComposerMediaItems()[0].est_tokens, 85);
+  c.ccodeSetMediaDetail('high');
+  assert.ok(c.ccodeGetComposerMediaItems()[0].est_tokens > 85);
+
+  // 3. Audio file renders audio card in composer tray & switches placeholder
+  c.ccodeClearComposerMedia();
+  c.selectedProvider = 'gemini';
+  c.ccodeHandleUploadedFile({
+    file_id: 'aud-1', filename: 'meeting.mp3', size: 820000,
+    file_type: 'Audio (MP3)', media_kind: 'audio', duration_s: 95,
+  }, { source: 'native_drop' });
+  assert.equal(tray.hidden, false);
+  assert.ok(tray.innerHTML.includes('is-audio'));
+  assert.ok(tray.innerHTML.includes('Gemini 原生音频理解'));
+  assert.ok(userInput.placeholder.includes('音频'));
+
+  // 4. Re-attaching earlier image puts it right back in composer tray
+  const okRe = await c.ccodeReattachMedia('img-hd-1');
+  assert.equal(okRe, true);
+  assert.ok(c.ccodeGetComposerMediaItems().some(m => m.file_id === 'img-hd-1'));
+
+  // 5. Selecting a PDF reveals #pdfVisualBtn
+  c.uploadedFiles['pdf-1'] = { file_id: 'pdf-1', filename: 'architecture.pdf', size: 500000, file_type: 'PDF document' };
+  c.selectFile('pdf-1');
+  assert.equal(pdfVisualBtn.hidden, false);
 });

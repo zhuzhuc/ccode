@@ -26,7 +26,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot};
+use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot, UploadedFile};
 use crate::shell_ext::{
     begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor, force_redraw_window,
     get_client_physical_size, install_webview_hit_test_hook, is_autostart_enabled,
@@ -50,7 +50,7 @@ enum AppEvent {
     DragOverlay(bool),
     FolderPicked(PathBuf),
     PageLoadFailed(String),
-    UploadFinished(Result<String, String>),
+    UploadFinished(Result<UploadedFile, String>),
     Shell(ShellAction),
     SyncWebViewSurface { generation: u64, pulse: bool },
     RevealInitialWindow,
@@ -1495,15 +1495,18 @@ fn main() {
             }
 
             Event::UserEvent(AppEvent::UploadFinished(result)) => {
-                let (message, kind) = match result {
-                    Ok(name) => (format!("文件已上传: {name}"), "ok"),
-                    Err(reason) => (reason, "err"),
+                let js = match result {
+                    Ok(uploaded) => format!(
+                        "(function(){{ var handled = false; if ({p} && typeof window.ccodeHandleUploadedFile === 'function') {{ handled = Boolean(window.ccodeHandleUploadedFile({p}, {{ source: 'native_drop' }})); }} if (!handled) {{ var after = function() {{ if ({id} && typeof selectFile === 'function') selectFile({id}); if (typeof toast === 'function') toast({m}, 'ok'); }}; if (typeof loadFiles === 'function') Promise.resolve(loadFiles()).then(after, after); else after(); }} }})();",
+                        p = js_str(&uploaded.payload_json),
+                        id = js_str(&uploaded.file_id),
+                        m = js_str(&format!("文件已上传: {}", uploaded.filename)),
+                    ),
+                    Err(reason) => format!(
+                        "(function(){{ if (typeof toast === 'function') toast({m}, 'err'); }})();",
+                        m = js_str(&reason),
+                    ),
                 };
-                let js = format!(
-                    "(function(){{ if ({k} === 'ok' && typeof loadFiles === 'function') loadFiles(); if (typeof toast === 'function') toast({m}, {k}); }})();",
-                    m = js_str(&message),
-                    k = js_str(kind)
-                );
                 let _ = webview.evaluate_script(&js);
             }
 

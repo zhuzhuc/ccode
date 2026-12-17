@@ -210,10 +210,17 @@
         .filter(item => item.type === 'agent' || item.type === 'result' || item.type === 'system');
       const rawReply = replyItems.map(item => item.text || '').join('\n');
       const replies = rawReply.replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
+      let labelText = message.text || '';
+      if (!labelText && Array.isArray(message.media) && message.media.length) {
+        const firstM = message.media[0];
+        const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+        const tag = firstM.kind === 'video' ? (zhLoc ? '[视频] ' : '[Video] ') : (zhLoc ? '[图片] ' : '[Image] ');
+        labelText = tag + (firstM.filename || 'media');
+      }
       userHistory.push({
-        text: message.text || '',
+        text: labelText,
         summary: replies,
-        chars: (message.text || '').length + rawReply.length,
+        chars: labelText.length + rawReply.length,
         hasCode: rawReply.includes('```') || /<svg\b/i.test(rawReply),
       });
     });

@@ -37,5 +37,5 @@ dist/
 .coverage
 htmlcov/
 
-# Local Computer Use design and acceptance checklist
-/docs/computer-use-design.local.md
+# Local design, roadmap and upgrade checklists (never committed)
+/docs/*.local.md

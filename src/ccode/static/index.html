@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261215-ui">
-<link rel="stylesheet" href="/static/tokens.css?v=20261216-browser1">
+<link rel="stylesheet" href="/static/tokens.css?v=20261217-mm4">
 <link rel="stylesheet" href="/static/settings.css?v=20261215-r1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=1">
@@ -253,6 +253,7 @@
         <img class="file-chip-thumb" id="fileChipThumb" alt="" hidden>
         <span class="file-chip-name" id="fileChipName"></span>
         <button type="button" id="officeOpen" hidden>预览</button>
+        <button type="button" id="pdfVisualBtn" hidden title="将 PDF 渲染为高清图片页发给视觉模型（适合图表与扫描件）">转视觉页</button>
         <span class="file-chip-remove" id="fileChipRemove" title="移除文件">&times;</span>
       </div>
       <div class="composer-steer-bar" role="status" id="composerSteerBar" hidden>
@@ -276,6 +277,7 @@
         <div class="composer-approval-dock" id="composerApprovalDock" hidden></div>
         <div class="composer-main" id="composerMain" data-mode="agent">
           <div id="codexLimitNotice" role="status" hidden></div>
+          <div class="composer-media-tray" id="composerMediaTray" aria-label="已添加的图片或视频" hidden></div>
           <textarea aria-label="向 ccode 发送消息" id="userInput" data-i18n-placeholder="input_placeholder" placeholder="向 ccode 发送消息..." autocomplete="off" rows="1"></textarea>
           <div class="composer-extensions">
             <button class="composer-ext cp-deep" id="composerDeep" type="button" aria-pressed="false" title="深度思考：让模型提供关键依据摘要与回答"><span class="cp-deep-glyph" aria-hidden="true"></span><span id="composerDeepLabel">深度思考</span></button>
@@ -392,6 +394,7 @@
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span>子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
         <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span>Computer</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
       </div>
       <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
@@ -541,6 +544,42 @@
           <div class="cu-tl-title">操作时间线（动作 · 目标 · 耗时 · 校验）</div>
           <div class="cu-timeline" id="cuTimeline">
             <div class="cu-tl-empty">暂无 Computer Use 操作记录</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══ Subagents Panel (Isolated research / browser / coder / reviewer workers) ═══ -->
+      <section class="rb-sec collapsed" data-sec="agents">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="agents" aria-expanded="false">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name">子代理</span>
+          </button>
+        </div>
+        <div class="rb-sec-list sa-panel" id="subagentsPanel">
+          <div class="sa-hdr-row">
+            <span class="sa-status-summary" id="saStatusSummary">待命 · 并发上限 3</span>
+            <button type="button" class="cu-btn" id="saRefreshBtn" title="刷新子代理列表">刷新</button>
+          </div>
+          <div class="sa-spawn-box">
+            <div class="sa-spawn-row">
+              <select id="saSpawnRole" aria-label="选择子代理角色">
+                <option value="research">调研代理（只读探索）</option>
+                <option value="browser">浏览器代理（内建浏览器）</option>
+                <option value="coder">编码代理（代码修改）</option>
+                <option value="reviewer">审查代理（只读审阅）</option>
+              </select>
+              <label class="sa-wt-toggle" id="saSpawnWorktreeWrap" hidden>
+                <input type="checkbox" id="saSpawnWorktree"> Worktree
+              </label>
+            </div>
+            <div class="sa-spawn-input-row">
+              <input type="text" id="saSpawnPrompt" placeholder="输入独立子任务目标，按回车派发…">
+              <button type="button" class="cu-btn is-primary" id="saSpawnBtn">派发</button>
+            </div>
+          </div>
+          <div class="sa-list" id="subagentsList">
+            <div class="sa-empty">主 Agent 派发的子代理会实时显示在这里，你也可以在上方直接手动派发调研、浏览器、编码或审查子代理。</div>
           </div>
         </div>
       </section>
@@ -704,6 +743,7 @@
           <label class="field-label" for="providerSelect" data-i18n="provider">提供商</label>
           <select id="providerSelect">
             <option value="ollama">Ollama (本地)</option>
+            <option value="gemini">Google Gemini (API Key · 原生图文/视频)</option>
             <option value="antigravity">Google Antigravity</option>
             <option value="codex">Codex · ChatGPT</option>
             <option value="claude">Claude · Anthropic</option>
@@ -726,7 +766,23 @@
         </div>
         <div class="field" id="customUrlGroup" style="display:none">
           <label class="field-label" for="customBaseUrl" data-i18n="base_url">接口地址</label>
-          <input type="text" id="customBaseUrl" placeholder="https://api.example.com/v1">
+          <input type="text" id="customBaseUrl" placeholder="https://api.openai.com/v1">
+          <div class="custom-url-presets" id="customUrlPresets" aria-label="常用 OpenAI 兼容多模态预设">
+            <button type="button" class="cup-btn" data-preset-url="https://api.openai.com/v1" data-preset-model="gpt-4o">OpenAI 官方 (gpt-4o)</button>
+            <button type="button" class="cup-btn" data-preset-url="https://open.bigmodel.cn/api/paas/v4" data-preset-model="glm-4v-plus">智谱 GLM-4V</button>
+            <button type="button" class="cup-btn" data-preset-url="https://openrouter.ai/api/v1" data-preset-model="openai/gpt-4o">OpenRouter</button>
+            <button type="button" class="cup-btn" data-preset-url="https://api.siliconflow.cn/v1" data-preset-model="Qwen/Qwen2.5-VL-72B-Instruct">硅基流动 VL</button>
+            <button type="button" class="cup-btn" data-preset-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-preset-model="qwen-vl-max">通义千问 VL</button>
+          </div>
+          <div class="custom-vision-row" id="customVisionModeRow">
+            <label class="field-label" for="customVisionMode">视觉直传策略 (image_url)</label>
+            <select id="customVisionMode" aria-label="自定义模型视觉直传策略">
+              <option value="auto">自动探测并记住（不支持时无痛回退本机 OCR）</option>
+              <option value="force_on">强制启用原生视觉直传 (image_url)</option>
+              <option value="force_off">强制关闭视觉直传（仅使用本机 OCR）</option>
+            </select>
+            <small id="customVisionHint" role="status"></small>
+          </div>
         </div>
         <div class="field">
           <span class="field-label" data-i18n="model" id="settingsModelLabel">模型</span>
@@ -797,6 +853,14 @@
           </div>
           <div class="cap-grid" id="modelCapabilityGrid"></div>
           <div class="cap-notes" id="modelCapabilityNotes" hidden></div>
+        </div>
+        <div class="field media-cache-card" id="mediaCacheCard">
+          <div class="cap-card-head">
+            <span class="field-label">多模态媒体缓存与隐私</span>
+            <button type="button" class="btn btn-s btn-sm" id="mediaCacheClearBtn">清理缓存</button>
+          </div>
+          <small id="mediaCacheStatus" role="status">正在统计缩略图与视频抽帧缓存…</small>
+          <small class="mc-privacy-note">本地缩略图与抽帧 72 小时自动过期；Gemini Files API 上传的大视频/音频在云端 48 小时后自动销毁。</small>
         </div>
         <div class="field account-proxy-card" id="accountProxyGroup" hidden>
           <div class="account-proxy-head">
@@ -915,20 +979,21 @@
 <script src="/static/intent.js?v=20261215-cu2"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261216-md1"></script>
-<script src="/static/harness.js?v=20261214-workspace4"></script>
-<script src="/static/code-viewer.js?v=20261216-md1"></script>
-<script src="/static/chat.js?v=20261216-browser1"></script>
+<script src="/static/harness.js?v=20261217-p4"></script>
+<script src="/static/code-viewer.js?v=20261217-mm1"></script>
+<script src="/static/chat.js?v=20261217-mm4"></script>
 <script src="/static/computer-use.js?v=20261216-cu6"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
+<script src="/static/subagents-pane.js?v=20261217-p5"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-workspace4"></script>
-<script src="/static/files.js?v=20261216-md1"></script>
-<script src="/static/history-rail.js?v=20261214-workspace4"></script>
+<script src="/static/files.js?v=20261217-mm4"></script>
+<script src="/static/history-rail.js?v=20261217-mm4"></script>
 <script src="/static/codex-account.js?v=20261214-fix2"></script>
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=20261216-browser1"></script>
+<script src="/static/app.js?v=20261217-mm4"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261215-compact2"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>
@@ -940,7 +1005,7 @@
         <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
       </div>
       <div class="drop-label" data-i18n="drop_hint">释放文件以上传分析</div>
-      <div class="drop-sub" data-i18n="drop_sub">支持图片、二进制、文档等</div>
+      <div class="drop-sub" data-i18n="drop_sub">支持图片、视频、文档、代码等</div>
     </div>
   </div>
 <script src="/static/studio.js?v=20261216-closefix"></script>

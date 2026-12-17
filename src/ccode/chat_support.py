@@ -24,6 +24,10 @@ _PROP_TYPES = {
     "source_docx": "string", "operation": "string", "pages": "string", "text": "string",
     "new_text": "string", "color": "string", "sheet": "string", "theme": "string",
     "html": "string", "page_size": "string",
+    "subagent_type": "string", "subagent_id": "string", "role": "string",
+    "prompt": "string", "workspace": "string", "wait": "boolean",
+    "ref": "integer", "selector": "string", "clear": "boolean", "submit": "boolean",
+    "direction": "string", "amount": "integer", "label": "string", "daemon": "boolean",
 }
 
 # Paths copied from an LLM's training data instead of the actual machine:
@@ -287,15 +291,19 @@ def _is_think(step: dict) -> bool:
 
 
 def _tool_schemas(descriptions: list[dict[str, object]]) -> list[dict[str, object]]:
-    """Turn the tool catalogue into Ollama/OpenAI-style function schemas."""
+    """Turn the tool catalogue into deterministic Ollama/OpenAI-style function schemas (Prompt Cache friendly)."""
     schemas: list[dict[str, object]] = []
-    for desc in descriptions or []:
+    ordered_descs = sorted(
+        (d for d in (descriptions or []) if isinstance(d, dict)),
+        key=lambda d: str(d.get("tool") or ""),
+    )
+    for desc in ordered_descs:
         name = str(desc.get("tool") or "")
         if not name or name in {"finish", "note"}:
             continue
         props: dict[str, object] = {"reason": {"type": "string"}}
         example = desc.get("args") if isinstance(desc.get("args"), dict) else {}
-        for key, value in example.items():
+        for key, value in sorted(example.items(), key=lambda kv: kv[0]):
             kind = "array" if isinstance(value, list) else _PROP_TYPES.get(key)
             if kind is None:
                 if isinstance(value, bool):

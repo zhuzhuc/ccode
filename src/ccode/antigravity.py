@@ -348,6 +348,39 @@ def executable():
     raise HTTPException(503, "未找到 Google Antigravity CLI，请安装 agy 或使用内置版。")
 
 
+def _sync_local_mcp_config(root: Path) -> Path | None:
+    """Expose ccode's live local HTTP MCP bridge inside Antigravity's isolated profile config."""
+    from ccode.mcp import active_local_mcp_url
+    url = active_local_mcp_url()
+    if not url:
+        return None
+    cfg_dir = root / ".gemini" / "config"
+    cfg_path = cfg_dir / "mcp_config.json"
+    try:
+        if cfg_dir.is_symlink() or cfg_path.is_symlink():
+            return None
+        cfg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        existing: dict[str, object] = {}
+        if cfg_path.is_file():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError):
+                existing = {}
+        servers = existing.get("mcpServers")
+        if not isinstance(servers, dict):
+            servers = {}
+        entry = {"disabled": False, "serverUrl": url}
+        if servers.get("ccode") != entry:
+            servers["ccode"] = entry
+            existing["mcpServers"] = servers
+            cfg_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        return cfg_path
+    except OSError:
+        return None
+
+
 def environment():
     root = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("antigravity-account")
     try:
@@ -356,6 +389,7 @@ def environment():
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
         raise HTTPException(503, "无法创建独立登录目录。") from exc
+    _sync_local_mcp_config(root)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("CCODE_", "CYBERFOX_", "CODEX_", "OPENAI_", "GOOGLE_", "GEMINI_", "AGY_", "ANTIGRAVITY_", "XDG_"))}
     env.update(HOME=str(root), USERPROFILE=str(root), NO_COLOR="1", TERM="dumb",

@@ -450,8 +450,29 @@ function getModel() {
 }
 
 async function sendMessage() {
-  const msg = $('userInput').value.trim(); if (!msg) return;
-  await submitMessage(msg);
+  const rawText = $('userInput').value.trim();
+  let msg = rawText;
+  let mediaOnly = false;
+  if (!msg) {
+    const media = typeof globalThis.ccodeGetComposerMediaItems === 'function' ? globalThis.ccodeGetComposerMediaItems() : [];
+    if (!media.length) return;
+    mediaOnly = true;
+    const hasVideo = media.some(m => m.kind === 'video');
+    const hasImage = media.some(m => m.kind === 'image');
+    const hasAudio = media.some(m => m.kind === 'audio');
+    if (hasAudio && !hasVideo && !hasImage) {
+      msg = lang === 'zh' ? '请听这段音频并总结核心内容。' : 'Please listen to and summarize this audio.';
+    } else if (hasVideo && hasImage) {
+      msg = lang === 'zh' ? '请查看并分析这些图片和视频的内容。' : 'Please inspect and analyze these images and videos.';
+    } else if (hasVideo) {
+      msg = lang === 'zh' ? '请观看并总结这段视频的内容。' : 'Please watch and summarize this video.';
+    } else {
+      msg = media.length > 1
+        ? (lang === 'zh' ? '请查看并分析这些图片的内容。' : 'Please inspect and analyze these images.')
+        : (lang === 'zh' ? '请查看并描述这张图片的内容。' : 'Please inspect and describe this image.');
+    }
+  }
+  await submitMessage(msg, mediaOnly ? { displayText: '' } : {});
 }
 
 // Shared by sendMessage() and 重新生成 (regenerateLast) — one path for turning
@@ -522,8 +543,13 @@ async function submitMessage(msg, options = {}) {
       toast($(statusId)?.textContent || codexText('请先登录账号','Sign in first'), 'inf');
       return;
     }
-    if ((selectedFileId && !window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) || options.resumeTaskId) {
-      toast(lang === 'zh' ? '请使用 Word (.docx)、Excel、PDF、PPTX、CSV 或 TSV。' : 'Use DOCX, XLSX, XLS, PDF, PPTX, CSV or TSV.', 'inf');
+    const activeKind = selectedFileId && typeof uploadedFiles !== 'undefined' && uploadedFiles[selectedFileId]
+      ? (typeof fileKind === 'function' ? fileKind(uploadedFiles[selectedFileId]) : null)
+      : null;
+    const isMediaAttachment = activeKind === 'image' || activeKind === 'video' || activeKind === 'audio'
+      || (typeof globalThis.ccodeGetComposerMediaItems === 'function' && globalThis.ccodeGetComposerMediaItems().length > 0);
+    if ((selectedFileId && !isMediaAttachment && !window.ccodeOffice?.supports(uploadedFiles[selectedFileId])) || options.resumeTaskId) {
+      toast(lang === 'zh' ? '请使用图片、视频或 Word (.docx)、Excel、PDF、PPTX、CSV、TSV。' : 'Use images, videos, or DOCX, XLSX, XLS, PDF, PPTX, CSV, TSV.', 'inf');
       return;
     }
   }
@@ -541,19 +567,27 @@ async function submitMessage(msg, options = {}) {
   ensureConversationId();
   dispatchBusy = true;
   lastUserMsg = msg;
+  const turnMedia = typeof globalThis.ccodeGetComposerMediaItems === 'function' ? globalThis.ccodeGetComposerMediaItems() : [];
+  const turnMediaIds = turnMedia.map(m => m.file_id).filter(Boolean);
+  const turnFileId = selectedFileId;
   if (!options.queued && !options.preserveDraft) {
     $('userInput').value = '';
     hideSlashMenu();
     autosizeComposer();
+    if (turnMediaIds.length && typeof globalThis.ccodeClearComposerMedia === 'function') {
+      globalThis.ccodeClearComposerMedia();
+    }
   }
   updateComposerStatus();
   $('sendBtn').disabled = true;
   globalThis.CcodeHistoryPages?.returnLatest();
-  addChat('user', msg);
+  const bubbleText = options.displayText !== undefined ? options.displayText : msg;
+  addChat('user', bubbleText, null, turnMedia.length ? { media: turnMedia } : undefined);
   beginTurn();
   try {
-    if (options.resumeTaskId) await sendToLLM(msg, getModel(), true, options);
-    else await dispatchMessage(msg);
+    const nextOpts = { ...options, mediaIds: turnMediaIds, fileId: turnFileId };
+    if (options.resumeTaskId) await sendToLLM(msg, getModel(), true, nextOpts);
+    else await dispatchMessage(msg, nextOpts);
   } finally {
     dispatchBusy = false;
     endTurn();
@@ -1442,10 +1476,12 @@ function autoAttachUploadedDocForMessage(msg) {
   return null;
 }
 
-async function dispatchMessage(msg) {
-  autoAttachUploadedDocForMessage(msg);
-  if (selectedFileId && window.ccodeOffice?.supports(uploadedFiles[selectedFileId]) && !window.ccodeFolderPath?.()) {
-    return sendToLLM(msg, getModel(), false, {mode:'ask'});
+async function dispatchMessage(msg, options = {}) {
+  const effectiveFileId = options.fileId !== undefined ? options.fileId : selectedFileId;
+  const mediaIds = Array.isArray(options.mediaIds) ? options.mediaIds : [];
+  if (!mediaIds.length) autoAttachUploadedDocForMessage(msg);
+  if (effectiveFileId && window.ccodeOffice?.supports(uploadedFiles[effectiveFileId]) && !window.ccodeFolderPath?.()) {
+    return sendToLLM(msg, getModel(), false, { ...options, mode: 'ask' });
   }
   if (typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider)) {
     const local = chatMode === 'agent';
@@ -1460,17 +1496,25 @@ async function dispatchMessage(msg) {
       }
       approvedApp = app[1];
     }
-    return sendToLLM(msg, getModel(), local, {mode: chatMode, approvedApp});
+    return sendToLLM(msg, getModel(), local, { ...options, mode: chatMode, approvedApp });
   }
   if (msg.toLowerCase() === 'help') { showHelp(); return; }
-  const intent = CCodeIntent.classifyMessage(msg, selectedFileId ? fileKind(uploadedFiles[selectedFileId]) : null);
+  const activeFile = effectiveFileId && typeof uploadedFiles !== 'undefined' ? uploadedFiles[effectiveFileId] : null;
+  const activeKind = activeFile ? fileKind(activeFile) : (mediaIds.length ? 'image' : null);
+  const intent = CCodeIntent.classifyMessage(msg, activeKind);
   switch (intent.action) {
     case 'scan': maybeApplyTargetFromMessage(msg); await startFullScan(); return;
     case 'lsb': await decodeLSB(false); return;
-    case 'image': await analyzeImage(false); return;
+    case 'image':
+      if ((typeof globalThis.ccodeIsVisionCapable === 'function' && globalThis.ccodeIsVisionCapable()) && !/exif|元数据|metadata|隐写|steg/i.test(msg)) {
+        await sendToLLM(msg, getModel(), false, { ...options, mode: 'ask' });
+      } else {
+        await analyzeImage(false);
+      }
+      return;
     case 'strings': await listStrings(false); return;
     case 'file': await analyzeFile(false); return;
-    default: await sendToLLM(msg, getModel(), intent.useTools);
+    default: await sendToLLM(msg, getModel(), intent.useTools, options);
   }
 }
 
@@ -1578,7 +1622,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         browser_open: !!window.ccodeIsBrowserOpen?.(),
         ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
         mode: effectiveMode, sandbox_mode: typeof getSandboxMode === 'function' ? getSandboxMode() : 'workspace', approved_app:options.approvedApp || undefined, codex_effort: selectedProvider === 'codex' ? codexEffort(model) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : undefined,
-        deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:selectedFileId, ...window.ccodeOffice?.scope(selectedFileId),
+        deep_think:!!deepThink, reasoning_effort: selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(model) : String(window.ccodeModelTier || (deepThink ? 'High' : 'Medium')).toLowerCase(), max_output_tokens: typeof getMaxOutputTokens === 'function' ? getMaxOutputTokens() : null, use_tools: effectiveMode === 'ask' ? false : (useTools || effectiveMode === 'plan' || !!window.ccodeFolderPath?.()), folder_path:options.root || window.ccodeFolderPath?.() || null, file_id:(options.fileId !== undefined ? options.fileId : selectedFileId), media_ids:(Array.isArray(options.mediaIds) ? options.mediaIds : []), media_detail:(typeof globalThis.ccodeGetMediaDetail === 'function' ? globalThis.ccodeGetMediaDetail() : 'auto'), ...window.ccodeOffice?.scope(options.fileId !== undefined ? options.fileId : selectedFileId),
         resume_task_id:options.resumeTaskId || null, resume_digest:options.resumeDigest || null,
         target:$('targetUrl')?.value.trim() || null})
     };
@@ -1613,8 +1657,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if (event.type === 'computer') {
           if (event.sandbox_mode === 'computer_use') syncAutoSandboxMode('computer_use', !!event.auto_switched);
           window.ccodeComputerProgress?.(event, cid);
-        } else if (event.type === 'browser') {
+        } else if (event.type === 'browser' || event.open_browser) {
           window.ccodeBrowserProgress?.(event, cid);
+        } else if (event.type === 'subagent' || event.tool === 'invoke_subagent' || event.tool === 'kill_subagent') {
+          window.ccodeSubagentProgress?.(event, cid);
         }
         view.step(event);
       }

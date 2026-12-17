@@ -36,8 +36,13 @@ class TerminalTools:
         if not command:
             return ToolResult(ok=False, output="No command supplied. Set the 'command' argument.")
         res = await self.terminal.start_job(command, source="agent")
-        return ToolResult(ok=bool(res.get("ok")), output=str(res.get("output", "")),
-                          metadata={k: v for k, v in res.items() if k != "output"})
+        out = str(res.get("output", ""))
+        meta = {k: v for k, v in res.items() if k != "output"}
+        if getattr(action, "daemon", False):
+            meta["daemon"] = True
+            if res.get("ok") and "daemon" not in out.lower():
+                out += "\n[daemon=true: background process stays alive while you run other tools such as browser_open or tests; read logs with terminal_logs or stop with terminal_stop.]"
+        return ToolResult(ok=bool(res.get("ok")), output=out, metadata=meta)
 
     def _terminal_logs(self, action: Action) -> ToolResult:
         from ccode.tools import ToolResult

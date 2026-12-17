@@ -34,6 +34,10 @@ class ChatRequest(BaseModel):
     office_page: int | None = Field(default=None, ge=0, le=20000)
     office_sheet: str | None = Field(default=None, max_length=255)
     _office_text: str = PrivateAttr(default="")
+    media_ids: list[str] = Field(default_factory=list, max_length=8)
+    media_detail: Literal["auto", "low", "high"] = "auto"
+    _media_bundle: object | None = PrivateAttr(default=None)
+    _media_note: str = PrivateAttr(default="")
     approved_app: str | None = Field(default=None, max_length=24)
     resume_task_id: str | None = Field(default=None, max_length=128)
     resume_digest: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')

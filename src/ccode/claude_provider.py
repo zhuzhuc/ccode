@@ -984,28 +984,69 @@ async def import_credentials(payload: ClaudeImportRequest) -> dict[str, object]:
     return {"ok": True, "models": len(models)}
 
 
-def _build_anthropic_messages(context: list[dict[str, object]], current_message: str) -> list[dict[str, str]]:
-    """Build strictly alternating user/assistant messages for Anthropic /v1/messages."""
-    merged: list[dict[str, str]] = []
+def _build_anthropic_messages(
+    context: list[dict[str, object]],
+    current_message: str,
+    *,
+    media_bundle: object | None = None,
+) -> list[dict[str, object]]:
+    """Build strictly alternating user/assistant messages for Anthropic /v1/messages (with native image blocks)."""
+    merged: list[dict[str, object]] = []
     for item in context or []:
         role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
         text = str(item.get("content") or "").strip()
         if not text:
             continue
         if merged and merged[-1]["role"] == role:
-            merged[-1]["content"] += "\n\n" + text
+            merged[-1]["content"] = str(merged[-1]["content"]) + "\n\n" + text
         else:
             merged.append({"role": role, "content": text})
     cur = str(current_message or "").strip()
     if cur:
         if merged and merged[-1]["role"] == "user":
-            merged[-1]["content"] += "\n\n" + cur
+            merged[-1]["content"] = str(merged[-1]["content"]) + "\n\n" + cur
         else:
             merged.append({"role": "user", "content": cur})
     if not merged:
         merged.append({"role": "user", "content": "Hello"})
     elif merged[0]["role"] != "user":
         merged.insert(0, {"role": "user", "content": "(context)"})
+
+    if media_bundle is not None and merged[-1]["role"] == "user":
+        visuals = media_bundle.all_visual_images()[:8] if hasattr(media_bundle, "all_visual_images") else []
+        pdfs = list(getattr(media_bundle, "pdf_paths", []) or [])[:2]
+        if visuals or pdfs:
+            blocks: list[dict[str, object]] = []
+            for im in visuals:
+                if getattr(im, "b64", ""):
+                    if getattr(im, "label", ""):
+                        blocks.append({"type": "text", "text": f"[{im.filename} · {im.label}]"})
+                    blocks.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": im.mime_type if im.mime_type in {"image/jpeg", "image/png", "image/gif", "image/webp"} else "image/jpeg",
+                            "data": im.b64,
+                        },
+                    })
+            for pdf_path, pdf_name in pdfs:
+                try:
+                    p = Path(pdf_path)
+                    if p.is_file() and p.stat().st_size <= 20 * 1024 * 1024:
+                        import base64 as _b64
+                        blocks.append({
+                            "type": "document",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "application/pdf",
+                                "data": _b64.b64encode(p.read_bytes()).decode("ascii"),
+                            },
+                            "title": str(pdf_name or p.name),
+                        })
+                except OSError:
+                    pass
+            blocks.append({"type": "text", "text": str(merged[-1]["content"])})
+            merged[-1]["content"] = blocks
     return merged
 
 
@@ -1044,11 +1085,21 @@ async def _generate_via_cli(request, context, delta, *, activity=None, progress=
         except OSError:
             pass
 
-    args = [
-        cli, "-p", "--output-format", "stream-json", "--verbose",
-        "--model", request.model, "--max-turns", "1",
-    ]
     with tempfile.TemporaryDirectory(prefix="ccode-claude-") as tmpdir:
+        from ccode.mcp import active_local_mcp_url
+        mcp_url = active_local_mcp_url() if getattr(request, "use_tools", True) else None
+        max_turns = "8" if mcp_url else "1"
+        args = [
+            cli, "-p", "--output-format", "stream-json", "--verbose",
+            "--model", request.model, "--max-turns", max_turns,
+        ]
+        if mcp_url:
+            mcp_cfg = Path(tmpdir) / "ccode-mcp.json"
+            mcp_cfg.write_text(
+                json.dumps({"mcpServers": {"ccode": {"type": "http", "url": mcp_url}}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            args.extend(["--mcp-config", str(mcp_cfg)])
         proc = await asyncio.create_subprocess_exec(
             *args,
             cwd=tmpdir, env=env,
@@ -1125,7 +1176,11 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         "model": request.model,
         "max_tokens": max_tokens,
         "system": instructions(request),
-        "messages": _build_anthropic_messages(context, (request.message + getattr(request, "reply_note", ""))),
+        "messages": _build_anthropic_messages(
+            context,
+            (request.message + getattr(request, "reply_note", "")),
+            media_bundle=getattr(request, "_media_bundle", None),
+        ),
         "stream": True,
     }
     if thinking_cfg:

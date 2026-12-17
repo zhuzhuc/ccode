@@ -12,6 +12,17 @@ const harnessIcons = {
   system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>',
   globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  browser: '<svg class="hs-svg is-browser" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/><circle cx="6.5" cy="6.5" r="0.7" fill="currentColor" stroke="none"/><circle cx="9.2" cy="6.5" r="0.7" fill="currentColor" stroke="none"/></svg>',
+  desktop: '<svg class="hs-svg is-desktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="m11 8 4.5 2.4-2 .6-.8 2L11 8z" fill="currentColor" stroke="none"/></svg>',
+  subagent: '<svg class="hs-svg is-subagent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M8.5 6H12a4 4 0 0 1 4 4v0"/></svg>',
+  bgTerminal: '<svg class="hs-svg is-bgterm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 10 3 2.5-3 2.5M12.5 15h4"/></svg>',
+  attachment: '<svg class="hs-svg is-attach" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+  plugin: '<svg class="hs-svg is-mcp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4.5a2 2 0 1 1 4 0V7h1.5a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v4a1 1 0 0 1-1 1h-4v-2a2 2 0 1 0-4 0v2H8a1 1 0 0 1-1-1v-4H5a2 2 0 1 1 0-4h2V8a1 1 0 0 1 1-1h4V4.5"/></svg>',
+  officeWord: '<span class="hs-doc-ico is-word" aria-hidden="true">W</span>',
+  officeExcel: '<span class="hs-doc-ico is-excel" aria-hidden="true">X</span>',
+  officePpt: '<span class="hs-doc-ico is-ppt" aria-hidden="true">P</span>',
+  officePdf: '<span class="hs-doc-ico is-pdf" aria-hidden="true">PDF</span>',
+  officeDoc: '<span class="hs-doc-ico is-doc" aria-hidden="true">DOC</span>',
   sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>',
   plan: '<svg class="hp-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m8 5 7 7-7 7"/></svg>',
@@ -27,7 +38,18 @@ function stepIconFor(step) {
   if (['host_folder_read', 'host_file_list'].includes(tool)) return harnessIcons.folder;
   if (['project_file_search', 'search_string', 'list_strings'].includes(tool)) return harnessIcons.search;
   if (step?.verification) return harnessIcons.check;
+  if (tool === 'builtin_browser' || tool.startsWith('browser_') || step?.type === 'browser') return harnessIcons.browser;
+  if (tool === 'computer_use' || tool === 'computer_use_task' || step?.type === 'computer') return harnessIcons.desktop;
+  if (tool === 'invoke_subagent' || tool.startsWith('subagent_') || tool === 'kill_subagent' || tool === 'send_subagent_message' || step?.type === 'subagent') return harnessIcons.subagent;
+  if (tool.startsWith('office_word')) return harnessIcons.officeWord;
+  if (tool.startsWith('office_excel')) return harnessIcons.officeExcel;
+  if (tool.startsWith('office_ppt')) return harnessIcons.officePpt;
+  if (tool.startsWith('office_pdf')) return harnessIcons.officePdf;
+  if (tool.startsWith('office_')) return harnessIcons.officeDoc;
+  if (tool === 'read_attachment' || step?.type === 'attachment') return harnessIcons.attachment;
+  if (tool.startsWith('mcp__')) return harnessIcons.plugin;
   if (tool === 'local_read') return step.command === 'get_system_overview' ? harnessIcons.system : harnessIcons.tool;
+  if (['terminal_start', 'terminal_logs', 'terminal_stop', 'terminal_list'].includes(tool)) return harnessIcons.bgTerminal;
   if (tool === 'terminal_run' || tool.startsWith('terminal_')) return harnessIcons.tool;
   if (['host_info', 'mac_system_info', 'win_system_info'].includes(tool) || tool.startsWith('win_') || tool.startsWith('mac_')) return harnessIcons.system;
   if (['http_request', 'fingerprint', 'waf_detect', 'discover_params', 'crawl_js', 'subdomain_guess', 'port_scan', 'headers_analyze', 'cookie_analyze', 'cors_test', 'csrf_check', 'secrets_scan'].includes(tool)) return harnessIcons.globe;
@@ -187,6 +209,106 @@ function formatStepRichHtml(merged, running, pending) {
         ? (curLang === 'zh' ? '正在执行' : 'Running')
         : (curLang === 'zh' ? '执行命令' : 'Ran');
     return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(cmd)}</code>`;
+  }
+  if (['terminal_start', 'terminal_logs', 'terminal_stop', 'terminal_list'].includes(tool)) {
+    const labels = {
+      terminal_start: curLang === 'zh' ? (running ? '正在启动后台任务' : '已启动后台任务') : (running ? 'Starting background task' : 'Started background task'),
+      terminal_logs: curLang === 'zh' ? (running ? '正在读取后台日志' : '已读取后台日志') : (running ? 'Reading task logs' : 'Read task logs'),
+      terminal_stop: curLang === 'zh' ? (running ? '正在停止后台任务' : '已停止后台任务') : (running ? 'Stopping task' : 'Stopped task'),
+      terminal_list: curLang === 'zh' ? (running ? '正在查看后台任务' : '已查看后台任务') : (running ? 'Listing tasks' : 'Listed tasks'),
+    };
+    const detail = String(merged?.summary || merged?.reason || '').trim();
+    const pill = detail && detail !== tool ? ` <code class="hs-cmd-pill">${escapeStepHtml(detail)}</code>` : '';
+    return `<span class="hs-verb">${labels[tool]}</span>${pill}`;
+  }
+  if (tool === 'builtin_browser' || tool.startsWith('browser_') || merged?.type === 'browser') {
+    const rawUrl = String(merged?.url || '').trim();
+    let host = '';
+    if (rawUrl) {
+      try {
+        if (typeof URL === 'function' && /^https?:\/\//i.test(rawUrl)) host = new URL(rawUrl).host;
+      } catch {}
+      if (!host) host = rawUrl.match(/^https?:\/\/([^/?#]+)/i)?.[1] || '';
+    }
+    const hostPill = host ? ` <button type="button" class="hs-domain-pill" data-open-browser-url="${escapeStepHtml(rawUrl)}">${escapeStepHtml(host)}</button>` : '';
+    const detail = String(merged?.summary || merged?.reason || '').trim();
+    const phaseVerb = {
+      open: curLang === 'zh' ? '内建浏览器' : 'Browser',
+      navigate: curLang === 'zh' ? (running ? '正在打开网页' : '已打开网页') : (running ? 'Navigating' : 'Navigated'),
+      observe: curLang === 'zh' ? (running ? '正在观察网页' : '已观察网页') : (running ? 'Inspecting page' : 'Inspected page'),
+      planning: curLang === 'zh' ? '网页规划' : 'Planning web step',
+      execute: curLang === 'zh' ? (running ? '正在操作网页' : '已操作网页') : (running ? 'Operating page' : 'Operated page'),
+      login: curLang === 'zh' ? '等待网页登录' : 'Awaiting sign-in',
+      approval: curLang === 'zh' ? '等待确认网页操作' : 'Awaiting web approval',
+      end: curLang === 'zh' ? '浏览器任务' : 'Browser task',
+    }[String(merged?.phase || '')] || {
+      browser_open: curLang === 'zh' ? (running ? '正在打开网页' : '已打开网页') : 'Browser open',
+      browser_snapshot: curLang === 'zh' ? (running ? '正在读取网页结构' : '已读取网页结构') : 'Browser snapshot',
+      browser_click: curLang === 'zh' ? (running ? '正在点击网页元素' : '已点击网页元素') : 'Browser click',
+      browser_type: curLang === 'zh' ? (running ? '正在网页输入' : '已网页输入') : 'Browser type',
+      browser_scroll: curLang === 'zh' ? (running ? '正在滚动网页' : '已滚动网页') : 'Browser scroll',
+      browser_screenshot: curLang === 'zh' ? (running ? '正在截取网页' : '已截取网页') : 'Browser screenshot',
+      browser_delegate: curLang === 'zh' ? (running ? '委派浏览器子任务' : '完成浏览器子任务') : 'Browser task',
+    }[tool] || (curLang === 'zh' ? '内建浏览器' : 'Browser');
+    return `<span class="hs-verb">${phaseVerb}</span>${hostPill}${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
+  }
+  if (tool === 'computer_use' || tool === 'computer_use_task' || merged?.type === 'computer') {
+    const appName = String(merged?.app || '').trim();
+    const appPill = appName ? ` <span class="hs-app-pill">${escapeStepHtml(appName)}</span>` : '';
+    const detail = String(merged?.summary || merged?.reason || '').trim();
+    const verb = merged?.phase === 'approval'
+      ? (curLang === 'zh' ? '桌面审批' : 'Desktop approval')
+      : (curLang === 'zh' ? (running ? '正在操控桌面' : '桌面操控') : (running ? 'Operating desktop' : 'Desktop'));
+    return `<span class="hs-verb">${verb}</span>${appPill}${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
+  }
+  if (tool === 'invoke_subagent' || tool.startsWith('subagent_') || tool === 'kill_subagent' || tool === 'send_subagent_message' || merged?.type === 'subagent') {
+    const roleRaw = String(merged?.subagent_type || merged?.role_type || merged?.role || 'agent').toLowerCase();
+    const roleMap = {
+      research: { zh: '调研代理', en: 'Research', cls: 'is-research' },
+      browser: { zh: '浏览器代理', en: 'Browser', cls: 'is-browser' },
+      coder: { zh: '编码代理', en: 'Coder', cls: 'is-coder' },
+      reviewer: { zh: '审查代理', en: 'Reviewer', cls: 'is-reviewer' },
+    };
+    const rm = roleMap[roleRaw] || { zh: '子代理', en: 'Subagent', cls: 'is-default' };
+    const roleLabel = merged?.role && !roleMap[roleRaw] ? String(merged.role) : (curLang === 'zh' ? rm.zh : rm.en);
+    const verb = tool === 'kill_subagent'
+      ? (curLang === 'zh' ? '终止子代理' : 'Stopped subagent')
+      : tool === 'send_subagent_message'
+        ? (curLang === 'zh' ? '向子代理发送指令' : 'Messaged subagent')
+        : tool === 'subagent_status'
+          ? (curLang === 'zh' ? '查询子代理状态' : 'Checked subagents')
+          : (curLang === 'zh' ? (running ? '委派运行' : '子代理完成') : (running ? 'Running' : 'Completed'));
+    const detail = String(merged?.summary || merged?.reason || '').trim();
+    const badge = `<span class="hs-role-badge ${rm.cls}">${escapeStepHtml(roleLabel)}</span>`;
+    return `<span class="hs-verb">${verb}</span> ${badge}${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
+  }
+  if (tool.startsWith('office_')) {
+    const officeVerbs = {
+      office_word_create: curLang === 'zh' ? (running ? '正在生成 Word' : '已生成 Word') : 'Word document',
+      office_word_edit: curLang === 'zh' ? (running ? '正在编辑 Word' : '已编辑 Word') : 'Edit Word',
+      office_excel_create: curLang === 'zh' ? (running ? '正在生成 Excel' : '已生成 Excel') : 'Excel workbook',
+      office_ppt_create: curLang === 'zh' ? (running ? '正在制作 PPT' : '已制作 PPT') : 'PowerPoint',
+      office_pdf_create: curLang === 'zh' ? (running ? '正在生成 PDF' : '已生成 PDF') : 'PDF document',
+      office_pdf_edit: curLang === 'zh' ? (running ? '正在编辑 PDF' : '已编辑 PDF') : 'Edit PDF',
+      office_read: curLang === 'zh' ? (running ? '正在解析文档' : '已解析文档') : 'Read Office doc',
+    };
+    const verb = officeVerbs[tool] || (curLang === 'zh' ? '办公文档处理' : 'Office tool');
+    const detail = String(merged?.summary || merged?.reason || '').trim();
+    return `<span class="hs-verb">${verb}</span>${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
+  }
+  if (tool === 'read_attachment' || merged?.type === 'attachment') {
+    const detail = String(merged?.summary || merged?.reason || '').replace(/^已直接读取上传附件\s*·\s*/, '').trim();
+    const verb = curLang === 'zh' ? (running ? '正在读取附件' : '已读取附件') : (running ? 'Reading attachment' : 'Read attachment');
+    return `<span class="hs-verb">${verb}</span>${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
+  }
+  if (tool.startsWith('mcp__')) {
+    const parts = tool.slice(5).split('__').filter(Boolean);
+    const srv = parts[0] || 'MCP';
+    const fn = parts.slice(1).join('.') || tool;
+    const verb = running ? (curLang === 'zh' ? '正在调用插件' : 'Calling plugin') : (curLang === 'zh' ? '插件' : 'Plugin');
+    const detail = String(merged?.reason || merged?.summary || '').trim();
+    const extra = detail && detail !== tool ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : '';
+    return `<span class="hs-verb">${verb}</span> <span class="hs-mcp-pill">${escapeStepHtml(srv)}</span> <code class="hs-cmd-pill">${escapeStepHtml(fn)}</code>${extra}`;
   }
   if (tool) {
     const verb = running
@@ -425,8 +547,14 @@ class HarnessTurn {
     }
     const key = step.call_id || ('result-' + this.steps.size);
     const previous = this.steps.get(key);
-    const merged = {...previous, ...step, reason: step.reason || previous?.reason || this.lastPlan};
-    if (step.type !== 'tool_start') merged.status = step.status || (step.ok ? 'completed' : 'failed');
+    const startedAt = previous?._startedAt || (step.status === 'running' || step.type === 'tool_start' ? Date.now() : 0);
+    const merged = {...previous, ...step, _startedAt: startedAt, reason: step.reason || previous?.reason || this.lastPlan};
+    if (step.type !== 'tool_start') {
+      merged.status = step.status || (step.ok ? 'completed' : 'failed');
+      if (merged.duration_ms == null && startedAt && !['running', 'pending'].includes(merged.status)) {
+        merged.duration_ms = Math.max(1, Date.now() - startedAt);
+      }
+    }
     if (this._pendingPlanRow && !this._pendingPlanRow.hasProse) {
       const pTxt = this._pendingPlanRow.text;
       const rTxt = String(merged.reason || '').trim();
@@ -451,6 +579,25 @@ class HarnessTurn {
         }
       });
       item.querySelector('summary').addEventListener('click', ev => {
+        const killBtn = ev.target.closest('[data-kill-subagent]');
+        if (killBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const sid = killBtn.dataset.killSubagent;
+          if (sid && !killBtn.disabled) {
+            killBtn.disabled = true;
+            killBtn.textContent = (typeof lang === 'undefined' || lang === 'zh') ? '停止中…' : 'Stopping…';
+            fetch('/api/subagents/' + encodeURIComponent(sid) + '/kill', { method: 'POST' }).catch(() => {});
+          }
+          return;
+        }
+        const bpBtn = ev.target.closest('[data-open-browser-url]');
+        if (bpBtn && typeof window.ccodeOpenBrowser === 'function') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.ccodeOpenBrowser(bpBtn.dataset.openBrowserUrl || undefined);
+          return;
+        }
         const pill = ev.target.closest('[data-open-path]');
         if (pill && typeof window.ccodeOpenFile === 'function') {
           ev.preventDefault();
@@ -484,19 +631,52 @@ class HarnessTurn {
       'host_info', 'mac_system_info', 'win_system_info', 'mac_window_list', 'win_window_list',
       'mac_window_control', 'win_window_control', 'mac_screenshot', 'win_screenshot',
       'mac_network_services', 'win_network_services',
+      'builtin_browser', 'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_screenshot', 'browser_delegate',
+      'computer_use', 'computer_use_task',
+      'invoke_subagent', 'subagent_status', 'send_subagent_message', 'kill_subagent',
+      'read_attachment',
+      'office_word_create', 'office_word_edit', 'office_excel_create', 'office_ppt_create', 'office_pdf_create', 'office_pdf_edit', 'office_read',
     ]);
-    const isShellStep = merged.tool === 'terminal_run' || (!nonShellTools.has(merged.tool) && Boolean(merged.command));
+    const isShellStep = merged.tool === 'terminal_run' || merged.tool === 'terminal_start' || (!nonShellTools.has(merged.tool) && !String(merged.tool || '').startsWith('mcp__') && Boolean(merged.command));
     command.classList?.toggle?.('is-meta', !isShellStep);
     if (isShellStep) {
       command.textContent = '$ ' + (merged.command || merged.summary || merged.tool);
     } else {
-      const metaLabel = String(merged.path || merged.summary || merged.command || merged.tool || '').trim();
+      const metaLabel = String(merged.path || merged.url || merged.summary || merged.command || merged.tool || '').trim();
       const dur = !running && !pending && merged.duration_ms != null ? ` · ${merged.duration_ms} ms` : '';
       command.textContent = metaLabel + dur;
     }
-    item.querySelector('.hs-status').textContent = running ? (lang === 'zh' ? '运行中' : 'Running') : pending ? (lang === 'zh' ? '等待批准' : 'Needs approval') : merged.status === 'cancelled' ? (lang === 'zh' ? '已停止' : 'Stopped') : merged.status === 'denied' ? (lang === 'zh' ? '已拒绝' : 'Denied') : merged.ok ? (lang === 'zh' ? '完成' : 'Done') : (lang === 'zh' ? '失败' : 'Failed');
+    const fmtStepDur = (ms) => {
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`;
+    };
+    const statusLabel = running
+      ? (merged.phase === 'login' ? (lang === 'zh' ? '等待登录' : 'Sign-in') : (lang === 'zh' ? '运行中' : 'Running'))
+      : pending
+        ? (lang === 'zh' ? '等待批准' : 'Needs approval')
+        : merged.status === 'cancelled'
+          ? (lang === 'zh' ? '已停止' : 'Stopped')
+          : merged.status === 'denied'
+            ? (lang === 'zh' ? '已拒绝' : 'Denied')
+            : merged.ok
+              ? (lang === 'zh' ? '完成' : 'Done')
+              : (lang === 'zh' ? '失败' : 'Failed');
+    const stepDurTag = (!running && !pending && merged.duration_ms != null && merged.duration_ms >= 100) ? ` · ${fmtStepDur(merged.duration_ms)}` : '';
+    const statusEl = item.querySelector('.hs-status');
+    statusEl.textContent = statusLabel + stepDurTag;
     const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
-    if(!running && !pending && exit!=null && Number(exit)!==0) item.querySelector('.hs-status').textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
+    if(!running && !pending && exit!=null && Number(exit)!==0) statusEl.textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
+    const isLiveSubagent = running && Boolean(merged.subagent_id) && (merged.type === 'subagent' || merged.tool === 'invoke_subagent');
+    if (isLiveSubagent) {
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.className = 'hs-subagent-stop';
+      stopBtn.dataset.killSubagent = String(merged.subagent_id);
+      stopBtn.textContent = (typeof lang === 'undefined' || lang === 'zh') ? '停止' : 'Stop';
+      stopBtn.title = (typeof lang === 'undefined' || lang === 'zh') ? '立即终止此子代理' : 'Stop this subagent';
+      statusEl.appendChild(stopBtn);
+    }
     const reasonEl = item.querySelector('.hs-reason');
     const showReason = merged.reason && merged.reason !== merged.summary && merged.reason !== merged.tool && merged.reason !== this.lastPlan;
     reasonEl.textContent = showReason ? merged.reason : '';
@@ -977,18 +1157,40 @@ class HarnessTurn {
     const label = this.activity.querySelector('.ha-label');
     const metaEl = this.activity.querySelector('.ha-meta');
 
-    let reads = 0, edits = 0, cmds = 0;
+    let reads = 0, edits = 0, cmds = 0, browserOps = 0, desktopOps = 0, subagents = 0, docs = 0;
     for (const s of values) {
       const tool = String(s.tool || '');
-      if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list', 'host_info', 'mac_system_info', 'win_system_info'].includes(tool)) reads++;
+      if (['host_file_read', 'project_file_read', 'project_file_outline', 'project_file_search', 'host_folder_read', 'host_file_list', 'host_info', 'mac_system_info', 'win_system_info', 'read_attachment'].includes(tool)) reads++;
       else if (['project_file_write', 'project_file_patch'].includes(tool)) edits++;
-      else if (tool === 'terminal_run') cmds++;
+      else if (tool === 'terminal_run' || tool.startsWith('terminal_')) cmds++;
+      else if (tool === 'builtin_browser' || tool.startsWith('browser_') || s.type === 'browser') browserOps++;
+      else if (tool === 'computer_use' || tool === 'computer_use_task' || s.type === 'computer') desktopOps++;
+      else if (tool === 'invoke_subagent' || tool.startsWith('subagent_') || s.type === 'subagent') subagents++;
+      else if (tool.startsWith('office_')) docs++;
     }
 
     let activityShimmer = false;
     if (!this.finished) {
       if (pending) {
         label.textContent = zh ? '等待你的批准' : 'Waiting for approval';
+        activityShimmer = true;
+      } else if (runningStep && (runningStep.tool === 'builtin_browser' || String(runningStep.tool || '').startsWith('browser_') || runningStep.type === 'browser')) {
+        label.textContent = runningStep.phase === 'login'
+          ? (zh ? '等待网页登录' : 'Waiting for browser sign-in')
+          : (zh ? '正在操作内建浏览器' : 'Operating browser');
+        activityShimmer = true;
+      } else if (runningStep && (runningStep.tool === 'computer_use' || runningStep.tool === 'computer_use_task' || runningStep.type === 'computer')) {
+        label.textContent = zh ? '正在操控桌面' : 'Operating desktop';
+        activityShimmer = true;
+      } else if (runningStep && (runningStep.tool === 'invoke_subagent' || runningStep.type === 'subagent')) {
+        const rName = String(runningStep.role || runningStep.subagent_type || '').trim();
+        label.textContent = zh ? `子代理运行中${rName ? ' · ' + rName : ''}` : `Subagent running${rName ? ' · ' + rName : ''}`;
+        activityShimmer = true;
+      } else if (runningStep && String(runningStep.tool || '').startsWith('office_')) {
+        label.textContent = zh ? '正在处理办公文档' : 'Processing Office document';
+        activityShimmer = true;
+      } else if (runningStep && String(runningStep.tool || '').startsWith('mcp__')) {
+        label.textContent = zh ? '正在调用插件' : 'Calling plugin';
         activityShimmer = true;
       } else if (runningStep && ['project_file_write', 'project_file_patch'].includes(runningStep.tool) && activeFile) {
         label.textContent = zh ? `正在编辑 ${activeFile}` : `Editing ${activeFile}`;
@@ -1002,7 +1204,7 @@ class HarnessTurn {
       } else if (runningStep && ['host_info', 'mac_system_info', 'win_system_info'].includes(runningStep.tool)) {
         label.textContent = zh ? '正在读取本机配置' : 'Reading system info';
         activityShimmer = true;
-      } else if (runningStep && runningStep.tool === 'terminal_run') {
+      } else if (runningStep && (runningStep.tool === 'terminal_run' || runningStep.tool === 'terminal_start')) {
         const shortCmd = String(runningStep.summary || '').trim().slice(0, 34);
         label.textContent = zh ? `正在执行 ${shortCmd || '命令'}` : `Running ${shortCmd || 'command'}`;
         activityShimmer = true;
@@ -1037,13 +1239,19 @@ class HarnessTurn {
     if (this.finished && this.mode !== 'plan' && !failed && values.length && values.every(s => s.status === 'completed')) {
       const categories = new Set();
       for (const s of values) {
+        const t = String(s.tool || '');
         if (s.command === 'list_user_folder') categories.add(zh ? '已查看文件夹' : 'Listed folder');
-        else if (s.tool === 'local_read') categories.add(s.command === 'open_target' ? (zh ? '已打开应用' : 'Opened app') : (zh ? '已查询本机信息' : 'Read device info'));
-        else if (/web_search|search_web/.test(s.tool)) categories.add(zh ? '已搜索网页' : 'Searched the web');
-        else if (/search/.test(s.tool)) categories.add(zh ? '已搜索文件' : 'Searched files');
-        else if (/file_read|file_outline|folder_read|file_list/.test(s.tool)) categories.add(zh ? '已读取文件' : 'Read files');
-        else if (/file_write|file_patch/.test(s.tool)) categories.add(zh ? '已编辑文件' : 'Edited files');
-        else if (s.tool === 'terminal_run') categories.add(zh ? '已运行命令' : 'Ran commands');
+        else if (t === 'local_read') categories.add(s.command === 'open_target' ? (zh ? '已打开应用' : 'Opened app') : (zh ? '已查询本机信息' : 'Read device info'));
+        else if (t === 'builtin_browser' || t.startsWith('browser_') || s.type === 'browser') categories.add(zh ? '已操作内建浏览器' : 'Used browser');
+        else if (t === 'computer_use' || t === 'computer_use_task' || s.type === 'computer') categories.add(zh ? '已操控桌面' : 'Operated desktop');
+        else if (t === 'invoke_subagent' || t.startsWith('subagent_') || s.type === 'subagent') categories.add(zh ? '已委派子代理' : 'Ran subagents');
+        else if (t.startsWith('office_')) categories.add(zh ? '已处理办公文档' : 'Processed Office docs');
+        else if (t.startsWith('mcp__')) categories.add(zh ? '已调用插件' : 'Used plugins');
+        else if (/web_search|search_web/.test(t)) categories.add(zh ? '已搜索网页' : 'Searched the web');
+        else if (/search/.test(t)) categories.add(zh ? '已搜索文件' : 'Searched files');
+        else if (/file_read|file_outline|folder_read|file_list|read_attachment/.test(t)) categories.add(zh ? '已读取文件' : 'Read files');
+        else if (/file_write|file_patch/.test(t)) categories.add(zh ? '已编辑文件' : 'Edited files');
+        else if (t === 'terminal_run' || t.startsWith('terminal_')) categories.add(zh ? '已运行命令' : 'Ran commands');
       }
       if (categories.size) label.textContent = [...categories].join(zh ? '、' : ', ');
     }
@@ -1052,6 +1260,10 @@ class HarnessTurn {
       if (reads) bits.push(zh ? `读取 ${reads}` : `${reads} read`);
       if (edits) bits.push(zh ? `编辑 ${edits}` : `${edits} edit`);
       if (cmds) bits.push(zh ? `命令 ${cmds}` : `${cmds} cmd`);
+      if (browserOps) bits.push(zh ? `浏览器 ${browserOps}` : `${browserOps} browser`);
+      if (desktopOps) bits.push(zh ? `桌面 ${desktopOps}` : `${desktopOps} desktop`);
+      if (subagents) bits.push(zh ? `子代理 ${subagents}` : `${subagents} agent`);
+      if (docs) bits.push(zh ? `文档 ${docs}` : `${docs} doc`);
       if (!bits.length && values.length) bits.push(zh ? `${values.length} 步` : `${values.length} steps`);
       metaEl.textContent = bits.join(' · ');
       metaEl.hidden = !bits.length;

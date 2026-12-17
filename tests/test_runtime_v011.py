@@ -194,7 +194,7 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
     assert agy["reasoning_summary"]["available"] is False
     assert agy["file_read"]["available"] is False
 
-    # Codex & Claude: streaming, reasoning, file_read, office, sandbox available; vision/desktop/multi-agent honestly unavailable
+    # Codex & Claude: streaming, reasoning, file_read, office, native vision, sandbox available; desktop/multi-agent honestly gated
     for prov in ("codex", "claude"):
         caps = by_prov[prov]["capabilities"]
         assert caps["streaming_chat"]["available"] is True
@@ -202,14 +202,14 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
         assert caps["file_read"]["available"] is True
         assert caps["office_analysis"]["available"] is True
         assert caps["sandbox_isolation"]["available"] is True
-        assert caps["image_understanding"]["available"] is False
+        assert caps["image_understanding"]["available"] is True
         assert caps["image_understanding"]["reason"]
         assert caps["desktop_control"]["available"] is False
         assert caps["desktop_control"]["reason"]
         assert caps["multi_agent"]["available"] is False
         assert "v0.1.4" in caps["multi_agent"]["reason"]
 
-    # DeepSeek chat vs reasoner
+    # DeepSeek chat vs reasoner (text-only: vision honestly False)
     ds_chat = by_prov["deepseek"]["capabilities"]
     assert ds_chat["streaming_chat"]["available"] is True
     assert ds_chat["reasoning_summary"]["available"] is False
@@ -217,7 +217,7 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
     ds_r1 = rt.capabilities.evaluate("deepseek", "deepseek-reasoner", authenticated=True)["capabilities"]
     assert ds_r1["reasoning_summary"]["available"] is True
 
-    # Ollama text vs reasoning vs vision model (still honest about missing multimodal payload)
+    # Ollama text vs reasoning vs vision model (VL models now honestly report native multimodal support)
     ol_text = by_prov["ollama"]["capabilities"]
     assert ol_text["streaming_chat"]["available"] is True
     assert ol_text["reasoning_summary"]["available"] is False
@@ -225,8 +225,8 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
     ol_r1 = rt.capabilities.evaluate("ollama", "deepseek-r1:8b", authenticated=True)["capabilities"]
     assert ol_r1["reasoning_summary"]["available"] is True
     ol_vl = rt.capabilities.evaluate("ollama", "qwen2.5-vl:7b", authenticated=True)["capabilities"]
-    assert ol_vl["image_understanding"]["available"] is False
-    assert "尚未接入" in ol_vl["image_understanding"]["reason"]
+    assert ol_vl["image_understanding"]["available"] is True
+    assert "images" in ol_vl["image_understanding"]["reason"]
 
     # Ask mode disables file_read honestly
     ask_caps = rt.capabilities.evaluate("ollama", "qwen2.5:7b", authenticated=True, mode="ask")["capabilities"]

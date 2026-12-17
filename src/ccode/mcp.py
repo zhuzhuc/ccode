@@ -687,7 +687,39 @@ MCP_EXPOSED_TOOLS: dict[str, dict[str, Any]] = {
     "office_pdf_create": {"description": "Create a CJK PDF from Markdown/HTML/sections or convert an existing .docx to PDF.", "args": {"path": "~/Downloads/report.pdf", "title": "报告", "content": "", "html": "", "sections": [], "source_docx": ""}, "required": ["path"]},
     "office_pdf_edit": {"description": "Edit PDF files: merge, split, extract_pages, delete_pages, rotate_pages, watermark, add_text, replace_text, redact, set_metadata, compress, extract_images.", "args": {"path": "~/Downloads/doc.pdf", "operation": "watermark", "output_path": "", "input_paths": [], "pages": "all", "text": "", "new_text": ""}, "required": ["operation"]},
     "office_read": {"description": "Inspect and extract text/tables/metadata from any local Word, Excel, PowerPoint, PDF, or CSV file.", "args": {"path": "~/Downloads/doc.pdf", "page": 0, "sheet": ""}, "required": ["path"]},
+    "browser_open": {"description": "Open or navigate ccode's persistent Built-in Interactive Browser to a URL (cookies/logins persist).", "args": {"url": "http://127.0.0.1:3000"}, "required": ["url"]},
+    "browser_snapshot": {"description": "Inspect the current Built-in Browser URL, title, visible text, login/CAPTCHA flags, and interactive [ref] elements.", "args": {}, "required": []},
+    "browser_click": {"description": "Click an element in the Built-in Browser by ref ID, CSS selector, or coordinates.", "args": {"ref": 1, "selector": "", "label": ""}, "required": []},
+    "browser_type": {"description": "Type text into an input element in the Built-in Browser (password inputs remain human-only).", "args": {"text": "", "ref": 1, "selector": "", "clear": False, "submit": False}, "required": ["text"]},
+    "browser_scroll": {"description": "Scroll the current Built-in Browser page up or down.", "args": {"direction": "down", "amount": 520}, "required": []},
+    "browser_screenshot": {"description": "Capture a PNG screenshot of the Built-in Browser viewport.", "args": {}, "required": []},
+    "invoke_subagent": {"description": "Spawn an isolated ccode subagent (research, browser, coder, reviewer) with its own context.", "args": {"subagent_type": "research", "prompt": "", "role": "", "workspace": "inherit", "wait": True}, "required": ["subagent_type", "prompt"]},
+    "subagent_status": {"description": "Check status and output of a subagent by subagent_id or list conversation subagents.", "args": {"subagent_id": ""}, "required": []},
+    "kill_subagent": {"description": "Terminate a running subagent immediately.", "args": {"subagent_id": ""}, "required": ["subagent_id"]},
 }
+
+_MCP_RUNTIME_TOOLS = {
+    "browser_open", "browser_snapshot", "browser_click", "browser_type",
+    "browser_scroll", "browser_screenshot",
+    "invoke_subagent", "subagent_status", "kill_subagent",
+}
+
+_LOCAL_MCP_URL: str | None = None
+
+
+def set_local_mcp_url(url: str | None) -> None:
+    """Register ccode's live loopback HTTP MCP endpoint for CLI auto-bridge (Codex / Claude / Antigravity)."""
+    global _LOCAL_MCP_URL
+    if not url:
+        _LOCAL_MCP_URL = None
+        return
+    clean = str(url).strip()
+    if re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost):\d{2,5}/mcp", clean):
+        _LOCAL_MCP_URL = clean
+
+
+def active_local_mcp_url() -> str | None:
+    return _LOCAL_MCP_URL
 
 
 def _schema_for(args: dict[str, Any], required_keys: list[str] | None = None) -> dict[str, Any]:
@@ -743,8 +775,7 @@ class CCodeMcpServer:
         if method == "ping":
             return _jsonrpc_result(msg_id, {})
         if method == "tools/list":
-            cursor = (message.get("params") or {}).get("cursor")
-            return _jsonrpc_result(msg_id, {"tools": self.tool_list(), "nextCursor": cursor or ""})
+            return _jsonrpc_result(msg_id, {"tools": self.tool_list()})
         if method == "tools/call":
             params = message.get("params") or {}
             name = str(params.get("name") or "")
@@ -775,6 +806,27 @@ class CCodeMcpServer:
                 return str(res.get("output") or "") if res.get("ok") else f"error: {res.get('output') or 'office tool failed'}"
             except Exception as e:
                 return f"error: {e}"
+        if name in _MCP_RUNTIME_TOOLS:
+            from ccode.scope import Scope
+            from ccode.tools import Action, ToolRegistry
+
+            action_kwargs: dict[str, Any] = {"tool": name, "reason": f"MCP call: {name}"}
+            for key in ("url", "ref", "selector", "text", "clear", "submit", "direction", "amount", "label",
+                        "subagent_type", "subagent_id", "prompt", "role", "workspace", "wait", "timeout"):
+                if (arguments or {}).get(key) not in (None, ""):
+                    action_kwargs[key] = arguments[key]
+            try:
+                action = Action.model_validate(action_kwargs)
+            except Exception as e:
+                return f"error: invalid arguments: {e}"
+            registry = ToolRegistry(target="http://127.0.0.1/", scope=Scope.from_file(None, allow_private_networks=True))
+            try:
+                result = await registry.execute(action)
+            except Exception as e:
+                return f"error: {e}"
+            finally:
+                await registry.close()
+            return result.output if result.ok else f"error: {result.output}"
         target = str(arguments.get("target") or "").strip()
         if not target:
             return "error: 'target' is required (e.g. http://127.0.0.1:8080)"

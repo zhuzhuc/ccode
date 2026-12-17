@@ -1316,12 +1316,19 @@ pub fn fetch_server_version(
     serde_json::from_str(&decoded).ok()
 }
 
+#[derive(Debug, Clone)]
+pub struct UploadedFile {
+    pub filename: String,
+    pub file_id: String,
+    pub payload_json: String,
+}
+
 /// Stream a local file as `multipart/form-data` to `POST /api/upload` on 127.0.0.1.
 pub fn upload_file_to_local(
     port: u16,
     auth_token: Option<&str>,
     file_path: &Path,
-) -> Result<String, String> {
+) -> Result<UploadedFile, String> {
     let filename = file_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1404,7 +1411,16 @@ pub fn upload_file_to_local(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("上传失败: {filename}"))?;
-    Ok(uploaded_name.to_string())
+    let file_id = json
+        .get("file_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(UploadedFile {
+        filename: uploaded_name.to_string(),
+        file_id,
+        payload_json: decoded,
+    })
 }
 
 fn decode_chunked(body: &str) -> String {
