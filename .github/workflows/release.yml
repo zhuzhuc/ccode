@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.3.5)'
+        description: 'Release tag (e.g. v0.1.3.6)'
         required: true
-        default: 'v0.1.3.5'
+        default: 'v0.1.3.6'
 
 permissions:
   contents: write
@@ -195,13 +195,17 @@ jobs:
 
           ### 本次核心更新（${TAG}）
 
-          - **全新 Antigravity 同款内建交互式浏览器（持久化登录 + AI 全模型操控）**：
-            - **无 \`iframe\` 拦截限制 & 持久登录态**：基于纯异步 CDP 驱动本机 Chromium（macOS Chrome/Edge/Brave、Windows 内置 Edge/Chrome），独立持久化配置目录（\`browser_profile\`）自动保存全部 Cookie 与登录会话，重启 \`ccode\` 无需重复登录；
-            - **右侧无缝同心圆角分屏视图**：支持顶栏/侧栏地球按钮、\`⌘⇧B\` / \`Ctrl+Shift+B\` 与 \`/browser\` 一键开关；内置多标签栏、地址栏、Retina 实时画布（完整鼠标/滚轮/快捷键/中文输入法）、**「已登录站点」会话管理弹窗**，以及一键**「弹出窗口」**切换真实浏览器完成 OAuth / Passkey / 扫码登录再切回内建视图；
-            - **AI 操控已登录网页 & 人工接管闭环**：支持全部模型通道（Antigravity、Codex、Claude、DeepSeek、Ollama、OpenAI/自定义），执行点击/输入/滚动时实时展示蓝色虚拟 AI 光标与点击波纹；遇到登录页、密码框、2FA 或人机验证自动暂停并提示「我已登录，继续 AI」，涉及删除/支付/下单/外发等高风险按钮需顶部人工确认。
-          - **输入框项目文件夹胶囊布局优化**：
-            - 将项目工作区胶囊并入输入框底部工具栏单行排布，恢复利落两层输入体验，紧凑自适应宽度与同心圆角，窄屏及移动端自动收缩无溢出。
-          - **延续 v0.1.1 – v0.1.3.4 全部能力**：包含 Windows \`Shift + Win + ↑\` 纵向最大化黑屏修复、Computer Use 自动选型与悬浮小窗内联审批、Markdown 文件默认富文本预览（TOC / Frontmatter / 本地图片跳转）、苹果同心圆角工作区 UI 与 6 模式沙箱隔离。
+          - **全链路真多模态体验升级（图片 / 视频 / 音频 / 视觉代理闭环）**：
+            - **零文本直发 & 统一桌面拖拽**：macOS（Finder 拖拽 / 原生截屏）、Windows（资源管理器拖拽）、点击 \`+\` 与剪贴板粘贴全部统一挂入输入框媒体预览条，无需输入文字即可直接按 Enter 发送给大模型；会话切换与刷新持久保留媒体气泡；
+            - **全格式视觉兼容、清晰度档位与快捷标注**：支持 iPhone \`HEIC/HEIF\`（自动转 JPEG）、\`SVG\` 高 DPI 栅格化、动图 \`GIF/WebP\` 抽帧、超长竖向截图自动切片；输入框内置「低清 / 自动 / 高清」三档切换与 Token 估算；灯箱内置画廊切换、滚轮缩放及 **红框 / 箭头 / 马赛克** 发前标注编辑器；
+            - **视频智能抽帧 & 原生音频**：新增 Google **Gemini API** 通道（支持图片、原生视频 + 音频与 Files API 分块断点续传进度展示）；非 Gemini 视觉模型升级为 \`ffmpeg\` 场景变化检测 + 时间轴关键帧抽取（macOS 无 \`ffmpeg\` 自动降级 \`qlmanage\` 封面帧）；支持 \`.mp3/.wav/.m4a/.ogg/.flac\` 音频上传与内联播放；
+            - **全模型多模态协议对齐**：自定义 OpenAI 兼容 API（含智谱 GLM-4V / OpenRouter / 硅基流动 VL / 通义千问 VL 一键预设）支持视觉能力自动学习记忆与手动策略开关，遇纯文本模型拒绝 \`image_url\` 自动无痛回退本机 OCR；Ollama 实时探测 \`/api/show\` 并为视觉模型显示 \`👁\` 徽章；Claude 账号模式直传原生 PDF \`document\` 块，并支持任意模型一键将 PDF「转视觉页」；
+            - **多轮视觉记忆、Agent 截图自检 & 性能清理**：同对话追问自动低清延续最近图片上下文；历史媒体悬浮 \`+ 引用\` 回填输入框；浏览器/桌面工具截图自动回流视觉模型形成自检闭环；新增 \`/api/files/{id}/thumb\` 360px 轻量缩略图缓存、72h TTL 自动清理与设置面板一键清缓存。
+          - **Codex × Antigravity 对齐架构：子代理（Subagents）与统一工具执行循环**：
+            - **子代理并行协作与专属面板**：新增 \`invoke_subagent\` / \`subagent_status\` / \`subagent_wait\` / \`kill_subagent\` 工具（支持 \`research\` / \`browser\` / \`coder\` / \`reviewer\` 角色与最多 3 路并行）与右侧栏「子代理」实时观测面板；
+            - **统一工具循环 & 后台常驻终端**：在单轮任务内无缝串联代码修改、后台开发服务（\`terminal_start\` / \`logs\` / \`stop\`）、内建浏览器（\`browser_*\` / \`browser_delegate\`）与桌面操作（\`computer_use_task\`），并向 Codex / Claude / Antigravity 自动桥接本机 MCP 工具台；
+            - **工具调用语义视觉升级 & Prompt Cache 稳定化**：全新语义化工具 SVG 图标、自然中英文调用提示、域名/角色胶囊与单步耗时；Tool Schema 字典序固定、动态运行时状态尾插与 >6000 字符大输出自动归档，显著提升长对话缓存命中率。
+          - **延续 v0.1.1 – v0.1.3.5 全部能力**：包含 Antigravity 同款内建交互式浏览器（持久化登录 + AI 操控）、Computer Use 自动选型与悬浮小窗内联审批、Markdown 富文本预览、苹果同心圆角工作区 UI 与 6 模式沙箱隔离。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
