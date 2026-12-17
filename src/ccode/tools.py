@@ -1062,6 +1062,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         return self._office_tool(action)
 
     async def execute(self, action: Action) -> ToolResult:
+        from ccode.subagents.control import checkpoint
+        await checkpoint(before_action=True)
         from ccode.project_files import project_root
         if project_root.get():
             try:

@@ -219,3 +219,27 @@ def test_download_cleanup_and_validation_reset_endpoints(repository, monkeypatch
         result = client.delete('/api/studio/validation', params={'conversation_id': cid, 'root': str(repository)})
         assert result.status_code == 200 and result.json()['status'] == 'automatic'
         assert not (repository / '.ccode/validation.json').exists()
+
+
+def test_subagent_worktrees_detect_collisions_without_mutating_source(repository, tmp_path):
+    from ccode.subagents import SubagentManager
+    from ccode.subagents.planning import TaskSpec
+
+    async def runner(r, *_):
+        (Path(r.workspace_root) / 'main.txt').write_text(r.spec.key)
+        (Path(r.workspace_root) / (r.spec.key + '.txt')).write_text('new')
+        return 'Evidence: main.txt'
+
+    async def scenario():
+        service = Workspaces(tmp_path / 'state.sqlite3', tmp_path / 'worktrees')
+        m = SubagentManager(workspaces=service, runner_cb=runner)
+        tasks = [TaskSpec(key=k, role="coder", prompt="edit", acceptance="show changes") for k in ("one", "two")]
+        m.submit(tasks, cid='worktree', mode='workspace', root=str(repository),
+                 workspace='worktree', request=None)
+        rows = [await m.wait_for(item['subagent_id'], timeout=10) for item in m.list_for('worktree')]
+        assert sorted(r.status for r in rows) == ['completed', 'failed']
+        assert len({r.workspace_root for r in rows}) == 2
+        assert any('main.txt' in r.conflicts for r in rows)
+        assert all(r.spec.key + '.txt' in r.changed for r in rows)
+        assert (repository / 'main.txt').read_text() == 'original\n'
+    asyncio.run(scenario())

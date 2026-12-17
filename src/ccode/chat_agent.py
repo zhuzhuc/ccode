@@ -1,6 +1,7 @@
 """Agentic chat execution, independent of HTTP routing and persistence."""
 from __future__ import annotations
 from ccode.output_logs import preview
+from ccode.subagents.control import checkpoint as agent_checkpoint
 from ccode.llm import generation_mode
 import json
 import asyncio
@@ -739,6 +740,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     prompt += "\n\nUser supplemental instructions:\n" + "\n".join(messages)
                 with generation_mode('tool' if tools is not None else 'text'):
                     result = await client.complete_text(prompt)
+                await agent_checkpoint(getattr(client, "usage", {}) or {})
                 if not _chat_steering.get(conversation_id):
                     return result
 
@@ -871,6 +873,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         out_dict["reasoning_id"] = r_id
                     return out_dict
                 result = await client.chat_tools(messages, schemas)
+                await agent_checkpoint(getattr(client, "usage", {}) or {})
                 if not _chat_steering.get(conversation_id):
                     return result
 
@@ -1188,6 +1191,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
             last_read_sha: dict[str, str] = {}
 
             for turn in range(max_tool_calls + 1):
+                await agent_checkpoint(before_action=True)
                 final_round = tools is None or turn == max_tool_calls
                 data = None
                 pending_call = None

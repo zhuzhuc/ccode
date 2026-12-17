@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261215-ui">
-<link rel="stylesheet" href="/static/tokens.css?v=20261217-mm4">
+<link rel="stylesheet" href="/static/tokens.css?v=20261217-flow">
 <link rel="stylesheet" href="/static/settings.css?v=20261215-r1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=1">
@@ -564,6 +564,7 @@
           <div class="sa-spawn-box">
             <div class="sa-spawn-row">
               <select id="saSpawnRole" aria-label="选择子代理角色">
+                <option value="auto">自动拆分 · 先预览</option>
                 <option value="research">调研代理（只读探索）</option>
                 <option value="browser">浏览器代理（内建浏览器）</option>
                 <option value="coder">编码代理（代码修改）</option>
@@ -573,11 +574,23 @@
                 <input type="checkbox" id="saSpawnWorktree"> Worktree
               </label>
             </div>
+            <details class="sa-options">
+              <summary>每个任务的独立预算</summary>
+              <div class="sa-limits">
+                <label>Token 上限<input id="saTokens" type="number" min="1" placeholder="不限"></label>
+                <label>运行秒数<input id="saSeconds" type="number" min="0.01" max="86400" step="any" placeholder="不限"></label>
+                <label>预算（美元）<input id="saUsd" type="number" min="0" step="any" placeholder="不限"></label>
+                <label>美元 / 百万 Token<input id="saRate" type="number" min="0" step="any" placeholder="自定义单价"></label>
+              </div>
+              <small>按返回用量与自定单价估算，非账单硬上限。暂停在下一安全点生效。</small>
+            </details>
             <div class="sa-spawn-input-row">
               <input type="text" id="saSpawnPrompt" placeholder="输入独立子任务目标，按回车派发…">
               <button type="button" class="cu-btn is-primary" id="saSpawnBtn">派发</button>
             </div>
           </div>
+          <div id="saPreview" class="sa-plan" hidden></div>
+          <div id="saReports" aria-live="polite"></div>
           <div class="sa-list" id="subagentsList">
             <div class="sa-empty">主 Agent 派发的子代理会实时显示在这里，你也可以在上方直接手动派发调研、浏览器、编码或审查子代理。</div>
           </div>
@@ -984,7 +997,7 @@
 <script src="/static/chat.js?v=20261217-mm4"></script>
 <script src="/static/computer-use.js?v=20261216-cu6"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
-<script src="/static/subagents-pane.js?v=20261217-p5"></script>
+<script src="/static/subagents-pane.js?v=20261217-flow"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
 <script src="/static/terminal.js?v=20261214-workspace4"></script>
 <script src="/static/files.js?v=20261217-mm4"></script>

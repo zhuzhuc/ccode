@@ -76,6 +76,15 @@ class Workspaces:
         self._save(value)
         return value
 
+    def changed_paths(self, root):
+        """Include new, committed and unstaged files without touching the user's index."""
+        value = self.get(root)
+        if not value or value['status'] != 'isolated':
+            raise ValueError('未登记的隔离工作区')
+        paths = self._git(root, 'diff', '--no-renames', '--name-only', '-z', value['base'], '--')
+        paths += self._git(root, 'ls-files', '-z', '--others', '--exclude-standard')
+        return sorted({os.fsdecode(name) for name in paths.split(b'\0') if name})
+
     def patch(self, root):
         value = self.get(root)
         if not value:

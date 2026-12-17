@@ -346,6 +346,20 @@ class LLMProvider(ABC):
         ))
 
     def _effective_output_budget(self, kind: str | None = None) -> int:
+        from ccode.subagents.control import active
+        configured = self._configured_output_budget(kind)
+        agent = active.get()
+        if agent is None:
+            return configured
+        cap = agent.budget.token_cap()
+        if cap is None:
+            return configured
+        remaining = cap - (agent.tokens or 0)
+        if remaining <= 0:
+            raise RuntimeError("Token 或成本预算已用尽")
+        return min(configured, remaining)
+
+    def _configured_output_budget(self, kind: str | None = None) -> int:
         eff_kind = kind or _GENERATION_MODE.get()
         if eff_kind in {'text', 'tool'} and getattr(self, 'max_tokens', None):
             return max(256, min(131072, int(self.max_tokens)))
