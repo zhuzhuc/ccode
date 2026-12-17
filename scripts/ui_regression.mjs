@@ -499,6 +499,10 @@ try {
   await click('#memoryPill');
   await waitFor(() => evaluate("!document.querySelector('#memoryPop').hidden && !!document.querySelector('#memoryPop .mem-summary')"), 'memory popover opens');
   assert.ok(await evaluate("document.querySelector('#memoryPop .mem-summary').textContent.includes('cobalt-99')"));
+  assert.ok(await evaluate("document.querySelector('#memoryPop .mem-preview').textContent.includes('fixture-model')"));
+  assert.equal(await evaluate("document.querySelector('#memEnabled').checked"), false);
+  assert.equal(await evaluate("document.querySelector('#memShare').checked"), false);
+  assert.ok(!requests.some(r => r.method === 'POST' && r.url.endsWith('/longform-ui-200/memory/compact')));
   await click('#memoryPill');
   pass(`200-turn conversation renders in ${Math.round(renderMs)}ms and recalls early context via rolling memory`);
 

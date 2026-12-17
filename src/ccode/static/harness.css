@@ -540,6 +540,16 @@ body .app .msg.u:hover .msg-u-actions, body .app .msg.u.has-branches .msg-u-acti
 .cp-memory:hover { border-color:var(--h-accent,#3b82f6); }
 .memory-pop { position:absolute; left:12px; bottom:calc(100% + 8px); z-index:36; width:min(420px,calc(100vw - 32px)); border:1px solid var(--h-line); border-radius:14px; background:var(--bg,#181920); box-shadow:0 14px 38px #00000028; padding:12px 14px; color:var(--h-ink); font-size:12px; }
 .memory-pop[hidden] { display:none !important; }
+.memory-pop { max-height:min(70vh,620px); overflow:auto; overscroll-behavior:contain; }
+.memory-pop .mem-options { display:grid; gap:9px; margin:10px 0 0; padding-top:10px; border-top:1px solid var(--h-line); }
+.memory-pop .mem-options label { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+.memory-pop .mem-options textarea,.memory-pop .mem-options input[type=number] {
+  color:inherit; border:1px solid var(--h-line); border-radius:7px; background:var(--h-soft);
+  font:inherit; padding:7px; box-sizing:border-box;
+}
+.memory-pop .mem-options textarea { width:100%; min-height:70px; resize:vertical; }
+.memory-pop .mem-preview { line-height:1.55; margin:6px 0 10px; overflow-wrap:anywhere; }
+.memory-pop .mem-options .mem-act-btn { justify-self:start; }
 .mem-head { display:flex; align-items:center; gap:6px; margin-bottom:8px; }
 .mem-stats { margin-left:auto; color:var(--h-muted); font-size:11px; font-variant-numeric:tabular-nums; }
 .mem-bar { height:4px; border-radius:999px; background:var(--h-soft); overflow:hidden; margin-bottom:10px; }

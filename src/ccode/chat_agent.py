@@ -154,6 +154,8 @@ def _load_mentioned_project_files(folder_path: str, message: str, *,
         except OSError:
             continue
         seen.add(key)
+        from ccode.context_policy import remember_file
+        remember_file(candidate)
         rel = candidate.relative_to(root).as_posix()
         cap = min(per_file_chars, budget)
         if start_ln is not None:
@@ -413,10 +415,6 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         if req_max_tokens is not None and int(req_max_tokens) > 0 and hasattr(client, "max_tokens"):
             client.max_tokens = int(req_max_tokens)
         custom_ctx_budget = None
-        if req_max_tokens is not None and int(req_max_tokens) >= 65536:
-            custom_ctx_budget = 240000
-        elif req_max_tokens is not None and int(req_max_tokens) >= 32768:
-            custom_ctx_budget = 180000
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
@@ -690,9 +688,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         # conversations never stall TTFT behind an extra synchronous summarization LLM call.
         memory = await refresh_memory(
             memory_store, conversation_id, conversation[:-1],
-            None if request.stream else client, model=request.model,
+            None if request.stream else client, model=request.model, provider=request.provider,
         )
-        tail_prompt += memory_prompt(memory)
+        covered = (memory or {}).get("covers", 0)
+        tail_prompt += memory_prompt(memory) + request._memory_extra
 
         # Native tool callers already receive tool schemas out-of-band; avoid sending 5k-8k duplicate prose tokens.
         native_system_prompt = base_system_prompt + native_tool_block + tail_prompt
@@ -708,7 +707,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
 
         def _history_text() -> str:
             parts = []
-            for msg in context_window(conversation, budget=custom_ctx_budget, model=request.model, provider=request.provider):
+            for msg in context_window(conversation[covered:], budget=custom_ctx_budget, model=request.model, provider=request.provider):
                 role, content = msg.get("role"), msg.get("content", "")
                 if role == "user":
                     parts.append(f"User: {content}")
@@ -880,7 +879,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
             if media_bundle is not None and getattr(media_bundle, "has_media", False) and (hasattr(client, "stream_chat_tools") or hasattr(client, "chat_tools")):
                 # Native multimodal path (OpenAI / Gemini / Ollama-VL / Custom Vision) without tool overhead
                 mm_msgs: list[dict[str, object]] = [{"role": "system", "content": native_system_prompt}]
-                for past in context_window(conversation[:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
+                for past in context_window(conversation[covered:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
                     r = past.get("role")
                     c = str(past.get("content") or "")
                     if r in {"user", "assistant"} and c:
@@ -1081,7 +1080,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 else:
                     native_msgs.append({"role": "user", "content": text_piece})
 
-            for past in context_window(conversation[:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
+            for past in context_window(conversation[covered:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
                 role = past.get("role")
                 if role == "user":
                     _append_native_user(str(past.get("content", "")))

@@ -4168,6 +4168,7 @@ async function testConnection() {
 // ---- R03 CapabilityRegistry & R11 ModelHealth UI + R07 Session Switch Sync ----
 let _capFetchSeq = 0;
 window.ccodeSyncSessionSwitch = function (opts = {}) {
+  window.CcodeLongform?.resetSharing?.();
   const cid = typeof conversationId === 'string' ? conversationId : '';
   const prov = opts.provider || selectedProvider || 'ollama';
   const model = opts.model !== undefined ? String(opts.model || '') : String(getModel?.() || '');

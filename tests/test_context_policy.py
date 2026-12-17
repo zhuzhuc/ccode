@@ -1,0 +1,195 @@
+import asyncio
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ccode import context_policy as policy, web
+from ccode.conversations import (ConversationStore, compact_memory, context_window,
+                                 extractive_summary, model_context_budget, refresh_memory)
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    db = ConversationStore(tmp_path / "context.db")
+    monkeypatch.setattr(web, "conversation_store", db)
+    monkeypatch.setattr(web, "conversations", {})
+    monkeypatch.setattr(policy, "_limits", {})
+    return db
+
+
+def test_window_sources_and_model_endpoint_isolation(store):
+    direct = policy.ModelTarget(provider="openai", model="gpt-4o")
+    assert policy.limit_for(policy.target_id(direct), {}, direct)["context_tokens"] == 128000
+    custom = policy.ModelTarget(provider="custom", model="gpt-4o")
+    assert policy.limit_for(policy.target_id(custom), {}, custom)["context_tokens"] is None
+    a = policy.owner("ollama", "tiny", "http://localhost:9001")
+    b = policy.owner("ollama", "tiny", "http://localhost:9002")
+    data = {"model_info": {"general.architecture": "llama", "llama.context_length": 131072}}
+    policy.record_limit("ollama", "tiny", data, "ollama/show", "http://localhost:9001/")
+    assert policy.limit_for(a, {})["context_tokens"] == 131072
+    assert not policy.limit_for(b, {})["context_tokens"]
+    policy.record_limit("ollama", "tiny", {"context_length": 4096}, "ollama/ps", "http://localhost:9001")
+    assert policy.limit_for(a, {}) == {"context_tokens": 4096, "context_source": "ollama/ps"}
+    assert not policy.record_limit("openai", "fake", {"max_output_tokens": 1000}, "models")
+    assert not policy.record_limit("openai", "fake", {"context_window": -1}, "models")
+    token = policy.active_limit.set(1024)
+    try:
+        assert model_context_budget("gpt-5")[0] == 1536
+        assert len(context_window([{"content": "x"*9000}])[0]["content"]) == 1536
+    finally:
+        policy.active_limit.reset(token)
+
+
+def test_legacy_history_needs_explicit_text_permission_and_local_only_never_in_summary(store):
+    rows = [{"role": "user", "content": "legacy"}, {"role": "assistant", "content": "secret", "local_only": True}]
+    store.save("old", rows)
+    for mode in ("private", "text"):
+        scoped, _, restricted = policy.scoped_history(store.open_history("old"), "key", mode, None)
+        assert restricted
+        assert ("legacy" in str(scoped)) == (mode == "text")
+        assert "secret" not in extractive_summary("", scoped)
+
+
+def test_compacted_original_not_resent_and_notes_removed(store, monkeypatch):
+    prompts = []
+    class Model:
+        async def complete_text(self, prompt):
+            prompts.append(prompt)
+            return "OK"
+    monkeypatch.setattr(web, "create_llm", lambda **kw: Model())
+    req = web.ChatRequest(message="continue", conversation_id="compacted", use_tools=False)
+    key = policy.target_id(req)
+    store.save("compacted", [{"role": "user", "content": "raw-only", "_origin": key},
+                             {"role": "assistant", "content": "recent", "_origin": key}])
+    store.save_memory("compacted", "earlier summary", 1)
+    asyncio.run(web.chat(req))
+    assert "earlier summary" in prompts[-1] and "recent" in prompts[-1]
+    assert "raw-only" not in prompts[-1]
+    assert store.load("compacted")[0]["content"] == "raw-only"
+
+
+def test_preview_is_read_only_exact_and_detects_changes(store):
+    stored = [{"role": "user", "content": str(i) + "x"*800,
+               "_origin": policy.owner("custom", "same")} for i in range(20)]
+    store.save("preview", stored)
+    url = "/api/chat/preview/memory/"
+    body = {"provider": "custom", "model": "same", "keep_recent": 4}
+    client = TestClient(web.app)
+    preview = client.post(url + "preview", json=body).json()
+    assert not store.load_memory("preview")
+    assert preview["plan"]["start"] == 1 and preview["plan"]["end"] == 16
+    assert preview["plan"]["keep"] == 4 and preview["plan"]["released_chars"] > 0
+    assert client.post(url+"compact", json=dict(body, preview_id="old")).status_code == 409
+    confirmed = client.post(url+"compact", json=dict(body, preview_id=preview["preview_id"])).json()
+    assert confirmed["covers"] == 16 and confirmed["in_window"] == 4
+    assert not confirmed["plan"]["start"] and store.load("preview") == stored
+    assert client.post(url+"compact", json=dict(body, preview_id=preview["preview_id"])).status_code == 409
+    assert sum(len(m["content"]) for m in stored[:16]) - len(confirmed["summary"]) == preview["plan"]["released_chars"]
+
+
+def test_structured_evidence_survives_repeated_compaction_and_overflow(store):
+    history = [{"role": "assistant", "content": f"决定：采用选项 {i}\n- [ ] 检查任务 {i} " + "a"*300}
+               for i in range(55)]
+    history.insert(5, {"role": "user", "content": "待办：secret-private", "local_only": True})
+    asyncio.run(compact_memory(store, "pins", history[:18], keep_recent=3))
+    asyncio.run(refresh_memory(store, "pins", history, None))
+    result = asyncio.run(compact_memory(store, "pins", history, keep_recent=2))
+    assert "secret-private" not in result["summary"]
+    for msg in history[:-2]:
+        if not msg.get("local_only"):
+            assert all(line in result["summary"] for line in msg["content"].splitlines())
+
+
+def test_file_reads_and_summary_invalidated_on_change_delete_and_root_switch(store, tmp_path):
+    from ccode.project_files import read_project_file, project_root
+    file = tmp_path / "a.txt"
+    file.write_text("before")
+    old = file.stat()
+    reads = {}
+    root_token = project_root.set(tmp_path)
+    reads_token = policy.file_reads.set(reads)
+    try:
+        read_project_file("a.txt")
+    finally:
+        policy.file_reads.reset(reads_token)
+        project_root.reset(root_token)
+    entry = {"role": "assistant", "content": "obsolete", "_sources": reads, "_origin": "k"}
+    store.save("files", [entry])
+    store.save_memory("files", "obsolete", 1)
+    assert not policy.scoped_history([entry], "k", "private", tmp_path)[1]
+    file.write_text("edited")
+    os.utime(file, ns=(old.st_atime_ns, old.st_mtime_ns))
+    for root in (tmp_path, tmp_path / "other", None):
+        rows, stale, restricted = policy.scoped_history(store.open_history("files"), "k", "private", root)
+        assert stale == ["a.txt"] and restricted and not context_window(rows)
+        assert "obsolete" not in str(policy.ScopedMemory(store, rows, restricted).load_memory("files"))
+    file.unlink()
+    assert policy.scoped_history([entry], "k", "private", tmp_path)[1]
+
+
+def test_switch_default_private_explicit_text_never_tools_or_local(store, monkeypatch):
+    seen = []
+    async def generate(request, context, *args, **kwargs):
+        seen.append(str(context))
+        return "ok", {}
+    monkeypatch.setattr(web.codex_provider, "generate", generate)
+    cid = "scope-chat"
+    origin = policy.owner("custom", "a", "http://localhost")
+    store.save(cid, [{"_origin": origin, "role": "user", "content": "first-user"},
+                     {"_origin": origin, "role": "assistant", "content": "private-event", "local_only": True},
+                     {"_origin": origin, "role": "tool", "content": "private-tool"},
+                     {"_origin": origin, "role": "assistant", "content": "older-answer"}])
+    store.save_memory(cid, "secret from old summary", 3)
+    req = web.ChatRequest(message="new question", mode="ask", provider="codex", model="b", conversation_id=cid)
+    for sharing in ["private", "text", "private"]:
+        asyncio.run(web.chat(req.model_copy(update={"context_share": sharing})))
+        web.conversations.pop(cid)
+    assert all("secret from old" not in s and "private-tool" not in s and "private-event" not in s for s in seen)
+    assert ["first-user" in s for s in seen] == [False, True, False]
+    assert ["older-answer" in s for s in seen] == [False, True, False]
+
+
+def test_notes_default_off_manage_scope_delete_and_injection(store, monkeypatch):
+    seen = []
+    async def generate(request, context, *args, **kwargs):
+        seen.append(str(context))
+        return "ok", {}
+    monkeypatch.setattr(web.codex_provider, "generate", generate)
+    client = TestClient(web.app)
+    target = {"provider": "codex", "model": "demo"}
+    url = "/api/context/preferences"
+    assert not client.post("/api/chat/notes/memory/preview", json=target).json()["preferences"]["enabled"]
+    for enabled in (False, True):
+        assert client.post(url, json=dict(target, enabled=enabled, notes=["pref-123"], window_tokens=65536)).is_success
+        req = web.ChatRequest(**target, message="test", mode="ask", conversation_id=f"notes-{enabled}")
+        asyncio.run(web.chat(req))
+    assert "pref-123" not in seen[0] and "pref-123" in seen[1]
+    assert "pref-123" not in str(store.load("notes-True"))
+    other = client.post("/api/chat/notes/memory/preview", json=target, headers={"x-ccode-profile":"2"}).json()
+    assert not other["preferences"]["notes"] and not other["context_tokens"]
+    assert client.post(url, json=dict(target, notes=[])).json()["notes"] == []
+    assert client.post(url, json=dict(target, notes=["a"*4001])).status_code == 400
+
+
+def test_child_model_cannot_inherit_parent_memory_or_grant(monkeypatch):
+    from types import SimpleNamespace
+    parent = web.ChatRequest(message="parent", conversation_id="p", context_share="text", media_ids=["pic"])
+    parent._memory_extra = "private"
+    parent._media_bundle = object()
+    parent._resume_context = "old checkpoint"
+    record = SimpleNamespace(subagent_type="coder", subagent_id="child", sandbox_mode="workspace",
+                             workspace_root=None)
+    async def turn(request, **kwargs):
+        assert request.context_share == "private" and not request._memory_extra
+        assert not request._resume_context and not request._media_bundle and not request.media_ids
+        assert policy.file_reads.get() is None and policy.active_limit.get() is None
+        return {"response": "ok"}
+    monkeypatch.setattr(web, "run_chat_turn", turn)
+    async def scenario():
+        policy.file_reads.set({})
+        policy.active_limit.set(4096)
+        assert (await web._run_subagent_turn(record, "child goal", parent))["response"] == "ok"
+        assert parent._memory_extra == "private" and parent.media_ids == ["pic"]
+        assert policy.active_limit.get() == 4096 and policy.file_reads.get() == {}
+    asyncio.run(scenario())

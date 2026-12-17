@@ -21,6 +21,8 @@ class StartRunRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    context_share: Literal["private", "text"] = "private"
+    _memory_extra: str = PrivateAttr(default="")
     clear_replies: bool = False
 
     @property

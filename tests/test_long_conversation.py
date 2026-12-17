@@ -107,6 +107,8 @@ def test_long_conversation_recall_through_chat_endpoint(monkeypatch):
     from ccode import web
     cid = "longform-recall"
     web.conversations[cid] = _history(60)                      # 120 messages
+    for row in web.conversations[cid]:
+        row["_origin"] = web.policy.target_id(web.ChatRequest(message="fixture"))
     web.conversation_store.save(cid, web.conversations[cid])
     web.conversation_store.clear_memory(cid)
     prompts = []

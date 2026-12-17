@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import http.server
-import socketserver
 import threading
 
 import pytest
@@ -195,7 +194,8 @@ def test_real_cdp_builtin_browser_login_session_persistence(tmp_path):
         def log_message(self, *args):
             pass
 
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
+    # Chromium preconnects. An idle speculative socket must not block the actual GET.
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = httpd.server_address[1]
     srv = threading.Thread(target=httpd.serve_forever, daemon=True)
     srv.start()
