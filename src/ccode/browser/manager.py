@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -217,12 +216,6 @@ def normalize_browser_url(raw: str) -> str:
     return "https://www.google.com/search?q=" + urllib.parse.quote_plus(text)
 
 
-def _free_loopback_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 _SPECIAL_KEYS: dict[str, tuple[str, int, str]] = {
     "Enter": ("Enter", 13, "\r"),
     "Return": ("Enter", 13, "\r"),
@@ -420,20 +413,15 @@ class BuiltinBrowserManager:
                 raise RuntimeError("未检测到 Chrome / Edge / Brave 浏览器，请先安装 Chrome 或 Edge 后重试。")
 
             self._mode = target_mode
-            self._port = _free_loopback_port()
+            self._port = 0
             self.profile_dir.mkdir(parents=True, exist_ok=True)
-            # Clear stale SingletonLock only if our process is not running
-            for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
-                lock_p = self.profile_dir / lock_name
-                if lock_p.exists() or lock_p.is_symlink():
-                    try:
-                        lock_p.unlink()
-                    except OSError:
-                        pass
+            # Let Chromium own the profile locks and atomically bind a free port.
+            # Never attach to a port from the preceding browser session.
+            (self.profile_dir / "DevToolsActivePort").unlink(missing_ok=True)
 
             args = [
                 binary,
-                f"--remote-debugging-port={self._port}",
+                "--remote-debugging-port=0",
                 "--remote-debugging-address=127.0.0.1",
                 f"--user-data-dir={self.profile_dir}",
                 "--no-first-run",
@@ -449,7 +437,8 @@ class BuiltinBrowserManager:
                 args.extend(["--headless=new", "--hide-scrollbars"])
             if sys.platform.startswith("linux"):
                 args.append("--disable-dev-shm-usage")
-            args.append(normalize_browser_url(resume_url) if resume_url else "about:blank")
+            initial_url = normalize_browser_url(resume_url) if resume_url else "about:blank"
+            args.append("about:blank")
 
             creationflags = 0
             if os.name == "nt":
@@ -462,13 +451,17 @@ class BuiltinBrowserManager:
                 creationflags=creationflags,
             )
 
-            targets = await self._wait_for_cdp_targets(timeout=14.0)
-            page_target = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
-            if page_target is None:
+            try:
+                targets = await self._wait_for_cdp_targets(timeout=30.0)
+                page_target = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+                if page_target is None:
+                    raise RuntimeError("内建浏览器启动超时，未能连接到调试端口。")
+                await self._attach_target(page_target["id"], page_target["webSocketDebuggerUrl"])
+            except (Exception, asyncio.CancelledError):
                 await self._stop_unlocked()
-                raise RuntimeError("内建浏览器启动超时，未能连接到调试端口。")
-
-            await self._attach_target(page_target["id"], page_target["webSocketDebuggerUrl"])
+                raise
+            if initial_url != "about:blank":
+                await self.navigate(initial_url)
             await self._refresh_tabs()
             await self._refresh_cookies_summary()
             self.broadcast_state()
@@ -481,6 +474,11 @@ class BuiltinBrowserManager:
                 if self._proc is not None and self._proc.poll() is not None:
                     raise RuntimeError(f"浏览器进程提前退出（exit={self._proc.returncode}）")
                 try:
+                    if not self._port:
+                        lines = (self.profile_dir / "DevToolsActivePort").read_text(encoding="ascii").splitlines()
+                        if len(lines) < 2 or not (0 < int(lines[0]) < 65536):
+                            raise ValueError("Incomplete DevToolsActivePort")
+                        self._port = int(lines[0])
                     resp = await client.get(f"http://127.0.0.1:{self._port}/json/list")
                     if resp.status_code == 200:
                         data = resp.json()
