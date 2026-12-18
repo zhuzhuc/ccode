@@ -301,6 +301,14 @@ def _default_shell_name() -> str:
     return env_name if env_name in avail else avail[0]
 
 
+def _default_terminal_dir():
+    cwd = Path.cwd().resolve()
+    if (env("DATA_DIR") and cwd.is_relative_to(data_dir().resolve())) or any(
+            x.casefold() in {"cyberfox", ".ccode", ".cyberfox"} for x in cwd.parts):
+        return Path.home()
+    return cwd
+
+
 class TerminalSession:
     """Persistent, policy-gated shell for one ccode server process."""
 
@@ -319,7 +327,7 @@ class TerminalSession:
                 saved_shell = saved.get("shell")
             except (OSError, ValueError, TypeError):
                 pass
-        self.cwd = str(Path(cwd or os.getcwd()).expanduser())
+        self.cwd = str(Path(cwd or _default_terminal_dir()).expanduser())
         self.policy = policy if policy in ("off", "safe", "trust") else "safe"
         default_shell = _default_shell_name()
         chosen_shell = shell or saved_shell or default_shell
@@ -977,7 +985,7 @@ class TerminalSession:
         return {"ok": True, "status": "idle"}
 
     def reset(self) -> dict[str, Any]:
-        self.cwd = str(Path(os.getcwd()))
+        self.cwd = str(_default_terminal_dir())
         self.history.clear()
         self.pending.clear()
         self.session_allowed_prefixes.clear()

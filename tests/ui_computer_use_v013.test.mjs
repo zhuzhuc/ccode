@@ -254,6 +254,16 @@ test('v0.1.3.4 Floating PiP Mini-Window HUD renders live preview, animated AI cu
   assert.equal(nativeUpdates.at(-1).visible, true);
   assert.equal(nativeUpdates.at(-1).cursor.seq, 3);
 
+  let scheduled;
+  sandbox.setTimeout = (cb, ms) => { if (ms === 5000) scheduled = cb; };
+  sandbox.ccodeComputerProgress({phase:'end', state:'idle'}, 'c-hud');
+  assert.equal(els.cuFloatingHud.classList.contains('is-collapsed'), false);
+  assert.equal(typeof scheduled, 'function');
+  scheduled();
+  assert.equal(els.cuFloatingHud.classList.contains('is-collapsed'), true);
+  sandbox.ccodeComputerProgress({phase:'execute', state:'running'}, 'c-hud');
+  assert.equal(els.cuFloatingHud.classList.contains('is-collapsed'), false);
+
   // When running inside native macOS app (hasNativeComputerHud=true), DOM HUD stays hidden to avoid double overlay
   sandbox.window.ccodeNative.hasNativeComputerHud = true;
   sandbox.ccodeComputerHudShow();

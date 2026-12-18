@@ -25,7 +25,7 @@ def test_revert_preserves_preexisting_dirty_content(workspace, tmp_path):
     path = workspace / 'code.py'
     path.write_text('user unsaved baseline\n')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='fix'), workspace)
+    tid = store.start(ChatRequest(message='fix', folder_path=str(workspace)), workspace)
     path.write_text('agent edit\n')
     store.finish(tid, 'completed')
     assert 'agent edit' in store.public(store.get(tid))['changes'][0]['diff']
@@ -37,7 +37,7 @@ def test_conflict_preflights_all_files(workspace, tmp_path):
     for name in ('a', 'z'):
         (workspace/name).write_text('before')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='fix'), workspace)
+    tid = store.start(ChatRequest(message='fix', folder_path=str(workspace)), workspace)
     for name in ('a', 'z'):
         (workspace/name).write_text('agent')
     store.finish(tid, 'completed')
@@ -52,7 +52,7 @@ def test_created_and_deleted_files(workspace, tmp_path):
     old = workspace/'old'
     old.write_text('original')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='fix'), workspace)
+    tid = store.start(ChatRequest(message='fix', folder_path=str(workspace)), workspace)
     old.unlink()
     (workspace/'new').write_text('new')
     store.finish(tid, 'failed')
@@ -63,7 +63,7 @@ def test_created_and_deleted_files(workspace, tmp_path):
 
 def test_empty_repository_new_file(workspace, tmp_path):
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='create'), workspace)
+    tid = store.start(ChatRequest(message='create', folder_path=str(workspace)), workspace)
     (workspace/'new').write_text('new')
     store.finish(tid, 'completed')
     assert len(store.get(tid)['changes']) == 1
@@ -99,7 +99,7 @@ def test_memory_stale_and_edit(workspace, tmp_path):
 
 def test_event_is_durable_and_thought_excluded(workspace, tmp_path):
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='run'), workspace)
+    tid = store.start(ChatRequest(message='run', folder_path=str(workspace)), workspace)
     token = active_task.set((store, tid))
     try:
         _progress_add('test', {'type':'think', 'output':'private reasoning'})
@@ -137,8 +137,8 @@ def test_recovery_budget(monkeypatch, tmp_path):
 def test_overlapping_tasks_cannot_revert(workspace, tmp_path):
     (workspace/'file').write_text('before')
     store = make_store(tmp_path)
-    first = store.start(ChatRequest(message='first'), workspace)
-    second = store.start(ChatRequest(message='second'), workspace)
+    first = store.start(ChatRequest(message='first', folder_path=str(workspace)), workspace)
+    second = store.start(ChatRequest(message='second', folder_path=str(workspace)), workspace)
     (workspace/'file').write_text('ambiguous ownership')
     store.finish(first, 'completed')
     store.finish(second, 'completed')
@@ -179,7 +179,7 @@ def test_plain_folder_supports_changes_and_partial_review(tmp_path):
     for name in ('keep.py', 'undo.py', 'deleted.py'):
         (root / name).write_text('original\n')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='edit ordinary project'), root)
+    tid = store.start(ChatRequest(message='edit ordinary project', folder_path=str(root)), root)
     (root / 'keep.py').write_text('accepted edit\n')
     (root / 'undo.py').write_text('revert edit\n')
     (root / 'deleted.py').unlink()
@@ -230,7 +230,7 @@ def test_journal_captures_ignored_file_and_each_write(workspace, tmp_path):
     target = workspace / 'ignored.txt'
     target.write_bytes(b'user baseline')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='edit ignored file'), workspace)
+    tid = store.start(ChatRequest(message='edit ignored file', folder_path=str(workspace)), workspace)
     target.write_bytes(b'first edit')
     store.record_file_write(tid, target, b'user baseline', b'first edit', 0o644)
     target.write_bytes(b'second edit')
@@ -250,7 +250,7 @@ def test_revert_rejects_changed_parent_even_if_target_missing(workspace, tmp_pat
     folder.mkdir()
     (folder / 'file').write_text('original')
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='delete'), workspace)
+    tid = store.start(ChatRequest(message='delete', folder_path=str(workspace)), workspace)
     (folder / 'file').unlink()
     folder.rmdir()
     store.finish(tid, 'completed')
@@ -262,13 +262,13 @@ def test_revert_rejects_changed_parent_even_if_target_missing(workspace, tmp_pat
 
 def test_verification_uses_latest_explicit_evidence(workspace, tmp_path):
     store = make_store(tmp_path)
-    tid = store.start(ChatRequest(message='fix tests'), workspace)
+    tid = store.start(ChatRequest(message='fix tests', folder_path=str(workspace)), workspace)
     store.event(tid, {'type': 'verification', 'status': 'failed', 'checks': [{'command': 'pytest', 'exit_code': 1}]})
     store.event(tid, {'type': 'verification', 'status': 'passed', 'checks': [{'command': 'pytest', 'exit_code': 0}], 'repair_attempts': 1})
     store.finish(tid, 'completed', 'all passed')
     assert store.get(tid)['verification']['status'] == 'passed'
     assert store.get(tid)['verification']['checks'][0]['exit_code'] == 0
-    other = store.start(ChatRequest(message='just say passed', use_tools=False), workspace)
+    other = store.start(ChatRequest(message='just say passed', use_tools=False, folder_path=str(workspace)), workspace)
     store.finish(other, 'completed', 'All tests passed!')
     assert store.get(other)['verification']['status'] == 'not_verified'
 
@@ -315,7 +315,7 @@ def test_checkpoint_recovery_tracks_unknown_steps_and_file_drift(workspace, tmp_
     path.write_text('original\n')
     store = make_store(tmp_path)
     goal = '完整目标' * 100
-    tid = store.start(ChatRequest(message=goal, api_key='never-save-me'), workspace)
+    tid = store.start(ChatRequest(message=goal, api_key='never-save-me', folder_path=str(workspace)), workspace)
     store.event(tid, {'type': 'tool_start', 'tool': 'terminal_exec', 'call_id': 'done'})
     store.event(tid, {'type': 'tool', 'tool': 'terminal_exec', 'call_id': 'done', 'status': 'completed', 'output': 'ok'})
     store.event(tid, {'type': 'tool_start', 'tool': 'terminal_exec', 'call_id': 'unknown'})
@@ -330,13 +330,13 @@ def test_checkpoint_recovery_tracks_unknown_steps_and_file_drift(workspace, tmp_
     changed = store.recovery(tid)
     assert changed['digest'] != info['digest']
     assert changed['changed_files'][0]['status'] == 'modified'
-    child = store.start(ChatRequest(message=goal, resume_task_id=tid), workspace)
+    child = store.start(ChatRequest(message=goal, resume_task_id=tid, folder_path=str(workspace)), workspace)
     assert store.get(child)['resumed_from'] == tid
     assert store.get(tid)['continued_by'] == child
     with pytest.raises(ValueError, match='后续任务'):
         store.recovery(tid)
     with pytest.raises(ValueError, match='后续任务'):
-        store.start(ChatRequest(message=goal, resume_task_id=tid), workspace)
+        store.start(ChatRequest(message=goal, resume_task_id=tid, folder_path=str(workspace)), workspace)
     assert path.read_text() == 'later user edit\n'
 
 
@@ -347,7 +347,7 @@ def test_recovery_api_rejects_stale_preview_before_start(workspace, tmp_path, mo
     monkeypatch.setattr(web, 'studio', store)
     path = workspace / 'main.txt'
     path.write_text('original')
-    tid = store.start(ChatRequest(message='continue'), workspace)
+    tid = store.start(ChatRequest(message='continue', folder_path=str(workspace)), workspace)
     store.finish(tid, 'cancelled')
     preview = store.recovery(tid)
     path.write_text('edited after preview')
@@ -364,7 +364,7 @@ def test_recovery_chat_uses_current_goal_and_private_checkpoint(workspace, tmp_p
     from ccode import web
     store = make_store(tmp_path)
     monkeypatch.setattr(web, 'studio', store)
-    tid = store.start(ChatRequest(message='original goal'), workspace)
+    tid = store.start(ChatRequest(message='original goal', folder_path=str(workspace)), workspace)
     store.event(tid, {'type': 'tool_start', 'tool': 'terminal_exec', 'call_id': 'unknown', 'summary': 'historical command'})
     store.finish(tid, 'failed')
     preview = store.recovery(tid)

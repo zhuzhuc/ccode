@@ -78,6 +78,11 @@ CRITERIA = {
 
 def decompose(goal: str, *, read_only: bool = False) -> list[TaskSpec]:
     """Split explicit clauses; add discovery and review for a single broad objective."""
+    # Keep permission decisions with the parent: split only explicit document lists,
+    # never search a folder, guess filenames or introduce an implicit write.
+    goal = re.sub(r"(?i)(\.(?:docx|xlsx|pdf|pptx|csv))\s*(?:、|和|与)\s*(?=[^，,。；;\n]+?\.(?:docx|xlsx|pdf|pptx|csv)\b)",
+                  r"\1；读取 ", goal)
+    goal = re.sub(r"[，,]\s*(?=(?:汇总为|汇总成|导出|生成|创建|写入|复核|核对))", "；然后", goal)
     clauses = re.split(r"([;；\n]+|[，,。]?[ \t]*(?:然后|接着|最后|并且|再(?=检查|修改|实现|验证|审查|分析|调研|读取))|[ \t]+then[ \t]+)",
                        goal, flags=re.I)
     parts = [(part.strip(" ，,。"), bool(i and re.search(r"然后|接着|最后|再|then", clauses[i-1], re.I)))
@@ -87,9 +92,11 @@ def decompose(goal: str, *, read_only: bool = False) -> list[TaskSpec]:
     tasks = []
     for part, sequential in parts:
         role = "research"
-        if re.search(r"审[查阅]|验收|复核|验证|review|verify", part, re.I):
+        if re.search(r"审[查阅]|验收|复核|核对|验证|review|verify", part, re.I):
             role = "reviewer"
-        elif not read_only and re.search(r"修复|修改|实现|编写|重构|新增|开发|\b(fix|edit|implement|refactor|write)\b", part, re.I):
+        elif re.search(r"不要|禁止|不得|仅阅读|只读|do not|read.only", part, re.I):
+            role = "research"
+        elif not read_only and re.search(r"修复|修改|实现|编写|重构|新增|开发|(?:汇总为|汇总成|导出|生成|创建|写入)\s*(?:为|到)?\s*(?:Excel|[\w.-]+\.xlsx|工作簿)|\b(fix|edit|implement|refactor|write)\b", part, re.I):
             role = "coder"
         elif not read_only and re.search(r"打开网页|浏览器|\bbrowse\b", part, re.I):
             role = "browser"
@@ -107,10 +114,17 @@ def decompose(goal: str, *, read_only: bool = False) -> list[TaskSpec]:
     return tasks
 
 
+def evidence_lines(output: str) -> list[str]:
+    """Only explicit, non-placeholder, same-line citations count as evidence."""
+    values = re.findall(r"(?im)^[ \t]*(?:验收证据|evidence)[ \t]*[:：]([^\r\n]*)", output)
+    return [v.strip()[:500] for v in values
+            if v.strip().casefold() not in {"", "-", "none", "n/a", "无", "无。"}][:16]
+
+
 def gaps(task: TaskSpec, output: str) -> list[str]:
     """Check observable deliverables only; a nonempty answer alone is not proof."""
     missing = [k for k in task.required if k.casefold() not in output.casefold()]
-    if not re.search(r"(?im)^\s*(?:验收证据|evidence)\s*[:：]\s*\S", output):
+    if not evidence_lines(output):
         missing.append("缺少验收证据")
     for issue in re.findall(r"(?im)^[ \t]*(?:遗漏|missing)[ \t]*[:：][ \t]*(.+)$", output):
         if issue.strip().casefold() not in {"none", "n/a", "无", "无。"}:
@@ -118,7 +132,8 @@ def gaps(task: TaskSpec, output: str) -> list[str]:
     return missing[:32]
 
 
-def route_models(candidates: list[str], fallback: str) -> dict[str, str]:
+def route_models(candidates: list[str], fallback: str, *,
+                 vision: dict[str, bool] | None = None) -> dict[str, str]:
     """Only choose among the current provider's explicitly offered models."""
     patterns = {
         "research": r"mini|flash|haiku|fast|lite",
@@ -127,5 +142,16 @@ def route_models(candidates: list[str], fallback: str) -> dict[str, str]:
         "reviewer": r"reason|thinking|opus|(?:^|[-_])(?:pro|o3|r1)(?:$|[-_])",
     }
     pool = [name for name in candidates if name and len(name) <= 160]
-    return {role: next((name for name in pool if re.search(pattern, name, re.I)), fallback)
-            for role, pattern in patterns.items()}
+    chosen = {}
+    for role, pattern in patterns.items():
+        eligible = pool
+        if role == "browser" and vision:
+            # Prefer reported capabilities over name hints. Never add a model
+            # from a stale catalog or a different provider through metadata.
+            supported = [m for m in pool if vision.get(m) is True]
+            if supported:
+                chosen[role] = fallback if fallback in supported else supported[0]
+                continue
+            eligible = [m for m in pool if vision.get(m) is not False]
+        chosen[role] = next((name for name in eligible if re.search(pattern, name, re.I)), fallback)
+    return chosen

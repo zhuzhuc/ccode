@@ -28,8 +28,10 @@ let backend, chrome, ws;
 let serverLogs = '', consoleErrors = [], pageErrors = [], requests = [];
 writeFileSync(resolve(temp, 'mcp.json'), '{"servers":[]}');
 writeFileSync(resolve(temp, 'skills.json'), '{"skills":[]}');
-const env = { ...process.env, PYTHONPATH: `${root}/src:${root}/tests`,
-  CYBERFOX_DATA_DIR: temp, CYBERFOX_TERMINAL_POLICY:'safe', CYBERFOX_MCP: resolve(temp, 'mcp.json'),
+const runtimeDir = resolve(temp, 'runtime');
+mkdirSync(runtimeDir);
+const env = { ...process.env, CCODE_DATA_DIR:runtimeDir, PYTHONPATH: `${root}/src:${root}/tests`,
+  CYBERFOX_DATA_DIR: runtimeDir, CYBERFOX_TERMINAL_POLICY:'safe', CYBERFOX_MCP: resolve(temp, 'mcp.json'),
   CYBERFOX_SKILLS: resolve(temp, 'skills.json'), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
 async function waitFor(fn, label, timeout = 15000) {
   const until = Date.now() + timeout;
@@ -219,6 +221,22 @@ try {
   pass('manual terminal command can be stopped without waiting for timeout');
 
   await click('#irSettings');
+  // Only exercise the local fixture. No key is persisted or provided to a network endpoint.
+  await evaluate("window.__oldTheme = document.body.className; window.__oldCredentials = savedCredentials; savedCredentials = {custom:{saved:true,masked:'test-only'}}; renderApiKeyStatus()");
+  for (const theme of ['light','dark']) {
+    await evaluate(`document.body.classList.remove('theme-light','theme-dark'); document.body.classList.add('theme-${theme}'); document.querySelector('#customUrlPresets').scrollIntoView({block:'center',behavior:'instant'})`);
+    await delay(350);
+    const style = await evaluate(`(() => {
+      const css = s => getComputedStyle(document.querySelector(s));
+      return [css('#customUrlPresets').display, parseFloat(css('#customUrlPresets').gap), parseFloat(css('.cup-btn').borderRadius),
+              parseFloat(css('#clearApiKeyBtn').borderRadius), css('#apiKeyStatus').display];
+    })()`);
+    assert.ok(style[0]==='flex' && style[1]>=5 && style[2]>=8 && style[3]>=4 && style[4]==='flex',JSON.stringify(style));
+    const image = await cdp('Page.captureScreenshot',{format:'png'});
+    writeFileSync(resolve(out,'models-'+theme+'.png'),Buffer.from(image.data,'base64'));
+  }
+  await evaluate("document.body.className = window.__oldTheme; savedCredentials = window.__oldCredentials; renderApiKeyStatus()");
+  pass('light and dark model presets and credential controls have shared styles');
   await click('#testConnectionBtn');
   await waitFor(() => evaluate("!document.querySelector('#testConnectionBtn').disabled"), 'connection test');
   assert.ok(await evaluate("document.querySelector('#settingsPanel').textContent.includes('接口连接成功')"));

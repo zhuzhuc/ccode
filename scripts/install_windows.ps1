@@ -94,7 +94,7 @@ if (-not $NoDesktopShortcut) {
 Write-Host "[3/3] Registering Windows Apps & Features uninstall entry..."
 New-Item -Path $RegKey -Force | Out-Null
 New-ItemProperty -Path $RegKey -Name "DisplayName" -Value "ccode" -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $RegKey -Name "DisplayVersion" -Value "1.0.0" -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $RegKey -Name "DisplayVersion" -Value (Get-Item -LiteralPath $ExeSrc).VersionInfo.ProductVersion -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $RegKey -Name "Publisher" -Value "ccode" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $RegKey -Name "DisplayIcon" -Value $TargetExe -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $RegKey -Name "InstallLocation" -Value $InstallDir -PropertyType String -Force | Out-Null

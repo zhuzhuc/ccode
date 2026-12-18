@@ -18,7 +18,7 @@ MAX_ACTIONS = 8
 _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截张图|截个屏|截图|截屏|截一张图|截一张|预览|我看看|给我看看|给我看|看看|看下|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
 _LAUNCH_APP = re.compile(
     r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
-    r"(?P<app>[A-Za-z][A-Za-z0-9 ._+-]{1,28}|[\u4e00-\u9fff]{2,10})",
+    r"(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,28})",
     re.I,
 )
 _LAUNCH_NON_APPS = re.compile(
@@ -35,7 +35,7 @@ _QUESTION = re.compile(
     r"\b(?:how (?:to|do|can)|do not|don't|never|explain|implement|example|write (?:a |the )?(?:script|code))\b", re.I)
 _ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|double[- ]?click|scroll|type\s|fill)\b", re.I)
 _LOOK = re.compile(r"截图|截屏|截个图|截张图|截个屏|截一张图|(?:查看|看看|看下|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
-_HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
+_HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|支付|付款|转账|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
 _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
 
 
@@ -48,16 +48,19 @@ def extract_launch_app(message: str) -> str:
     raw = m.group("app").strip()
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
     raw = re.split(r"(?:并|然后|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
-    raw = re.split(r"输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
+    raw = re.split(r"搜一下|搜索|播放|暂停|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
     # "运行" is also used for shell commands and project tasks.
     if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
         return ""
-    if not raw or _LAUNCH_NON_APPS.search(raw):
+    if not raw or raw == "菜单" or _LAUNCH_NON_APPS.search(raw):
         return ""
     return raw
 
 
-def intent(request) -> str:
+_FOLLOWUP = re.compile(r"选择|选中|搜一下|搜索|播放|暂停|下一首|上一首|切歌|关闭|最小化|最大化|返回|确认|取消|打开菜单")
+
+
+def intent(request, *, has_authorized_window=False) -> str:
     if (request.mode != "agent" or not request.use_tools or request.file_id or request.office_files
             or request.resume_task_id or request.approved_app):
         return ""
@@ -67,6 +70,9 @@ def intent(request) -> str:
         text = text[explicit.end():].strip()
     if not text or _QUESTION.search(text):
         return ""
+    locked = request.sandbox_mode == "computer_use" and has_authorized_window
+    if locked and (_HANDOFF.search(text) or _FOLLOWUP.search(text)):
+        return "act"
     launch_app = extract_launch_app(text)
     switching = _SWITCH.search(text) and (explicit or _ACT.search(text) or _LOOK.search(text)
                 or re.search(r"窗口|应用|记事本|浏览器|\b(?:app|window|TextEdit|Notepad)\b", text, re.I))
@@ -344,6 +350,9 @@ class DesktopRun:
 
     async def loop(self, kind):
         req = self.req
+        if _HANDOFF.search(req.message):
+            app = self.session.authorized_app or "目标应用"
+            raise Halt(f"涉及登录、发送或支付等敏感操作，请手动接管，在「{app}」中完成后再继续。")
         win = await self.authorize()
         if kind == "preview":
             rec = await asyncio.to_thread(self.capture)

@@ -332,7 +332,7 @@ if ($Installer) {
             $resolvedVersion = ($env:TAG -replace '^v', '')
         }
         if ([string]::IsNullOrWhiteSpace($resolvedVersion)) {
-            $resolvedVersion = "0.1.0"
+            $resolvedVersion = (Get-Item -LiteralPath $DestExe).VersionInfo.ProductVersion
         }
         Write-Host "Building Inno Setup installer (version $resolvedVersion)..."
         & $iscc.Source "/DMyAppVersion=$resolvedVersion" $issPath

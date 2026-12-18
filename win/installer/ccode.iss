@@ -3,7 +3,7 @@
 
 #define MyAppName "ccode"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion GetFileVersion("..\..\build\windows\ccode\ccode.exe")
 #endif
 #define MyAppPublisher "ccode"
 #define MyAppExeName "ccode.exe"

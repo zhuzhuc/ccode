@@ -1183,3 +1183,92 @@ body.theme-dark #settingsPanel .cap-pill.is-ok .cap-mark {
     grid-template-columns: 1fr;
   }
 }
+
+/* Model controls live in the settings dialog, outside .app. */
+#settingsPanel .api-key-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-size: 11.5px;
+  color: var(--secondary);
+}
+#settingsPanel .api-key-status[hidden] {
+  display: none !important;
+}
+#settingsPanel .api-key-status .aks-text {
+  color: #14724a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#settingsPanel .api-key-status .aks-clear {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: transparent;
+  color: var(--secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+#settingsPanel .api-key-status .aks-clear:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
+#settingsPanel .custom-url-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+#settingsPanel .cup-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+#settingsPanel .cup-btn:hover {
+  background: color-mix(in srgb, var(--link) 12%, transparent);
+  border-color: color-mix(in srgb, var(--link) 35%, transparent);
+  color: var(--link);
+}
+#settingsPanel .custom-vision-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--ink) 10%, transparent);
+}
+#settingsPanel .media-cache-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--r-card);
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+}
+#settingsPanel .mc-privacy-note {
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+body.theme-dark #settingsPanel .aks-text { color: #7bdca8; }
+#settingsPanel .cup-btn.is-active { color: var(--link); background: color-mix(in srgb, var(--link) 12%, transparent); border-color: var(--link); }
+#settingsPanel .settings-body { padding-bottom: 28px; }
+#settingsPanel .api-key-status .aks-text { min-width: 0; }
+#settingsPanel .custom-url-presets { gap: 6px; margin-bottom: 10px; }
+#settingsPanel .cup-btn { padding: 5px 10px; }

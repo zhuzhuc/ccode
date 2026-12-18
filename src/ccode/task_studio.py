@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ccode.configuration import connect_sqlite, replace_file_atomic
+from ccode.configuration import data_dir, env, connect_sqlite, replace_file_atomic
 
 active_task = contextvars.ContextVar('ccode_task', default=None)
 MAX_FILE = 512 * 1024
@@ -29,6 +29,7 @@ MAX_ENTRIES = 10000
 IGNORED_DIRS = {
     '.git', '.venv', 'venv', 'node_modules', 'build', 'dist', 'archive',
     '__pycache__', '.pytest_cache', '.mypy_cache',
+    'browser_profile', 'logs', 'cache', 'tmp', 'temp', 'AppData', 'Application Support', '.ccode',
     'cyberfox_runs', 'cyberfox_uploads', 'WebView2',
 }
 IGNORED_SUFFIXES = (
@@ -38,10 +39,12 @@ IGNORED_SUFFIXES = (
 
 
 def excluded_name(name):
-    path = Path(name)
-    low = name.lower()
+    path = Path(str(name).replace(chr(92), '/'))
+    low = str(path).lower()
     return (
         any(part in IGNORED_DIRS for part in path.parts)
+        or path.name.lower() in {'transportsecurity', 'preferences', 'local state',
+                                  'network persistent state', 'cookies', 'cookies-journal'}
         or path.name.startswith('.env')
         or path.name in {'mcp.json', 'skills.json', '.DS_Store', 'Thumbs.db', 'server-port.json', 'win-prefs.json'}
         or low.endswith(IGNORED_SUFFIXES)
@@ -283,17 +286,18 @@ class TaskStudio:
         resolved_root = str(resolved_path)
         mode = str(getattr(request, 'mode', 'agent') or 'agent').strip().lower()
         explicit_folder = bool(getattr(request, 'folder_path', None))
-        is_broad_implicit = (
-            not explicit_folder
-            and (resolved_path == Path.home().resolve() or resolved_path == resolved_path.parent)
-        )
         # Account chat supports approved reads only. Never diff the implicit home/root directory
         # or read-only modes (ask/plan) — scanning ~ takes 1+ second before the first LLM token.
         track_changes = (
             bool(request.use_tools)
             and request.provider not in {"codex", "antigravity", "claude"}
             and mode not in {"ask", "plan"}
-            and not is_broad_implicit
+            and explicit_folder
+            and resolved_path not in {Path.home().resolve(), resolved_path.parent}
+            and not (env('DATA_DIR') and resolved_path.is_relative_to(data_dir().resolve()))
+            and not {'appdata', 'application support', '.ccode'}.intersection(
+                part.casefold() for part in resolved_path.parts)
+            and getattr(request, 'sandbox_mode', None) != 'computer_use'
         )
         before, skipped = snapshot(root) if track_changes else ({}, [])
         task = dict(id=uuid.uuid4().hex, conversation_id=request.conversation_id, title=request.message[:120],

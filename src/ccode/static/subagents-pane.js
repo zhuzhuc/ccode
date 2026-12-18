@@ -50,7 +50,41 @@
     return '';
   }
 
+  function groupControls(items, plan = '') {
+    const zh = isZh();
+    const button = (action, text) => `<button type="button" class="cu-btn" data-sa-batch="${action}" data-plan="${escapeHtml(plan)}" data-cid="${escapeHtml(activeCid())}">${text}</button>`;
+    const canPause = items.some(i => ['queued','running'].includes(i.status));
+    const canResume = items.some(i => ['paused','pausing'].includes(i.status));
+    return [
+      canPause && button('pause', zh ? (plan ? '暂停计划' : '全部暂停') : (plan ? 'Pause plan' : 'Pause all')),
+      canResume && button('resume', zh ? (plan ? '继续计划' : '全部继续') : (plan ? 'Resume plan' : 'Resume all')),
+      (canPause || canResume) && button('cancel', zh ? (plan ? '停止计划' : '全部停止') : (plan ? 'Stop plan' : 'Stop all'))
+    ].filter(Boolean).join('');
+  }
+
+  async function controlGroup(btn) {
+    const cid = activeCid();
+    if (!cid || cid !== btn.dataset.cid) return;
+    const args = new URLSearchParams({conversation_id:cid, action:btn.dataset.saBatch});
+    if (btn.dataset.plan) args.set('plan_id',btn.dataset.plan);
+    btn.disabled = true;
+    try {
+      const resp = await fetch('/api/subagents/batch?' + args, {method:'POST'});
+      if (!resp.ok) throw new Error((await resp.json()).detail || '操作失败');
+    } catch (e) {
+      if (typeof toast === 'function') toast(e.message,'err');
+    } finally {
+      btn.disabled = false;
+      if (cid === activeCid()) await refreshSubagentsPanel(true);
+    }
+  }
+
   function updateBadges(items) {
+    const batch = document.getElementById('saBatch');
+    if (batch) {
+      batch.innerHTML = groupControls(items);
+      batch.hidden = !batch.innerHTML;
+    }
     const running = items.filter(i => ['running','queued','pausing'].includes(i.status)).length;
     const badge = document.getElementById('rbTabAgentsCount');
     if (badge) {
@@ -112,8 +146,15 @@
       const wtBadge = item.workspace_mode === 'worktree' ? `<span class="sa-wt-pill">Worktree</span>` : '';
       const dur = fmtDur(item.duration_ms);
       const cached = expandedOutputs.get(item.subagent_id);
-      const outputText = cached?.output || item.error || item.summary || '';
-      const steps = Array.isArray(cached?.steps || item.steps) ? (cached?.steps || item.steps) : [];
+      const fresh = cached && cached.status === item.status && cached.attempts === item.attempts && cached.step_count === item.step_count;
+      const outputText = (fresh && cached.output) || item.error || item.summary || '';
+      const history = (fresh && !isRun && !paused && cached.timeline) || item.timeline || [];
+      const timeline = history.length ? `<ol class="sa-timeline">${history.map(e => {
+        const label = STATUS_META[e.status]?.[zh ? 'zh' : 'en'] || e.status;
+        const line = [label, fmtDur(e.active_ms), e.attempt ? '#' + e.attempt : '', e.tokens != null ? e.tokens + ' tok' : ''].filter(Boolean).join(' · ');
+        return '<li>' + escapeHtml(line) + '</li>';
+      }).join('')}</ol>` : '';
+      const steps = Array.isArray(item.steps || cached?.steps) ? (item.steps || cached?.steps) : [];
       const stepsHtml = steps.length
         ? `<div class="sa-steps">${steps.slice(-6).map(s => `<div class="sa-step-row">· ${escapeHtml(s.summary || s.tool || s.phase || '')}</div>`).join('')}</div>`
         : '';
@@ -127,15 +168,17 @@
         </div>
         <div class="sa-controls">
           <span>${escapeHtml(stats)}</span>
+          ${item.workspace_mode === 'worktree' && !isRun && !paused && item.workspace_root && item.attempts
+            ? control('preview', zh ? '预览差异' : 'Preview diff') : ''}
           ${isRun ? control('pause', zh ? '暂停' : 'Pause') : paused ? control('resume', zh ? '继续' : 'Resume') :
-            item.status === 'failed' ? control('retry', zh ? '重试本项' : 'Retry') : ''}
+            item.status === 'failed' ? (item.retry_blocked ? escapeHtml(item.retry_blocked) : control('retry', zh ? '重试本项' : 'Retry')) : ''}
         </div>
         ${item.task ? `<div class="sa-summary">${escapeHtml(item.task)}${item.depends_on?.length ? ' ← ' + escapeHtml(item.depends_on.join(', ')) : ''} · ${escapeHtml(item.acceptance)}</div>` : ''}
         <div class="sa-prompt" title="${escapeHtml(item.prompt)}">${escapeHtml(item.prompt)}</div>
         ${item.summary && item.summary !== item.prompt ? `<div class="sa-summary">${escapeHtml(item.summary)}</div>` : ''}
         <details class="sa-details" data-sa-details="${sid}"${cached ? ' open' : ''}>
           <summary>${zh ? '步骤与输出' : 'Steps & output'} (${item.step_count || steps.length})</summary>
-          ${stepsHtml}
+          ${timeline}${stepsHtml}
           <pre class="sa-output">${escapeHtml(outputText || (zh ? '（暂无输出）' : '(No output yet)'))}</pre>
         </details>
         <div class="sa-followup" ${item.plan_id ? 'hidden' : ''}>
@@ -146,37 +189,46 @@
     }).join('');
   }
 
+  let listVersion = 0;
+  let visibleCid = '';
   async function refreshSubagentsPanel(forceDetail = false) {
+    const version = ++listVersion;
     const cid = activeCid();
     if (draft && draft.cid !== cid) clearPreview();
-    if (!cid) { renderReports([]); renderSubagentsList([]); return; }
+    if (visibleCid !== cid || !cid) {
+      visibleCid = cid;
+      expandedOutputs.clear();
+      renderReports([]);
+      renderSubagentsList([]);
+      if (!cid) return;
+    }
     const qs = cid ? ('?conversation_id=' + encodeURIComponent(cid)) : '';
     try {
       const resp = await fetch('/api/subagents' + qs);
       if (!resp.ok) return;
       const data = await resp.json();
-      if (cid !== activeCid()) return;
+      if (cid !== activeCid() || version !== listVersion) return;
       renderReports(data.plans || []);
       const items = Array.isArray(data.subagents) ? data.subagents : [];
-      if (forceDetail) {
-        for (const it of items) {
-          if (expandedOutputs.has(it.subagent_id)) {
-            void loadSubagentDetail(it.subagent_id, false);
-          }
-        }
-      }
       renderSubagentsList(items);
+      for (const it of items) {
+        const cached = expandedOutputs.get(it.subagent_id);
+        if (cached && (forceDetail || cached.status !== it.status || cached.attempts !== it.attempts || cached.step_count !== it.step_count))
+          void loadSubagentDetail(it.subagent_id);
+      }
     } catch {
       // ignore transient offline errors
     }
   }
 
   async function loadSubagentDetail(sid, rerender = true) {
-    if (!sid) return;
+    const cid = activeCid();
+    if (!sid || !cid) return;
     try {
-      const resp = await fetch('/api/subagents/' + encodeURIComponent(sid));
+      const resp = await fetch('/api/subagents/' + encodeURIComponent(sid) + '?conversation_id=' + encodeURIComponent(cid));
       if (!resp.ok) return;
       const detail = await resp.json();
+      if (activeCid() !== cid || detail.parent_conversation_id !== cid || !expandedOutputs.has(sid)) return;
       expandedOutputs.set(sid, detail);
       if (rerender) renderSubagentsList(lastItems);
     } catch {
@@ -238,12 +290,14 @@
     const sandbox_mode = typeof getSandboxMode === 'function' ? getSandboxMode() : null;
     const candidates = ['ollama','codex','claude','antigravity'].includes(provider)
       ? Array.from(document.getElementById('modelSelect')?.options || []).filter(o => !o.disabled && o.value).map(o => o.value).slice(0,256) : [];
+    const vision = provider === 'ollama' && typeof ollamaVisionMap === 'object' && ollamaVisionMap
+      ? Object.fromEntries(candidates.filter(m => typeof ollamaVisionMap[m] === 'boolean').map(m => [m, ollamaVisionMap[m]])) : {};
     const budget = {};
     for (const [field, id] of Object.entries({tokens:'saTokens',seconds:'saSeconds',usd:'saUsd',usd_per_million:'saRate'})) {
       const value = document.getElementById(id)?.value;
       if (value) budget[field] = Number(value);
     }
-    const scope = {conversation_id:cid, prompt, workspace, provider, model, folder_path, sandbox_mode, candidates, budget};
+    const scope = {conversation_id:cid, prompt, workspace, provider, model, folder_path, sandbox_mode, candidates, vision, budget};
     const stamp = JSON.stringify([scope, typeof accountSlot === 'function' ? accountSlot(provider) : '']);
     if (btn) btn.disabled = true;
     try {
@@ -328,13 +382,24 @@
     const opened = new Set(Array.from(panel.querySelectorAll('details[open]'), item => item.dataset.plan));
     panel.innerHTML = plans.slice(-5).reverse().map(p => `<details class="sa-plan" data-plan="${escapeHtml(p.plan_id)}"${opened.has(p.plan_id) ? ' open' : ''}>
       <summary>${p.finished ? '协作结果' : '协作进度'} · 完成 ${p.results.length} · 待核对 ${p.outstanding.length}</summary>
-      ${p.results.map(t => `<section>${escapeHtml(t.task)} · ${escapeHtml(t.summary)}<br>${escapeHtml(t.files.join('、'))}</section>`).join('')}
+      <div class="sa-controls">${groupControls(p.outstanding,p.plan_id)}</div>
+      ${p.results.map(t => `<section>${escapeHtml(t.task)} · ${escapeHtml(t.summary)}<br>${escapeHtml(t.files.join('、'))}${(t.evidence || []).map(x => '<small>' + escapeHtml(x) + '</small>').join('')}</section>`).join('')}
       ${p.outstanding.map(t => `<section>${escapeHtml(t.task)} · ${escapeHtml(t.reason)}<br>${escapeHtml(t.acceptance)}</section>`).join('')}
     </details>`).join('');
   }
 
   async function controlTask(sid, action) {
     try {
+      if (action === 'preview') {
+        const cid = activeCid();
+        const resp = await fetch('/api/subagents/' + encodeURIComponent(sid) + '/preview?conversation_id=' + encodeURIComponent(cid), {cache:'no-store'});
+        const data = await resp.json();
+        if (cid !== activeCid()) return;
+        if (!resp.ok) throw new Error(data.detail || '预览失败');
+        const title = data.limited ? (isZh() ? '部分差异 · 请在工作区核对全文' : 'Partial diff · review in workspace') : 'Diff';
+        openOutputViewer(title + ' · ' + sid, data.diff || (isZh() ? '没有文件变更' : 'No changes'));
+        return;
+      }
       const url = '/api/subagents/' + encodeURIComponent(sid) + '/control?action=' + action + '&conversation_id=' + encodeURIComponent(activeCid());
       const resp = await fetch(url, {method:'POST'});
       if (!resp.ok) throw new Error((await resp.json()).detail || '操作失败');
@@ -348,6 +413,10 @@
     const panel = document.getElementById('subagentsPanel');
     if (!panel || panel.dataset.bound === '1') return;
     panel.dataset.bound = '1';
+    panel.addEventListener?.('click', e => {
+      const btn = e.target.closest('[data-sa-batch]');
+      if (btn) void controlGroup(btn);
+    });
 
     const roleSel = document.getElementById('saSpawnRole');
     const wtWrap = document.getElementById('saSpawnWorktreeWrap');
@@ -408,8 +477,11 @@
       const det = e.target;
       if (det && det.matches && det.matches('[data-sa-details]')) {
         const sid = det.dataset.saDetails;
-        if (det.open) void loadSubagentDetail(sid, true);
-        else expandedOutputs.delete(sid);
+        if (!det.open) expandedOutputs.delete(sid);
+        else if (!expandedOutputs.has(sid)) {
+          expandedOutputs.set(sid, {});
+          void loadSubagentDetail(sid);
+        }
       }
     }, true);
   }

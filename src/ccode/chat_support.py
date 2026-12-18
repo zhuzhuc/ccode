@@ -104,6 +104,7 @@ def may_need_tools(message: str, has_file: bool = False) -> bool:
 def clean_reply(text: str) -> str:
     """Protocol directives are not user-visible answers or executed tasks."""
     text = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", text, flags=re.I).strip()
+    text = _strip_dsml_markup(text)
     call = _extract_tool_call(text)
     if call and call.get("tool") in {"note", "finish"}:
         return str(call.get("message") or call.get("reason") or "").strip()
@@ -629,6 +630,7 @@ def _sanitize_historical_text(text: str) -> str:
     s = str(text or "").strip()
     if not s:
         return ""
+    s = _strip_dsml_markup(s)
     s = _FAKE_PRIOR_TAG_RE.sub("\n", s)
     s = re.sub(
         r"(?im)(?:^|\s)Tool result(?:\s+for\s+[a-zA-Z0-9_]+)?\s*(?:\([^)\n]*\)|[:：])?[ \t]*\n?",
@@ -659,7 +661,132 @@ def _strip_fabricated_tool_transcript(text: str) -> str:
     return cleaned or s
 
 
+# Normalize only protocol tags; never feed arbitrary model text to an XML parser.
+_DSML_TAG = re.compile(
+    r"<\s*(/?)\s*(?:(?:[|｜]\s*)+dsml\s*(?:[|｜]\s*)+)?"
+    r"(function_calls|calls|invoke|parameter|tool_call)(?=\s|>|$)", re.I)
+_DSML_START = re.compile(r"<\s*/?\s*(?:[|｜]|(?:function_calls|calls|invoke|parameter|tool_call)\b)", re.I)
+_DSML_OPEN = re.compile(r"<(calls|function_calls|tool_call)>", re.I)
+_INVOKE = re.compile(r"""<invoke\s+name\s*=\s*["']([\w.-]+)["']\s*>(.*?)</invoke>""", re.S)
+_PARAM = re.compile(r"""<parameter\s+name\s*=\s*["']([\w.-]+)["'](?:\s+string\s*=\s*["'](true|false)["'])?\s*>(.*?)</parameter>""", re.S)
+
+
+def _protocol_offset(text: str, *, streaming=False) -> int:
+    match = _DSML_START.search(text)
+    if match:
+        return match.start()
+    pos = text.rfind("<")
+    if pos >= 0:
+        tail = text[pos + 1:].lstrip().lstrip("/").lstrip().lower()
+        if (tail or streaming) and any(t.startswith(tail) for t in
+                ("function_calls", "calls", "invoke", "parameter", "tool_call")):
+            return pos
+    return len(text)
+
+
+def _normalize_protocol(text):
+    return _DSML_TAG.sub(lambda m: "<" + m[1] + m[2].lower(), text).replace("<tool_call >", "<tool_call>")
+
+
+def _strip_dsml_markup(text: str) -> str:
+    if "<" not in text:
+        return text
+    s = _normalize_protocol(text)
+    s = re.sub(r"<(function_calls|calls|tool_call|invoke|parameter)\b[^>]*>.*?</\1\s*>", "", s, flags=re.S)
+    return s[:_protocol_offset(s)].strip()
+
+
+def _extract_dsml_tool_calls(text: str) -> list[dict[str, object]]:
+    from html import unescape
+    if "<" not in text or len(text) > 1_000_000:
+        return []
+    s = _normalize_protocol(text)
+    start = _protocol_offset(s)
+    if start == len(s) or "`" in s[:start] or "<think" in s[:start].lower():
+        return []
+    # Consume the complete envelope. Never act on partial, quoted or malformed batches.
+    rest = s[start:].strip()
+    calls = []
+    while rest:
+        wrapper = _DSML_OPEN.match(rest)
+        if wrapper:
+            body, end, rest = rest[wrapper.end():].partition(f"</{wrapper[1]}>")
+            if not end:
+                return []
+            rest = rest.strip()
+            body = body.strip()
+            if wrapper[1] == "tool_call" and body.startswith("{"):
+                try:
+                    obj = json.loads(body)
+                except ValueError:
+                    return []
+                data = _extract_json_call(body) if isinstance(obj, dict) else None
+                if not data or not isinstance(data.get("tool"), str) or {"approved", "call_id"} & data.keys():
+                    return []
+                data.setdefault("reason", "调用 " + data["tool"])
+                calls.append(data)
+                continue
+        else:
+            body, rest = rest, ""
+        if not body:
+            return []
+        while body:
+            invoke = _INVOKE.match(body)
+            if not invoke:
+                return []
+            call = {"tool": invoke[1]}
+            args = invoke[2].strip()
+            while args:
+                m = _PARAM.match(args)
+                if not m or m[1] in call or m[1] in {"approved", "call_id"}:
+                    return []
+                value = unescape(m[3])
+                if m[2] == "false":
+                    try:
+                        value = json.loads(value)
+                    except ValueError:
+                        return []
+                call[m[1]] = value
+                args = args[m.end():].strip()
+            call.setdefault("reason", "调用 " + invoke[1])
+            calls.append(call)
+            body = body[invoke.end():].strip()
+    return calls
+
+
+def _extract_tool_calls(text: str) -> list[dict[str, object]]:
+    if _DSML_START.search(text or ""):
+        return _extract_dsml_tool_calls(text)
+    call = _extract_json_call(text)
+    return [call] if call else []
+
+
 def _extract_tool_call(text: str) -> dict[str, object] | None:
+    calls = _extract_tool_calls(text)
+    return calls[0] if calls else None
+
+
+def normalize_tool_message(message, tools, field="content"):
+    """Text fallback may use only functions explicitly offered for this turn."""
+    import uuid
+    text = message.get(field) or ""
+    if not isinstance(text, str) or not _DSML_START.search(text):
+        return
+    message[field] = _strip_dsml_markup(text)
+    if message.get("tool_calls") or not tools:
+        return
+    names = {t.get("function", {}).get("name") for t in tools}
+    calls = _extract_dsml_tool_calls(text)
+    if calls and all(c["tool"] in names for c in calls):
+        message["tool_calls"] = [
+            {"type": "function", "id": "call_" + uuid.uuid4().hex,
+             "function": {"name": c["tool"], "arguments": json.dumps(
+                 {k: v for k, v in c.items() if k != "tool"}, ensure_ascii=False)}}
+            for c in calls
+        ]
+
+
+def _extract_json_call(text: str) -> dict[str, object] | None:
     """Pull a JSON tool call out of a model reply (fenced block or bare object).
 
     Accepts both shapes models produce:

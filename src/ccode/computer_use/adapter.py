@@ -1101,6 +1101,24 @@ class SystemDesktopAdapter:
                 except Exception:
                     pass
 
+            # Only exact, unique Start Menu names: never launch a merely similar shortcut.
+            if not exe_candidates:
+                aliases = {a.casefold() for a in (*spec["aliases"], spec["label"])}
+                links = set()
+                for var in ("ProgramData", "APPDATA"):
+                    if not os.environ.get(var):
+                        continue
+                    menu = Path(os.environ[var]) / "Microsoft/Windows/Start Menu/Programs"
+                    try:
+                        links.update(p for p in menu.rglob("*.lnk") if p.stem.casefold() in aliases)
+                    except OSError:
+                        continue
+                if len(links) == 1:
+                    try:
+                        os.startfile(str(links.pop()))
+                        launched = True
+                    except OSError:
+                        pass
             for exe in exe_candidates:
                 try:
                     subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1166,7 +1184,7 @@ class SystemDesktopAdapter:
 _APP_CATALOG: tuple[dict[str, Any], ...] = (
     {
         "label": "Google Chrome",
-        "aliases": ("chrome", "chorme", "chrom", "chroem", "google chrome", "谷歌", "谷歌浏览器"),
+        "aliases": ("chrome", "chrome浏览器", "chorme", "chrom", "chroem", "google chrome", "谷歌", "谷歌浏览器"),
         "win_exes": ("chrome.exe",),
         "win_paths": (
             r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
@@ -1178,7 +1196,7 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
     },
     {
         "label": "Microsoft Edge",
-        "aliases": ("edge", "msedge", "microsoft edge", "微软浏览器"),
+        "aliases": ("edge", "edge浏览器", "msedge", "microsoft edge", "微软浏览器"),
         "win_exes": ("msedge.exe",),
         "win_paths": (
             r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
@@ -1261,6 +1279,54 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
         "mac_app": "WeChat",
         "match": ("wechat", "weixin", "微信"),
     },
+    {'label': 'QQ Music',
+     'aliases': ('qq音乐', 'qq music', 'qqmusic'),
+     'win_exes': ('QQMusic.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\Tencent\\QQMusic\\QQMusic.exe',
+                   '%ProgramFiles%\\Tencent\\QQMusic\\QQMusic.exe',
+                   '%LocalAppData%\\Tencent\\QQMusic\\QQMusic.exe'),
+     'mac_app': 'QQMusic',
+     'match': ('qqmusic', 'qq音乐', 'qq music')},
+    {'label': 'NetEase Cloud Music',
+     'aliases': ('网易云音乐', '网易云', 'cloudmusic'),
+     'win_exes': ('cloudmusic.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\NetEase\\CloudMusic\\cloudmusic.exe',
+                   '%ProgramFiles%\\NetEase\\CloudMusic\\cloudmusic.exe',
+                   '%LocalAppData%\\NetEase\\CloudMusic\\cloudmusic.exe'),
+     'mac_app': 'NeteaseMusic',
+     'match': ('cloudmusic', 'neteasemusic', '网易云音乐', '网易云')},
+    {'label': 'QQ Browser',
+     'aliases': ('qq浏览器', 'qqbrowser'),
+     'win_exes': ('QQBrowser.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\Tencent\\QQBrowser\\QQBrowser.exe',
+                   '%ProgramFiles%\\Tencent\\QQBrowser\\QQBrowser.exe',
+                   '%LocalAppData%\\Tencent\\QQBrowser\\QQBrowser.exe'),
+     'mac_app': 'QQBrowser',
+     'match': ('qqbrowser', 'qq浏览器')},
+    {'label': 'KuGou Music',
+     'aliases': ('酷狗音乐', '酷狗', 'kugou'),
+     'win_exes': ('KuGou.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\KuGou\\KGMusic\\KuGou.exe',
+                   '%ProgramFiles%\\KuGou\\KGMusic\\KuGou.exe',
+                   '%LocalAppData%\\KuGou\\KGMusic\\KuGou.exe'),
+     'mac_app': 'KuGou',
+     'match': ('kugou', '酷狗音乐', '酷狗')},
+    {'label': 'WeCom',
+     'aliases': ('企业微信', 'wecom', 'wxwork'),
+     'win_exes': ('WXWork.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\WXWork\\WXWork.exe',
+                   '%ProgramFiles%\\WXWork\\WXWork.exe',
+                   '%LocalAppData%\\WXWork\\WXWork.exe'),
+     'mac_app': 'WeCom',
+     'match': ('wxwork', 'wecom', '企业微信')},
+    {'label': 'Bilibili',
+     'aliases': ('b站', '哔哩哔哩', 'bilibili'),
+     'win_exes': ('哔哩哔哩.exe',),
+     'win_paths': ('%ProgramFiles(x86)%\\bilibili\\哔哩哔哩.exe',
+                   '%ProgramFiles%\\bilibili\\哔哩哔哩.exe',
+                   '%LocalAppData%\\bilibili\\哔哩哔哩.exe'),
+     'mac_app': 'Bilibili',
+     'match': ('哔哩哔哩', 'bilibili', 'b站')},
     {
         "label": "QQ",
         "aliases": ("qq",),
@@ -1328,7 +1394,7 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
     },
     {
         "label": "WPS Office",
-        "aliases": ("wps", "wps office"),
+        "aliases": ("wps", "wps office", "wps表格"),
         "win_exes": ("wps.exe",),
         "win_paths": (r"%LocalAppData%\Kingsoft\WPS Office\ksolaunch.exe",),
         "mac_app": "wpsoffice",
@@ -1360,6 +1426,7 @@ _MAC_NAMES = {
     "System Settings": ("系统设置", "系統設定", "System Preferences", "系统偏好设置"),
     "Calculator": ("计算器", "計算機"),
     "Visual Studio Code": ("Code", "VS Code"),
+    "QQMusic": ("QQ音乐", "QQ Music"),
     "WeChat": ("微信", "Weixin"),
     "Terminal": ("终端", "終端機"),
     "Notes": ("备忘录", "備忘錄"),
@@ -1381,7 +1448,7 @@ def _platform_spec(entry):
     if sys.platform != "darwin" or not name:
         return entry
     names = (name, *_MAC_NAMES.get(name, ()))
-    return {**entry, "label": name, "match": tuple(n.lower() for n in names)}
+    return {**entry, "label": entry["label"] if name == "QQMusic" else name, "match": tuple(n.lower() for n in names)}
 
 
 def resolve_app_spec(raw: str) -> dict[str, Any]:

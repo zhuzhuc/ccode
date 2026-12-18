@@ -790,6 +790,13 @@ test('harness deduplicates matching think/tool rows, hides redundant live footer
   assert.equal(liveRow.querySelector('.hs-status').textContent, '完成 · 820ms');
   assert.equal(liveRow.querySelector('.hs-status').children.filter(c => c.className === 'hs-subagent-stop').length, 0);
 
+  turn2.step({type:'subagent',tool:'invoke_subagent',call_id:'sub-paused',subagent_id:'example',
+    status:'paused',subagent_type:'research',timeline:[{status:'running',active_ms:110,attempt:1},{status:'paused',active_ms:135,attempt:1,tokens:13}]});
+  const pausedRow = turn2.rows.get('sub-paused');
+  assert.match(pausedRow.querySelector('.hs-status').textContent,/已暂停/);
+  assert.match(pausedRow.querySelector('.hs-output').querySelector('pre').textContent,/运行中.*110ms.*\n已暂停.*13 tok/);
+  assert.doesNotMatch(pausedRow.querySelector('.hs-title').innerHTML,/子代理完成/);
+
   // Phase 2.3 full: Subagents right-sidebar panel renders role badges, worktree pill, stop button, and escapes prompt
   const badgeEl = mkEl('span');
   const summaryEl = mkEl('span');
@@ -2182,4 +2189,63 @@ test('automatic subagents preview before dispatch and preserve per-task acceptan
   assert.deepEqual(calls[1][1].tasks[0].required,['one','two']);
   assert.equal(calls[1][1].tasks[0].budget.tokens,30);
   assert.equal(calls[1][1].api_key,'private-key');
+});
+
+test('group controls bind conversation and plan; lifecycle labels and evidence are escaped', async () => {
+  const calls = [];
+  const handlers = {};
+  const elements = {
+    saReports: {querySelectorAll:()=>[]}, saBatch: {}, subagentsList: {},
+    subagentsPanel: {dataset:{}, addEventListener:(name, fn)=>{handlers[name]=fn;}},
+  };
+  elements.subagentsList.addEventListener = ()=>{};
+  const ctx=vm.createContext({
+    window:{}, lang:'zh', conversationId:'A', URLSearchParams, setInterval:()=>1,clearInterval:()=>{},
+    document:{readyState:'complete',getElementById:k=>elements[k] || null},
+    fetch:async (url, opts)=>{
+      if (opts?.method === 'POST') calls.push(url);
+      return {ok:true,json:async()=>({
+        plans:[{plan_id:'p',outstanding:[{status:'paused',acceptance:'ok'}],
+          results:[{task:'doc',summary:'doc',files:['a.xlsx'],evidence:['<img>']}]}],
+        subagents:[{status:'paused',subagent_id:'s',timeline:[{status:'paused',attempt:1,active_ms:5,tokens:8}]}]
+      })};
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/subagents-pane.js',import.meta.url),'utf8'),ctx);
+  await ctx.window.ccodeRefreshSubagentsPanel();
+  assert.match(elements.saBatch.innerHTML,/全部继续/);
+  assert.match(elements.saReports.innerHTML,/继续计划/);
+  assert.match(elements.saReports.innerHTML,/&lt;img&gt;/);
+  assert.match(elements.subagentsList.innerHTML,/已暂停 · 5ms · #1 · 8 tok/);
+  const target={closest:()=>({dataset:{cid:'A',plan:'p',saBatch:'resume'}})};
+  handlers.click({target});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['/api/subagents/batch?conversation_id=A&action=resume&plan_id=p']);
+  ctx.conversationId='B';
+  handlers.click({target});
+  assert.equal(calls.length,1);
+});
+
+test('subagent preview forwards only current Ollama candidate capability observations', async () => {
+  let click, body;
+  const elements = {
+    saSpawnRole: {value:'auto', addEventListener(){}},
+    saSpawnPrompt: {value:'浏览器查看页面', addEventListener(){}},
+    saSpawnBtn: {addEventListener:(key, f)=>{click=f;}},
+    saPreview:{}, subagentsPanel:{dataset:{}},
+    modelSelect:{options:[{value:'vision-old'}, {value:'local-42'}, {value:'unknown'}]}
+  };
+  const ctx=vm.createContext({
+    window:{}, lang:'zh', conversationId:'cid',selectedProvider:'ollama',
+    ollamaVisionMap:{foreign:true, 'vision-old':false, 'local-42':true},
+    document:{readyState:'complete',getElementById:id=>elements[id] || null},
+    fetch:async (url, opts)=>{
+      body=JSON.parse(opts.body);
+      return {ok:true,json:async()=>({models:{},tasks:[]})};
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/subagents-pane.js',import.meta.url),'utf8'),ctx);
+  click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(body.vision,{'vision-old':false, 'local-42':true});
 });

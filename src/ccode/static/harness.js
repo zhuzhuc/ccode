@@ -141,6 +141,13 @@ function escapeStepHtml(s) {
   if (globalThis.CCodeUtils?.esc) return globalThis.CCodeUtils.esc(s);
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+function subagentState(status, zh) {
+  const names = {queued:['排队中','Queued'], pausing:['等待安全点','Pausing'],
+    paused:['已暂停','Paused'], blocked:['上游未完成','Blocked'], failed:['未通过','Failed'],
+    cancelled:['已停止','Stopped'], running:['运行中','Running'], completed:['已完成','Completed']};
+  return names[status]?.[zh ? 0 : 1] || '';
+}
+
 function formatStepRichHtml(merged, running, pending) {
   const curLang = typeof lang === 'undefined' ? 'zh' : lang;
   const tool = String(merged?.tool || '');
@@ -277,7 +284,7 @@ function formatStepRichHtml(merged, running, pending) {
         ? (curLang === 'zh' ? '向子代理发送指令' : 'Messaged subagent')
         : tool === 'subagent_status'
           ? (curLang === 'zh' ? '查询子代理状态' : 'Checked subagents')
-          : (curLang === 'zh' ? (running ? '委派运行' : '子代理完成') : (running ? 'Running' : 'Completed'));
+          : subagentState(merged.status, curLang === 'zh') || (curLang === 'zh' ? '子代理' : 'Subagent');
     const detail = String(merged?.summary || merged?.reason || '').trim();
     const badge = `<span class="hs-role-badge ${rm.cls}">${escapeStepHtml(roleLabel)}</span>`;
     return `<span class="hs-verb">${verb}</span> ${badge}${detail ? ` <span class="hs-file-name">${escapeStepHtml(detail)}</span>` : ''}`;
@@ -551,7 +558,7 @@ class HarnessTurn {
     const merged = {...previous, ...step, _startedAt: startedAt, reason: step.reason || previous?.reason || this.lastPlan};
     if (step.type !== 'tool_start') {
       merged.status = step.status || (step.ok ? 'completed' : 'failed');
-      if (merged.duration_ms == null && startedAt && !['running', 'pending'].includes(merged.status)) {
+      if (merged.duration_ms == null && startedAt && !['running', 'pending', 'paused', 'pausing', 'queued'].includes(merged.status)) {
         merged.duration_ms = Math.max(1, Date.now() - startedAt);
       }
     }
@@ -664,7 +671,8 @@ class HarnessTurn {
               : (lang === 'zh' ? '失败' : 'Failed');
     const stepDurTag = (!running && !pending && merged.duration_ms != null && merged.duration_ms >= 100) ? ` · ${fmtStepDur(merged.duration_ms)}` : '';
     const statusEl = item.querySelector('.hs-status');
-    statusEl.textContent = statusLabel + stepDurTag;
+    const agentLabel = merged.subagent_id && merged.status !== 'completed' && subagentState(merged.status, lang === 'zh');
+    statusEl.textContent = (agentLabel || statusLabel) + stepDurTag;
     const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
     if(!running && !pending && exit!=null && Number(exit)!==0) statusEl.textContent=(lang==='zh'?'退出码 ':'Exit ')+exit;
     const isLiveSubagent = running && Boolean(merged.subagent_id) && (merged.type === 'subagent' || merged.tool === 'invoke_subagent');
@@ -688,7 +696,10 @@ class HarnessTurn {
       reasonEl.hidden = false;
       reasonEl.textContent = [merged.reason, merged.command, merged.duration_ms != null ? merged.duration_ms + ' ms' : ''].filter(Boolean).join(' · ');
     }
-    const rawOut = String(merged.output || '');
+    const history = merged.subagent_id && Array.isArray(merged.timeline) ? merged.timeline.map(e =>
+      [subagentState(e.status, lang === 'zh'), fmtStepDur(e.active_ms), e.attempt ? '#' + e.attempt : '',
+        e.tokens != null ? e.tokens + ' tok' : ''].filter(Boolean).join(' · ')).join('\n') : '';
+    const rawOut = [history, merged.output].filter(Boolean).join('\n\n');
     const truncated = rawOut.length > HS_OUTPUT_MAX_CHARS;
     const shownOut = truncated
       ? rawOut.slice(0, HS_OUTPUT_MAX_CHARS) + (lang === 'zh' ? `\n… [已截断至 ${HS_OUTPUT_MAX_CHARS} 字符，完整输出共 ${rawOut.length} 字符]` : `\n… [Truncated to ${HS_OUTPUT_MAX_CHARS} of ${rawOut.length} chars]`)
@@ -1302,7 +1313,10 @@ class HarnessTurn {
       this.renderAnswerText();
     }
     for (const [key, step] of this.steps) {
-      if (step.status === 'running' || (step.status === 'pending' && ['cancelled','failed'].includes(status))) this.step({...step, call_id:key, type:undefined, status:'cancelled', ok:false});
+      if (step.status === 'running' || (step.status === 'pending' && ['cancelled','failed'].includes(status))) {
+        const done = status === 'completed' && (step.tool === 'computer_use' || step.type === 'computer');
+        this.step({...step, call_id:key, type:undefined, status:done ? 'completed' : status === 'failed' ? 'failed' : 'cancelled', ok:done});
+      }
     }
     const values = [...this.steps.values()];
     const hasStepProblem = values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
@@ -1365,7 +1379,8 @@ class HarnessTurn {
     if (!Array.isArray(changes)) return [];
     return changes.filter(c => {
       if (!c || !c.path) return false;
-      const p = String(c.path).toLowerCase();
+      const p = String(c.path).toLowerCase().replace(/\\/g, '/');
+      if (/(?:^|\/)(?:browser_profile|appdata\/local\/cyberfox|application support\/cyberfox)(?:\/|$)|(?:^|\/)transportsecurity$/.test(p)) return false;
       if (/(?:^|\/)(?:cyberfox_runs|cyberfox_uploads)\//.test(p)) return false;
       if (/\.(?:sqlite|sqlite3|sqlite3-wal|sqlite3-shm|db-wal|db-shm)$/.test(p)) return false;
       const added = Number(c.added || 0);

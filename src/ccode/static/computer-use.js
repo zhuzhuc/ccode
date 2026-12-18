@@ -123,7 +123,34 @@
     } catch {}
   }
 
+  let wasBusy = false, collapseTimer = null;
+  function clampHud(hud) {
+    if (!hud || hud.hidden || !hud.getBoundingClientRect) return;
+    const sidebar = document.getElementById('sidebar')?.getBoundingClientRect?.();
+    const left = Math.max(8, (sidebar?.right || 0) + 8);
+    const available = window.innerWidth - left - 12;
+    hud.style.maxWidth = Math.max(0, available) + 'px';
+    const box = hud.getBoundingClientRect();
+    if (hud.style.left || box.left < left || box.top < 8) {
+      hud.style.right = hud.style.bottom = 'auto';
+      hud.style.left = Math.max(left, Math.min(box.left, window.innerWidth - box.width - 8)) + 'px';
+      hud.style.top = Math.max(8, Math.min(box.top, window.innerHeight - box.height - 8)) + 'px';
+    }
+  }
+
   function renderFloatingHud() {
+    const busy = Boolean(hudState.active || hudState.pendingApprovals?.length);
+    if (busy && !wasBusy) hudState.collapsed = false;
+    if (busy || !hudState.visible) globalThis.clearTimeout?.(collapseTimer);
+    else if (wasBusy) {
+      collapseTimer = globalThis.setTimeout?.(() => {
+        if (!hudState.active && !hudState.pendingApprovals?.length && hudState.visible) {
+          hudState.collapsed = true;
+          renderFloatingHud();
+        }
+      }, 5000);
+    }
+    wasBusy = busy;
     syncNativeHud();
     if (typeof document === 'undefined') return;
     const hud = document.getElementById('cuFloatingHud');
@@ -132,6 +159,7 @@
     hud.hidden = delegatedToNative || !hudState.visible;
     hud.classList?.toggle?.('is-collapsed', !!hudState.collapsed);
     if (delegatedToNative || !hudState.visible) return;
+    window.requestAnimationFrame?.(() => clampHud(hud));
 
     const zh = isZh();
     const stKey = hudState.emergencyStopped ? 'emergency_stopped' : (hudState.state || 'idle');
@@ -365,6 +393,18 @@
     const hud = document.getElementById('cuFloatingHud');
     const handle = document.getElementById('cuHudDragHandle');
     if (!hud || !handle) return;
+    window.addEventListener?.('resize', () => clampHud(hud));
+    if (window.ResizeObserver) {
+      const observer = new window.ResizeObserver(() => clampHud(hud));
+      const sidebar = document.getElementById('sidebar');
+      if (sidebar) observer.observe(sidebar);
+      observer.observe(hud);
+    }
+    handle.addEventListener('dblclick', ev => {
+      if (ev.target?.closest?.('button')) return;
+      for (const prop of ['left','top','right','bottom']) hud.style[prop] = '';
+      clampHud(hud);
+    });
     let dragging = false;
     let startX = 0, startY = 0, origLeft = 0, origTop = 0;
     handle.addEventListener('pointerdown', (ev) => {
@@ -392,6 +432,7 @@
       const nextY = Math.max(8, Math.min(maxY, origTop + (ev.clientY - startY)));
       hud.style.left = `${nextX}px`;
       hud.style.top = `${nextY}px`;
+      clampHud(hud);
     });
     const endDrag = () => {
       if (!dragging) return;
@@ -820,6 +861,7 @@
         document.getElementById('sendBtn')?.click();
       });
       document.getElementById('cuHudCollapseBtn')?.addEventListener('click', () => {
+        globalThis.clearTimeout?.(collapseTimer);
         hudState.collapsed = !hudState.collapsed;
         renderFloatingHud();
       });

@@ -102,10 +102,10 @@ async def seed_recovery():
     from pathlib import Path
     from ccode import web
     from ccode.api_models import ChatRequest
-    root = Path(os.environ['CYBERFOX_DATA_DIR']) / 'recovery-project'
+    root = Path(os.environ['CYBERFOX_DATA_DIR']).parent / 'recovery-project'
     root.mkdir(exist_ok=True)
     (root / 'main.txt').write_text('preserve current work\n')
-    tid = web.studio.start(ChatRequest(message='核对恢复项目并汇报', use_tools=True), root)
+    tid = web.studio.start(ChatRequest(message='核对恢复项目并汇报', folder_path=str(root), use_tools=True), root)
     web.studio.event(tid, {'type': 'tool_start', 'tool': 'terminal_run', 'call_id': 'unknown',
                            'summary': 'printf replayed > should-not-exist'})
     task = web.studio.get(tid)
@@ -117,7 +117,7 @@ async def seed_recovery():
 async def recovery_drift():
     import os
     from pathlib import Path
-    path = Path(os.environ['CYBERFOX_DATA_DIR']) / 'recovery-project' / 'main.txt'
+    path = Path(os.environ['CYBERFOX_DATA_DIR']).parent / 'recovery-project' / 'main.txt'
     path.write_text('user edited after preview\n')
     return {'ok': True}
 
@@ -127,9 +127,9 @@ async def live_task():
     import os
     from ccode import web
     from ccode.api_models import ChatRequest
-    root = Path(os.environ['CYBERFOX_DATA_DIR']) / 'live-project'
+    root = Path(os.environ['CYBERFOX_DATA_DIR']).parent / 'live-project'
     root.mkdir(exist_ok=True)
-    tid = web.studio.start(ChatRequest(message='自动刷新阅读状态测试'), root)
+    tid = web.studio.start(ChatRequest(message='自动刷新阅读状态测试', folder_path=str(root)), root)
     web.studio.event(tid, {'type': 'tool', 'tool': 'terminal_run', 'call_id': 'read',
                            'status': 'completed', 'summary': '长输出证据', 'output': '\n'.join(f'line {i}' for i in range(200))})
     return {'id': tid}

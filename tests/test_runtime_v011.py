@@ -206,8 +206,8 @@ def test_r03_five_model_capability_matrix_truthful_reporting():
         assert caps["image_understanding"]["reason"]
         assert caps["desktop_control"]["available"] is False
         assert caps["desktop_control"]["reason"]
-        assert caps["multi_agent"]["available"] is False
-        assert "v0.1.4" in caps["multi_agent"]["reason"]
+        assert caps["multi_agent"]["available"] is True
+        assert "子代理" in caps["multi_agent"]["reason"]
 
     # DeepSeek chat vs reasoner (text-only: vision honestly False)
     ds_chat = by_prov["deepseek"]["capabilities"]

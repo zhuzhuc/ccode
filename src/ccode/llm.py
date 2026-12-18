@@ -1062,6 +1062,8 @@ class OpenAICompatProvider(LLMProvider):
             "content": (message.get("content") or "").strip(),
             "tool_calls": message.get("tool_calls") or [],
         }
+        from ccode.chat_support import normalize_tool_message
+        normalize_tool_message(out, tools)
         if message.get("reasoning_content"):
             out["reasoning_content"] = message["reasoning_content"]
         return out
@@ -1127,8 +1129,13 @@ class OpenAICompatProvider(LLMProvider):
                         }
                         if message.get("reasoning_content"):
                             chunk["reasoning_content"] = message["reasoning_content"]
+                        from ccode.chat_support import normalize_tool_message
+                        normalize_tool_message(chunk, tools, "delta")
                         yield chunk
                         return
+                    from ccode.chat_support import _protocol_offset, normalize_tool_message
+                    held = ""
+                    prefix = []
                     finished = False
                     pending_calls: dict[int, dict[str, Any]] = {}
                     reasoning_parts: list[str] = []
@@ -1172,11 +1179,19 @@ class OpenAICompatProvider(LLMProvider):
                                 slot["function"]["arguments"] += str(fn["arguments"])
                         content_piece = str(delta.get("content") or "")
                         if content_piece:
-                            yield {"delta": content_piece, "tool_calls": [], "done": False}
+                            held += content_piece
+                            cut = _protocol_offset(held, streaming=True)
+                            if cut:
+                                prefix.append(held[:cut])
+                                yield {"delta": held[:cut], "tool_calls": [], "done": False}
+                                held = held[cut:]
                     if not finished:
                         raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
                     final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
                     final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
+                    if held:
+                        final_chunk["delta"] = held
+                        normalize_tool_message(final_chunk, [] if "`" in "".join(prefix) or "<think" in "".join(prefix) else tools, "delta")
                     if reasoning_parts:
                         final_chunk["reasoning_content"] = "".join(reasoning_parts)
                     yield final_chunk
@@ -1247,6 +1262,9 @@ class OpenAICompatProvider(LLMProvider):
         if not self.base_url.lower().endswith("/v1"):
             urls.append(f"{self.base_url}/v1/models")
 
+        deadline = time.monotonic() + 9.5
+        timeout = httpx.Timeout(connect=4.0, read=6.0, write=4.0, pool=4.0)
+
         async def _fetch_once(trust_env: bool) -> tuple[list[dict[str, Any]] | None, int | None, str]:
             last_status: int | None = None
             last_detail = ""
@@ -1254,9 +1272,9 @@ class OpenAICompatProvider(LLMProvider):
             client_kwargs: dict[str, Any] = {"follow_redirects": True}
             if make_client is _DEFAULT_MAKE_CLIENT:
                 client_kwargs["trust_env"] = trust_env
-            async with make_client(self.base_url, timeout=12, **client_kwargs) as client:
+            async with make_client(self.base_url, timeout=timeout, **client_kwargs) as client:
                 for idx, url in enumerate(urls):
-                    response = await client.get(url, headers=self._headers(), timeout=12)
+                    response = await client.get(url, headers=self._headers(), timeout=timeout)
                     if response.status_code in (404, 405) and idx + 1 < len(urls):
                         last_status = response.status_code
                         last_detail = self._extract_error_detail(response)
@@ -1280,7 +1298,8 @@ class OpenAICompatProvider(LLMProvider):
         last_exc: Exception | None = None
         for idx, use_env in enumerate(modes):
             try:
-                models, status_code, detail = await _fetch_once(use_env)
+                models, status_code, detail = await asyncio.wait_for(
+                    _fetch_once(use_env), timeout=max(0, deadline - time.monotonic()))
                 if models is not None:
                     return models
                 # Retry direct when an active local proxy returns 502/503/504 for a domestic API.
@@ -1293,7 +1312,7 @@ class OpenAICompatProvider(LLMProvider):
                 last_exc = exc
                 if idx + 1 < len(modes):
                     continue
-            except httpx.TimeoutException as exc:
+            except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
                 raise LlmError("拉取模型列表超时，请检查网络连接或接口地址。") from exc
             except httpx.HTTPError as exc:
                 raise LlmError(f"无法连接接口地址：{type(exc).__name__}") from exc

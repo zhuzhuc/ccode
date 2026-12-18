@@ -1552,6 +1552,7 @@ async def save_credential(request: Request) -> dict[str, object]:
         creds = set_saved_api_key(provider, api_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime.health.reset(provider, account_slot_var.get())
     return {"ok": True, "credentials": creds}
 
 
@@ -1563,7 +1564,19 @@ async def delete_credential(provider: str) -> dict[str, object]:
         creds = set_saved_api_key(provider, "")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    runtime.health.reset(provider, account_slot_var.get())
     return {"ok": True, "credentials": creds}
+
+
+async def _live_models(client, provider, base_url):
+    slot = account_slot_var.get()
+    health = runtime.health
+    marker = health.select_endpoint(provider, slot, base_url)
+    start = time.monotonic()
+    models = await client.list_models()
+    if models and health.is_current(provider, slot, marker):
+        health.record_success(provider, slot, latency_ms=round((time.monotonic() - start) * 1000))
+    return models
 
 
 @app.get("/api/models")
@@ -1575,7 +1588,7 @@ async def list_models(
     base_url = ollama_url.rstrip("/") if provider in {"ollama", "custom"} else ""
     client = create_llm(provider=provider, base_url=base_url)
     try:
-        return {"models": await client.list_models()}
+        return {"models": await _live_models(client, provider, base_url)}
     except LlmError as error:
         return {"models": [], "live": False, "warning": str(error)}
 
@@ -1598,7 +1611,7 @@ async def list_models_post(request: Request) -> dict[str, object]:
     base_url = ollama_url.rstrip("/") if provider in {"ollama", "custom"} else ""
     client = create_llm(provider=provider, base_url=base_url, api_key=api_key)
     try:
-        models = await client.list_models()
+        models = await _live_models(client, provider, base_url)
         warning = "" if models else "接口返回空模型列表，请直接手动输入模型名称"
         return {"models": models, "live": True, "warning": warning}
     except LlmError as error:
@@ -1852,7 +1865,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         and (not has_media_attachment or explicit_computer_mention)
         and not (effective_sandbox_mode != "computer_use" and folder_question(request.message))
     ):
-        desktop_kind = desktop_intent(request)
+        locked = effective_sandbox_mode == "computer_use" and bool(computer_use._session(cid).authorized_hwnd)
+        desktop_kind = desktop_intent(request, has_authorized_window=locked)
     auto_switched_computer_use = False
     if (
         desktop_kind in {"preview", "observe", "act"}
@@ -2793,15 +2807,33 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
         except Exception:
             return {}
 
+    started = 0.0
+
+    def settle(success):
+        if steps and steps[-1].get("status") == "running":
+            prev = steps[-1]
+            prev.update(status="completed" if success else "failed", ok=success,
+                        duration_ms=round((time.monotonic() - started) * 1000))
+            if request.stream:
+                _progress_add(cid, dict(prev))
+
     def report(phase, label, *, ok: bool = True, status: str | None = None, extra: dict[str, object] | None = None):
         if steps and steps[-1]["phase"] == phase and steps[-1]["summary"] == label:
             return
+        nonlocal started
+        settle(ok)
+        started = time.monotonic()
+        if not ok:
+            status = status or "failed"
+        elif label.startswith(("已打开", "已截取", "已锁定", "已授权")):
+            status = "completed"
         step_status = status or (
             "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "switch", "focus"}
             else ("completed" if ok else "failed")
         )
         step: dict[str, object] = {
             "type": "computer",
+            "call_id": f"cu-{len(steps)+1}",
             "tool": "computer_use",
             "phase": phase,
             "summary": label,
@@ -2814,7 +2846,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
             step.update(extra)
         steps.append(step)
         if request.stream:
-            _progress_add(cid, step)
+            _progress_add(cid, dict(step))
 
     if auto_switched:
         report("auto_mode", "已自动启用 Computer Use 操控桌面", ok=True, status="completed", extra={"auto_switched": True})
@@ -2825,12 +2857,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     else:
         reply = await run.run(kind)
     succeeded = run.status == "completed"
-    # Mark any earlier pending/running progress steps as completed when the turn succeeded.
-    if succeeded:
-        for st in steps:
-            if st.get("status") == "running":
-                st["status"] = "completed"
-                st["ok"] = True
+    settle(succeeded)
     outcome = "已完成" if succeeded else "已停止"
     detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
     report("end", f"桌面任务{outcome}{detail_suffix}", ok=succeeded, status="completed" if succeeded else "failed")
@@ -3307,10 +3334,15 @@ async def desktop_release():
                 return {'current': __version__, 'latest': None, 'newer': False}
             response.raise_for_status()
             tag = response.json()['tag_name']
-            if not isinstance(tag, str) or not re.fullmatch(r'v?[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}', tag):
+            if not isinstance(tag, str) or not re.fullmatch(r'v?[0-9]{1,8}(?:\.[0-9]{1,8}){2,3}', tag):
                 raise ValueError()
             latest = tag.removeprefix('v')
-            newer = tuple(map(int, latest.split('.'))) > tuple(map(int, __version__.split('.')))
+            # A missing desktop revision is equivalent to revision zero.
+            def version_key(value: str) -> tuple[int, ...]:
+                parts = tuple(map(int, value.split('.')))
+                return parts + (0,) * (4 - len(parts))
+
+            newer = version_key(latest) > version_key(__version__)
             return {'current': __version__, 'latest': latest, 'newer': newer}
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(502, '暂时无法核对 GitHub 正式版，请稍后重试。') from exc
@@ -3751,17 +3783,13 @@ def _detect_provider_auth_state(provider: str, slot: str = "1") -> bool:
     if prov in {"deepseek", "custom", "openai", "gemini"}:
         try:
             saved = list_saved_credentials()
-            if isinstance(saved, dict) and saved.get(prov):
-                return bool(saved[prov].get("configured") or saved[prov].get("has_key"))
-            if isinstance(saved, list):
-                for item in saved:
-                    if isinstance(item, dict) and item.get("provider") == prov:
-                        return bool(item.get("configured") or item.get("has_key"))
-        except Exception:
+            entry = (saved.get(prov) if isinstance(saved, dict) else
+                     next((x for x in saved if x.get("provider") == prov), None))
+            if entry and any(entry.get(k) for k in ("saved", "env_configured", "configured", "has_key")):
+                return True
+        except (AttributeError, TypeError, OSError, ValueError):
             pass
-        if prov == "deepseek" and (os.environ.get("DEEPSEEK_API_KEY") or "").strip():
-            return True
-        return False
+        return bool(os.environ.get(f"{prov.upper()}_API_KEY", "").strip())
     # Ollama local server: healthy unless explicitly marked offline
     health = runtime.health.get("ollama", "1")
     return health.get("status") != "offline"
@@ -3796,6 +3824,7 @@ async def runtime_capabilities(
     mode: str = "agent",
     conversation_id: str | None = None,
     authenticated: bool | None = None,
+    base_url: str = "",
 ) -> dict[str, object]:
     slot = account_slot_var.get()
     authed = _detect_provider_auth_state(provider, slot) if authenticated is None else bool(authenticated)
@@ -3809,12 +3838,14 @@ async def runtime_capabilities(
         provider,
         model,
         authenticated=authed,
+        base_url=base_url,
         mode=mode,
         has_workspace=has_workspace,
         has_office_attachment=has_office,
         sandbox_mode=sb_mode,
         sandbox_fail_closed=sandbox.is_fail_closed,
     )
+    runtime.health.select_endpoint(provider, slot, base_url)
     cap_report["health"] = runtime.health.get(provider, slot)
     cap_report["account_slot"] = slot
     cap_report["sandbox_mode"] = sb_mode
@@ -6694,8 +6725,13 @@ class SubagentSpawnBody(BaseModel):
 
 class CollaborationBody(SubagentSpawnBody):
     candidates: list[str] = Field(default_factory=list, max_length=256)
+    vision: dict[str, StrictBool] = Field(default_factory=dict, max_length=256)
     tasks: list[TaskSpec] | None = Field(default=None, max_length=32)
     models: dict[str, str] = Field(default_factory=dict, max_length=4)
+
+
+    def routed_models(self) -> dict[str, str]:
+        return route_models(self.candidates, self.model, vision=self.vision if self.provider == "ollama" else None)
 
 
 class SubagentMessageBody(BaseModel):
@@ -6739,7 +6775,7 @@ async def api_preview_plan(body: CollaborationBody):
     try:
         readonly = body.sandbox_mode == "read_only" or sandbox.get_mode(body.conversation_id) == "read_only"
         return {"tasks": decompose(body.prompt, read_only=readonly),
-                "models": route_models(body.candidates, body.model)}
+                "models": body.routed_models()}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -6754,10 +6790,44 @@ async def api_submit_plan(body: CollaborationBody):
             body.prompt, read_only=req.sandbox_mode == "read_only")
         pid = subagents.submit(tasks, cid=body.conversation_id, request=req,
                                mode=req.sandbox_mode, root=req.folder_path, workspace=body.workspace,
-                               models={**route_models(body.candidates, body.model), **body.models}, budget=body.budget)
+                               models={**body.routed_models(), **body.models}, budget=body.budget)
         return {"plan_id": pid, "count": len(tasks)}
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/subagents/{subagent_id}/preview")
+async def api_subagent_preview(subagent_id: str, conversation_id: str):
+    """Read-only preview; never select the child's project or apply its patch."""
+    rec = subagents.get(subagent_id)
+    if not rec or rec.parent_conversation_id != conversation_id:
+        raise HTTPException(404, "未找到当前对话的子代理")
+    root = rec.workspace_root
+    if (rec.workspace_mode != "worktree" or not rec._done_event.is_set()
+            or not root or root == rec.source or not rec.source):
+        raise HTTPException(409, "仅可预览已结束的独立工作区")
+    selected = project_store.get(conversation_id)
+    meta = workspaces.get(root)
+    if (not selected or not meta or meta["status"] != "isolated"
+            or selected["root"] != rec.source or meta["source"] != rec.source):
+        raise HTTPException(409, "当前项目与子任务工作区不匹配")
+    idle_workspace(conversation_id, root)
+    try:
+        page = await workspace_operation(conversation_id, [root, rec.source], workspaces.preview, root)
+        return {key: page[key] for key in ("diff", "sha256", "limited", "bytes")}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/subagents/batch")
+async def api_control_subagent_group(conversation_id: str, action: str, plan_id: str | None = None):
+    try:
+        changed = await subagents.control_group(conversation_id, action, plan_id)
+        return {"changed": changed}
+    except KeyError as exc:
+        raise HTTPException(404, "未找到当前对话的协作任务") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -6811,9 +6881,9 @@ async def api_list_subagents(conversation_id: str | None = None) -> dict[str, ob
 
 
 @app.get("/api/subagents/{subagent_id}")
-async def api_get_subagent(subagent_id: str) -> dict[str, object]:
+async def api_get_subagent(subagent_id: str, conversation_id: str | None = None) -> dict[str, object]:
     rec = subagents.get(subagent_id)
-    if rec is None:
+    if rec is None or (conversation_id is not None and rec.parent_conversation_id != conversation_id):
         raise HTTPException(404, f"未找到子代理：{subagent_id}")
     return rec.to_dict(include_output=True)
 

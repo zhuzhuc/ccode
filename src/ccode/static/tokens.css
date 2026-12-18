@@ -3990,8 +3990,8 @@ body .app .cu-preview-stage {
 }
 body .app .cu-hud {
   position: fixed;
-  right: 20px;
-  bottom: 134px;
+  right: 18px;
+  bottom: 118px;
   width: 320px;
   max-width: calc(100vw - 28px);
   z-index: 420;
@@ -5806,28 +5806,6 @@ body .video-lightbox-card video {
 }
 
 /* Custom OpenAI-compatible Vision API quick presets */
-body .app .custom-url-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 6px;
-}
-body .app .cup-btn {
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
-  color: var(--ink);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-body .app .cup-btn:hover {
-  background: color-mix(in srgb, var(--link) 12%, transparent);
-  border-color: color-mix(in srgb, var(--link) 35%, transparent);
-  color: var(--link);
-}
 
 /* M2-M6 Multimodal Upgrades: Detail Switcher, Audio, Upload Progress, Lightbox Gallery & Annotation */
 body .app .cm-meta-row {
@@ -6017,28 +5995,6 @@ body .app .file-chip #pdfVisualBtn {
 body .app .file-chip #pdfVisualBtn:hover {
   background: color-mix(in srgb, var(--link) 18%, transparent);
 }
-body .app .custom-vision-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px dashed color-mix(in srgb, var(--ink) 10%, transparent);
-}
-body .app .media-cache-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 10px 12px;
-  border-radius: var(--r-card);
-  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
-  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
-}
-body .app .mc-privacy-note {
-  color: var(--secondary);
-  font-size: 11px;
-  line-height: 1.45;
-}
 /* Enhanced Lightbox Gallery & Annotation Canvas */
 body .img-lightbox .img-lightbox-head {
   display: flex;
@@ -6161,6 +6117,10 @@ body .app .sa-controls { display: flex; align-items: center; gap: 6px; flex-wrap
 body .app .sa-controls span { flex: 1; }
 body .app .sa-options summary, body .app .sa-plan summary { cursor: pointer; }
 body .app .sa-plan section { padding: 6px 9px; border-left: 2px solid color-mix(in srgb, var(--ink) 15%, transparent); }
+body .app .sa-controls[hidden] { display: none; }
+body .app #saBatch, body .app .sa-plan .sa-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+body .app .sa-timeline { margin: 6px 0; padding: 0 0 0 10px; list-style: none; border-left: 1px solid currentColor; font-size: 11px; font-variant-numeric: tabular-nums; }
+body .app .sa-timeline li { padding: 2px 0; overflow-wrap: anywhere; }
 body .app .sa-plan strong { color: var(--ink); }
 body .app .sa-plan small { display: block; }
 body .app .sa-followup[hidden], body .app .sa-wt-toggle[hidden] { display: none; }

@@ -2734,6 +2734,14 @@
   const escHtml = globalThis.CCodeUtils?.esc || (typeof escapeStepHtml === 'function' ? escapeStepHtml : (s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))));
   const liveProviderModels = new Map();
   const liveFetchInFlight = new Map();
+  let unconfirmedCustomUrl = false;
+  window.ccodeConfirmModelUrl = confirmed => { unconfirmedCustomUrl = !confirmed; };
+  window.ccodeCancelCloudModels = (prov = selectedProvider) => {
+    const job = liveFetchInFlight.get(prov);
+    liveFetchInFlight.delete(prov);
+    job?.controller.abort();
+    window.ccodeSyncCloudModelPicker?.(prov, {loading: false});
+  };
   const ollamaHealth = {checked:false, loading:false, ok:false, count:0, ts:0};
   window.ccodeOllamaStatus = (state, count=0) => {
     Object.assign(ollamaHealth, {checked:state!=='loading', loading:state==='loading',
@@ -2771,6 +2779,10 @@
     if (prov !== selectedProvider) return;
     const apiKey = document.getElementById('apiKey')?.value?.trim() || '';
     const baseUrl = baseUrlForProvider(prov);
+    if (prov === 'custom' && unconfirmedCustomUrl && typeof hasProviderKey === 'function' && hasProviderKey(prov)) {
+      window.ccodeSyncCloudModelPicker?.(prov, {loading:false, warning:'接口地址已更改，请确认 API Key 与新地址匹配后点击「获取模型」'});
+      return;
+    }
     const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
     const cached = liveProviderModels.get(prov);
     if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) {
@@ -2778,7 +2790,12 @@
       return;
     }
     if (liveFetchInFlight.get(prov)?.key === cacheKey && !force) return;
-    const job = {key:cacheKey};
+    liveFetchInFlight.get(prov)?.controller.abort();
+    const controller = new AbortController();
+    const job = {key:cacheKey, controller};
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const diagnostic = msg => prov === 'custom' && /401|403/.test(msg)
+      ? msg + ' · 若刚切换了接口厂商预设，请确认上方 API Key 与当前接口地址匹配' : msg;
     liveFetchInFlight.set(prov, job);
     liveProviderModels.delete(prov);
     window.ccodeSyncCloudModelPicker?.(prov, {loading: true, models: [], live: false, warning: ''});
@@ -2786,8 +2803,8 @@
       baseUrlForProvider(prov) === baseUrl && (document.getElementById('apiKey')?.value?.trim() || '') === apiKey;
     try {
       const resp = await fetch('/api/models', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        signal: controller.signal, method: 'POST',
+        headers: {'Content-Type': 'application/json', ...(typeof profileHeaders === 'function' ? profileHeaders(prov) : {})},
         body: JSON.stringify({ provider: prov, ollama_url: baseUrl, api_key: apiKey }),
       });
       if (!resp.ok) throw Error(`HTTP ${resp.status}`);
@@ -2799,21 +2816,27 @@
         ts: Date.now(),
         models: names,
         live: Boolean(data.live),
-        warning: String(data.warning || ''),
+        warning: diagnostic(String(data.warning || '')),
       };
       liveProviderModels.set(prov, entry);
       window.ccodeSyncCloudModelPicker?.(prov, entry);
+      if (entry.live) window.ccodeRefreshRuntimeCapabilities?.();
       const pop = document.getElementById('modelPop');
       if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
     } catch (err) {
       if (!current()) return;
-      const entry = {key:cacheKey, ts:Date.now(), models:[], live:false, warning: String(err?.message || '')};
+      const entry = {key:cacheKey, ts:Date.now(), models:[], live:false, warning: controller.signal.aborted ? '拉取模型列表超时，请检查网络/代理设置或直接手动输入模型名' : diagnostic(String(err?.message || ''))};
       liveProviderModels.set(prov, entry);
       window.ccodeSyncCloudModelPicker?.(prov, entry);
       const pop = document.getElementById('modelPop');
       if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
     } finally {
-      if (liveFetchInFlight.get(prov) === job) liveFetchInFlight.delete(prov);
+      clearTimeout(timer);
+      if (liveFetchInFlight.get(prov) === job) {
+        const stale = !current();
+        liveFetchInFlight.delete(prov);
+        if (stale && selectedProvider === prov) window.ccodeSyncCloudModelPicker?.(prov, {loading:false});
+      }
     }
   }
   window.ccodeRefreshCloudModels = (prov, force = true) => fetchLiveProviderModels(prov || selectedProvider, { force });

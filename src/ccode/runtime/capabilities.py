@@ -40,6 +40,7 @@ class CapabilityRegistry:
         model: str = "",
         *,
         authenticated: bool = True,
+        base_url: str = "",
         mode: str = "agent",
         has_workspace: bool = False,
         has_office_attachment: bool = False,
@@ -118,9 +119,9 @@ class CapabilityRegistry:
             image_understanding = cap(False, streaming_chat["reason"])
             video_understanding = cap(False, streaming_chat["reason"])
         else:
-            v_ok, v_reason, v_ver = supports_vision(prov, mod)
+            v_ok, v_reason, v_ver = supports_vision(prov, mod, base_url=base_url)
             image_understanding = cap(v_ok, v_reason, verified=v_ver)
-            vid_ok, vid_reason, vid_ver = supports_video(prov, mod)
+            vid_ok, vid_reason, vid_ver = supports_video(prov, mod, base_url=base_url)
             video_understanding = cap(vid_ok, vid_reason, verified=vid_ver)
 
         # 6. Desktop control / Computer Use (Stage 3 — v0.1.3)
@@ -140,11 +141,10 @@ class CapabilityRegistry:
                 f"当前模式（{sb_mode or mode_l}）禁止桌面操控；请切换至「Computer Use」或「办公」模式后授权指定应用",
             )
 
-        # 7. Multi-Agent collaboration (Stage 4 — v0.1.4)
-        multi_agent = cap(
-            False,
-            "多 Agent 角色协作调度规划于 v0.1.4，当前为单会话运行时",
-        )
+        # 7. Multi-Agent collaboration
+        can_delegate = streaming_chat["available"] and mode_l != "ask" and sb_mode != "chat_only" and not sandbox_fail_closed
+        multi_agent = cap(can_delegate, "支持并行子代理委派、独立上下文与协作调度" if can_delegate
+                          else "当前模型、对话模式或沙箱不允许委派子代理")
 
         # 8. Sandbox constraints (Stage 2 — v0.1.2)
         if sandbox_fail_closed:
@@ -218,6 +218,25 @@ class ModelHealth:
     def __init__(self, errors: ErrorManager) -> None:
         self._errors = errors
         self._records: dict[tuple[str, str], HealthRecord] = {}
+
+        self._endpoints = {}
+
+    def reset(self, provider, slot="1"):
+        key = (provider.strip().lower(), str(slot or "1"))
+        self._records.pop(key, None)
+        self._endpoints.pop(key, None)
+
+    def select_endpoint(self, provider, slot, base_url):
+        key = (provider.strip().lower(), str(slot or "1"))
+        if key[0] == "custom" and base_url:
+            endpoint = base_url.rstrip("/")
+            if self._endpoints.get(key, endpoint) != endpoint:
+                self.reset(provider, slot)
+            self._endpoints[key] = endpoint
+        return self._entry(provider, slot)
+
+    def is_current(self, provider, slot, marker):
+        return marker is self._entry(provider, slot)
 
     def _entry(self, provider: str, slot: str = "1") -> HealthRecord:
         key = ((provider or "ollama").strip().lower(), str(slot or "1"))

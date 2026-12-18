@@ -41,7 +41,7 @@ from ccode.chat_support import (
     _looks_like_fabricated_tool_transcript,
     _sanitize_historical_text,
     _strip_fabricated_tool_transcript,
-    _extract_tool_call,
+    _extract_tool_call, _extract_tool_calls, _protocol_offset, _strip_dsml_markup, normalize_tool_message,
     is_schema_or_tutorial_dump
 )
 
@@ -713,7 +713,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 if role == "user":
                     parts.append(f"User: {content}")
                 elif role == "assistant":
-                    parts.append(f"Assistant: {content}")
+                    parts.append(f"Assistant: {_strip_dsml_markup(str(content))}")
                 else:
                     obs_excerpt = _format_hist_observation(content, 2400)
                     if obs_excerpt:
@@ -754,6 +754,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
             if not s:
                 return True
             low = s.lower()
+            if _protocol_offset(s, streaming=True) < len(s):
+                return True
             if low.startswith("<"):
                 # Only hold potential <think> or <tool_call> tags, never <svg> or normal HTML.
                 if low.startswith("<think>") or (len(low) < 7 and "<think>".startswith(low)):
@@ -803,6 +805,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     r_id = uuid.uuid4().hex[:8]
                     last_r_emit = 0.0
                     last_r_len = 0
+                    sent = 0
                     async for chunk in client.stream_chat_tools(messages, schemas):
                         if _chat_steering.get(conversation_id):
                             break
@@ -837,6 +840,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                 elif not tool_calls:
                                     # Prefix is confirmed ordinary text/code — flush held prefix immediately!
                                     buffered = False
+                                    sent = len(joined)
                                     _progress_delta(conversation_id, joined)
                                     emitted = True
                             else:
@@ -853,12 +857,20 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                     # Stop streaming raw tool-call JSON or fabricated tool transcripts into the user bubble.
                                     buffered = True
                                 if not buffered and not tool_calls:
-                                    _progress_delta(conversation_id, delta)
+                                    cut = _protocol_offset(joined, streaming=True)
+                                    if cut > sent:
+                                        _progress_delta(conversation_id, joined[sent:cut])
+                                        sent = cut
                     if _chat_steering.get(conversation_id):
                         _progress_reset(conversation_id)
                         continue
                     full_content = "".join(content_parts).strip()
                     full_reasoning = "".join(reasoning_parts).strip()
+                    msg = {"content": full_content, "tool_calls": tool_calls}
+                    normalize_tool_message(msg, schemas)
+                    full_content, tool_calls = msg["content"], msg["tool_calls"]
+                    if emitted and not tool_calls and sent < len(full_content) and not buffered:
+                        _progress_delta(conversation_id, full_content[sent:])
                     extracted_text_tool = (not tool_calls and full_content and _extract_tool_call(full_content) is not None)
                     fabricated_transcript = bool(schemas and not tool_calls and full_content and _looks_like_fabricated_tool_transcript(full_content))
                     if (tool_calls or extracted_text_tool or fabricated_transcript) and emitted:
@@ -886,7 +898,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     r = past.get("role")
                     c = str(past.get("content") or "")
                     if r in {"user", "assistant"} and c:
-                        mm_msgs.append({"role": r, "content": c})
+                        mm_msgs.append({"role": r, "content": _strip_dsml_markup(c) if r == "assistant" else c})
                 def _on_gemini_media_progress(stage: str, pct: int) -> None:
                     stage_map = {
                         "uploading": f"正在上传媒体到 Gemini Files API（{pct}%）…",
@@ -926,7 +938,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         delta_s = str(ev.get("delta") or "")
                         if delta_s:
                             content_parts.append(delta_s)
-                            _progress_delta(conversation_id, delta_s)
+                            combined = "".join(content_parts)
+                            if _protocol_offset(combined, streaming=True) == len(combined):
+                                _progress_delta(conversation_id, delta_s)
                     response = clean_reply("".join(content_parts).strip())
                     if r_parts:
                         full_r = "".join(r_parts).strip()
@@ -978,6 +992,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     if hasattr(client, "set_reasoning_sink"):
                         client.set_reasoning_sink(_on_plain_reasoning)
                     try:
+                        sent = 0
                         async for chunk in client.stream_text(prompt):
                             if _chat_steering.get(conversation_id):
                                 break
@@ -989,10 +1004,14 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                     buffered = True
                                 else:
                                     buffered = False
+                                    sent = len(response)
                                     _progress_delta(conversation_id, response)
                                     emitted = True
                             elif not buffered:
-                                _progress_delta(conversation_id, chunk)
+                                cut = _protocol_offset(response, streaming=True)
+                                if cut > sent:
+                                    _progress_delta(conversation_id, response[sent:cut])
+                                    sent = cut
                     finally:
                         if hasattr(client, "set_reasoning_sink"):
                             client.set_reasoning_sink(None)
@@ -1015,6 +1034,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     if _looks_like_fabricated_tool_transcript(response):
                         response = _strip_fabricated_tool_transcript(response)
                     response = clean_reply(response)
+                    if emitted and sent < len(response):
+                        _progress_delta(conversation_id, response[sent:])
                     if buffered and response:
                         _progress_delta(conversation_id, response)
                     break
@@ -1088,7 +1109,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 if role == "user":
                     _append_native_user(str(past.get("content", "")))
                 elif role == "assistant":
-                    content = str(past.get("content", ""))
+                    content = _strip_dsml_markup(str(past.get("content", "")))
                     if _looks_like_fabricated_tool_transcript(content):
                         content = _strip_fabricated_tool_transcript(content)
                     if content:
@@ -1190,6 +1211,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 request.message, re.I))
             last_read_sha: dict[str, str] = {}
 
+            queued_calls = []
+            queued_text = []
             for turn in range(max_tool_calls + 1):
                 await agent_checkpoint(before_action=True)
                 final_round = tools is None or turn == max_tool_calls
@@ -1224,14 +1247,20 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     data = {"tool": "host_file_read", "reason": "读取用户指定的本地配置文件", "path": config_path}
                     text = json.dumps(data, ensure_ascii=False)
 
+                if final_round or _chat_steering.get(conversation_id):
+                    queued_calls.clear()
+                    queued_text.clear()
+                if queued_text:
+                    data = queued_text.pop(0)
+                    text = json.dumps(data, ensure_ascii=False)
                 if data is None and native and native_msgs is not None:
                     try:
-                        out = await guided_native(
+                        out = ({"tool_calls": [queued_calls.pop(0)]} if queued_calls else await guided_native(
                             native_msgs + ([{"role": "user", "content":
                                              "No tool calls left. Answer now in plain text, "
                                              "quoting the data you already received."}]
                                            if final_round else []),
-                            [] if final_round else schemas)
+                            [] if final_round else schemas))
                     except Exception as native_error:
                         if not _native_tools_unsupported(native_error):
                             raise
@@ -1257,9 +1286,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                 r_step["replace"] = True
                             steps.append(r_step)
                             _progress_add(conversation_id, r_step)
+                        normalize_tool_message(out, [] if final_round else schemas)
+                        text = str(out.get("content") or "").strip()
                         calls = out.get("tool_calls") or []
                         if calls and not final_round:
                             call = calls[0] if isinstance(calls[0], dict) else {}
+                            queued_calls.extend(calls[1:max_tool_calls-turn])
                             pending_call = call
                             fn = call.get("function") or {}
                             args = fn.get("arguments", {})
@@ -1274,7 +1306,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                 protocol_error = 'Tool name must be provided by the native function name, not an argument.'
                             elif not protocol_error:
                                 data = {**args, 'tool': fn.get('name')}
-                        elif text:
+                        elif text and not final_round:
                             # Model answered with the call written as text (its
                             # template has no tool channel). Parse it and keep the
                             # JSON out of the reply the user sees.
@@ -1291,9 +1323,13 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     prompt += "\n\n" + _history_text() + dynamic_state_block + lang_note + "\n\nCCode:"
                     response = (await guided_complete(prompt) or "").strip()
                     text = response
-                    data = None if final_round else _extract_tool_call(response)
+                    batch = [] if final_round else _extract_tool_calls(response)
+                    if batch and all(c.get("tool") in {d.get("tool") for d in descriptions} for c in batch):
+                        data, queued_text = batch[0], batch[1:max_tool_calls-turn]
+                        text = _strip_dsml_markup(text) or json.dumps(data, ensure_ascii=False)
 
                 if protocol_error:
+                    queued_calls.clear()
                     if round_emitted:
                         _progress_reset(conversation_id)
                     add_observation(text, 'Invalid tool call: ' + protocol_error, pending_call)
@@ -1420,6 +1456,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     use_project_validator = bool(request.folder_path) and str(data.get("tool") or "") not in _host_info_tools
                     action = validate_project_action(data) if use_project_validator else Action.model_validate(data)
                 except Exception as validate_error:
+                    queued_text.clear()
+                    queued_calls.clear()
                     error_note = ("Invalid tool call: " + str(validate_error) +
                                   ". Fix the arguments (must include 'reason') "
                                   "or answer in plain text.")
@@ -1595,6 +1633,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                  "duration_ms": int((time.monotonic() - started) * 1000)}
                     _progress_add(conversation_id, steps[-1])
 
+                if not ok:
+                    # Do not execute dependent calls after a rejection or failed prerequisite.
+                    queued_calls.clear()
+                    queued_text.clear()
                 if verification and action.tool in {'project_file_write', 'project_file_patch', 'terminal_run', 'terminal_start', 'terminal_stop'}:
                     meta = getattr(result, 'metadata', {}) or {}
                     effective_write = bool(ok and action.tool in {'project_file_write', 'project_file_patch'} and meta.get('changed'))

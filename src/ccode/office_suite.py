@@ -1757,7 +1757,58 @@ OFFICE_TOOL_NAMES: frozenset[str] = frozenset(d["tool"] for d in OFFICE_TOOL_DEF
 
 def execute_office_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Dispatch any built-in Office Suite tool synchronously (safe to call via asyncio.to_thread)."""
+    from ccode.subagents.control import active
+
     args = dict(arguments or {})
+    agent = active.get()
+    if agent is not None:
+        return _delegated_office(agent, tool_name, args)
+    return _office_dispatch(tool_name, args)
+
+
+def _delegated_office(agent, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Delegation permits project reads and new, single-file deliverables only."""
+    from ccode.project_files import project_root, target_path
+
+    root = project_root.get()
+    if not root or not agent.workspace_root or Path(root).resolve() != Path(agent.workspace_root).resolve():
+        raise PermissionError("子任务需要已授权的项目目录")
+    if name == "office_read":
+        path = target_path(args.get("path"))
+        if os.path.expandvars(str(path)) != str(path):
+            raise ValueError("输入路径不可包含环境变量")
+        args["path"] = str(path)
+        return _office_dispatch(name, args)
+    extensions = {"office_excel_create": ".xlsx", "office_word_create": ".docx",
+                  "office_ppt_create": ".pptx", "office_pdf_create": ".pdf"}
+    if (agent.subagent_type != "coder" or name not in extensions or args.get("also_pdf")
+            or args.get("append_to_existing") or args.get("source_docx")):
+        raise PermissionError("子任务仅支持项目内只读或由编码代理新建单个 Office 文件")
+    path = target_path(args.get("path"))
+    if path.suffix.lower() != extensions[name] or os.path.expandvars(str(path)) != str(path):
+        raise ValueError("请指定明确的 Office 文件名及对应扩展名")
+    relative = path.relative_to(Path(root).resolve()).as_posix()
+    if agent.spec and agent.spec.writes and relative not in {p.replace("\\", "/") for p in agent.spec.writes}:
+        raise PermissionError("输出不在计划声明的写入路径内")
+    agent.claim(path)
+    if path.exists():
+        raise FileExistsError("目标已存在，请核对已有产物或使用新文件名")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Generate privately. Publish with no overwrite, even across simultaneous plans.
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        result = _office_dispatch(name, {**args, "path": str(staged)})
+        if not result.get("ok") or not staged.is_file():
+            raise RuntimeError("未生成预期的 Office 交付物")
+        agent.claim(target_path(str(path)))
+        os.link(staged, path)
+        agent.changed.add(relative)
+        result["metadata"]["path"] = str(path)
+        result["output"] = result["output"].replace(str(staged), str(path))
+        return result
+
+
+def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     if tool_name == "office_word_create":
         res = create_word(
             path=args.get("path"),

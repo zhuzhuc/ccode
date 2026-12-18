@@ -1012,10 +1012,12 @@ enum HostInfo {
         return "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
     }
     static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CCodeReleaseVersion") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            ?? "—"
     }
     static var buildVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "—"
     }
     static var appVersionLine: String { "ccode \(appVersion) (\(buildVersion))" }
     static var usernameHostLine: String { "@\(username) · \(hostName)" }

@@ -294,3 +294,230 @@ def test_explicit_sequence_and_scoped_revocation():
         assert r.status == "failed" and "只读" in r.error
 
     asyncio.run(scenario())
+
+
+def test_group_control_at_safe_points_without_cross_plan_side_effects():
+    async def scenario():
+        started = asyncio.Event()
+        wake = asyncio.Event()
+        calls = Counter()
+
+        async def run(r, *_):
+            calls[r.spec.key] += 1
+            if r.spec.key == "first":
+                started.set()
+                await wake.wait()
+                await checkpoint(before_action=True)
+            return "Evidence: " + r.spec.key
+
+        m = SubagentManager(runner_cb=run)
+        pid = submit(m, [task("first"), task("dependent", ["first"])])
+        submit(m, [task("other")])
+        await started.wait()
+        with pytest.raises(KeyError):
+            await m.control_group("B", "cancel", pid)
+        assert await m.control_group("A", "pause", pid) == 2
+        wake.set()
+        await asyncio.sleep(.01)
+        rows = {r["task"]: r for r in m.list_for("A")}
+        assert rows["first"]["status"] == rows["dependent"]["status"] == "paused"
+        assert rows["other"]["status"] == "completed" and not calls["dependent"]
+        assert await m.control_group("A", "pause") == 0
+        assert await m.control_group("A", "resume") == 2
+        await finish(m)
+        assert calls == {"first": 1, "other": 1, "dependent": 1}
+        hist = m.get(rows["first"]["subagent_id"]).to_dict()["timeline"]
+        assert [e["status"] for e in hist] == ["running", "pausing", "paused", "queued", "running", "completed"]
+        assert all(e["attempt"] == 1 for e in hist)
+
+    asyncio.run(scenario())
+
+
+def test_scoped_group_api_and_cancel_queue(monkeypatch):
+    from ccode import web
+
+    async def run(*_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(web, "subagents", SubagentManager(runner_cb=run))
+    with TestClient(web.app) as c:
+        body = {"conversation_id": "alpha", "prompt": "分析甲；分析乙；分析丙；分析丁"}
+        response = c.post("/api/subagents/plans", json=body)
+        pid = response.json()["plan_id"]
+        url = "/api/subagents/batch?plan_id=" + pid + "&conversation_id="
+        assert c.post(url + "beta&action=pause").status_code == 404
+        assert c.post(url + "alpha&action=retry").status_code == 422
+        assert c.post(url + "alpha&action=pause").json()["changed"] == 5
+        data = c.get("/api/subagents?conversation_id=alpha").json()
+        sid = data["subagents"][0]["subagent_id"]
+        assert c.get("/api/subagents/" + sid + "?conversation_id=beta").status_code == 404
+        assert c.post(url + "alpha&action=cancel").json()["changed"] == 5
+        data = c.get("/api/subagents?conversation_id=alpha").json()
+        assert {r["status"] for r in data["subagents"]} == {"cancelled"}
+        assert sum(r["attempts"] for r in data["subagents"]) == 3
+
+
+def test_office_plan_two_docx_to_verified_workbook(tmp_path):
+    from docx import Document
+    from openpyxl import load_workbook
+    from ccode.office_suite import execute_office_tool
+    from ccode.subagents.planning import gaps
+
+    goal = "读取 A.docx；读取 B.docx；然后汇总为 Excel，最后复核"
+    specs = decompose(goal)
+    assert [s.role for s in specs] == ["research", "research", "coder", "reviewer"]
+    assert all(t.role != "coder" for t in decompose(goal, read_only=True))
+    assert gaps(specs[0], "Evidence:\nMissing: none") == ["缺少验收证据"]
+    specs[2].writes = ["report/totals.xlsx"]
+    for name, amount in [("A", 18), ("B", 24)]:
+        doc = Document()
+        doc.add_paragraph(f"{name}={amount}")
+        doc.save(tmp_path / f"{name}.docx")
+    events = []
+
+    async def scenario():
+        async def run(rec, prompt, req):
+            token = project_root.set(str(tmp_path))
+            try:
+                def office(name, **args):
+                    return execute_office_tool("office_" + name, args)["metadata"]
+
+                if rec.subagent_type == "research":
+                    with pytest.raises(PermissionError):
+                        office("excel_create", path="denied.xlsx")
+                    with pytest.raises(ValueError):
+                        office("read", path="../outside.docx")
+                    src = rec.prompt.split()[-1]
+                    content = execute_office_tool("office_read", {"path": src})["output"].split("\n\n", 1)[1]
+                    return "Evidence: " + src + " " + content.strip()
+                if rec.subagent_type == "coder":
+                    import re
+                    pairs = re.findall(r"([AB])=(\d+)", prompt)
+                    assert pairs == [("A", "18"), ("B", "24")]
+                    with pytest.raises(PermissionError):
+                        office("excel_create", path="wrong.xlsx")
+                    result = office("excel_create", path="report/totals.xlsx",
+                                    headers=["来源", "数量"], rows=[[k, int(v)] for k, v in pairs])
+                    assert result["path"] == str(tmp_path / "report/totals.xlsx")
+                    with pytest.raises(FileExistsError):
+                        office("excel_create", path="report/totals.xlsx")
+                    return "验收证据：report/totals.xlsx"
+                assert "report/totals.xlsx" in prompt
+                assert "42" not in rec.prompt
+                book = load_workbook(tmp_path / "report/totals.xlsx", read_only=True)
+                try:
+                    rows = list(book.active.values)
+                    assert rows[-2:] == [("A", 18), ("B", 24)]
+                    total = sum(v for _, v in rows[-2:])
+                finally:
+                    book.close()
+                return f"Evidence: total={total}"
+            finally:
+                project_root.reset(token)
+
+        m = SubagentManager(runner_cb=run, progress_cb=lambda cid, event: events.append(event))
+        pid = submit(m, specs, root=str(tmp_path))
+        await finish(m)
+        report, = m.reports("A")
+        assert not report["outstanding"], report
+        assert report["results"][-1]["evidence"] == ["total=42"]
+        assert report["results"][2]["files"] == ["report/totals.xlsx"]
+        assert all(e["plan_id"] == pid and e["task"] and e["timeline"] for e in events)
+        assert not (tmp_path / "denied.xlsx").exists() and not (tmp_path / "wrong.xlsx").exists()
+
+    asyncio.run(scenario())
+
+
+def test_task_diff_bound_to_conversation_project_and_finished_task(tmp_path, monkeypatch):
+    import subprocess
+    from ccode import web
+    from ccode.workspaces import Workspaces
+
+    source = tmp_path / "source"
+    isolated = tmp_path / "isolated"
+    source.mkdir()
+    isolated.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(isolated), *args], text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Test",
+        "commit", "-qm", "empty", "--allow-empty")
+    ws = Workspaces(tmp_path / "tasks.db", tmp_path / "children")
+    ws._save({"root": str(isolated), "source": str(source), "base": git("rev-parse", "HEAD"),
+              "status": "isolated"})
+    monkeypatch.setattr(ws, "create", lambda root: ws.get(isolated))
+    selected = {"root": str(source)}
+    monkeypatch.setattr(web.project_store, "get", lambda cid: selected)
+    monkeypatch.setattr(web, "workspaces", ws)
+
+    async def runner(r, *_):
+        assert r.workspace_root == str(isolated)
+        (isolated / "result.txt").write_text("verified result\n")
+        return "Evidence: result.txt"
+
+    async def scenario():
+        m = SubagentManager(workspaces=ws, runner_cb=runner)
+        monkeypatch.setattr(web, "subagents", m)
+        submit(m, [task("code", kind="coder")], root=str(source), workspace="worktree")
+        sid = m.list_for("A")[0]["subagent_id"]
+        with pytest.raises(web.HTTPException) as exc:
+            await web.api_subagent_preview(sid, "A")
+        assert exc.value.status_code == 409
+        await finish(m)
+        with pytest.raises(web.HTTPException) as exc:
+            await web.api_subagent_preview(sid, "B")
+        assert exc.value.status_code == 404
+        page = await web.api_subagent_preview(sid, "A")
+        assert "+verified result" in page["diff"] and len(page["sha256"]) == 64
+        assert not list(source.iterdir()) and not git("diff", "--cached")
+        selected["root"] = str(tmp_path)
+        with pytest.raises(web.HTTPException) as exc:
+            await web.api_subagent_preview(sid, "A")
+        assert exc.value.status_code == 409
+
+    asyncio.run(scenario())
+
+
+def test_explicit_office_list_and_readonly_boundaries():
+    goal = "读取 一.docx、二.docx 和 三.pdf，汇总为 Excel，复核结果"
+    plan = decompose(goal)
+    assert [s.role for s in plan] == ["research"] * 3 + ["coder", "reviewer"]
+    assert plan[3].depends_on == [s.key for s in plan[:3]]
+    assert all(not s.depends_on for s in plan[:3])
+    for tasks in (decompose(goal, read_only=True), decompose("不要生成 Excel")):
+        assert all(t.role != "coder" for t in tasks)
+
+
+def test_failed_task_with_existing_output_cannot_repeat_write(tmp_path):
+    async def scenario():
+        async def run(rec, *_):
+            token = project_root.set(str(tmp_path))
+            try:
+                write_project_file("result.txt", "already saved")
+                return "Missing: did not verify"
+            finally:
+                project_root.reset(token)
+        m = SubagentManager(runner_cb=run)
+        submit(m, [task("write", kind="coder")], root=str(tmp_path))
+        await finish(m)
+        row, = m.list_for("A")
+        assert row["retry_blocked"] and row["files"] == ["result.txt"]
+        with pytest.raises(ValueError, match="核对产物"):
+            m.control_task(row["subagent_id"], "retry")
+        assert m.get(row["subagent_id"]).attempts == 1
+        assert (tmp_path / "result.txt").read_text() == "already saved"
+    asyncio.run(scenario())
+
+
+def test_model_routing_prefers_reported_vision_in_current_catalog_only():
+    from ccode.web import CollaborationBody
+    body = CollaborationBody(conversation_id="test", prompt="浏览器查看页面", model="base",
+                             provider="ollama", candidates=["vision-old", "local-42"],
+                             vision={"foreign": True, "vision-old": False, "local-42": True})
+    assert body.routed_models()["browser"] == "local-42"
+    body.candidates = ["vision-old"]
+    assert body.routed_models()["browser"] == "base"
+    body.provider = "codex"
+    assert body.routed_models()["browser"] == "vision-old"

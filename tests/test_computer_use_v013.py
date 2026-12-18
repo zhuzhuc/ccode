@@ -461,7 +461,7 @@ def test_all_six_acceptance_safety_scenarios_and_http_api(tmp_path, monkeypatch)
         monkeypatch.setattr(web, "computer_use", ctrl)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
             ver = (await client.get("/api/version")).json()
-            assert ver["version"] == ccode.__version__ == "0.1.3"
+            assert ver["version"] == ccode.__version__
             assert "computer_use" in ver["features"]
 
             st = (await client.get(f"/api/computer/status?conversation_id={cid}")).json()

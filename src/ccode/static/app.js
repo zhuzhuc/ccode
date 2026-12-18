@@ -3069,6 +3069,7 @@ function setupEvents() {
       providerKeys[selectedProvider] = prevKey;
       persistApiKey(selectedProvider, prevKey);
     }
+    window.ccodeCancelCloudModels?.(selectedProvider);
     selectedProvider = e.target.value;
     $('apiKey').value = providerKeys[selectedProvider] || '';
     $('modelCustom').value = providerModels[selectedProvider] || '';
@@ -3091,6 +3092,8 @@ function setupEvents() {
 
   // Auto-save all settings + persist API key securely to local DPAPI vault
   $('apiKey').addEventListener('input', () => {
+    window.ccodeCancelCloudModels?.(selectedProvider);
+    if (selectedProvider === 'custom' && $('apiKey').value.trim()) window.ccodeConfirmModelUrl?.(true);
     const val = $('apiKey').value.trim();
     providerKeys[selectedProvider] = val;
     saveSettings();
@@ -3122,7 +3125,14 @@ function setupEvents() {
   });
 
   let customUrlTimer;
+  function markPreset(url) {
+    $('customUrlPresets')?.querySelectorAll('[data-preset-url]').forEach(b =>
+      b.classList.toggle('is-active', b.dataset.presetUrl === url));
+  }
   $('customBaseUrl').addEventListener('input', () => {
+    window.ccodeCancelCloudModels?.('custom');
+    window.ccodeConfirmModelUrl?.(false);
+    markPreset($('customBaseUrl').value.trim());
     saveSettings();
     if (selectedProvider !== 'custom') return;
     clearTimeout(customUrlTimer);
@@ -3147,6 +3157,13 @@ function setupEvents() {
       const btn = e.target.closest('[data-preset-url]');
       if (!btn) return;
       const url = btn.dataset.presetUrl || '';
+      const previous = $('customBaseUrl')?.value?.trim() || '';
+      let sameOrigin = false;
+      try { sameOrigin = new URL(previous).origin === new URL(url).origin; } catch {}
+      clearTimeout(customUrlTimer);
+      window.ccodeCancelCloudModels?.('custom');
+      if (!sameOrigin) window.ccodeConfirmModelUrl?.(false);
+      markPreset(url);
       const defModel = btn.dataset.presetModel || '';
       if (url && $('customBaseUrl')) $('customBaseUrl').value = url;
       if (defModel && $('modelCustom') && !$('modelCustom').value.trim()) $('modelCustom').value = defModel;
@@ -3156,7 +3173,8 @@ function setupEvents() {
       void window.ccodeSyncCustomVisionPref?.();
       window.ccodeRenderComposerMediaTray?.();
       window.ccodeRefreshRuntimeCapabilities?.();
-      if ($('apiKey')?.value?.trim()) window.ccodeRefreshCloudModels?.('custom', true);
+      if (hasProviderKey('custom') && sameOrigin) window.ccodeRefreshCloudModels?.('custom', true);
+      else window.ccodeSyncCloudModelPicker?.('custom', {loading:false, warning:hasProviderKey('custom') ? '接口厂商已更改，请确认 API Key 与新地址匹配后点击「获取模型」' : '已填入预设，请配置对应 API Key 后点击「获取模型」'});
       toast((lang === 'zh' ? '已填充接口预设：' : 'Applied preset: ') + btn.textContent.trim(), 'ok');
     });
   }
@@ -3235,6 +3253,7 @@ function setupEvents() {
   });
   if ($('cloudFetchModelsBtn')) {
     $('cloudFetchModelsBtn').addEventListener('click', async () => {
+      if (selectedProvider === 'custom') window.ccodeConfirmModelUrl?.(true);
       const typedKey = $('apiKey')?.value?.trim() || '';
       if (typedKey && selectedProvider !== 'ollama') await persistApiKey(selectedProvider, typedKey);
       window.ccodeRefreshCloudModels?.(selectedProvider, true);
@@ -4198,6 +4217,10 @@ window.ccodeRefreshRuntimeCapabilities = async function () {
   const titleEl = $('modelCapabilityTitle');
   if (titleEl) titleEl.textContent = zh ? '当前模型真实能力' : 'Verified Model Capabilities';
   const qs = new URLSearchParams({ provider: prov, model, mode });
+  if (prov === 'custom' || prov === 'ollama') {
+    const url = $(prov === 'custom' ? 'customBaseUrl' : 'ollamaUrl')?.value?.trim();
+    if (url) qs.set('base_url', url.split(/[?#]/)[0].replace(/\/\/[^/]*@/, '//'));
+  }
   if (cid) qs.set('conversation_id', cid);
   try {
     const res = await fetch('/api/runtime/capabilities?' + qs.toString(), {
