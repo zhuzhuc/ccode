@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ccode</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<script>(function(){var p=new URLSearchParams(location.search);var c=p.get('client');if(c==='macos')document.documentElement.classList.add('mac-client');else if(c==='windows')document.documentElement.classList.add('win-client');if(p.has('token')){p.delete('token');var q=p.toString();try{history.replaceState(null,'',location.pathname+(q?'?'+q:'')+location.hash);}catch(_){}}})();</script>
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
+<link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
+<link rel="stylesheet" href="/static/styles.css?v=20261214-workspace4">
+<link rel="stylesheet" href="/static/workspace.css?v=20261214-fix2">
+<link rel="stylesheet" href="/static/harness.css?v=20261217-ctx1">
+<link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
+<link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
+<link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
+<link rel="stylesheet" href="/static/win-ui.css?v=20261218-fix138">
+<link rel="stylesheet" href="/static/tokens.css?v=20261218-fix138">
+<link rel="stylesheet" href="/static/settings.css?v=20261218-fix138">
+<link rel="stylesheet" href="/static/office.css?v=2">
+<link rel="stylesheet" href="/static/console.css?v=1">
+</head>
+<body>
+<script src="/static/appearance.js?v=20261215-r1"></script>
+<script src="/static/personalize.js?v=20261214-workspace4"></script>
+<div class="app">
+  <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
+  <div class="agent-bar topbar">
+    <div class="tb-left">
+      <button class="tb-btn" id="tbHome" type="button" title="主页" aria-label="主页">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <button class="tb-btn" id="tbSidebar" type="button" title="收起 / 展开侧边栏" aria-label="收起侧边栏">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9.5" y1="4" x2="9.5" y2="20"/></svg>
+      </button>
+    </div>
+    <div class="agent-info">
+      <div class="agent-name" hidden></div>
+      <div class="agent-status"><span class="live" id="liveDot"></span> <span id="statusLabel" data-i18n="ready">就绪</span></div>
+    </div>
+    <div class="agent-actions">
+      <span class="run-badge" id="runBadge" style="display:none">Run</span>
+      <button class="tb-btn tb-stop" id="cancelRunBtn" type="button" style="display:none"
+              title="停止当前扫描" aria-label="停止当前扫描">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="1.6"/></svg>
+      </button>
+      <div class="more-wrap">
+        <button class="tb-btn" id="moreMenuBtn" type="button" title="更多" aria-label="更多操作" aria-haspopup="true" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+        </button>
+        <div class="more-menu" id="moreMenu" role="menu" hidden>
+          <button class="more-target" id="targetBadge" type="button" title="扫描目标">No target</button>
+          <div class="more-sep"></div>
+          <div class="more-label" data-i18n="language">语言</div>
+          <button class="more-item" type="button" data-more-lang="zh">中文</button>
+          <button class="more-item" type="button" data-more-lang="en">English</button>
+          <div class="more-sep"></div>
+          <div class="more-label" data-i18n="theme">主题</div>
+          <button class="more-item" type="button" data-more-theme="system" data-i18n="theme_system">跟随系统</button>
+          <button class="more-item" type="button" data-more-theme="light" data-i18n="theme_light">浅色</button>
+          <button class="more-item" type="button" data-more-theme="dark" data-i18n="theme_dark">深色</button>
+          <div class="more-sep"></div>
+          <button class="more-item danger" type="button" id="moreClearChat"><span data-i18n="clear_chat">清除对话</span></button>
+        </div>
+      </div>
+
+      <button class="tb-btn tb-browser-btn" id="tbBrowser" type="button" title="内建浏览器 (⌘⇧B)" aria-label="打开或关闭内建浏览器" aria-pressed="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
+        <span class="bp-status-dot" id="tbBrowserDot" hidden></span>
+      </button>
+
+      <button class="tb-btn" id="tbPanel" type="button" title="Agent 面板" aria-label="打开或关闭 Agent 面板" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+      </button>
+
+      <span id="stepCounter"></span>
+    </div>
+  </div>
+
+  <div class="app-body">
+  <!-- ═══ Icon Rail (Codex far-left strip) ═══ -->
+  <nav class="icon-rail" id="iconRail" aria-label="主导航">
+    <button class="ir-btn on" id="irHome" type="button" title="主页" aria-label="主页">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
+    </button>
+    <button class="ir-btn" id="irTools" type="button" title="工具集" aria-label="工具集">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+    </button>
+    <button class="ir-btn" id="navPlugins" type="button" data-workspace-view="plugins" title="插件" aria-label="插件"><span data-workspace-icon="puzzle"></span></button>
+    <button class="ir-btn" id="navSkills" type="button" data-workspace-view="skills" title="Skills" aria-label="Skills"><span data-workspace-icon="sparkles"></span></button>
+    <button class="ir-btn" id="irBrowser" type="button" title="内建浏览器 (⌘⇧B)" aria-label="内建浏览器" aria-pressed="false">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
+    </button>
+    <div class="ir-spacer"></div>
+    <button class="ir-btn" id="irSettings" type="button" title="设置" aria-label="设置">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+  </nav>
+
+  <!-- ═══ Sidebar ═══ -->
+  <aside class="sidebar" id="sidebar">
+    <!-- Workspace header -->
+    <div class="ws-hdr">
+      <button class="ws-name" id="wsName" type="button" title="工作区" aria-label="Ccode 工作区">
+        <img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-wordmark-light.png" alt="Ccode">
+        <img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-wordmark-dark.png" alt="Ccode">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div class="ws-actions">
+        <button class="ws-icon" id="wsSearch" type="button" aria-controls="threadSearchBox" aria-expanded="false" title="搜索" aria-label="搜索">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </button>
+        <button class="ws-icon" id="newThreadBtn" type="button" title="新建对话" aria-label="新建对话">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="thread-search" id="threadSearchBox" hidden><input id="threadSearchInput" type="search" placeholder="搜索对话…" aria-label="搜索对话"><button id="threadSearchClose" type="button" aria-label="关闭搜索">×</button></div>
+    <div class="sidebar-scroll">
+      <!-- Pinned conversations sit above recents (Codex sidebar parity). -->
+      <div class="side-sec" id="pinnedSec" hidden>
+        <div class="side-kicker">
+          <span data-i18n="pinned">置顶</span>
+        </div>
+        <div class="thread-list" id="pinnedList"></div>
+      </div>
+      <!-- Recents — conversation threads, newest first (Codex puts threads here,
+           not scan records). `#threadList` keeps its id so renderThreadList()
+           needs no changes. -->
+      <div class="side-sec">
+        <div class="side-kicker">
+          <span data-i18n="recents">最近</span>
+          <button id="browseSaved" type="button">全部历史</button>
+          <span class="side-kicker-act" id="recentsNewBtn" role="button" tabindex="0"
+                title="新建对话" aria-label="新建对话">+</span>
+        </div>
+        <div class="thread-list" id="threadList"></div>
+        <details id="threadArchive" hidden>
+          <summary>已归档</summary>
+          <div class="thread-list" id="archivedList"></div>
+        </details>
+      </div>
+    </div>
+
+    <button class="workspace-footer" id="workspaceSettings" type="button"><span class="local-dot"></span><span data-workspace-label="localWorkspace">本地工作区</span><span class="wf-settings" data-workspace-icon="settings"></span></button>
+  </aside>
+
+  <!-- ═══ Main Chat ═══ -->
+  <main class="main">
+    <div class="workspace-chat-header" id="workspaceChatHeader"><span id="workspaceThreadTitle">新对话</span><span class="workspace-private" data-workspace-label="private">仅在本地保存</span><div class="workspace-header-actions" role="group" aria-label="会话工具"><button class="tb-btn" id="tbTerminal" type="button" title="终端 ⌘J" aria-label="终端" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><polyline points="7 9.5 10 12 7 14.5"/><line x1="12.5" y1="15" x2="17" y2="15"/></svg>
+      </button><button class="tb-btn" id="tbSettings" type="button" title="设置" aria-label="设置">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button></div></div>
+    <div class="workspace-subbar" id="workspaceSubbar">
+      <div class="conversation-project" id="conversationProject" aria-label="项目、分支与工作目录" hidden></div>
+      <button id="leaveWorkspace" type="button" hidden>退出工作区</button>
+      <div class="ws-session-tools" id="wsSessionTools" role="group" aria-label="会话快捷工具">
+        <button class="ws-tool-pill" id="wsCodeBtn" type="button" title="打开 / 收起分屏代码与文件视图"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span>代码</span></button>
+        <button class="ws-tool-pill" id="wsFindBtn" type="button" data-chat-only title="在当前对话中搜索 (Ctrl+Shift+F)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>搜索</span></button>
+        <button class="ws-tool-pill" id="wsCompactBtn" type="button" data-chat-only title="压缩整理较早对话记忆"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg><span>压缩</span></button>
+        <button class="ws-tool-pill" id="wsExportBtn" type="button" data-chat-only title="导出完整对话为 Markdown (Ctrl+Shift+E)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>导出</span></button>
+        <button class="ws-tool-pill" id="wsShortcutsBtn" type="button" title="快捷键指南 (Ctrl+/)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg><span>快捷键</span></button>
+      </div>
+    </div>
+    <section class="extension-view" id="extensionView" aria-label="扩展管理" hidden></section>
+    <!-- Chat messages -->
+    <div class="chat" id="chatScroll">
+      <div class="chat-rail" id="chatRail" aria-label="当前会话消息导航"></div>
+      <div class="msgs" id="chatMessages">
+      </div>
+    </div>
+
+    <!-- ═══ Terminal drawer — sits between the chat and the composer ═══ -->
+    <section class="terminal-drawer" id="terminalDrawer" hidden aria-label="终端">
+      <div class="term-resizer" id="termResizer" title="拖动调整控制台高度" aria-hidden="true"></div>
+      <div class="term-hdr">
+        <svg class="console-mark" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+        <span class="term-title" data-i18n="terminal">控制台</span>
+        <label class="term-shell-wrap" id="termShellWrap" title="切换终端 Shell" hidden>
+          <select id="termShell" aria-label="选择终端 Shell">
+            <option value="powershell">PowerShell</option>
+            <option value="pwsh">PS 7</option>
+            <option value="cmd">CMD</option>
+            <option value="zsh">Zsh</option>
+            <option value="bash">Bash</option>
+            <option value="sh">Sh</option>
+          </select>
+        </label>
+        <button class="term-cwd" id="termCwd" type="button" title="点击复制当前目录">~</button>
+        <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
+        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
+        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
+        <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
+        <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
+        <span class="term-spacer"></span>
+        <span class="term-jobs" id="termJobs"></span>
+        <label class="term-policy" title="命令权限策略">
+          <span data-i18n="term_policy">权限</span>
+          <select id="termPolicy">
+            <option value="safe" data-i18n="term_policy_safe">需确认</option>
+            <option value="trust" data-i18n="term_policy_trust">完全信任</option>
+            <option value="off" data-i18n="term_policy_off">已禁用</option>
+          </select>
+        </label>
+        <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
+        <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
+        <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (Ctrl+J)" aria-label="关闭终端">&times;</button>
+      </div>
+      <div class="term-quickbar" id="termQuickbar" hidden>
+        <button class="term-qchip" type="button" data-qcmd="Get-ChildItem -Force | Select-Object Mode,Length,Name" data-qcmd-cmd="dir /a" data-qcmd-mac="ls -la">目录列表</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-Process | Sort-Object WorkingSet64 -Desc | Select-Object -First 12 Id,ProcessName,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB,1)}}" data-qcmd-cmd="tasklist /FI &quot;STATUS eq RUNNING&quot;" data-qcmd-mac="ps -axo pid,rss,comm -m | head -n 15">高占用进程</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-NetTCPConnection -State Listen | Select-Object -First 20 LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize" data-qcmd-cmd="netstat -ano | findstr LISTENING" data-qcmd-mac="lsof -nP -iTCP -sTCP:LISTEN | head -n 20">监听端口</button>
+        <button class="term-qchip" type="button" data-qcmd="ipconfig | Select-String 'IPv4|适配器|adapter'" data-qcmd-cmd="ipconfig" data-qcmd-mac="ifconfig | grep 'inet ' | grep -v 127.0.0.1">网络 IP</button>
+        <button class="term-qchip" type="button" data-qcmd="Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,@{n='FreeGB';e={[math]::Round($_.FreePhysicalMemory/1MB,2)}},@{n='TotalGB';e={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}" data-qcmd-cmd="systeminfo | findstr /B /C:&quot;OS&quot; /C:&quot;物理内存&quot;" data-qcmd-mac="sw_vers && uptime && sysctl -n hw.memsize | awk '{printf &quot;RAM: %.1f GB\n&quot;,$1/1073741824}'">系统摘要</button>
+      </div>
+      <div class="term-body" id="termBody">
+        <div class="term-pending" id="termPending"></div>
+        <div class="term-log" id="termLog"></div>
+        <div class="term-pty-wrap" id="termPtyWrap" hidden>
+          <div class="term-pty-bar" id="termPtyBar">
+            <div class="term-pty-search-box">
+              <input id="termPtySearch" type="search" placeholder="搜索终端输出 (Ctrl+F)…" autocomplete="off" spellcheck="false" aria-label="搜索终端输出">
+              <span class="term-pty-match" id="termPtyMatchCount"></span>
+              <button class="term-pty-nav" id="termPtyMatchPrev" type="button" title="上一个匹配 (Shift+Enter)" aria-label="上一个匹配" hidden>↑</button>
+              <button class="term-pty-nav" id="termPtyMatchNext" type="button" title="下一个匹配 (Enter)" aria-label="下一个匹配" hidden>↓</button>
+            </div>
+            <div class="term-pty-tools">
+              <button class="term-pty-btn" id="termPtyCopyBtn" type="button" title="复制选中或当前输出 (Ctrl+Shift+C)">复制</button>
+              <button class="term-pty-btn" id="termPtySigintBtn" type="button" title="发送中断信号 Ctrl+C">Ctrl+C</button>
+              <button class="term-pty-btn" id="termPtyFontDown" type="button" title="缩小终端字号">A-</button>
+              <button class="term-pty-btn" id="termPtyFontUp" type="button" title="放大终端字号">A+</button>
+            </div>
+          </div>
+          <pre class="term-pty-screen" id="termPtyScreen" tabindex="0" aria-label="交互式 ConPTY 终端（点击后直接键入命令，右键复制/粘贴，Ctrl+F 搜索）"></pre>
+        </div>
+      </div>
+      <div class="term-input-row">
+        <span class="term-prompt" id="termPrompt" aria-hidden="true">$</span>
+        <input id="termInput" type="text" placeholder="输入命令，Enter 运行（↑↓ 历史，Ctrl+C 停止）" autocomplete="off" spellcheck="false">
+        <button class="term-run" id="termCancelBtn" type="button" hidden data-i18n="stop">停止</button>
+        <button class="term-run" id="termRunBtn" type="button" data-i18n="term_run">运行</button>
+      </div>
+    </section>
+
+    <!-- Input area -->
+    <div class="input-area" id="inputArea">
+      <button type="button" class="chat-unread-pill" id="chatUnreadPill" hidden><span aria-hidden="true">↓</span><span id="chatUnreadLabel">回到最新回复</span></button>
+      <div class="followup-queue" id="followupQueue" aria-live="polite" hidden></div>
+      <div class="file-chip" id="fileChip" style="display:none">
+        <img class="file-chip-thumb" id="fileChipThumb" alt="" hidden>
+        <span class="file-chip-name" id="fileChipName"></span>
+        <button type="button" id="officeOpen" hidden>预览</button>
+        <button type="button" id="pdfVisualBtn" hidden title="将 PDF 渲染为高清图片页发给视觉模型（适合图表与扫描件）">转视觉页</button>
+        <span class="file-chip-remove" id="fileChipRemove" title="移除文件">&times;</span>
+      </div>
+      <div class="composer-steer-bar" role="status" id="composerSteerBar" hidden>
+        <span class="csb-dot" aria-hidden="true"></span>
+        <span class="csb-text" id="composerSteerText">执行中 · Enter 排队下一轮 · Ctrl+Enter 立即引导</span>
+      </div>
+      <div class="input-wrap">
+        <div class="slash-menu" id="slashMenu" role="listbox" aria-label="斜杠命令" hidden></div>
+        <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="引用项目文件" hidden></div>
+        <div class="cp-perm-pop" id="composerPermPop" role="dialog" aria-label="当前会话权限" hidden></div>
+        <div class="cp-sandbox-pop" id="composerSandboxPop" role="dialog" aria-label="沙箱隔离与权限模式" hidden></div>
+        <div class="target-pop" id="targetPop" hidden>
+          <div class="tp-input-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
+            <input id="tpInput" type="text" data-i18n-placeholder="tp_placeholder" placeholder="目标 URL，如 http://127.0.0.1:8080" autocomplete="off" spellcheck="false">
+            <button class="tp-save" id="tpSave" type="button" data-i18n="tp_save">保存</button>
+          </div>
+          <div class="tp-recent" id="tpRecent"></div>
+          <button class="tp-more" id="tpMore" type="button" data-i18n="tp_more">扫描参数与代理设置 →</button>
+        </div>
+        <div class="composer-approval-dock" id="composerApprovalDock" hidden></div>
+        <div class="composer-main" id="composerMain" data-mode="agent">
+          <div id="codexLimitNotice" role="status" hidden></div>
+          <div class="composer-media-tray" id="composerMediaTray" aria-label="已添加的图片或视频" hidden></div>
+          <textarea aria-label="向 ccode 发送消息" id="userInput" data-i18n-placeholder="input_placeholder" placeholder="向 ccode 发送消息..." autocomplete="off" rows="1"></textarea>
+          <div class="composer-extensions">
+            <button class="composer-ext cp-deep" id="composerDeep" type="button" aria-pressed="false" title="深度思考：让模型提供关键依据摘要与回答"><span class="cp-deep-glyph" aria-hidden="true"></span><span id="composerDeepLabel">深度思考</span></button>
+            <button class="composer-ext" id="composerSkill" type="button" aria-haspopup="dialog"><span data-workspace-icon="sparkles"></span><span id="composerSkillLabel">自动 · AI 自主规划</span><span class="ext-chevron">⌄</span></button>
+            <button type="button" class="wx-icon-button" id="clearComposerSkill" hidden aria-label="取消 Skill 并恢复自动规划"><span data-workspace-icon="close"></span></button>
+            <button class="composer-ext" id="composerPlugins" type="button" aria-haspopup="dialog"><span data-workspace-icon="puzzle"></span><span id="composerPluginLabel">插件</span><span class="ext-chevron">⌄</span></button>
+          </div>
+          <div class="composer-foot">
+            <button class="cp-add" id="attachBtn" type="button" title="上传文件" aria-label="上传文件">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button class="cp-mode" id="composerMode" type="button" data-mode="agent" title="切换对话模式 (Shift+Tab)：自动执行 / 规划模式 / 快速问答"><span class="cp-mode-dot" aria-hidden="true"></span><span id="composerModeLabel">自动</span></button>
+            <button class="cp-sandbox-btn" id="composerSandboxBtn" type="button" data-sandbox="workspace" title="沙箱隔离模式与生效范围" aria-haspopup="dialog" aria-expanded="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span id="composerSandboxLabel">工作区</span></button>
+            <button class="cp-perm-pill" id="composerPermPill" type="button" title="管理当前会话已记住的权限" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+            <span class="cp-chip" id="composerStatus" hidden>Ready</span>
+            <span class="cp-spacer"></span>
+            <button class="cp-kbd" id="cpPaletteBtn" type="button" title="命令面板 ⌘K">
+              <span class="cp-kbd-key">⌘</span><span class="cp-kbd-key">K</span>
+            </button>
+            <button type="button" id="accountQuota" hidden></button>
+            <button class="cp-model" id="composerModel" type="button" title="模型配置">--</button>
+            <button class="composer-steer-btn" id="composerSteerBtn" type="button" title="立即中途引导当前任务" hidden>引导</button>
+            <button class="composer-stop" id="composerStopBtn" type="button" aria-label="停止当前回复" title="停止当前回复" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+            <button class="cp-send" id="sendBtn" type="button" title="发送" aria-label="发送消息">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+            </button>
+          </div>
+        </div>
+        <input type="file" id="fileInput" style="display:none" multiple>
+      </div>
+    </div>
+  </main>
+
+  <!-- ═══ Built-in Interactive Browser Split Pane (Antigravity-style persistent Chromium) ═══ -->
+  <section class="browser-pane" id="browserPane" aria-label="内建浏览器" hidden>
+    <div class="bp-resizer-x" id="bpResizerX" title="拖动调整浏览器宽度" aria-hidden="true"></div>
+    <header class="bp-tabbar">
+      <div class="bp-tabs" id="bpTabs" role="tablist"></div>
+      <button type="button" class="bp-ico-btn" id="bpNewTabBtn" title="新建标签页" aria-label="新建标签页">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <div class="bp-tabbar-actions">
+        <span class="bp-ai-badge" id="bpAiBadge" hidden>AI 控制中</span>
+        <div class="bp-sess-wrap">
+          <button type="button" class="bp-pill-btn" id="bpSessionBtn" title="查看已保存的持久化登录站点">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>会话</span>
+          </button>
+          <div class="bp-session-pop" id="bpSessionPop" hidden></div>
+        </div>
+        <button type="button" class="bp-pill-btn" id="bpModeBtn" title="弹出真实浏览器窗口登录（登录状态与内建视图互通）">弹出窗口</button>
+        <button type="button" class="bp-ico-btn" id="bpCloseBtn" title="关闭浏览器面板（后台保持登录状态）" aria-label="关闭内建浏览器">&times;</button>
+      </div>
+    </header>
+    <div class="bp-toolbar">
+      <div class="bp-nav-btns">
+        <button type="button" class="bp-ico-btn" id="bpBackBtn" title="后退" aria-label="后退">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button type="button" class="bp-ico-btn" id="bpFwdBtn" title="前进" aria-label="前进">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+        <button type="button" class="bp-ico-btn" id="bpReloadBtn" title="刷新" aria-label="刷新">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+      <form class="bp-url-form" id="bpUrlForm">
+        <input id="bpUrlInput" type="text" placeholder="输入网址或搜索内容（如 github.com、localhost:3000）…" autocomplete="off" spellcheck="false" aria-label="浏览器地址栏">
+      </form>
+      <button type="button" class="bp-ico-btn" id="bpShotBtn" title="截取当前网页" aria-label="截取当前网页">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      </button>
+    </div>
+    <div class="bp-banner" id="bpBanner" role="status" hidden></div>
+    <div class="bp-stage" id="bpStage">
+      <canvas class="bp-canvas" id="bpCanvas" tabindex="0" hidden></canvas>
+      <input class="bp-ime-input" id="bpImeInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true" tabindex="-1">
+      <div class="bp-ai-cursor" id="bpAiCursor" aria-hidden="true" hidden>
+        <span class="bp-ai-ripple" id="bpAiRipple"></span>
+        <svg width="18" height="22" viewBox="0 0 18 22" fill="none">
+          <path d="M2 1.8L15.6 11.4L9.7 12.6L12.5 19.2L9.7 20.4L6.9 13.7L2.6 17.5V1.8Z" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
+        <span class="bp-ai-tag" id="bpAiTag" hidden></span>
+      </div>
+      <div class="bp-start-screen" id="bpStartScreen">
+        <div class="bp-start-hero">
+          <div class="bp-start-ico">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
+          </div>
+          <h3>Ccode 内建浏览器</h3>
+          <p>直接在此浏览与登录任意网站，登录状态持久保存在本地。AI 可实时观察并操控你已登录的网页，遇到登录 / 验证码自动暂停交给你完成。</p>
+        </div>
+        <div class="bp-quick-grid" id="bpQuickSites"></div>
+        <div class="bp-start-tip">在左侧对话输入 <code>/browser</code>、<code>@browser</code> 或直接说「打开 github.com 查看通知」即可由 AI 接管操作</div>
+      </div>
+      <div class="bp-window-notice" id="bpWindowNotice" hidden>
+        <div class="bp-start-hero">
+          <h3>已弹出真实浏览器窗口</h3>
+          <p>正在使用与内建浏览器完全互通的本地持久化配置。你可以在外部窗口中完成 OAuth、Passkey 或扫码登录，完成后一键切回内建视图，全部 Cookie 自动保留。</p>
+          <div class="bp-win-btns">
+            <button type="button" class="bp-btn is-primary" id="bpReturnEmbedBtn">回到内建视图</button>
+            <button type="button" class="bp-btn" id="bpWinResumeBtn" hidden>我已登录，继续 AI</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="rightbar" id="rightbar" data-active-tab="artifacts" aria-label="产物、输出与工具">
+    <div class="rb-resizer-x" id="rbResizerX" title="拖动调整右侧栏宽度" aria-hidden="true"></div>
+    <div class="artifact-card-title rb-tabs-hdr">
+      <div class="rb-tabs" id="rightbarTabs" role="tablist" aria-label="右侧栏视图">
+        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span>产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span>子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span>Computer</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
+      </div>
+      <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
+    </div>
+    <div class="rb-body">
+      <section class="rb-sec" data-sec="artifacts">
+        <div class="rb-sec-hdr"><button class="rb-sec-toggle" type="button" data-sec-toggle="artifacts" aria-expanded="true"><span class="rb-sec-name">产物</span><span class="rb-count" id="artifactCount">0</span></button></div>
+        <div class="rb-sec-list"><div id="artifactList"></div><p class="rb-empty" id="artifactEmpty">生成的代码和文档会显示在这里</p><section id="artifactPreview" class="artifact-preview" aria-label="产物预览" hidden></section></div>
+      </section>
+      <!-- ═══ Outputs — what the agent produced this turn ═══ -->
+      <section class="rb-sec collapsed" data-sec="outputs">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="outputs" aria-expanded="false">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name" data-i18n="outputs">Outputs</span>
+            <span class="rb-count" id="outputsCount">0</span>
+          </button>
+          <span class="rb-spacer"></span>
+          <button class="rb-add" type="button" data-sec-add="outputs" title="查看全部输出" aria-label="查看全部输出">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+        <div class="rb-sec-list">
+          <div class="rb-empty" id="outputsEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span data-i18n="no_outputs">No outputs yet</span></div>
+          <div class="run-log" id="runLog"></div>
+          <button class="rb-view-all" id="outputsViewAll" type="button" hidden>
+            <span data-i18n="view_all">View all</span> <span class="rba-count"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- ═══ Sources — files attached to / discovered for this thread ═══ -->
+      <section class="rb-sec" data-sec="sources">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="sources" aria-expanded="true">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name" data-i18n="sources">Sources</span>
+            <span class="rb-count" id="sourcesCount">0</span>
+          </button>
+          <span class="rb-spacer"></span>
+          <button class="rb-add" type="button" data-sec-add="sources" title="添加文件" aria-label="添加文件">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+        <div class="rb-sec-list">
+          <div class="rb-empty" id="sourcesEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg><span data-i18n="no_files">No files attached</span></div>
+          <div class="file-list" id="fileList"></div>
+          <div class="file-actions" id="fileActions" style="display:none">
+            <button class="btn btn-s btn-sm" id="fileAnalyzeBtn" type="button" data-i18n="analyze">分析</button>
+            <button class="btn btn-s btn-sm" id="fileStringsBtn" type="button" data-i18n="strings">字符串</button>
+            <button class="btn btn-s btn-sm" id="fileImageBtn" type="button" data-i18n="image">图像</button>
+            <button class="btn btn-s btn-sm" id="fileLsbBtn" type="button">LSB</button>
+            <button class="btn btn-s btn-sm" id="fileBurpReplayBtn" type="button" style="display:none">Replay</button>
+          </div>
+          <button class="rb-view-all" id="sourcesViewAll" type="button" hidden>
+            <span data-i18n="view_all">View all</span> <span class="rba-count"></span>
+          </button>
+        </div>
+      </section>
+
+      <!-- ═══ Tools — collapsed by default; Codex has no tool picker, but the
+           orchestrator is still the fastest way to fire a single probe. ═══ -->
+      <section class="rb-sec collapsed" data-sec="tools">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="tools" aria-expanded="false">
+          <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          <span class="rb-sec-name" data-i18n="tools">Tools</span>
+          <span class="rb-count" id="panelToolCount">--</span>
+          </button>
+        </div>
+        <div class="rb-sec-list">
+          <div class="agent-panel-summary">
+            <div>
+              <span data-i18n="scan_target">扫描目标</span>
+              <strong id="panelTarget">--</strong>
+            </div>
+            <div>
+              <span data-i18n="model">模型</span>
+              <strong id="panelModel">--</strong>
+            </div>
+          </div>
+          <div class="tool-quick-row" id="toolQuickRow">
+            <button class="tool-quick" type="button" data-tool-shortcut="fingerprint" data-i18n="quick_recon">快速侦察</button>
+            <button class="tool-quick" type="button" data-tool-shortcut="headers_analyze" data-i18n="quick_audit">基线审计</button>
+            <button class="tool-quick" type="button" data-tool-shortcut="directory_bruteforce" data-i18n="quick_map">路径发现</button>
+            <button class="tool-quick" type="button" data-tool-shortcut="run_nuclei" data-i18n="quick_verify">外部验证</button>
+          </div>
+          <div class="rb-subkicker">
+            <span data-i18n="recent_scans">最近扫描</span>
+            <button class="rb-clear" id="clearRunsBtn" type="button" data-i18n="clear_history" title="清空历史扫描">清空</button>
+          </div>
+          <div class="run-history" id="runHistory"></div>
+          <div class="tool-search-wrap">
+            <input id="toolSearch" type="search" data-i18n-placeholder="tool_search" placeholder="搜索工具...">
+          </div>
+          <div class="tool-filters" id="toolFilters">
+            <button class="tool-filter on" type="button" data-cat="all" data-i18n="all_tools">全部</button>
+            <button class="tool-filter" type="button" data-cat="disc" data-i18n="disc">发现</button>
+            <button class="tool-filter" type="button" data-cat="audit" data-i18n="audit">审计</button>
+            <button class="tool-filter" type="button" data-cat="auth" data-i18n="auth">认证</button>
+            <button class="tool-filter" type="button" data-cat="inj" data-i18n="inj">注入</button>
+            <button class="tool-filter" type="button" data-cat="ext" data-i18n="ext">外部</button>
+            <button class="tool-filter" type="button" data-cat="mcp" data-i18n="mcp">MCP</button>
+          </div>
+          <div class="tool-list" id="toolListRight"></div>
+        </div>
+      </section>
+
+      <!-- ═══ Computer Use Panel (v0.1.3: Preview, App/State, Pause/Takeover/Stop, Approvals & Timeline) ═══ -->
+      <section class="rb-sec collapsed" data-sec="computer">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="computer" aria-expanded="false">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name">Computer</span>
+          </button>
+        </div>
+        <div class="rb-sec-list cu-panel" id="computerPanel">
+          <div class="cu-hdr-row">
+            <span class="cu-app-name" id="cuCurrentApp">未授权窗口</span>
+            <span class="cu-state-badge" id="cuStateBadge" role="status">空闲</span>
+          </div>
+          <div id="cuTaskStatus" role="status" aria-live="polite">直接输入桌面指令即可自动启用，或先选定目标窗口。</div>
+          <div class="cu-quick-prompts" id="cuQuickPrompts" aria-label="快捷桌面指令">
+            <button type="button" class="cu-qp-chip" data-cu-prompt="打开 Chrome 截个图我看看">打开 Chrome 截图</button>
+            <button type="button" class="cu-qp-chip" data-cu-prompt="看看当前窗口显示了什么内容">分析当前窗口</button>
+            <button type="button" class="cu-qp-chip" data-cu-prompt="向下滚动当前窗口">向下滚动</button>
+          </div>
+          <label class="cu-share"><input type="checkbox" id="cuShareImage"> 下次桌面任务申请发送脱敏截图给模型</label>
+          <div class="cu-win-row">
+            <select id="cuWindowPicker" aria-label="选择要授权的窗口"><option value="">选择要授权的窗口…</option></select>
+            <button type="button" class="cu-btn" id="cuRefreshWinsBtn" title="刷新窗口列表">刷新</button>
+            <button type="button" class="cu-btn is-primary" id="cuAuthorizeBtn">授权</button>
+          </div>
+          <div class="cu-preview-wrap" id="cuPreviewWrap">
+            <div class="cu-preview-empty">授权指定窗口后，此处显示隐私脱敏预览</div>
+          </div>
+          <div class="cu-controls-row">
+            <button type="button" class="cu-btn" id="cuPreviewBtn">刷新预览</button>
+            <button type="button" class="cu-btn" id="cuHudToggleBtn" title="打开/隐藏实时悬浮小窗">悬浮小窗</button>
+            <button type="button" class="cu-btn" id="cuPauseBtn" data-action="pause">暂停</button>
+            <button type="button" class="cu-btn" id="cuTakeoverBtn">接管</button>
+            <button type="button" class="cu-btn" id="cuStopBtn">停止</button>
+            <button type="button" class="cu-btn is-danger" id="cuEmergencyBtn" title="全局急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">紧急停止</button>
+          </div>
+          <div class="cu-perm-line" id="cuPermLine">系统权限（OS 确认）：待检测</div>
+          <div class="cu-ap-list" id="cuApprovalList" hidden></div>
+          <div class="cu-tl-title">操作时间线（动作 · 目标 · 耗时 · 校验）</div>
+          <div class="cu-timeline" id="cuTimeline">
+            <div class="cu-tl-empty">暂无 Computer Use 操作记录</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══ Subagents Panel (Isolated research / browser / coder / reviewer workers) ═══ -->
+      <section class="rb-sec collapsed" data-sec="agents">
+        <div class="rb-sec-hdr">
+          <button class="rb-sec-toggle" type="button" data-sec-toggle="agents" aria-expanded="false">
+            <svg class="rb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="rb-sec-name">子代理</span>
+          </button>
+        </div>
+        <div class="rb-sec-list sa-panel" id="subagentsPanel">
+          <div class="sa-hdr-row">
+            <span class="sa-status-summary" id="saStatusSummary">待命 · 并发上限 3</span>
+            <button type="button" class="cu-btn" id="saRefreshBtn" title="刷新子代理列表">刷新</button>
+          </div>
+          <div class="sa-spawn-box">
+            <div class="sa-spawn-row">
+              <select id="saSpawnRole" aria-label="选择子代理角色">
+                <option value="auto">自动拆分 · 先预览</option>
+                <option value="research">调研代理（只读探索）</option>
+                <option value="browser">浏览器代理（内建浏览器）</option>
+                <option value="coder">编码代理（代码修改）</option>
+                <option value="reviewer">审查代理（只读审阅）</option>
+              </select>
+              <label class="sa-wt-toggle" id="saSpawnWorktreeWrap" hidden>
+                <input type="checkbox" id="saSpawnWorktree"> Worktree
+              </label>
+            </div>
+            <details class="sa-options">
+              <summary>每个任务的独立预算</summary>
+              <div class="sa-limits">
+                <label>Token 上限<input id="saTokens" type="number" min="1" placeholder="不限"></label>
+                <label>运行秒数<input id="saSeconds" type="number" min="0.01" max="86400" step="any" placeholder="不限"></label>
+                <label>预算（美元）<input id="saUsd" type="number" min="0" step="any" placeholder="不限"></label>
+                <label>美元 / 百万 Token<input id="saRate" type="number" min="0" step="any" placeholder="自定义单价"></label>
+              </div>
+              <small>按返回用量与自定单价估算，非账单硬上限。暂停在下一安全点生效。</small>
+            </details>
+            <div class="sa-spawn-input-row">
+              <input type="text" id="saSpawnPrompt" placeholder="输入独立子任务目标，按回车派发…">
+              <button type="button" class="cu-btn is-primary" id="saSpawnBtn">派发</button>
+            </div>
+          </div>
+          <div id="saPreview" class="sa-plan" hidden></div>
+          <div id="saReports" aria-live="polite"></div>
+          <div class="sa-list" id="subagentsList">
+            <div class="sa-empty">主 Agent 派发的子代理会实时显示在这里，你也可以在上方直接手动派发调研、浏览器、编码或审查子代理。</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+  </div><!-- /.app-body -->
+  <!-- Overlays must live INSIDE .app: the container sets `isolation: isolate`, so
+       anything outside it paints above the whole subtree regardless of z-index. -->
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+  <!-- Floating Live Computer Use Mini-Window (PiP HUD + Animated AI Cursor) -->
+  <section class="cu-hud" id="cuFloatingHud" role="region" aria-label="Computer Use 实时悬浮小窗" hidden>
+    <div class="cu-hud-hdr" id="cuHudDragHandle">
+      <div class="cu-hud-title-wrap">
+        <span class="cu-hud-dot" id="cuHudDot" aria-hidden="true"></span>
+        <span class="cu-hud-app" id="cuHudApp">Computer Use</span>
+        <span class="cu-hud-state" id="cuHudState">待命</span>
+      </div>
+      <div class="cu-hud-win-btns">
+        <button type="button" class="cu-hud-ico-btn" id="cuHudCollapseBtn" title="折叠/展开画面" aria-label="折叠或展开悬浮小窗">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <button type="button" class="cu-hud-ico-btn" id="cuHudPanelBtn" title="打开右侧 Computer 面板" aria-label="打开右侧 Computer 面板">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+        </button>
+        <button type="button" class="cu-hud-ico-btn" id="cuHudCloseBtn" title="隐藏悬浮小窗" aria-label="隐藏悬浮小窗">&times;</button>
+      </div>
+    </div>
+    <div class="cu-hud-body" id="cuHudBody">
+      <div class="cu-hud-stage" id="cuHudStage">
+        <img class="cu-hud-img" id="cuHudImg" alt="当前桌面操控画面" hidden>
+        <div class="cu-hud-empty" id="cuHudEmpty">
+          <span class="cu-hud-radar" aria-hidden="true"></span>
+          <span id="cuHudEmptyText">正在连接桌面画面…</span>
+        </div>
+        <div class="cu-hud-cursor" id="cuHudCursor" aria-hidden="true" hidden>
+          <span class="cu-hud-ripple" id="cuHudRipple"></span>
+          <svg class="cu-hud-cursor-svg" width="18" height="22" viewBox="0 0 18 22" fill="none">
+            <path d="M2 1.8L15.6 11.4L9.7 12.6L12.5 19.2L9.7 20.4L6.9 13.7L2.6 17.5V1.8Z" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          <span class="cu-hud-cursor-tag" id="cuHudCursorTag" hidden></span>
+        </div>
+        <span class="cu-hud-res" id="cuHudRes" hidden></span>
+        <span class="cu-hud-coord" id="cuHudCoord" hidden></span>
+      </div>
+      <div class="cu-hud-picker" id="cuHudPickerWrap" hidden>
+        <select id="cuHudWindowPicker" aria-label="快捷选择授权窗口"><option value="">选择要操控的窗口…</option></select>
+        <button type="button" class="cu-hud-act is-primary" id="cuHudAuthorizeBtn">授权</button>
+      </div>
+      <div class="cu-hud-approval" id="cuHudApproval" hidden></div>
+      <div class="cu-hud-step" id="cuHudStep">准备接管桌面操作…</div>
+      <div class="cu-hud-actions">
+        <button type="button" class="cu-hud-act" id="cuHudRefreshBtn" title="刷新当前画面">刷新</button>
+        <button type="button" class="cu-hud-act" id="cuHudPauseBtn" data-action="pause">暂停</button>
+        <button type="button" class="cu-hud-act" id="cuHudTakeoverBtn">接管</button>
+        <button type="button" class="cu-hud-act is-danger" id="cuHudEmergencyBtn" title="急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">急停</button>
+      </div>
+    </div>
+  </section>
+  <!-- The agent panel is non-modal: no dim overlay, nothing to click through.
+       It is closed from the top-bar ⊞ toggle, a rail icon, or Escape. -->
+</div>
+
+<!-- ═══ Tool Drawer ═══ -->
+<div class="settings-overlay" id="settingsOverlay"></div>
+<aside class="settings-panel" id="settingsPanel" role="dialog" aria-labelledby="settingsTitle" aria-modal="true" aria-hidden="true" inert>
+  <div class="settings-hdr">
+    <span class="settings-header-icon" data-workspace-icon="settings" aria-hidden="true"></span>
+    <div class="settings-heading">
+      <h3 id="settingsTitle" data-i18n="settings">设置</h3>
+      <span class="build-info" id="buildInfo"></span>
+    </div>
+    <button class="settings-close" id="settingsClose" type="button" aria-label="关闭设置"><span data-workspace-icon="close" aria-hidden="true"></span></button>
+  </div>
+  <div class="settings-layout">
+  <nav class="settings-nav" aria-label="设置分类">
+    <button type="button" data-settings-section="model" aria-controls="settings-model" aria-pressed="true"><span class="settings-nav-icon" data-workspace-icon="model" aria-hidden="true"></span><span data-i18n="model">模型</span></button>
+    <button type="button" data-settings-section="usage" aria-controls="settings-usage" aria-pressed="false"><span class="settings-nav-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="0.6"/><rect x="12" y="8" width="3" height="10" rx="0.6"/><rect x="17" y="5" width="3" height="13" rx="0.6"/></svg></span><span data-i18n="usage_quota">额度与用量</span></button>
+    <button type="button" data-settings-section="appearance" aria-controls="settings-appearance" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="appearance">外观与语言</span></button>
+    <button type="button" data-settings-section="mcp" aria-controls="settings-mcp" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="puzzle" aria-hidden="true"></span><span data-i18n="cmd_plugins">插件</span></button>
+    <button type="button" data-settings-section="scan" aria-controls="settings-scan" aria-pressed="false"><span class="settings-nav-icon" data-workspace-icon="target" aria-hidden="true"></span><span data-i18n="scan_target">扫描目标</span></button>
+    <button type="button" id="settingsNavWindows" data-settings-section="windows" aria-controls="settings-windows" aria-pressed="false" hidden><span class="settings-nav-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8.2" height="8.2" rx="0.9"/><rect x="12.8" y="3" width="8.2" height="8.2" rx="0.9"/><rect x="3" y="12.8" width="8.2" height="8.2" rx="0.9"/><rect x="12.8" y="12.8" width="8.2" height="8.2" rx="0.9"/></svg></span><span>Windows 桌面</span></button>
+  </nav>
+  <div class="settings-body">
+    <div id="settingsEmpty" role="status" hidden><span data-workspace-icon="search" aria-hidden="true"></span><strong></strong><button type="button" class="btn btn-s"></button></div>
+    <div class="block settings-card" id="settings-usage" hidden>
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="usage_quota_title">账号额度与 Token 统计</h4>
+        <div id="usageDashboardRoot"></div>
+      </div>
+    </div>
+    <div class="block settings-card" id="settings-appearance" hidden>
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="appearance">外观与语言</h4>
+        <div class="row">
+          <span class="set-label" id="languageLabel" data-i18n="language">语言</span>
+          <div class="lang-switch" id="langSwitch" role="group" aria-labelledby="languageLabel">
+            <button type="button" data-lang="zh" aria-pressed="true" class="on">中文</button>
+            <button type="button" data-lang="en" aria-pressed="false">English</button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="set-label" id="themeLabel" data-i18n="theme">主题</span>
+          <div class="theme-toggle" id="themeToggle" role="group" aria-labelledby="themeLabel" title="切换主题">
+            <button type="button" class="theme-pill" data-theme="system" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_system">跟随系统</span></button>
+            <button type="button" class="theme-pill" data-theme="light" aria-pressed="false"><span data-workspace-icon="sun" aria-hidden="true"></span><span data-i18n="theme_light">浅色</span></button>
+            <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">深色</span></button>
+          </div>
+        </div>
+        <label class="row" for="clearReplies">
+          <span class="set-label"><span data-i18n="clear_replies">清晰回复</span><br>
+            <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
+          <input type="checkbox" role="switch" checked id="clearReplies" style="width:20px;height:20px;flex:none;accent-color:var(--action)">
+        </label>
+        <div class="row">
+          <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
+          <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
+            <button type="button" class="theme-pill" data-density="standard" aria-pressed="true" data-i18n="density_standard">标准</button>
+            <button type="button" class="theme-pill" data-density="compact" aria-pressed="false" data-i18n="density_compact">紧凑</button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="set-label" id="radiusLabel" data-i18n="radius_style">圆角风格</span>
+          <div class="theme-toggle" role="group" aria-labelledby="radiusLabel" id="radiusToggle">
+            <button type="button" class="theme-pill" data-radius="standard" aria-pressed="true" data-i18n="radius_standard">标准</button>
+            <button type="button" class="theme-pill" data-radius="soft" aria-pressed="false" data-i18n="radius_soft">圆润</button>
+            <button type="button" class="theme-pill" data-radius="sharp" aria-pressed="false" data-i18n="radius_sharp">利落</button>
+          </div>
+        </div>
+        <div class="ct-section">
+          <div class="ct-head">
+            <span class="set-label" id="codeThemeLabel">代码配色主题</span>
+            <small class="ct-sub">精选开源 IDE 配色，同时应用于文件树代码查看器与对话代码块</small>
+          </div>
+          <div class="ct-grid" id="codeThemeGrid" role="group" aria-labelledby="codeThemeLabel"></div>
+          <div class="ct-preview" aria-label="代码配色实时预览">
+            <div class="ct-preview-line"><span class="ct-pln">1</span><span><span class="tok-meta">@Override</span> <span class="tok-kw">public</span> <span class="tok-type">String</span> <span class="tok-fn">renderTheme</span>(<span class="tok-kw">int</span> count) {</span></div>
+            <div class="ct-preview-line"><span class="ct-pln">2</span><span>  <span class="tok-comment">// Open-source syntax highlighting preview</span></span></div>
+            <div class="ct-preview-line"><span class="ct-pln">3</span><span>  <span class="tok-kw">return</span> <span class="tok-str">"ccode"</span> + <span class="tok-num">2026</span> + <span class="tok-fn">format</span>(count);</span></div>
+            <div class="ct-preview-line"><span class="ct-pln">4</span><span>}</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="block settings-card" id="settings-mcp" hidden>
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="cmd_plugins">插件</h4>
+        <div class="mcp-hint" data-i18n="mcp_hint">连接外部 MCP 服务器，其工具将并入 Agent 工具台。</div>
+        <div class="mcp-list" id="mcpList"></div>
+        <button class="btn btn-s" id="mcpManageBtn" type="button" data-workspace-view="plugins"><span data-i18n="manage_plugins">管理插件</span><span data-workspace-icon="arrow" aria-hidden="true"></span></button>
+      </div>
+    </div>
+    <div class="block settings-card" id="settings-model">
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="model_config">模型配置</h4>
+        <div class="connection-card" id="connectionCard">
+          <span class="conn-dot"></span>
+          <span class="conn-text" id="connectionStatus" role="status">--</span>
+          <button class="conn-test" id="testConnectionBtn" type="button">Test</button>
+        </div>
+        <div class="field">
+          <label class="field-label" for="providerSelect" data-i18n="provider">提供商</label>
+          <select id="providerSelect">
+            <option value="ollama">Ollama (本地)</option>
+            <option value="gemini">Google Gemini (API Key · 原生图文/视频)</option>
+            <option value="antigravity">Google Antigravity</option>
+            <option value="codex">Codex · ChatGPT</option>
+            <option value="claude">Claude · Anthropic</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="custom" data-i18n="custom_provider">自定义</option>
+          </select>
+        </div>
+        <div class="field" id="profileField" hidden>
+          <label class="field-label" for="profilePicker">独立账号</label>
+          <select id="profilePicker"><option value="1">账号 1</option><option value="2">账号 2</option><option value="3">账号 3</option></select>
+        </div>
+        <div class="field" id="apiKeyGroup">
+          <label class="field-label" for="apiKey">API Key</label>
+          <input type="password" id="apiKey" placeholder="输入 API Key（自动加密保存至本机，重启不丢失）" autocomplete="off">
+          <div class="api-key-status" id="apiKeyStatus" hidden></div>
+        </div>
+        <div class="field" id="ollamaUrlGroup">
+          <label class="field-label" for="ollamaUrl" data-i18n="ollama_url">Ollama 地址</label>
+          <input type="text" id="ollamaUrl" placeholder="http://127.0.0.1:11434">
+        </div>
+        <div class="field" id="customUrlGroup" style="display:none">
+          <label class="field-label" for="customBaseUrl" data-i18n="base_url">接口地址</label>
+          <input type="text" id="customBaseUrl" placeholder="https://api.openai.com/v1">
+          <div class="custom-url-presets" id="customUrlPresets" aria-label="常用 OpenAI 兼容多模态预设">
+            <button type="button" class="cup-btn" data-preset-url="https://api.openai.com/v1" data-preset-model="gpt-4o">OpenAI 官方 (gpt-4o)</button>
+            <button type="button" class="cup-btn" data-preset-url="https://open.bigmodel.cn/api/paas/v4" data-preset-model="glm-4v-plus">智谱 GLM-4V</button>
+            <button type="button" class="cup-btn" data-preset-url="https://openrouter.ai/api/v1" data-preset-model="openai/gpt-4o">OpenRouter</button>
+            <button type="button" class="cup-btn" data-preset-url="https://api.siliconflow.cn/v1" data-preset-model="Qwen/Qwen2.5-VL-72B-Instruct">硅基流动 VL</button>
+            <button type="button" class="cup-btn" data-preset-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-preset-model="qwen-vl-max">通义千问 VL</button>
+          </div>
+          <div class="custom-vision-row" id="customVisionModeRow">
+            <label class="field-label" for="customVisionMode">视觉直传策略 (image_url)</label>
+            <select id="customVisionMode" aria-label="自定义模型视觉直传策略">
+              <option value="auto">自动探测并记住（不支持时无痛回退本机 OCR）</option>
+              <option value="force_on">强制启用原生视觉直传 (image_url)</option>
+              <option value="force_off">强制关闭视觉直传（仅使用本机 OCR）</option>
+            </select>
+            <small id="customVisionHint" role="status"></small>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label" data-i18n="model" id="settingsModelLabel">模型</span>
+          <div class="settings-model-line">
+            <select id="modelSelect" aria-labelledby="settingsModelLabel" style="flex:1"><option>Loading...</option></select>
+            <input type="text" id="modelCustom" aria-labelledby="settingsModelLabel" style="flex:1;display:none" placeholder="model-name">
+            <button id="cloudFetchModelsBtn" type="button" class="btn btn-s" hidden>获取模型</button>
+            <button id="favoriteModel" type="button" class="btn btn-s" aria-label="收藏模型">☆</button>
+          </div>
+          <div id="cloudModelPickerWrap" class="cloud-model-picker" hidden>
+            <select id="cloudModelSelect" aria-label="接口可用模型列表" hidden></select>
+            <small id="cloudModelStatus" role="status"></small>
+          </div>
+          <select id="favoriteModels" hidden aria-label="常用模型"></select>
+        </div>
+        <div class="field" id="maxOutputGroup">
+          <label class="field-label" for="maxOutputTokens" id="maxOutputLabel">最大输出与对话长度</label>
+          <select id="maxOutputTokens" aria-labelledby="maxOutputLabel">
+            <option value="0">自动超长（推荐 · 默认 16K–32K 输出）</option>
+            <option value="8192">标准（8,192 tokens）</option>
+            <option value="16384">长输出（16,384 tokens）</option>
+            <option value="32768">超长输出（32,768 tokens · 适合长代码与深度分析）</option>
+            <option value="65536">极长输出（65,536 tokens · 需模型支持）</option>
+            <option value="131072">极限输出（131,072 tokens · 需模型支持）</option>
+          </select>
+          <small id="maxOutputHint">默认已为云端/推理模型启用 16K–32K 输出上限；若上游接口限制更低，将自动兼容回退，不会中断请求。</small>
+        </div>
+        <div class="field" id="agyAccount" hidden>
+          <strong id="agyStatus" role="status"></strong>
+          <div id="agyQuota" class="cx-limits"></div>
+          <div class="account-actions">
+            <button type="button" class="btn btn-s" id="agyLogin">使用 Google 登录</button>
+            <button type="button" class="btn btn-s" id="agyRefresh">刷新</button>
+            <button type="button" class="btn btn-s" id="agyLogout" hidden>退出登录</button>
+          </div>
+          <small id="agyHint">独立登录 · 仅支持文本问答</small>
+        </div>
+        <div class="field" id="codexAccount" hidden>
+          <strong id="codexStatus" role="status"></strong>
+          <div id="codexQuota"></div>
+          <div class="account-actions">
+            <button type="button" class="btn btn-s" id="codexLogin" hidden>使用 ChatGPT 登录</button>
+            <button type="button" class="btn btn-s" id="codexRefresh">刷新</button>
+            <button type="button" class="btn btn-s" id="codexLogout" hidden>退出登录</button>
+          </div>
+          <small id="codexHint"></small>
+        </div>
+        <div class="field" id="claudeAccount" hidden>
+          <strong id="claudeStatus" role="status"></strong>
+          <div id="claudeQuota" class="cx-limits"></div>
+          <div class="account-actions">
+            <button type="button" class="btn btn-s" id="claudeLogin">使用 Claude 登录</button>
+            <button type="button" class="btn btn-s" id="claudeImportCli" hidden>导入本机 CLI</button>
+            <button type="button" class="btn btn-s" id="claudeTokenToggle" hidden>粘贴 Token</button>
+            <button type="button" class="btn btn-s" id="claudeRefresh">刷新</button>
+            <button type="button" class="btn btn-s" id="claudeLogout" hidden>退出登录</button>
+          </div>
+          <div class="account-proxy-custom" id="claudeTokenRow" hidden>
+            <input type="password" id="claudeTokenInput" placeholder="粘贴 claude setup-token (sk-ant-oat01-...) 或 API Key" autocomplete="off" spellcheck="false" aria-label="Claude Token">
+            <button type="button" class="btn btn-s" id="claudeTokenApply">确认导入</button>
+          </div>
+          <small id="claudeHint"></small>
+        </div>
+        <div class="field runtime-cap-card" id="modelCapabilityCard">
+          <div class="cap-card-head">
+            <span class="field-label" id="modelCapabilityTitle">当前模型真实能力</span>
+            <span class="cap-health-badge" id="modelHealthBadge" role="status">--</span>
+          </div>
+          <div class="cap-grid" id="modelCapabilityGrid"></div>
+          <div class="cap-notes" id="modelCapabilityNotes" hidden></div>
+        </div>
+        <div class="field media-cache-card" id="mediaCacheCard">
+          <div class="cap-card-head">
+            <span class="field-label">多模态媒体缓存与隐私</span>
+            <button type="button" class="btn btn-s btn-sm" id="mediaCacheClearBtn">清理缓存</button>
+          </div>
+          <small id="mediaCacheStatus" role="status">正在统计缩略图与视频抽帧缓存…</small>
+          <small class="mc-privacy-note">本地缩略图与抽帧 72 小时自动过期；Gemini Files API 上传的大视频/音频在云端 48 小时后自动销毁。</small>
+        </div>
+        <div class="field account-proxy-card" id="accountProxyGroup" hidden>
+          <div class="account-proxy-head">
+            <label class="field-label" for="accountProxyMode" id="accountProxyLabel">账号网络代理（Antigravity / Codex / Claude）</label>
+            <button type="button" class="btn btn-s" id="accountProxySyncBtn">同步本机代理</button>
+          </div>
+          <select id="accountProxyMode" aria-labelledby="accountProxyLabel">
+            <option value="system">自动同步本机代理（Clash / v2rayN / 系统代理）</option>
+            <option value="custom">自定义代理地址</option>
+            <option value="direct">直连（不使用代理）</option>
+          </select>
+          <div class="account-proxy-custom" id="accountProxyCustomRow" hidden>
+            <input type="text" id="accountProxyUrl" placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:10808" autocomplete="off" spellcheck="false" aria-label="账号代理地址">
+            <button type="button" class="btn btn-s" id="accountProxySaveBtn">应用</button>
+          </div>
+          <small id="accountProxyStatus" role="status">正在检测本机代理…</small>
+        </div>
+      </div>
+    </div>
+
+    <div class="block settings-card" id="settings-scan" hidden>
+      <div class="block-body">
+        <h4 class="settings-section-title" data-i18n="scan_target">扫描目标</h4>
+        <div class="field">
+          <label class="field-label" for="targetUrl" data-i18n="target_url">目标 URL</label>
+          <input type="text" id="targetUrl" placeholder="http://127.0.0.1:8080">
+          <p class="field-hint" data-i18n="scope_mode">目标范围不受主机白名单限制，仅检查 URL 格式。</p>
+        </div>
+        <div class="row">
+          <div class="field"><label class="field-label" for="maxSteps" data-i18n="max_steps">最大步骤</label><input type="number" id="maxSteps" value="20" min="1" max="100"></div>
+          <div class="field"><label class="field-label" for="playbookSelect" data-i18n="playbook">技能</label><select id="playbookSelect"><option value="" data-i18n="ai_driven">AI 驱动</option></select><div class="skill-desc" id="skillDesc"></div></div>
+        </div>
+        <div class="field"><label class="field-label" for="proxyUrl" data-i18n="proxy">代理</label><input type="text" id="proxyUrl" placeholder="Proxy (Burp/ZAP)"></div>
+        <button class="btn btn-p" id="startScanBtn"><span class="settings-action-play" aria-hidden="true"></span> <span data-i18n="start_scan">开始扫描</span></button>
+        <button class="btn btn-d" id="stopBtn" style="display:none;margin-top:6px"><span class="settings-action-stop" aria-hidden="true"></span> <span data-i18n="stop">停止</span></button>
+      </div>
+    </div>
+
+    <div class="block settings-card" id="settings-windows" hidden>
+      <div class="block-body" id="settingsWindowsBody">
+        <h4 class="settings-section-title">Windows 桌面与系统集成</h4>
+      </div>
+    </div>
+  </div>
+  </div>
+</aside>
+
+<!-- ═══ Report Modal ═══ -->
+<div class="modal-overlay" id="reportOverlay" style="display:none">
+  <div class="modal">
+    <div class="modal-hdr report-hdr">
+      <div>
+        <h3 data-i18n="report_title">漏洞报告</h3>
+        <div class="report-meta" id="reportMeta">--</div>
+      </div>
+      <div class="report-actions">
+        <button class="btn btn-s btn-sm" id="exportJsonBtn">JSON</button>
+        <button class="btn btn-s btn-sm" id="exportMdBtn">Markdown</button>
+      </div>
+      <button class="modal-close" id="reportClose">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="reportStats" class="report-stats"></div>
+      <div id="reportFilters" class="report-filters"></div>
+      <div id="reportSummary" class="report-summary" style="display:none"></div>
+      <div id="reportVulns"></div>
+    </div>
+  </div>
+</div>
+
+<div class="tool-confirm-overlay" id="toolConfirmOverlay" style="display:none">
+  <div class="tool-confirm">
+    <div class="tool-confirm-hdr">
+      <div>
+        <h3 id="toolConfirmTitle">确认运行工具</h3>
+        <div class="tool-confirm-sub" id="toolConfirmSub">--</div>
+      </div>
+      <button class="tool-confirm-close" id="toolConfirmClose" type="button" aria-label="关闭">&times;</button>
+    </div>
+    <div class="tool-confirm-body">
+      <div class="tool-confirm-grid">
+        <div><span>目标</span><strong id="toolConfirmTarget">--</strong></div>
+        <div><span>影响范围</span><strong id="toolConfirmImpact">--</strong></div>
+        <div><span>代理</span><strong id="toolConfirmProxy">--</strong></div>
+      </div>
+      <div class="tool-confirm-warn" id="toolConfirmWarn"></div>
+    </div>
+    <div class="tool-confirm-actions">
+      <button class="btn btn-s btn-sm" id="toolConfirmCancel" type="button">取消</button>
+      <button class="btn btn-p btn-sm" id="toolConfirmRun" type="button">确认运行</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Command Palette (⌘K) ═══ -->
+<div class="cmdk-overlay" id="cmdkOverlay" hidden>
+  <div class="cmdk" role="dialog" aria-modal="true" aria-label="命令面板">
+    <div class="cmdk-search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input id="cmdkInput" type="text" role="combobox" aria-controls="cmdkList" aria-autocomplete="list" aria-expanded="false" placeholder="搜索命令…" autocomplete="off" spellcheck="false">
+      <button class="cmdk-esc" id="cmdkClose" type="button" aria-label="关闭命令面板">Esc</button>
+    </div>
+    <div class="cmdk-list" id="cmdkList" role="listbox"></div>
+    <div class="cmdk-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+      <span><kbd>↩</kbd> 执行</span>
+      <span><kbd>/</kbd> 输入框内命令</span>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toastContainer" role="status" aria-live="polite" aria-atomic="false"></div>
+<div class="sr-only-live" id="srLiveStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+<dialog class="workspace-dialog" id="workspaceDialog" aria-labelledby="workspaceDialogTitle"></dialog>
+<input type="file" id="skillImportInput" accept=".json,application/json" hidden>
+<script src="/static/intent.js?v=20261215-cu2"></script>
+<script src="/static/vendor/katex/katex.min.js?v=math1"></script>
+<script src="/static/markdown.js?v=20261216-md1"></script>
+<script src="/static/harness.js?v=20261218-fix138"></script>
+<script src="/static/code-viewer.js?v=20261218-fix138"></script>
+<script src="/static/chat.js?v=20261217-ctx1"></script>
+<script src="/static/computer-use.js?v=20261218-fix138"></script>
+<script src="/static/browser-pane.js?v=20261216-browser1"></script>
+<script src="/static/subagents-pane.js?v=20261217-flow"></script>
+<script src="/static/vt-screen.js?v=20261212-perf4"></script>
+<script src="/static/terminal.js?v=20261214-workspace4"></script>
+<script src="/static/files.js?v=20261217-mm4"></script>
+<script src="/static/history-rail.js?v=20261217-mm4"></script>
+<script src="/static/codex-account.js?v=20261214-fix2"></script>
+<script src="/static/claude-account.js?v=20261214-claude1"></script>
+<script src="/static/accounts.js?v=20261215-compact2"></script>
+<script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
+<script src="/static/app.js?v=20261218-fix138"></script>
+<script src="/static/history.js?v=20261209-win32"></script>
+<script src="/static/longform.js?v=20261217-ctx1"></script>
+<script src="/static/artifacts.js?v=20261216-md1"></script>
+<script src="/static/workspace.js?v=20261214-workspace4"></script>
+  <!-- File drop overlay -->
+  <div class="file-drop-overlay" id="fileDropOverlay">
+    <div class="file-drop-hint">
+      <div class="file-drop-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+      </div>
+      <div class="drop-label" data-i18n="drop_hint">释放文件以上传分析</div>
+      <div class="drop-sub" data-i18n="drop_sub">支持图片、视频、文档、代码等</div>
+    </div>
+  </div>
+<script src="/static/studio.js?v=20261216-closefix"></script>
+<script src="/static/folders.js?v=20261216-pill1"></script>
+<script src="/static/win-control.js?v=20261214-workspace4"></script>
+<script src="/static/settings-model.js?v=20261213-1"></script>
+<script src="/static/settings-select.js?v=20261214-workspace4"></script>
+<script src="/static/prompt-library.js?v=20261215-clear"></script>
+<script src="/static/desktop-options.js?v=1"></script>
+<script src="/static/office.js?v=20261214-exp1"></script>
+</body>
+</html>

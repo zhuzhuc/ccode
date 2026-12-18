@@ -1,0 +1,3295 @@
+/* Split-screen Code Viewer, inline diff review, and Composer Model/Mode picker. */
+(function setupCodeViewer() {
+  if (typeof document === 'undefined' || !document.addEventListener) return;
+  const escHtml = globalThis.CCodeUtils?.esc || (typeof escapeStepHtml === 'function' ? escapeStepHtml : (s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))));
+  const copyIconSvg = (typeof harnessIcons !== 'undefined' && harnessIcons.copy) || '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>';
+  const CV_CHUNK_SIZE = 80;
+  const REVIEW_CACHE_TTL_MS = 4000;
+
+  const openTabs = [];
+  let activeTabPath = null;
+  let wrapLines = false;
+  let diffMode = false;
+  let splitDiff = false;
+  let editMode = false;
+  let fileBrowserOpen = (() => {
+    try {
+      const saved = localStorage.getItem('ccode.cv.tree_open');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {}
+    return typeof window === 'undefined' ? true : window.innerWidth >= 1060;
+  })();
+  let inspectOpen = false;
+  let searchOpen = false;
+  let searchMatches = [];
+  let searchIndex = -1;
+  let pendingReviewCache = null;
+  let reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
+  const treeCache = new Map();
+  const expandedDirs = new Set();
+  let treeRoot = '';
+  let treeRootName = '';
+  let treeFilterQuery = '';
+  let treeFilterResults = null;
+  let treeFilterTimer = 0;
+  let treeFilterSeq = 0;
+
+  let treeLocation = '', treeVersion = 0, treeConversation;
+  function changeTreeSource(location) {
+    treeVersion++;
+    treeConversation = conversationId;
+    treeLocation = location;
+    treeRoot = treeRootName = treeFilterQuery = '';
+    treeFilterResults = null;
+    clearTimeout(treeFilterTimer);
+    treeFilterSeq++;
+    expandedDirs.clear();
+    treeCache.clear();
+    const search = document.getElementById('cvtSearchInput');
+    if (search) search.value = '';
+    document.getElementById('cvtTree')?.replaceChildren();
+    const back = document.getElementById('cvtBackProject');
+    if (back) back.hidden = !location;
+  }
+
+  window.ccodeResetChatTree = () => {
+    if (treeConversation === conversationId) return;
+    if (treeLocation) closeViewer();
+    changeTreeSource('');
+  };
+
+  window.ccodeProjectChanged = () => {
+    if (treeLocation) return;
+    changeTreeSource('');
+    const pane = document.getElementById('codeViewerPane');
+    if (pane && !pane.hidden && fileBrowserOpen) pane._loadFileBrowser?.();
+  };
+
+  window.ccodeRevealChatEntry = async (location, name) => {
+    const pane = ensurePane();
+    if (!pane) return;
+    changeTreeSource(location);
+    const version = treeVersion;
+    try {
+      const entries = await pane._fetchTreeDir('');
+      if (version !== treeVersion) return;
+      const item = entries.find(e => e.name === name);
+      if (!item) throw Error(lang === 'zh' ? '未找到该条目，请重新查看目录。' : 'Entry not found. Refresh the directory.');
+      if (item.kind === 'dir') {
+        await pane._fetchTreeDir(item.path);
+        if (version !== treeVersion) return;
+        expandedDirs.add(item.path);
+      }
+      if (typeof closeRightbar === 'function') closeRightbar();
+      if (window.innerWidth <= 1100) document.querySelector('.app')?.classList.add('sidebar-hidden');
+      fileBrowserOpen = true;
+      pane.hidden = false;
+      pane.classList.add('has-tree');
+      pane.querySelector('#cvFileDrawer').hidden = false;
+      pane.querySelector('#cvFilesBtn').classList.add('is-on');
+      document.body.classList.add('code-viewer-open');
+      if (!openTabs.length) {
+        renderTerminalOnlyHeader(pane);
+        pane.querySelector('#cvLines').textContent = lang === 'zh' ? '单击文件预览内容' : 'Select a file to preview';
+      }
+      pane._renderTreeView();
+      const node = [...pane.querySelectorAll('[data-tree-path]')].find(el => el.dataset.treePath === item.path);
+      node?.classList.add('is-active');
+      node?.scrollIntoView({block:'nearest'});
+      if (item.kind === 'file') await openFile(item.full_path, {treeVersion:version});
+    } catch (error) {
+      if (version === treeVersion) {
+        toast(error.message, 'err');
+        changeTreeSource('');
+        if (!pane.hidden) pane._loadFileBrowser();
+      }
+    }
+  };
+
+  function normalizeTreeRelPath(fullOrRel, rootPath) {
+    const norm = s => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const p = norm(fullOrRel);
+    const r = norm(rootPath);
+    if (!p) return '';
+    if (r) {
+      const pLow = p.toLowerCase();
+      const rLow = r.toLowerCase();
+      if (pLow === rLow) return '';
+      if (pLow.startsWith(rLow + '/')) return p.slice(r.length + 1);
+    }
+    return p.replace(/^\/+/, '');
+  }
+
+  function ancestorDirsOf(relPath) {
+    const parts = String(relPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+    const out = [];
+    for (let i = 0; i < parts.length - 1; i++) {
+      out.push(parts.slice(0, i + 1).join('/'));
+    }
+    return out;
+  }
+
+  function invalidateReviewCache() {
+    reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
+  }
+
+  function confirmDiscard(tab) {
+    if (!tab?.dirty) return true;
+    return confirm(lang === 'zh' ? `${tab.name} 有未保存的修改，确定放弃吗？` : `${tab.name} has unsaved changes. Discard them?`);
+  }
+
+  function restoreRightbarBody() {
+    const rb = document.getElementById('rightbar');
+    const drawer = document.getElementById('cvInspectDrawer');
+    const body = drawer?.querySelector('.rb-body');
+    if (rb && body) rb.appendChild(body);
+  }
+
+  function setInspectOpen(next) {
+    const pane = document.getElementById('codeViewerPane');
+    const drawer = pane?.querySelector('#cvInspectDrawer');
+    const btn = pane?.querySelector('#cvInspectBtn');
+    const rb = document.getElementById('rightbar');
+    inspectOpen = !!next;
+    if (btn) btn.classList.toggle('is-on', inspectOpen);
+    if (!pane || !drawer) return;
+    pane.classList.toggle('is-inspect', inspectOpen);
+    drawer.hidden = !inspectOpen;
+    if (inspectOpen) {
+      window.CcodeArtifacts?.render();
+      const body = rb?.querySelector('.rb-body');
+      if (body) drawer.appendChild(body);
+    } else {
+      restoreRightbarBody();
+    }
+  }
+
+  function findSavedDiff(filePath) {
+    if (!filePath || typeof chatHistory === 'undefined' || !Array.isArray(chatHistory)) return '';
+    for (let i = chatHistory.length - 1; i >= 0; i--) {
+      const changes = chatHistory[i]?.activity?.changes || [];
+      const match = changes.find(c => c.path === filePath || c.name === filePath || (c.path && filePath.endsWith('/' + c.name)));
+      if (match?.diff) return match.diff;
+    }
+    return '';
+  }
+
+  function runCommandForFile(tab) {
+    if (!tab?.path) return '';
+    const ext = String(tab.name || '').split('.').pop().toLowerCase();
+    const quoted = '"' + String(tab.path).replace(/"/g, '\\"') + '"';
+    const isWin = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+    if (['cpp', 'cc', 'cxx'].includes(ext)) {
+      return isWin
+        ? `g++ -std=c++17 ${quoted} -o "$env:TEMP\\ccode_run.exe"; if ($LASTEXITCODE -eq 0) { & "$env:TEMP\\ccode_run.exe" }`
+        : `g++ -std=c++17 ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
+    }
+    if (ext === 'c') {
+      return isWin
+        ? `cc ${quoted} -o "$env:TEMP\\ccode_run.exe"; if ($LASTEXITCODE -eq 0) { & "$env:TEMP\\ccode_run.exe" }`
+        : `cc ${quoted} -o /tmp/ccode_run && /tmp/ccode_run`;
+    }
+    if (ext === 'py') return isWin ? `python ${quoted}` : `python3 ${quoted}`;
+    if (['js', 'mjs'].includes(ext)) return `node ${quoted}`;
+    if (ext === 'ps1') return `powershell -ExecutionPolicy Bypass -File ${quoted}`;
+    if (ext === 'sh') return `bash ${quoted}`;
+    return '';
+  }
+
+  function ensurePane() {
+    let pane = document.getElementById('codeViewerPane');
+    if (pane) return pane;
+    const host = document.querySelector('.app-body') || document.querySelector('.app');
+    if (!host) return null;
+    pane = document.createElement('aside');
+    pane.id = 'codeViewerPane';
+    pane.className = 'code-viewer no-wrap';
+    pane.setAttribute('aria-label', 'Code viewer');
+    pane.hidden = true;
+    const savedWidth = (() => { try { return localStorage.getItem('ccode.cv.width'); } catch { return ''; } })();
+    if (savedWidth) pane.style.setProperty('--cv-w', savedWidth);
+    const savedTreeW = (() => { try { return localStorage.getItem('ccode.cv.tree_w'); } catch { return ''; } })();
+    if (savedTreeW) pane.style.setProperty('--cv-tree-w', savedTreeW);
+    const isWinMod = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+    const modKey = isWinMod ? 'Ctrl+' : '⌘';
+    const zh = typeof lang === 'undefined' || lang === 'zh';
+    pane.innerHTML =
+      '<div class="cv-resizer-x" id="cvResizerX" title="拖动调整宽度"></div>' +
+      '<div class="cv-workbench">' +
+        '<aside class="cv-tree-pane" id="cvFileDrawer" aria-label="' + (zh ? '项目文件树' : 'Project file explorer') + '"' + (fileBrowserOpen ? '' : ' hidden') + '>' +
+          '<div class="cvt-head">' +
+            '<span class="cvt-root-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>' +
+            '<span class="cvt-root-name" id="cvtRootName">' + (zh ? '项目文件' : 'EXPLORER') + '</span>' +
+            '<div class="cvt-actions">' +
+              '<button type="button" class="cvt-act" id="cvtRevealBtn" title="' + (zh ? '定位当前打开的文件' : 'Reveal active file') + '" aria-label="定位当前文件"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>' +
+              '<button type="button" class="cvt-act" id="cvtCollapseBtn" title="' + (zh ? '全部折叠' : 'Collapse all folders') + '" aria-label="全部折叠"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>' +
+              '<button type="button" class="cvt-act" id="cvtRefreshBtn" title="' + (zh ? '刷新文件树' : 'Refresh tree') + '" aria-label="刷新文件树"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cvt-search-wrap">' +
+            '<svg class="cvt-search-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+            '<input type="search" class="cvt-search" id="cvtSearchInput" placeholder="' + (zh ? '筛选文件…' : 'Filter files…') + '" autocomplete="off" spellcheck="false" aria-label="筛选项目文件" />' +
+          '</div>' +
+          '<div class="cvt-tree" id="cvtTree" role="tree"></div>' +
+          '<div class="cvt-resizer-x" id="cvtResizerX" title="拖动调整文件树宽度"></div>' +
+        '</aside>' +
+        '<div class="cv-editor-col">' +
+          '<div class="cv-tabbar">' +
+            '<div class="cv-tabs" id="cvTabs" role="tablist"></div>' +
+            '<div class="cv-win-actions">' +
+              '<button type="button" class="cv-btn' + (fileBrowserOpen ? ' is-on' : '') + '" id="cvFilesBtn" title="' + (zh ? '显示 / 隐藏文件树' : 'Toggle file tree') + '" aria-label="切换文件树"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvInspectBtn" title="产物与来源" aria-label="产物与来源"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvSearchBtn" title="查找 / 跳转行 (' + modKey + 'F)" aria-label="查找"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvTermToggleBtn" title="切换终端 (' + modKey + 'J)" aria-label="切换终端"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvExpandBtn" title="切换宽屏视图" aria-label="切换宽屏视图"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvCloseBtn" title="关闭代码视图" aria-label="关闭代码视图">×</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-inspect-drawer" id="cvInspectDrawer" hidden></div>' +
+          '<div class="cv-search-bar" id="cvSearchBar" hidden>' +
+            '<input type="text" class="cv-search-input" id="cvSearchInput" placeholder="查找文本，或输入 :行号 跳转…" aria-label="查找或跳转行" />' +
+            '<span class="cv-search-count" id="cvSearchCount">0/0</span>' +
+            '<button type="button" class="cv-btn" id="cvSearchPrev" title="上一个">↑</button>' +
+            '<button type="button" class="cv-btn" id="cvSearchNext" title="下一个">↓</button>' +
+            '<button type="button" class="cv-btn" id="cvSearchClose" title="关闭查找">×</button>' +
+          '</div>' +
+          '<div class="cv-subbar">' +
+            '<div class="cv-breadcrumbs" id="cvBreadcrumbs"></div>' +
+            '<div class="cv-toolbar">' +
+              '<button type="button" class="cv-pill-btn" id="cvMentionBtn" title="引用当前文件或选中行到对话（Shift+点击行号可选多行）" aria-label="引用到对话">@ 引用</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvRunBtn" hidden title="在终端运行" aria-label="在终端运行">▶ 运行</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvDiffBtn" hidden title="查看变更 Diff" aria-label="查看变更 Diff">Diff</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvSplitDiffBtn" hidden title="切换分栏 Diff" aria-label="切换分栏 Diff">分栏</button>' +
+              '<button type="button" class="cv-pill-btn is-accept" id="cvAcceptBtn" hidden title="接受此文件变更" aria-label="接受此文件变更">采用</button>' +
+              '<button type="button" class="cv-pill-btn is-revert" id="cvRevertBtn" hidden title="撤销此文件变更" aria-label="撤销此文件变更">撤销</button>' +
+              '<div class="cv-md-seg" id="cvMdModeGroup" role="group" aria-label="' + (zh ? 'Markdown 视图模式' : 'Markdown view mode') + '" hidden>' +
+                '<button type="button" class="cv-md-seg-btn" id="cvMdPreviewBtn" title="' + (zh ? '渲染预览 Markdown 文档' : 'Rendered Markdown preview') + '">' + (zh ? '预览' : 'Preview') + '</button>' +
+                '<button type="button" class="cv-md-seg-btn" id="cvMdSourceBtn" title="' + (zh ? '查看 Markdown 源码与行号' : 'Raw Markdown source') + '">' + (zh ? '源码' : 'Source') + '</button>' +
+              '</div>' +
+              '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="' + (zh ? '编辑文件 (或双击代码行)' : 'Edit file (or double-click code)') + '" aria-label="编辑文件">' + (zh ? '编辑' : 'Edit') + '</button>' +
+              '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="' + (zh ? '保存' : 'Save') + ' (' + modKey + 'S)" aria-label="保存">' + (zh ? '保存' : 'Save') + '</button>' +
+              '<button type="button" class="cv-pill-btn is-discard" id="cvDiscardBtn" hidden title="' + (zh ? '放弃未保存的修改' : 'Discard unsaved changes') + '" aria-label="放弃修改">' + (zh ? '放弃' : 'Discard') + '</button>' +
+              '<button type="button" class="cv-btn" id="cvCopyBtn" title="复制文件内容" aria-label="复制文件内容">' + copyIconSvg + '</button>' +
+              '<button type="button" class="cv-btn" id="cvReloadBtn" title="刷新文件" aria-label="刷新文件"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+              '<button type="button" class="cv-btn" id="cvWrapBtn" title="自动换行" aria-label="自动换行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-code-scroll" id="cvCodeScroll">' +
+            '<div class="cv-lines" id="cvLines"></div>' +
+            '<div class="cv-edit-stage" id="cvEditStage" hidden>' +
+              '<div class="cv-edit-gutter" id="cvEditGutter" aria-hidden="true"></div>' +
+              '<div class="cv-edit-wrap" id="cvEditWrap">' +
+                '<pre class="cv-edit-hl" id="cvEditHl" aria-hidden="true"><code id="cvEditHlCode"></code></pre>' +
+                '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-statusbar" id="cvStatusBar">' +
+            '<span class="cv-sb-lang" id="cvSbLang">—</span>' +
+            '<span class="cv-sb-lines" id="cvSbLines">0</span>' +
+            '<button type="button" class="cv-sb-pos" id="cvSbPos" title="跳转到指定行">' + (lang === 'zh' ? '行 1' : 'Ln 1') + '</button>' +
+            '<span class="cv-sb-state" id="cvSbState" hidden></span>' +
+            '<select class="cv-sb-theme" id="cvSbThemeSelect" title="' + (zh ? '切换代码高亮主题' : 'Code syntax theme') + '" aria-label="' + (zh ? '代码配色主题' : 'Code theme') + '"></select>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    pane.classList.toggle('has-tree', fileBrowserOpen);
+    host.appendChild(pane);
+    const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
+    if (sbThemeSel && Array.isArray(window.CCodeCodeThemes)) {
+      const curCodeTheme = document.body.dataset.codeTheme || 'auto';
+      for (const th of window.CCodeCodeThemes) {
+        const opt = document.createElement('option');
+        opt.value = th.id;
+        opt.textContent = zh ? th.name : th.nameEn;
+        sbThemeSel.appendChild(opt);
+      }
+      sbThemeSel.value = curCodeTheme;
+      sbThemeSel.addEventListener('change', () => window.ccodeApplyCodeTheme?.(sbThemeSel.value));
+    }
+
+    function formatLineCitation(relPath, startLine = 0, endLine = 0) {
+      const clean = String(relPath || '').trim();
+      if (!clean) return '';
+      const a = Number(startLine) || 0;
+      const b = Number(endLine) || 0;
+      if (a > 0 && b > 0 && a !== b) {
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        return `@${clean}#L${lo}-L${hi}`;
+      }
+      if (a > 0) return `@${clean}#L${a}`;
+      return `@${clean}`;
+    }
+
+    let selAnchorLine = 0;
+    let selStartLine = 0;
+    let selEndLine = 0;
+
+    function updateMentionBtnLabel() {
+      const btn = pane.querySelector('#cvMentionBtn');
+      if (!btn) return;
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      if (selStartLine > 0 && selEndLine > 0 && selStartLine !== selEndLine) {
+        btn.textContent = `@ L${selStartLine}-L${selEndLine}`;
+      } else if (selStartLine > 0) {
+        btn.textContent = `@ L${selStartLine}`;
+      } else {
+        btn.textContent = zhLoc ? '@ 引用' : '@ Cite';
+      }
+      const posEl = pane.querySelector('#cvSbPos');
+      if (posEl) {
+        if (selStartLine > 0 && selEndLine > 0 && selStartLine !== selEndLine) {
+          const cnt = selEndLine - selStartLine + 1;
+          posEl.textContent = zhLoc ? `L${selStartLine}–L${selEndLine}（已选 ${cnt} 行）` : `Ln ${selStartLine}-${selEndLine} (${cnt} selected)`;
+        } else if (selStartLine > 0) {
+          posEl.textContent = zhLoc ? `行 ${selStartLine}` : `Ln ${selStartLine}`;
+        } else {
+          posEl.textContent = zhLoc ? '跳转行…' : 'Go to line…';
+        }
+      }
+    }
+
+    pane.querySelector('#cvSbPos')?.addEventListener('click', () => {
+      const bar = pane.querySelector('#cvSearchBar');
+      const inp = pane.querySelector('#cvSearchInput');
+      if (bar && inp) {
+        bar.hidden = false;
+        inp.value = ':';
+        inp.focus();
+        inp.setSelectionRange(1, 1);
+      }
+    });
+
+    function applyLineSelection(start, end) {
+      selStartLine = start > 0 ? Math.min(start, end || start) : 0;
+      selEndLine = start > 0 ? Math.max(start, end || start) : 0;
+      linesHost.querySelectorAll('.cv-line.is-selected').forEach(el => el.classList.remove('is-selected'));
+      if (selStartLine > 0) {
+        linesHost.querySelectorAll('.cv-line[data-line]').forEach(el => {
+          const ln = Number(el.dataset.line || 0);
+          if (ln >= selStartLine && ln <= selEndLine) el.classList.add('is-selected');
+        });
+      }
+      updateMentionBtnLabel();
+    }
+
+    // Single delegated click listener for single/Shift+range line selection and quote-to-composer.
+    const linesHost = pane.querySelector('#cvLines');
+    linesHost.addEventListener('click', ev => {
+      const row = ev.target.closest('.cv-line');
+      if (!row || !linesHost.contains(row)) return;
+      const ln = Number(row.dataset.line || 0);
+      if (ln > 0) {
+        if (ev.shiftKey && selAnchorLine > 0) {
+          applyLineSelection(selAnchorLine, ln);
+        } else {
+          selAnchorLine = ln;
+          applyLineSelection(ln, ln);
+        }
+      }
+      if (ev.target.closest('.cv-ln-add')) {
+        const current = openTabs.find(t => t.path === activeTabPath);
+        if (current && ln > 0 && typeof quoteToComposer === 'function') {
+          const lineText = current._lines ? (current._lines[ln - 1] ?? '') : (row.querySelector('.cv-code')?.textContent || '');
+          quoteToComposer(`${current.name}#L${ln}: ${lineText}`);
+        }
+      }
+    });
+
+    linesHost.addEventListener('dblclick', ev => {
+      if (diffMode || ev.target.closest('.cv-ln-add')) return;
+      const row = ev.target.closest('.cv-line');
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!row || !current || current.kind !== 'text' || current.truncated || current.virtual) return;
+      const ln = Number(row.dataset.line || selStartLine || 1);
+      editMode = true;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab({ focusLine: ln });
+    });
+
+    pane.querySelector('#cvMentionBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      const root = window.ccodeFolderPath?.() || '';
+      const rel = normalizeTreeRelPath(current.path, root) || current.name;
+      const cite = formatLineCitation(rel, selStartLine, selEndLine);
+      if (!cite) return;
+      const inp = document.getElementById('userInput');
+      if (!inp) return;
+      const cur = inp.value || '';
+      const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      inp.value = cur + sep + cite + ' ';
+      inp.focus();
+      if (typeof autosizeComposer === 'function') autosizeComposer();
+      if (typeof updateComposerStatus === 'function') updateComposerStatus();
+      if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 ' : 'Cited ') + cite, 'ok');
+    });
+
+    const CHEV_SVG = '<svg class="cvt-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"/></svg>';
+    const DIR_CLOSED_SVG = '<svg class="cvt-dir-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>';
+    const DIR_OPEN_SVG = '<svg class="cvt-dir-ico is-open" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h9v3H5l-2 9V7Z"/><path d="M5 10h16l-2 9H3l2-9Z"/></svg>';
+    const TREE_EDIT_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+    const NON_EDITABLE_EXTS = new Set([
+      ...IMAGE_EXTS,
+      'pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt',
+      'mp3', 'wav', 'ogg', 'm4a', 'flac', 'mp4', 'webm', 'mov',
+      'zip', '7z', 'rar', 'gz', 'tgz', 'tar', 'bz2', 'xz',
+      'jar', 'whl', 'apk', 'vsix', 'nupkg', 'ipa', 'epub',
+      'exe', 'dll', 'sys', 'so', 'dylib', 'bin', 'dat', 'o', 'obj', 'lib', 'a',
+      'wasm', 'pyc', 'pyo', 'class', 'pdb', 'sqlite', 'sqlite3', 'db',
+      'cat', 'cer', 'der', 'pfx', 'p12', 'ttf', 'otf', 'woff', 'woff2',
+    ]);
+    const isImageName = name => NON_EDITABLE_EXTS.has(String(name || '').split('.').pop().toLowerCase());
+    const isTreePathDirty = relPath => {
+      const target = String(relPath || '').toLowerCase();
+      if (!target) return false;
+      return openTabs.some(t => t.dirty && normalizeTreeRelPath(t.path, treeRoot).toLowerCase() === target);
+    };
+
+    function insertMentionFromTree(relPath) {
+      const inp = document.getElementById('userInput');
+      if (!inp || !relPath) return;
+      const token = '@' + relPath + ' ';
+      const cur = inp.value || '';
+      const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      inp.value = cur + sep + token;
+      inp.focus();
+      if (typeof autosizeComposer === 'function') autosizeComposer();
+      if (typeof updateComposerStatus === 'function') updateComposerStatus();
+      if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 @' : 'Mentioned @') + relPath, 'ok');
+    }
+
+    async function fetchTreeDir(subpath = '', { force = false } = {}) {
+      const version = treeVersion;
+      const key = String(subpath || '');
+      if (!force && treeCache.has(key)) return treeCache.get(key);
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+      const q = new URLSearchParams({ conversation_id: cid });
+      if (treeLocation) q.set('location', treeLocation);
+      if (key) q.set('subpath', key);
+      const r = await fetch('/api/project/tree?' + q.toString());
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      if (version !== treeVersion) throw Error('Stale tree');
+      if (data.root && data.root !== treeRoot) {
+        treeRoot = data.root;
+        treeRootName = data.root_name || data.root.split(/[\\/]/).filter(Boolean).at(-1) || data.root;
+        const rn = pane.querySelector('#cvtRootName');
+        if (rn) { rn.textContent = treeRootName; rn.title = treeRoot; }
+      }
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      treeCache.set(key, entries);
+      return entries;
+    }
+
+    function renderTreeView() {
+      const hostTree = pane.querySelector('#cvtTree');
+      if (!hostTree) return;
+      const activeRel = normalizeTreeRelPath(activeTabPath, treeRoot);
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+
+      if (treeFilterQuery) {
+        const list = Array.isArray(treeFilterResults) ? treeFilterResults : [];
+        if (!list.length) {
+          hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '未找到匹配文件' : 'No matching files') + '</div>';
+          return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const item of list) {
+          const dirty = isTreePathDirty(item.path);
+          const row = document.createElement('div');
+          row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '') + (dirty ? ' is-dirty' : '');
+          row.setAttribute('role', 'treeitem');
+          row.dataset.treePath = item.path;
+          row.style.setProperty('--depth', '0');
+          row.innerHTML =
+            '<button type="button" class="cvt-row-btn" title="' + escHtml(item.path) + '">' +
+              changeFileIcon(item.name) +
+              '<span class="cvt-label-wrap"><span class="cvt-name">' + escHtml(item.name) + '</span>' +
+              (item.dir && item.dir !== '.' ? '<span class="cvt-sub">' + escHtml(item.dir) + '</span>' : '') + '</span>' +
+              (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
+            '</button>' +
+            (isImageName(item.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
+            '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+          row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(item.full_path || item.path));
+          row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(item.full_path || item.path, { edit: true }); });
+          row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(item.path); });
+          frag.appendChild(row);
+        }
+        hostTree.replaceChildren(frag);
+        return;
+      }
+
+      const rootEntries = treeCache.get('');
+      if (!rootEntries) {
+        hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '正在加载文件树…' : 'Loading workspace tree…') + '</div>';
+        return;
+      }
+      if (!rootEntries.length) {
+        hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '当前目录为空' : 'Directory is empty') + '</div>';
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      const renderLevel = (entries, depth) => {
+        for (const entry of entries) {
+          const isDir = entry.kind === 'dir';
+          const isOpen = isDir && expandedDirs.has(entry.path);
+          const isActive = !isDir && activeRel && entry.path.toLowerCase() === activeRel.toLowerCase();
+          const row = document.createElement('div');
+          row.className = 'cvt-node ' + (isDir ? 'is-dir' : 'is-file') + (isOpen ? ' is-open' : '') + (isActive ? ' is-active' : '');
+          row.setAttribute('role', 'treeitem');
+          if (isDir) row.setAttribute('aria-expanded', String(isOpen));
+          row.dataset.treePath = entry.path;
+          row.style.setProperty('--depth', String(depth));
+          if (isDir) {
+            row.innerHTML =
+              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+                (entry.has_children === false ? '<span class="cvt-chev-spacer"></span>' : CHEV_SVG) +
+                (isOpen ? DIR_OPEN_SVG : DIR_CLOSED_SVG) +
+                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+              '</button>';
+            row.querySelector('.cvt-row-btn').addEventListener('click', async () => {
+              if (expandedDirs.has(entry.path)) {
+                expandedDirs.delete(entry.path);
+                renderTreeView();
+                return;
+              }
+              expandedDirs.add(entry.path);
+              if (!treeCache.has(entry.path)) {
+                row.classList.add('is-loading');
+                try { await fetchTreeDir(entry.path); } catch {}
+                row.classList.remove('is-loading');
+              }
+              renderTreeView();
+            });
+            frag.appendChild(row);
+            if (isOpen) {
+              const children = treeCache.get(entry.path);
+              if (Array.isArray(children) && children.length) {
+                renderLevel(children, depth + 1);
+              }
+            }
+          } else {
+            const dirty = isTreePathDirty(entry.path);
+            if (dirty) row.classList.add('is-dirty');
+            row.innerHTML =
+              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+                '<span class="cvt-chev-spacer"></span>' +
+                changeFileIcon(entry.name) +
+                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+                (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
+              '</button>' +
+              (isImageName(entry.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
+              '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+            row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path, {treeVersion}));
+            row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(entry.full_path || entry.path, {treeVersion, edit: true}); });
+            row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
+            frag.appendChild(row);
+          }
+        }
+      };
+      renderLevel(rootEntries, 0);
+      hostTree.replaceChildren(frag);
+    }
+
+    async function loadFileBrowser({ force = false } = {}) {
+      try {
+        if (force) treeCache.clear();
+        await fetchTreeDir('', { force });
+        // Re-fetch any currently expanded folders when force-refreshing
+        if (force && expandedDirs.size) {
+          for (const dir of [...expandedDirs]) {
+            try { await fetchTreeDir(dir, { force: true }); } catch { expandedDirs.delete(dir); }
+          }
+        }
+        renderTreeView();
+      } catch {
+        const hostTree = pane.querySelector('#cvtTree');
+        if (hostTree) hostTree.innerHTML = '<div class="cvt-empty">' + (lang === 'zh' ? '无法读取项目目录' : 'Failed to load workspace') + '</div>';
+      }
+    }
+
+    async function revealActiveInTree({ scroll = true } = {}) {
+      if (!activeTabPath) return;
+      if (treeLocation && !activeTabPath.startsWith(treeRoot + (treeRoot.includes('\\') ? '\\' : '/'))) return;
+      if (!treeCache.has('')) {
+        try { await fetchTreeDir(''); } catch { return; }
+      }
+      const rel = normalizeTreeRelPath(activeTabPath, treeRoot);
+      if (!rel) return;
+      for (const dir of ancestorDirsOf(rel)) {
+        expandedDirs.add(dir);
+        if (!treeCache.has(dir)) {
+          try { await fetchTreeDir(dir); } catch { break; }
+        }
+      }
+      renderTreeView();
+      if (scroll) {
+        const activeNode = [...pane.querySelectorAll('#cvtTree .cvt-node.is-file')]
+          .find(n => (n.dataset.treePath || '').toLowerCase() === rel.toLowerCase());
+        activeNode?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    pane._fetchTreeDir = fetchTreeDir;
+    const back = document.createElement('button');
+    back.id = 'cvtBackProject';
+    back.type = 'button';
+    back.hidden = true;
+    back.textContent = zh ? '← 返回项目' : '← Project';
+    back.onclick = () => { changeTreeSource(''); loadFileBrowser(); };
+    pane.querySelector('.cvt-head').after(back);
+    pane._loadFileBrowser = loadFileBrowser;
+    pane._revealActiveInTree = revealActiveInTree;
+    pane._renderTreeView = renderTreeView;
+
+    // Resizer for the File Tree width
+    const treeResizer = pane.querySelector('#cvtResizerX');
+    treeResizer?.addEventListener('mousedown', ev => {
+      ev.preventDefault();
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (!drawer) return;
+      const startX = ev.clientX;
+      const startW = drawer.getBoundingClientRect().width;
+      const onMove = moveEv => {
+        const nextW = Math.max(165, Math.min(360, Math.round(startW + (moveEv.clientX - startX))));
+        const px = nextW + 'px';
+        pane.style.setProperty('--cv-tree-w', px);
+        try { localStorage.setItem('ccode.cv.tree_w', px); } catch {}
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+
+    pane.querySelector('#cvtCollapseBtn')?.addEventListener('click', () => {
+      expandedDirs.clear();
+      renderTreeView();
+    });
+    pane.querySelector('#cvtRefreshBtn')?.addEventListener('click', () => loadFileBrowser({ force: true }));
+    pane.querySelector('#cvtRevealBtn')?.addEventListener('click', () => {
+      treeFilterQuery = '';
+      treeFilterResults = null;
+      const si = pane.querySelector('#cvtSearchInput');
+      if (si) si.value = '';
+      revealActiveInTree({ scroll: true });
+    });
+    pane.querySelector('#cvtSearchInput')?.addEventListener('input', ev => {
+      const q = String(ev.target.value || '').trim();
+      treeFilterQuery = q;
+      clearTimeout(treeFilterTimer);
+      if (!q) {
+        treeFilterResults = null;
+        renderTreeView();
+        return;
+      }
+      if (treeLocation) {
+        treeFilterResults = [...treeCache.values()].flat().filter(e => e.kind === 'file' && e.name.toLowerCase().includes(q.toLowerCase()));
+        renderTreeView();
+        return;
+      }
+      const seq = ++treeFilterSeq;
+      treeFilterTimer = setTimeout(async () => {
+        try {
+          const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+          const r = await fetch('/api/project/tree?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q));
+          if (!r.ok || seq !== treeFilterSeq) return;
+          const data = await r.json();
+          if (seq !== treeFilterSeq) return;
+          treeFilterResults = Array.isArray(data.entries) ? data.entries : [];
+          renderTreeView();
+        } catch {}
+      }, 85);
+    });
+
+    let editorLineCount = 0;
+    let editorActiveLine = 1;
+    let editorSearchMatches = [];
+    let editorSearchIndex = -1;
+
+    function detectIndentUnit(text, fileName) {
+      const sample = String(text || '').split('\n').slice(0, 60);
+      let tabs = 0, sp2 = 0, sp4 = 0;
+      for (const line of sample) {
+        if (/^\t+/.test(line)) tabs++;
+        else if (/^ {4}\S/.test(line)) sp4++;
+        else if (/^ {2}\S/.test(line)) sp2++;
+      }
+      if (tabs > sp2 && tabs > sp4) return '\t';
+      if (sp4 > sp2) return '    ';
+      if (sp2 > 0) return '  ';
+      const ext = String(fileName || '').split('.').pop().toLowerCase();
+      return ['py', 'pyi', 'java', 'cs', 'rs', 'php', 'c', 'cpp', 'h', 'hpp'].includes(ext) ? '    ' : '  ';
+    }
+
+    function insertTextWithUndo(editor, text, start, end) {
+      editor.focus();
+      editor.setSelectionRange(start, end);
+      let ok = false;
+      try { ok = document.execCommand('insertText', false, text); } catch {}
+      if (!ok) {
+        editor.setRangeText(text, start, end, 'end');
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+
+    function renderEditorGutter(text, activeLine = 1) {
+      const gutter = pane.querySelector('#cvEditGutter');
+      if (!gutter) return;
+      const lines = String(text || '').split('\n').length;
+      if (lines !== editorLineCount) {
+        editorLineCount = lines;
+        const frag = document.createDocumentFragment();
+        for (let i = 1; i <= lines; i++) {
+          const span = document.createElement('span');
+          span.className = 'cv-eg-ln' + (i === activeLine ? ' is-active' : '');
+          span.textContent = String(i);
+          frag.appendChild(span);
+        }
+        gutter.replaceChildren(frag);
+        editorActiveLine = activeLine;
+        return;
+      }
+      if (activeLine !== editorActiveLine) {
+        gutter.children[editorActiveLine - 1]?.classList.remove('is-active');
+        gutter.children[activeLine - 1]?.classList.add('is-active');
+        editorActiveLine = activeLine;
+      }
+    }
+
+    let editorHlText = null;
+    let editorHlExt = '';
+    function renderEditorHighlight(text, fileName) {
+      const hlCode = pane.querySelector('#cvEditHlCode');
+      const hlPre = pane.querySelector('#cvEditHl');
+      const editor = pane.querySelector('#cvEditor');
+      if (!hlCode || !hlPre) return;
+      const rawName = String(fileName || '');
+      const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : rawName.toLowerCase();
+      const raw = String(text ?? '');
+      if (raw !== editorHlText || ext !== editorHlExt) {
+        editorHlText = raw;
+        editorHlExt = ext;
+        if (raw.length > 350000 || typeof highlightCodeLine !== 'function') {
+          hlCode.textContent = raw + (raw.endsWith('\n') || !raw ? ' ' : '');
+        } else {
+          const lines = raw.split('\n');
+          const html = lines.map(line => (line ? highlightCodeLine(line, ext) : '')).join('\n')
+            + (raw.endsWith('\n') || !raw ? ' ' : '');
+          hlCode.innerHTML = html;
+        }
+      }
+      if (editor) {
+        if (wrapLines) {
+          const sbw = Math.max(0, editor.offsetWidth - editor.clientWidth);
+          hlPre.style.paddingRight = (16 + sbw) + 'px';
+        } else {
+          hlPre.style.paddingRight = '';
+        }
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
+    }
+
+    function syncEditorMeta(current, { savedNotice = false } = {}) {
+      const editor = pane.querySelector('#cvEditor');
+      const sbPos = pane.querySelector('#cvSbPos');
+      const sbLines = pane.querySelector('#cvSbLines');
+      const sbState = pane.querySelector('#cvSbState');
+      const saveBtn = pane.querySelector('#cvSaveBtn');
+      const discardBtn = pane.querySelector('#cvDiscardBtn');
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      if (!editor || !current) return;
+      const val = editor.value;
+      const pos = Math.max(0, editor.selectionStart || 0);
+      const before = val.slice(0, pos);
+      const lastNl = before.lastIndexOf('\n');
+      const ln = before.split('\n').length;
+      const col = pos - lastNl;
+      const total = val.split('\n').length;
+      renderEditorGutter(val, ln);
+      renderEditorHighlight(val, current.name);
+      if (sbLines) sbLines.textContent = zhLoc ? `${total} 行` : `${total} lines`;
+      if (sbPos) sbPos.textContent = zhLoc ? `行 ${ln}, 列 ${col}` : `Ln ${ln}, Col ${col}`;
+      if (sbState) {
+        sbState.hidden = false;
+        sbState.classList.toggle('is-dirty', !!current.dirty);
+        sbState.classList.toggle('is-saved', !current.dirty && savedNotice);
+        sbState.textContent = current.dirty
+          ? (zhLoc ? '未保存' : 'Modified')
+          : savedNotice
+            ? (zhLoc ? '已保存' : 'Saved')
+            : (zhLoc ? '编辑中' : 'Editing');
+      }
+      if (saveBtn) {
+        saveBtn.hidden = false;
+        saveBtn.disabled = !!current.saving;
+        saveBtn.classList.toggle('is-dirty', !!current.dirty);
+        saveBtn.textContent = current.saving
+          ? (zhLoc ? '保存中…' : 'Saving…')
+          : (zhLoc ? '保存' : 'Save');
+      }
+      if (discardBtn) discardBtn.hidden = !current.dirty;
+    }
+
+    function focusEditorLine(lineNum) {
+      const editor = pane.querySelector('#cvEditor');
+      const gutter = pane.querySelector('#cvEditGutter');
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!editor || !current) return;
+      const lines = editor.value.split('\n');
+      const targetLn = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
+      let offset = 0;
+      for (let i = 0; i < targetLn - 1; i++) offset += lines[i].length + 1;
+      editor.focus();
+      editor.setSelectionRange(offset, offset);
+      const lineH = parseFloat(getComputedStyle(editor).lineHeight) || 20.6;
+      const top = Math.max(0, Math.round((targetLn - 5) * lineH));
+      editor.scrollTop = top;
+      if (gutter) gutter.scrollTop = editor.scrollTop;
+      const hlPre = pane.querySelector('#cvEditHl');
+      if (hlPre) {
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
+      syncEditorMeta(current);
+    }
+
+    function discardActiveEdits() {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      const editor = pane.querySelector('#cvEditor');
+      if (!current || !current.dirty) return;
+      if (!confirmDiscard(current)) return;
+      delete current.draftContent;
+      current.dirty = false;
+      if (editor) editor.value = String(current.content || '');
+      const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+      if (activeTabEl) activeTabEl.hidden = true;
+      pane._renderTreeView?.();
+      syncEditorMeta(current);
+      if (typeof toast === 'function') toast(lang === 'zh' ? '已放弃未保存的修改' : 'Discarded unsaved changes', 'inf');
+    }
+
+    async function saveActiveEditor() {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      const editor = pane.querySelector('#cvEditor');
+      if (!current || !editor || current.saving) return;
+      current.saving = true;
+      syncEditorMeta(current);
+      const nextContent = editor.value;
+      try {
+        const r = await fetch('/api/file-save', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: current.path, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
+        });
+        if (!r.ok) {
+          let detail = '';
+          try {
+            const j = await r.json();
+            detail = j?.detail || '';
+          } catch {
+            detail = await r.text().catch(() => '');
+          }
+          throw new Error(detail || ('HTTP ' + r.status));
+        }
+        current.content = nextContent;
+        current._lines = null;
+        current.dirty = current.draftContent != null && current.draftContent !== nextContent;
+        if (!current.dirty) delete current.draftContent;
+        const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+        if (activeTabEl) activeTabEl.hidden = !current.dirty;
+        pane._renderTreeView?.();
+        if (current.path === activeTabPath && !pane.hidden) {
+          if (editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
+          else renderActiveTab();
+        }
+        if (typeof toast === 'function') toast(lang === 'zh' ? '已保存 ' + current.name : 'Saved ' + current.name, 'ok');
+      } catch (err) {
+        if (typeof toast === 'function') toast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err?.message || ''), 'err');
+      } finally {
+        current.saving = false;
+        if (current.path === activeTabPath && editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
+      }
+    }
+
+    pane._saveActiveEditor = saveActiveEditor;
+    pane._isEditMode = () => editMode;
+    pane._focusEditorLine = focusEditorLine;
+    pane._syncEditorMeta = syncEditorMeta;
+
+    function highlightEditorMatch(match, focusEditor = false) {
+      const editor = pane.querySelector('#cvEditor');
+      const gutter = pane.querySelector('#cvEditGutter');
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!editor || !match) return;
+      const lineNum = editor.value.slice(0, match.start).split('\n').length;
+      const lineH = parseFloat(getComputedStyle(editor).lineHeight) || 20.6;
+      editor.scrollTop = Math.max(0, Math.round((lineNum - 5) * lineH));
+      if (gutter) gutter.scrollTop = editor.scrollTop;
+      const hlPre = pane.querySelector('#cvEditHl');
+      if (hlPre) {
+        hlPre.scrollTop = editor.scrollTop;
+        hlPre.scrollLeft = editor.scrollLeft;
+      }
+      if (focusEditor) {
+        editor.focus();
+        editor.setSelectionRange(match.start, match.end);
+        syncEditorMeta(current);
+      } else {
+        renderEditorGutter(editor.value, lineNum);
+      }
+    }
+
+    function applySearch(query) {
+      const linesEl = pane.querySelector('#cvLines');
+      const countEl = pane.querySelector('#cvSearchCount');
+      const editor = pane.querySelector('#cvEditor');
+      if (editMode && editor) {
+        editorSearchMatches = [];
+        editorSearchIndex = -1;
+        const q = String(query || '').trim();
+        if (q.startsWith(':')) {
+          const ln = parseInt(q.slice(1), 10);
+          if (ln > 0) {
+            focusEditorLine(ln);
+            if (countEl) countEl.textContent = 'L' + ln;
+            return;
+          }
+          if (countEl) countEl.textContent = '0/0';
+          return;
+        }
+        if (!q) {
+          if (countEl) countEl.textContent = '0/0';
+          return;
+        }
+        const hay = editor.value.toLowerCase();
+        const needle = q.toLowerCase();
+        let idx = 0;
+        while ((idx = hay.indexOf(needle, idx)) !== -1) {
+          editorSearchMatches.push({ start: idx, end: idx + needle.length });
+          idx += Math.max(1, needle.length);
+          if (editorSearchMatches.length >= 2000) break;
+        }
+        if (editorSearchMatches.length) {
+          editorSearchIndex = 0;
+          highlightEditorMatch(editorSearchMatches[0], false);
+        }
+        if (countEl) countEl.textContent = editorSearchMatches.length ? `${editorSearchIndex + 1}/${editorSearchMatches.length}` : '0/0';
+        return;
+      }
+      if (!linesEl) return;
+      linesEl.querySelectorAll('.cv-line.is-search-match, .cv-line.is-search-current, .cv-md-body .is-search-match, .cv-md-body .is-search-current').forEach(el => {
+        el.classList.remove('is-search-match', 'is-search-current');
+      });
+      searchMatches = [];
+      searchIndex = -1;
+      const q = String(query || '').trim();
+      const mdBody = linesEl.querySelector('.cv-md-body');
+      if (q.startsWith(':')) {
+        const ln = parseInt(q.slice(1), 10);
+        if (ln > 0) {
+          if (mdBody) {
+            const cur = openTabs.find(t => t.path === activeTabPath);
+            if (cur) {
+              cur._mdMode = 'source';
+              renderActiveTab({ startLine: ln });
+              if (countEl) countEl.textContent = 'L' + ln;
+              return;
+            }
+          }
+          const row = linesEl.querySelector(`.cv-line[data-line="${ln}"]`);
+          if (row) {
+            row.classList.add('is-search-current');
+            row.scrollIntoView({block: 'center', behavior: 'smooth'});
+            if (countEl) countEl.textContent = 'L' + ln;
+            return;
+          }
+        }
+        if (countEl) countEl.textContent = '0/0';
+        return;
+      }
+      if (!q) {
+        if (countEl) countEl.textContent = '0/0';
+        return;
+      }
+      const needle = q.toLowerCase();
+      if (mdBody) {
+        mdBody.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr,.md-callout').forEach(block => {
+          const txt = block.textContent || '';
+          if (txt.toLowerCase().includes(needle)) {
+            block.classList.add('is-search-match');
+            searchMatches.push(block);
+          }
+        });
+      } else {
+        linesEl.querySelectorAll('.cv-line').forEach(row => {
+          const txt = row.querySelector('.cv-code')?.textContent || '';
+          if (txt.toLowerCase().includes(needle)) {
+            row.classList.add('is-search-match');
+            searchMatches.push(row);
+          }
+        });
+      }
+      if (searchMatches.length) {
+        searchIndex = 0;
+        searchMatches[0].classList.add('is-search-current');
+        searchMatches[0].scrollIntoView({block: 'center', behavior: 'smooth'});
+      }
+      if (countEl) countEl.textContent = searchMatches.length ? `${searchIndex + 1}/${searchMatches.length}` : '0/0';
+    }
+
+    function stepSearch(delta) {
+      const countEl = pane.querySelector('#cvSearchCount');
+      if (editMode) {
+        if (!editorSearchMatches.length) return;
+        editorSearchIndex = (editorSearchIndex + delta + editorSearchMatches.length) % editorSearchMatches.length;
+        highlightEditorMatch(editorSearchMatches[editorSearchIndex], true);
+        if (countEl) countEl.textContent = `${editorSearchIndex + 1}/${editorSearchMatches.length}`;
+        return;
+      }
+      if (!searchMatches.length) return;
+      searchMatches[searchIndex]?.classList.remove('is-search-current');
+      searchIndex = (searchIndex + delta + searchMatches.length) % searchMatches.length;
+      const row = searchMatches[searchIndex];
+      row.classList.add('is-search-current');
+      row.scrollIntoView({block: 'center', behavior: 'smooth'});
+      if (countEl) countEl.textContent = `${searchIndex + 1}/${searchMatches.length}`;
+    }
+
+    function toggleSearchBar(force) {
+      const bar = pane.querySelector('#cvSearchBar');
+      const inp = pane.querySelector('#cvSearchInput');
+      const btn = pane.querySelector('#cvSearchBtn');
+      searchOpen = typeof force === 'boolean' ? force : !searchOpen;
+      if (bar) bar.hidden = !searchOpen;
+      if (btn) btn.classList.toggle('is-on', searchOpen);
+      if (searchOpen && inp) {
+        setInspectOpen(false);
+        requestAnimationFrame(() => { inp.focus(); inp.select(); });
+      } else {
+        applySearch('');
+      }
+    }
+
+    async function applyInlineReview(action) {
+      if (!pendingReviewCache?.taskId || !pendingReviewCache?.relPath) return;
+      if (action === 'revert' && !confirm(lang === 'zh' ? `撤销 ${pendingReviewCache.relPath} 的本次变更？` : `Revert changes to ${pendingReviewCache.relPath}?`)) return;
+      try {
+        const q = new URLSearchParams();
+        if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+        const root = window.ccodeFolderPath?.();
+        if (root) q.set('root', root);
+        const r = await fetch(`/api/studio/tasks/${encodeURIComponent(pendingReviewCache.taskId)}/review?` + q.toString(), {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action, paths: [pendingReviewCache.relPath]})
+        });
+        if (!r.ok) throw new Error(await r.text());
+        pendingReviewCache = null;
+        invalidateReviewCache();
+        pane.querySelector('#cvAcceptBtn').hidden = true;
+        pane.querySelector('#cvRevertBtn').hidden = true;
+        if (action === 'revert' && activeTabPath) await openFile(activeTabPath, {forceReload: true});
+        if (typeof toast === 'function') toast(action === 'accept' ? (lang === 'zh' ? '已接受文件变更' : 'Accepted changes') : (lang === 'zh' ? '已撤销文件变更' : 'Reverted changes'), 'ok');
+      } catch (err) {
+        if (typeof toast === 'function') toast((lang === 'zh' ? '审阅操作失败: ' : 'Review failed: ') + (err?.message || ''), 'err');
+      }
+    }
+
+    pane.querySelector('#cvFilesBtn').addEventListener('click', ev => {
+      fileBrowserOpen = !fileBrowserOpen;
+      try { localStorage.setItem('ccode.cv.tree_open', fileBrowserOpen ? '1' : '0'); } catch {}
+      ev.currentTarget.classList.toggle('is-on', fileBrowserOpen);
+      const drawer = pane.querySelector('#cvFileDrawer');
+      drawer.hidden = !fileBrowserOpen;
+      pane.classList.toggle('has-tree', fileBrowserOpen);
+      if (fileBrowserOpen) {
+        if (!treeCache.has('')) loadFileBrowser();
+        else if (activeTabPath) revealActiveInTree({ scroll: false });
+      }
+    });
+    pane.querySelector('#cvInspectBtn').addEventListener('click', () => setInspectOpen(!inspectOpen));
+    pane.querySelector('#cvSearchBtn').addEventListener('click', () => toggleSearchBar());
+    pane.querySelector('#cvSearchInput').addEventListener('input', ev => applySearch(ev.target.value));
+    pane.querySelector('#cvSearchInput').addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (ev.target.value.trim().startsWith(':')) applySearch(ev.target.value);
+        else stepSearch(ev.shiftKey ? -1 : 1);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        toggleSearchBar(false);
+      }
+    });
+    pane.querySelector('#cvSearchPrev').addEventListener('click', () => stepSearch(-1));
+    pane.querySelector('#cvSearchNext').addEventListener('click', () => stepSearch(1));
+    pane.querySelector('#cvSearchClose').addEventListener('click', () => toggleSearchBar(false));
+    pane.querySelector('#cvMdPreviewBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      current._mdMode = 'preview';
+      editMode = false;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab();
+    });
+    pane.querySelector('#cvMdSourceBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      current._mdMode = 'source';
+      editMode = false;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab();
+    });
+    pane.querySelector('#cvEditBtn').addEventListener('click', () => {
+      editMode = !editMode;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab(editMode && selStartLine > 0 ? { focusLine: selStartLine } : {});
+    });
+    pane.querySelector('#cvSaveBtn').addEventListener('click', saveActiveEditor);
+    pane.querySelector('#cvDiscardBtn').addEventListener('click', discardActiveEdits);
+    pane.querySelector('#cvAcceptBtn').addEventListener('click', () => applyInlineReview('accept'));
+    pane.querySelector('#cvRevertBtn').addEventListener('click', () => applyInlineReview('revert'));
+    const editorElRef = pane.querySelector('#cvEditor');
+    const gutterElRef = pane.querySelector('#cvEditGutter');
+    const hlElRef = pane.querySelector('#cvEditHl');
+    editorElRef.addEventListener('scroll', () => {
+      if (gutterElRef) gutterElRef.scrollTop = editorElRef.scrollTop;
+      if (hlElRef) {
+        hlElRef.scrollTop = editorElRef.scrollTop;
+        hlElRef.scrollLeft = editorElRef.scrollLeft;
+      }
+    }, { passive: true });
+    editorElRef.addEventListener('input', ev => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!current) return;
+      current.draftContent = ev.target.value;
+      const dirty = ev.target.value !== String(current.content || '');
+      if (dirty !== !!current.dirty) {
+        current.dirty = dirty;
+        const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+        if (activeTabEl) activeTabEl.hidden = !dirty;
+        pane._renderTreeView?.();
+      }
+      syncEditorMeta(current);
+    });
+    const updateCursorFromEditor = () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (current && editMode) syncEditorMeta(current);
+    };
+    editorElRef.addEventListener('click', updateCursorFromEditor);
+    editorElRef.addEventListener('keyup', updateCursorFromEditor);
+    editorElRef.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
+        ev.preventDefault();
+        saveActiveEditor();
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (searchOpen) {
+          toggleSearchBar(false);
+          editorElRef.focus();
+        } else {
+          editMode = false;
+          renderActiveTab();
+        }
+        return;
+      }
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        const current = openTabs.find(t => t.path === activeTabPath);
+        const unit = detectIndentUnit(editorElRef.value, current?.name);
+        const start = editorElRef.selectionStart;
+        const end = editorElRef.selectionEnd;
+        const val = editorElRef.value;
+        if (!ev.shiftKey && start === end) {
+          insertTextWithUndo(editorElRef, unit, start, end);
+          return;
+        }
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const block = val.slice(lineStart, end);
+        const lines = block.split('\n');
+        let nextBlock;
+        let firstDelta = 0;
+        let totalDelta = 0;
+        if (ev.shiftKey) {
+          nextBlock = lines.map((line, i) => {
+            let cut = 0;
+            if (line.startsWith(unit)) cut = unit.length;
+            else if (line.startsWith('\t')) cut = 1;
+            else {
+              const m = line.match(/^ +/);
+              if (m) cut = Math.min(m[0].length, unit.length);
+            }
+            if (i === 0) firstDelta = -cut;
+            totalDelta -= cut;
+            return line.slice(cut);
+          }).join('\n');
+        } else {
+          nextBlock = lines.map((line, i) => {
+            if (i === 0) firstDelta = unit.length;
+            totalDelta += unit.length;
+            return unit + line;
+          }).join('\n');
+        }
+        insertTextWithUndo(editorElRef, nextBlock, lineStart, end);
+        editorElRef.setSelectionRange(Math.max(lineStart, start + firstDelta), Math.max(lineStart, end + totalDelta));
+        updateCursorFromEditor();
+        return;
+      }
+      if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const start = editorElRef.selectionStart;
+        const end = editorElRef.selectionEnd;
+        const val = editorElRef.value;
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const currentLine = val.slice(lineStart, start);
+        const indentMatch = currentLine.match(/^[ \t]*/);
+        let indent = indentMatch ? indentMatch[0] : '';
+        const trimmed = currentLine.trimEnd();
+        if (/[{[:(]$/.test(trimmed)) {
+          const current = openTabs.find(t => t.path === activeTabPath);
+          indent += detectIndentUnit(val, current?.name);
+        }
+        if (indent) {
+          ev.preventDefault();
+          insertTextWithUndo(editorElRef, '\n' + indent, start, end);
+          updateCursorFromEditor();
+        }
+      }
+    });
+    const resizerX = pane.querySelector('#cvResizerX');
+    resizerX.addEventListener('mousedown', ev => {
+      ev.preventDefault();
+      const bodyRect = host.getBoundingClientRect();
+      const onMove = moveEv => {
+        const w = Math.max(320, Math.min(bodyRect.width * 0.72, bodyRect.right - moveEv.clientX));
+        const pct = ((w / bodyRect.width) * 100).toFixed(1) + '%';
+        pane.classList.remove('is-wide');
+        pane.style.setProperty('--cv-w', pct);
+        try { localStorage.setItem('ccode.cv.width', pct); } catch {}
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+    pane.querySelector('#cvTermToggleBtn').addEventListener('click', () => {
+      if (typeof toggleTerminal === 'function') toggleTerminal();
+    });
+    pane.querySelector('#cvRunBtn').addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      const cmd = runCommandForFile(current);
+      if (!cmd) return;
+      if (typeof toggleTerminal === 'function') toggleTerminal(true);
+      const termInput = document.getElementById('termInput');
+      const termRun = document.getElementById('termRunBtn');
+      if (termInput && termRun) {
+        termInput.value = cmd;
+        termRun.click();
+      }
+    });
+    pane.querySelector('#cvDiffBtn').addEventListener('click', () => {
+      diffMode = !diffMode;
+      renderActiveTab();
+    });
+    pane.querySelector('#cvSplitDiffBtn').addEventListener('click', () => {
+      splitDiff = !splitDiff;
+      renderActiveTab();
+    });
+    pane.querySelector('#cvCloseBtn').addEventListener('click', closeViewer);
+    pane.querySelector('#cvExpandBtn').addEventListener('click', () => {
+      pane.style.removeProperty('--cv-w');
+      pane.classList.toggle('is-wide');
+    });
+    pane.querySelector('#cvCopyBtn').addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (current && typeof copyText === 'function') {
+        copyText(editMode ? (pane.querySelector('#cvEditor')?.value ?? current.content ?? '') : (current.draftContent ?? current.content ?? ''));
+        if (typeof toast === 'function') toast(lang === 'zh' ? '已复制文件内容' : 'Copied file contents', 'ok');
+      }
+    });
+    pane.querySelector('#cvReloadBtn').addEventListener('click', () => {
+      if (activeTabPath) openFile(activeTabPath, {forceReload: true});
+    });
+    pane.querySelector('#cvWrapBtn').addEventListener('click', ev => {
+      wrapLines = !wrapLines;
+      ev.currentTarget.classList.toggle('is-on', wrapLines);
+      pane.classList.toggle('no-wrap', !wrapLines);
+      const ed = pane.querySelector('#cvEditor');
+      const st = pane.querySelector('#cvEditStage');
+      if (ed) ed.wrap = wrapLines ? 'soft' : 'off';
+      if (st) st.classList.toggle('is-wrap', wrapLines);
+      if (editMode && ed) {
+        const current = openTabs.find(t => t.path === activeTabPath);
+        if (current) renderEditorHighlight(ed.value, current.name);
+      }
+    });
+    return pane;
+  }
+
+  function syncTerminalPlacement() {
+    // Keep the bottom ConPTY terminal drawer cleanly docked in .main so opening
+    // split-screen code review never relocates or interrupts active PTY sessions.
+  }
+
+  function renderTerminalOnlyHeader(pane) {
+    const tabsEl = pane.querySelector('#cvTabs');
+    if (!tabsEl) return;
+    tabsEl.innerHTML =
+      '<div class="cv-tab is-active" role="tab">' +
+        '<span class="hc-icon ext-cfg" aria-hidden="true">{}</span>' +
+        '<span class="cv-tab-name">' + (lang === 'zh' ? '项目文件' : 'Workspace files') + '</span>' +
+      '</div>';
+  }
+
+  function syncTerminalPane() {
+    // Terminal remains independent in .main; no-op by design.
+  }
+
+  function toggleWorkspacePane() {
+    const pane = ensurePane();
+    if (!pane) return;
+    if (!pane.hidden) {
+      closeViewer();
+      return;
+    }
+    if (openTabs.length) {
+      activeTabPath ||= openTabs.at(-1).path;
+      renderActiveTab();
+      if (fileBrowserOpen) pane._loadFileBrowser?.();
+    } else {
+      if (typeof closeRightbar === 'function') closeRightbar();
+      if (window.innerWidth <= 1100) document.querySelector('.app')?.classList.add('sidebar-hidden');
+      pane.hidden = false;
+      document.body.classList.add('code-viewer-open');
+      renderTerminalOnlyHeader(pane);
+      fileBrowserOpen = true;
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (drawer) drawer.hidden = false;
+      pane.classList.add('has-tree');
+      pane.querySelector('#cvFilesBtn')?.classList.add('is-on');
+      const linesEl = pane.querySelector('#cvLines');
+      if (linesEl) {
+        linesEl.innerHTML = '<div class="cv-empty-editor"><span>' + (lang === 'zh' ? '从左侧文件树选择任意文件开始阅读或编辑' : 'Select any file from the Explorer tree to inspect or edit') + '</span></div>';
+      }
+      pane._loadFileBrowser?.();
+    }
+  }
+
+  function closeViewer() {
+    setInspectOpen(false);
+    const pane = document.getElementById('codeViewerPane');
+    if (pane) {
+      pane.hidden = true;
+      pane.classList.remove('is-terminal-only');
+    }
+    document.body.classList.remove('code-viewer-open');
+  }
+
+  function renderSplitDiff(linesEl, diffText) {
+    const raw = String(diffText || '').split('\n');
+    const pairs = [];
+    let dels = [];
+    let adds = [];
+    const flush = () => {
+      const n = Math.max(dels.length, adds.length);
+      for (let i = 0; i < n; i++) {
+        pairs.push({left: dels[i] ?? null, right: adds[i] ?? null, kind: 'change'});
+      }
+      dels = [];
+      adds = [];
+    };
+    for (const line of raw) {
+      if (line.startsWith('---') || line.startsWith('+++')) continue;
+      if (line.startsWith('@@')) {
+        flush();
+        pairs.push({hunk: line});
+      } else if (line.startsWith('-')) {
+        dels.push(line.slice(1));
+      } else if (line.startsWith('+')) {
+        adds.push(line.slice(1));
+      } else {
+        flush();
+        const ctx = line.startsWith(' ') ? line.slice(1) : line;
+        pairs.push({left: ctx, right: ctx, kind: 'ctx'});
+      }
+    }
+    flush();
+    const wrap = document.createElement('div');
+    wrap.className = 'cv-diff-split';
+    let lnum = 0, rnum = 0;
+    let html = '';
+    for (const p of pairs) {
+      if (p.hunk) {
+        html += '<div class="cv-diff-split-hunk">' + escHtml(p.hunk) + '</div>';
+        continue;
+      }
+      const leftCls = p.kind === 'change' && p.left !== null ? ' is-diff-del' : '';
+      const rightCls = p.kind === 'change' && p.right !== null ? ' is-diff-add' : '';
+      const lnL = p.left !== null ? ++lnum : '';
+      const lnR = p.right !== null ? ++rnum : '';
+      html +=
+        `<div class="cv-diff-split-row">` +
+        `<div class="cv-diff-cell${leftCls}"><span class="cv-ln">${lnL}</span><span class="cv-code">${p.left === null ? '' : (escHtml(p.left) || ' ')}</span></div>` +
+        `<div class="cv-diff-cell${rightCls}"><span class="cv-ln">${lnR}</span><span class="cv-code">${p.right === null ? '' : (escHtml(p.right) || ' ')}</span></div>` +
+        `</div>`;
+    }
+    wrap.innerHTML = html;
+    linesEl.replaceChildren(wrap);
+  }
+
+  async function fetchReviewTasksCached() {
+    const q = new URLSearchParams();
+    if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+    const root = window.ccodeFolderPath?.();
+    if (root) q.set('root', root);
+    const key = q.toString();
+    const now = Date.now();
+    if (reviewListCache.tasks && reviewListCache.key === key && now - reviewListCache.at < REVIEW_CACHE_TTL_MS) {
+      return reviewListCache.tasks;
+    }
+    if (reviewListCache.inflight && reviewListCache.key === key) {
+      return reviewListCache.inflight;
+    }
+    const req = (async () => {
+      const r = await fetch('/api/studio/tasks' + (key ? '?' + key : ''));
+      if (!r.ok) return [];
+      const data = await r.json();
+      const list = Array.isArray(data.tasks) ? data.tasks : [];
+      reviewListCache = { key, at: Date.now(), tasks: list, inflight: null };
+      return list;
+    })();
+    reviewListCache = { key, at: now, tasks: reviewListCache.tasks, inflight: req };
+    try { return await req; }
+    catch { reviewListCache.inflight = null; return []; }
+  }
+
+  async function refreshPendingReview(pane, current) {
+    const acceptBtn = pane.querySelector('#cvAcceptBtn');
+    const revertBtn = pane.querySelector('#cvRevertBtn');
+    if (!acceptBtn || !revertBtn) return;
+    acceptBtn.hidden = true;
+    revertBtn.hidden = true;
+    pendingReviewCache = null;
+    if (!current?.path) return;
+    try {
+      const tasks = await fetchReviewTasksCached();
+      const activePath = String(current.path);
+      for (const task of tasks) {
+        if (task.status === 'running' || !Array.isArray(task.changes)) continue;
+        const match = task.changes.find(c => {
+          const state = c.review || task.review;
+          if (state !== 'pending') return false;
+          return activePath === c.path || activePath.endsWith('/' + c.path);
+        });
+        if (match && activeTabPath === current.path) {
+          pendingReviewCache = {taskId: task.id, relPath: match.path};
+          acceptBtn.hidden = false;
+          revertBtn.hidden = !!task.overlap;
+          return;
+        }
+      }
+    } catch {}
+  }
+
+  function renderActiveTab(options = {}) {
+    const pane = ensurePane();
+    if (!pane) return;
+    const current = openTabs.find(t => t.path === activeTabPath);
+    if (!current) { closeViewer(); return; }
+    if (typeof closeRightbar === 'function') closeRightbar();
+    setInspectOpen(false);
+    pane.hidden = false;
+    document.body.classList.add('code-viewer-open');
+    syncTerminalPlacement();
+    if (fileBrowserOpen) {
+      pane.classList.add('has-tree');
+      const drawer = pane.querySelector('#cvFileDrawer');
+      if (drawer) drawer.hidden = false;
+      pane.querySelector('#cvFilesBtn')?.classList.add('is-on');
+      pane._revealActiveInTree?.({ scroll: true });
+    }
+
+    const tabsEl = pane.querySelector('#cvTabs');
+    const tabFrag = document.createDocumentFragment();
+    const ordered = [...openTabs].sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
+    for (const tab of ordered) {
+      const btn = document.createElement('div');
+      btn.className = 'cv-tab' + (tab.path === activeTabPath ? ' is-active' : '');
+      btn.setAttribute('role', 'tab');
+      btn.innerHTML = changeFileIcon(tab.name) + '<span class="cv-tab-name">' + escHtml(tab.name) + '</span><span class="cv-tab-dirty"' + (tab.dirty ? '' : ' hidden') + '>•</span>';
+      const pin = document.createElement('button');
+      pin.type = 'button';
+      pin.className = 'cv-tab-pin' + (tab.pinned ? ' is-pinned' : '');
+      pin.textContent = tab.pinned ? '★' : '☆';
+      pin.title = lang === 'zh' ? (tab.pinned ? '取消固定标签页' : '固定标签页') : (tab.pinned ? 'Unpin tab' : 'Pin tab');
+      pin.setAttribute('aria-label', pin.title);
+      pin.setAttribute('aria-pressed', String(!!tab.pinned));
+      pin.onclick = ev => {
+        ev.stopPropagation();
+        tab.pinned = !tab.pinned;
+        renderActiveTab();
+      };
+      btn.appendChild(pin);
+      btn.setAttribute('aria-selected',String(tab === current));
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'cv-tab-close';
+      close.textContent = '×';
+      close.addEventListener('click', ev => {
+        ev.stopPropagation();
+        if (!confirmDiscard(tab)) return;
+        const idx = openTabs.findIndex(t => t.path === tab.path);
+        if (idx >= 0) openTabs.splice(idx, 1);
+        if (activeTabPath === tab.path) activeTabPath = openTabs.at(-1)?.path || null;
+        renderActiveTab();
+      });
+      close.hidden = !!tab.pinned;
+      close.setAttribute('aria-label',lang === 'zh' ? '关闭标签页' : 'Close tab');
+      btn.appendChild(close);
+      btn.addEventListener('click', () => {
+        if (tab.path === activeTabPath) return;
+        editMode = !!tab.dirty;
+        activeTabPath = tab.path;
+        renderActiveTab();
+      });
+      tabFrag.appendChild(btn);
+    }
+    tabsEl.replaceChildren(tabFrag);
+
+    const crumbsEl = pane.querySelector('#cvBreadcrumbs');
+    const cleanCrumbPath = shortDirPath(current.path || '');
+    const parts = cleanCrumbPath ? cleanCrumbPath.split(/[\\/]/).filter(Boolean).slice(-4) : (current.breadcrumbs?.length ? current.breadcrumbs : current.path.split(/[\\/]/).filter(Boolean).slice(-4));
+    crumbsEl.innerHTML = parts.map((part, i) => {
+      if (i === parts.length - 1) {
+        return '<span class="cv-crumb is-file">' + changeFileIcon(part) + '<span>' + escHtml(part) + '</span></span>';
+      }
+      return '<span class="cv-crumb">' + escHtml(part) + '</span><span class="cv-crumb-sep">›</span>';
+    }).join('');
+
+    const rawName = String(current.name || '');
+    const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : rawName.toLowerCase();
+    const LANG_NAMES = {
+      py: 'Python', pyi: 'Python', js: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+      ts: 'TypeScript', tsx: 'TSX', jsx: 'JSX', vue: 'Vue', svelte: 'Svelte',
+      rs: 'Rust', swift: 'Swift', css: 'CSS', scss: 'SCSS', less: 'Less',
+      html: 'HTML', htm: 'HTML', xml: 'XML', fxml: 'FXML', svg: 'SVG', plist: 'Plist',
+      json: 'JSON', jsonc: 'JSONC', md: 'Markdown', markdown: 'Markdown', mdx: 'MDX',
+      sh: 'Shell', bash: 'Bash', zsh: 'Zsh', command: 'Shell', ps1: 'PowerShell', bat: 'Batch', cmd: 'Batch',
+      yml: 'YAML', yaml: 'YAML', toml: 'TOML', ini: 'INI', cfg: 'Config', conf: 'Config',
+      properties: 'Properties', env: 'Env', gitignore: 'Git Ignore',
+      sql: 'SQL', go: 'Go', java: 'Java', kt: 'Kotlin', kts: 'Kotlin', scala: 'Scala',
+      c: 'C', cpp: 'C++', cc: 'C++', cxx: 'C++', h: 'Header', hpp: 'Header',
+      cs: 'C#', php: 'PHP', rb: 'Ruby', dart: 'Dart', txt: 'Plain Text', log: 'Log',
+      png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image',
+      webp: 'WebP Image', bmp: 'BMP Image', ico: 'ICO Image', avif: 'AVIF Image',
+      pdf: 'PDF Document', docx: 'Word Document', doc: 'Word Document',
+      xlsx: 'Excel Workbook', xls: 'Excel Workbook', pptx: 'PowerPoint', ppt: 'PowerPoint',
+      mp3: 'MP3 Audio', wav: 'WAV Audio', ogg: 'OGG Audio', m4a: 'M4A Audio', flac: 'FLAC Audio',
+      mp4: 'MP4 Video', webm: 'WebM Video', mov: 'QuickTime Video',
+      zip: 'ZIP Archive', gz: 'GZIP Archive', tar: 'TAR Archive', '7z': '7-Zip Archive', rar: 'RAR Archive',
+      exe: 'Executable', dll: 'Dynamic Library', bin: 'Binary', wasm: 'WebAssembly',
+      sqlite: 'SQLite DB', sqlite3: 'SQLite DB', db: 'Database',
+    };
+    const isImage = current.kind === 'image';
+    const isOffice = current.kind === 'office';
+    const isMedia = current.kind === 'media';
+    const isBinary = current.kind === 'binary';
+    const isNonText = isImage || isOffice || isMedia || isBinary;
+    const isMarkdownFile = !isNonText && (ext === 'md' || ext === 'markdown' || ext === 'mdx');
+    const isEditableText = !isNonText && !current.truncated && !current.virtual;
+    const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+    const formatImgBytes = (bytes) => {
+      const n = Number(bytes || 0);
+      if (!n) return '0 B';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const openExternalPath = async (filePath) => {
+      try {
+        const res = await fetch('/api/local-file/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || ('HTTP ' + res.status));
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast((zhLoc ? '打开失败：' : 'Open failed: ') + (err?.message || ''), 'err');
+      }
+    };
+    const revealExternalPath = async (filePath) => {
+      try {
+        const res = await fetch('/api/export/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.detail || ('HTTP ' + res.status));
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast((zhLoc ? '定位失败：' : 'Reveal failed: ') + (err?.message || ''), 'err');
+      }
+    };
+    const totalLines = String(current.content || '').split('\n').length;
+    const sbLang = pane.querySelector('#cvSbLang');
+    const sbLines = pane.querySelector('#cvSbLines');
+    const sbPos = pane.querySelector('#cvSbPos');
+    if (sbLang) sbLang.textContent = LANG_NAMES[ext] || (isBinary ? (zhLoc ? '二进制' : 'Binary') : (ext ? ext.toUpperCase() : 'Text'));
+    const diffText = isNonText ? '' : (current.diff || findSavedDiff(current.path));
+    const diffBtn = pane.querySelector('#cvDiffBtn');
+    const splitBtn = pane.querySelector('#cvSplitDiffBtn');
+    const runBtn = pane.querySelector('#cvRunBtn');
+    const mdModeGroup = pane.querySelector('#cvMdModeGroup');
+    const mdPreviewBtn = pane.querySelector('#cvMdPreviewBtn');
+    const mdSourceBtn = pane.querySelector('#cvMdSourceBtn');
+    const editBtn = pane.querySelector('#cvEditBtn');
+    const saveBtn = pane.querySelector('#cvSaveBtn');
+    const discardBtn = pane.querySelector('#cvDiscardBtn');
+    const copyBtn = pane.querySelector('#cvCopyBtn');
+    const wrapBtn = pane.querySelector('#cvWrapBtn');
+    const searchBtn = pane.querySelector('#cvSearchBtn');
+    const searchBar = pane.querySelector('#cvSearchBar');
+    const editStage = pane.querySelector('#cvEditStage');
+    const editorEl = pane.querySelector('#cvEditor');
+    const linesEl = pane.querySelector('#cvLines');
+    const scrollEl = pane.querySelector('#cvCodeScroll');
+    const sbState = pane.querySelector('#cvSbState');
+    if (isMarkdownFile && !current._mdMode) current._mdMode = 'preview';
+    const mdPreviewActive = isMarkdownFile && !editMode && !(diffText && diffMode) && current._mdMode !== 'source';
+    pane.classList.toggle('is-image-view', isNonText);
+    pane.classList.toggle('is-md-preview', mdPreviewActive);
+    if (scrollEl) {
+      scrollEl.classList.toggle('is-image-scroll', isNonText);
+      scrollEl.classList.toggle('is-md-scroll', mdPreviewActive);
+      scrollEl.classList.toggle('is-editing', isEditableText && editMode);
+    }
+    if (mdModeGroup) {
+      mdModeGroup.hidden = !isMarkdownFile;
+    }
+    if (mdPreviewBtn) {
+      mdPreviewBtn.classList.toggle('is-active', mdPreviewActive);
+      mdPreviewBtn.setAttribute('aria-pressed', String(mdPreviewActive));
+    }
+    if (mdSourceBtn) {
+      const mdSourceActive = isMarkdownFile && !editMode && !(diffText && diffMode) && !mdPreviewActive;
+      mdSourceBtn.classList.toggle('is-active', mdSourceActive);
+      mdSourceBtn.setAttribute('aria-pressed', String(mdSourceActive));
+    }
+    if (diffBtn) {
+      diffBtn.hidden = isNonText || !diffText;
+      diffBtn.classList.toggle('is-on', !isNonText && !!diffText && diffMode);
+    }
+    if (splitBtn) {
+      splitBtn.hidden = isNonText || !(diffText && diffMode);
+      splitBtn.classList.toggle('is-on', splitDiff);
+    }
+    if (runBtn) {
+      runBtn.hidden = isNonText || !runCommandForFile(current);
+    }
+    if (editBtn) {
+      editBtn.hidden = !isEditableText;
+      editBtn.classList.toggle('is-on', isEditableText && editMode);
+      editBtn.textContent = editMode ? (zhLoc ? '完成' : 'Done') : (zhLoc ? '编辑' : 'Edit');
+    }
+    if (saveBtn) {
+      saveBtn.hidden = !isEditableText || (!editMode && !current.dirty);
+      saveBtn.classList.toggle('is-dirty', !!current.dirty);
+    }
+    if (discardBtn) discardBtn.hidden = !isEditableText || !current.dirty;
+    if (copyBtn) copyBtn.hidden = isNonText;
+    if (wrapBtn) wrapBtn.hidden = isNonText || mdPreviewActive;
+    if (searchBtn) searchBtn.hidden = isNonText;
+    const sbThemeSel = pane.querySelector('#cvSbThemeSelect');
+    if (sbThemeSel) sbThemeSel.hidden = isNonText;
+    if (isNonText && searchBar) searchBar.hidden = true;
+    if (!isEditableText) editMode = false;
+    if (sbState) {
+      if (isNonText || (!editMode && !current.dirty && !current.truncated)) {
+        sbState.hidden = true;
+      } else if (current.truncated) {
+        sbState.hidden = false;
+        sbState.classList.remove('is-dirty', 'is-saved');
+        sbState.textContent = zhLoc ? '只读 · 已截断' : 'Read-only · Truncated';
+      } else {
+        sbState.hidden = false;
+        sbState.classList.toggle('is-dirty', !!current.dirty);
+        sbState.classList.remove('is-saved');
+        sbState.textContent = current.dirty ? (zhLoc ? '未保存' : 'Modified') : (zhLoc ? '编辑中' : 'Editing');
+      }
+    }
+    refreshPendingReview(pane, current);
+    if (isImage) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const updateImgMeta = (w, h) => {
+        const parts = [];
+        if (w && h) parts.push(`${w} × ${h}`);
+        const sz = formatImgBytes(current.size);
+        if (sz) parts.push(sz);
+        const text = parts.join(' · ') || (zhLoc ? '图片' : 'Image');
+        if (sbLines) sbLines.textContent = text;
+        const badge = linesEl?.querySelector('.cv-img-meta');
+        if (badge) badge.textContent = text;
+      };
+      updateImgMeta(current.width, current.height);
+      const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+      if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+      const rawUrl = '/api/file-raw?' + qRaw.toString();
+      let imgBg = current._imgBg || 'checker';
+      let imgZoom = current._imgZoom || 0; // 0 = fit-to-pane
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-img-view';
+      wrap.dataset.bg = imgBg;
+      wrap.innerHTML =
+        '<div class="cv-img-bar">' +
+          '<div class="cv-img-seg" role="group" aria-label="' + (zhLoc ? '背景底色' : 'Backdrop') + '">' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'checker' ? ' is-on' : '') + '" data-bg="checker">' + (zhLoc ? '网格' : 'Grid') + '</button>' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'light' ? ' is-on' : '') + '" data-bg="light">' + (zhLoc ? '浅底' : 'Light') + '</button>' +
+            '<button type="button" class="cv-img-seg-btn' + (imgBg === 'dark' ? ' is-on' : '') + '" data-bg="dark">' + (zhLoc ? '深底' : 'Dark') + '</button>' +
+          '</div>' +
+          '<span class="cv-img-meta"></span>' +
+          '<div class="cv-img-zoom">' +
+            '<button type="button" class="cv-img-zbtn" data-zoom="out" title="' + (zhLoc ? '缩小' : 'Zoom out') + '">−</button>' +
+            '<span class="cv-img-zval"></span>' +
+            '<button type="button" class="cv-img-zbtn" data-zoom="in" title="' + (zhLoc ? '放大' : 'Zoom in') + '">+</button>' +
+            '<button type="button" class="cv-img-zbtn is-pill" data-zoom="actual" title="' + (zhLoc ? '原始尺寸 100%' : 'Actual size') + '">1:1</button>' +
+            '<button type="button" class="cv-img-zbtn is-pill" data-zoom="fit" title="' + (zhLoc ? '适应窗口' : 'Fit to view') + '">' + (zhLoc ? '适应' : 'Fit') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-img-stage">' +
+          '<img class="cv-img-el" alt="' + escHtml(current.name) + '" draggable="false" />' +
+          '<div class="cv-img-err" hidden>' + (zhLoc ? '无法加载此图片预览' : 'Unable to load image preview') + '</div>' +
+        '</div>';
+
+      const imgEl = wrap.querySelector('.cv-img-el');
+      const errEl = wrap.querySelector('.cv-img-err');
+      const stageEl = wrap.querySelector('.cv-img-stage');
+      const zValEl = wrap.querySelector('.cv-img-zval');
+
+      const applyZoom = (nextZoom) => {
+        imgZoom = nextZoom === 0 ? 0 : Math.max(25, Math.min(400, Math.round(nextZoom)));
+        current._imgZoom = imgZoom;
+        const label = imgZoom === 0 ? (zhLoc ? '适应' : 'Fit') : `${imgZoom}%`;
+        if (zValEl) zValEl.textContent = label;
+        if (sbPos) sbPos.textContent = label;
+        wrap.classList.toggle('is-fit', imgZoom === 0);
+        if (imgZoom === 0) {
+          imgEl.style.width = '';
+          imgEl.style.maxWidth = '100%';
+          imgEl.style.maxHeight = '100%';
+        } else {
+          const natW = imgEl.naturalWidth || current.width || 0;
+          imgEl.style.maxWidth = 'none';
+          imgEl.style.maxHeight = 'none';
+          imgEl.style.width = natW ? `${Math.round(natW * imgZoom / 100)}px` : `${imgZoom}%`;
+        }
+      };
+
+      wrap.querySelectorAll('.cv-img-seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          imgBg = btn.dataset.bg || 'checker';
+          current._imgBg = imgBg;
+          wrap.dataset.bg = imgBg;
+          wrap.querySelectorAll('.cv-img-seg-btn').forEach(b => b.classList.toggle('is-on', b === btn));
+        });
+      });
+      wrap.querySelectorAll('.cv-img-zbtn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.zoom;
+          if (act === 'fit') applyZoom(0);
+          else if (act === 'actual') applyZoom(100);
+          else if (act === 'in') applyZoom((imgZoom || 100) + 25);
+          else if (act === 'out') applyZoom((imgZoom || 100) - 25);
+        });
+      });
+      imgEl.addEventListener('dblclick', () => applyZoom(imgZoom === 0 ? 100 : 0));
+      stageEl.addEventListener('wheel', ev => {
+        if (!ev.ctrlKey && !ev.metaKey) return;
+        ev.preventDefault();
+        applyZoom((imgZoom || 100) + (ev.deltaY < 0 ? 20 : -20));
+      }, { passive: false });
+      imgEl.addEventListener('load', () => {
+        errEl.hidden = true;
+        imgEl.hidden = false;
+        if (imgEl.naturalWidth && imgEl.naturalHeight) {
+          current.width = imgEl.naturalWidth;
+          current.height = imgEl.naturalHeight;
+          updateImgMeta(current.width, current.height);
+        }
+        applyZoom(imgZoom);
+      });
+      imgEl.addEventListener('error', () => {
+        imgEl.hidden = true;
+        errEl.hidden = false;
+      });
+      imgEl.src = rawUrl;
+      linesEl.replaceChildren(wrap);
+      updateImgMeta(current.width, current.height);
+      applyZoom(imgZoom);
+      return;
+    }
+
+    if (isOffice) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const fmt = String(current.format || ext || '').toLowerCase();
+      const isPdf = fmt === 'pdf';
+      const isSheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(fmt);
+      const sizeStr = formatImgBytes(current.size);
+      if (sbLines) sbLines.textContent = `${fmt.toUpperCase()} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = zhLoc ? '第 1 页' : 'Page 1';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-doc-view';
+      wrap.innerHTML =
+        '<div class="cv-doc-bar">' +
+          '<div class="cv-doc-left">' +
+            '<span class="cv-doc-badge is-' + escHtml(fmt) + '">' + escHtml(fmt.toUpperCase()) + '</span>' +
+            '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+            '<select class="cv-doc-sheet" hidden aria-label="' + (zhLoc ? '工作表' : 'Sheet') + '"></select>' +
+            '<div class="cv-doc-pager" hidden>' +
+              '<button type="button" class="cv-doc-btn" data-act="prev" title="' + (zhLoc ? '上一页' : 'Previous') + '">‹</button>' +
+              '<span class="cv-doc-page-info">1 / 1</span>' +
+              '<button type="button" class="cv-doc-btn" data-act="next" title="' + (zhLoc ? '下一页' : 'Next') + '">›</button>' +
+            '</div>' +
+            (isPdf
+              ? '<div class="cv-doc-seg" role="group">' +
+                  '<button type="button" class="cv-doc-seg-btn is-on" data-pdfmode="page">' + (zhLoc ? '原页渲染' : 'Page') + '</button>' +
+                  '<button type="button" class="cv-doc-seg-btn" data-pdfmode="embed">' + (zhLoc ? '内置 PDF' : 'Native') + '</button>' +
+                  '<button type="button" class="cv-doc-seg-btn" data-pdfmode="text">' + (zhLoc ? '提取文字' : 'Text') + '</button>' +
+                '</div>'
+              : '') +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn" data-act="open">' + (zhLoc ? '系统打开' : 'Open') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-doc-body"><div class="cv-doc-loading">' + (zhLoc ? '正在渲染文档预览…' : 'Rendering document preview…') + '</div></div>';
+
+      const metaEl = wrap.querySelector('.cv-doc-meta');
+      const sheetSel = wrap.querySelector('.cv-doc-sheet');
+      const pager = wrap.querySelector('.cv-doc-pager');
+      const prevBtn = wrap.querySelector('[data-act="prev"]');
+      const nextBtn = wrap.querySelector('[data-act="next"]');
+      const pageInfo = wrap.querySelector('.cv-doc-page-info');
+      const bodyEl = wrap.querySelector('.cv-doc-body');
+      const modeBtns = [...wrap.querySelectorAll('.cv-doc-seg-btn')];
+
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+
+      let curPage = current._docPage || 0;
+      let curSheet = current._docSheet || '';
+      let pdfMode = current._pdfMode || 'page';
+      let lastData = null;
+      let reqSeq = 0;
+
+      const syncPdfModeBtns = () => {
+        modeBtns.forEach(b => b.classList.toggle('is-on', b.dataset.pdfmode === pdfMode));
+      };
+      syncPdfModeBtns();
+
+      const renderDocData = (data) => {
+        bodyEl.replaceChildren();
+        if (isPdf && pdfMode === 'embed') {
+          const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+          if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+          const iframe = document.createElement('iframe');
+          iframe.className = 'cv-pdf-iframe';
+          iframe.src = '/api/file-raw?' + qRaw.toString();
+          iframe.title = current.name;
+          bodyEl.appendChild(iframe);
+          return;
+        }
+        if (data?.image) {
+          if (isPdf && pdfMode === 'text') {
+            const pre = document.createElement('pre');
+            pre.className = 'cv-doc-text';
+            pre.textContent = String(data.text || '').trim() || (zhLoc ? '（该页无可提取文字，可能是扫描图片页）' : '(No selectable text on this page)');
+            bodyEl.appendChild(pre);
+          } else {
+            const imgWrap = document.createElement('div');
+            imgWrap.className = 'cv-pdf-stage';
+            const img = document.createElement('img');
+            img.className = 'cv-pdf-img';
+            img.src = 'data:image/png;base64,' + data.image;
+            img.alt = data.title || current.name;
+            imgWrap.appendChild(img);
+            bodyEl.appendChild(imgWrap);
+          }
+          return;
+        }
+        if (Array.isArray(data?.rows)) {
+          if (isSheet) {
+            const tblWrap = document.createElement('div');
+            tblWrap.className = 'cv-sheet-wrap';
+            const tbl = document.createElement('table');
+            tbl.className = 'cv-sheet-table';
+            const width = data.rows.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 1), 0);
+            const thead = document.createElement('thead');
+            const htr = document.createElement('tr');
+            const th0 = document.createElement('th');
+            th0.textContent = '#';
+            htr.appendChild(th0);
+            for (let c = 1; c <= width; c++) {
+              let col = '';
+              for (let n = c; n > 0; n = Math.floor((n - 1) / 26)) col = String.fromCharCode(65 + (n - 1) % 26) + col;
+              const th = document.createElement('th');
+              th.textContent = col;
+              htr.appendChild(th);
+            }
+            thead.appendChild(htr);
+            tbl.appendChild(thead);
+            const tbody = document.createElement('tbody');
+            data.rows.forEach((row, ri) => {
+              const tr = document.createElement('tr');
+              const tdIdx = document.createElement('td');
+              tdIdx.className = 'cv-sheet-rn';
+              tdIdx.textContent = String((data.offset || 0) + ri + 1);
+              tr.appendChild(tdIdx);
+              const cells = Array.isArray(row) ? row : [row];
+              for (let c = 0; c < width; c++) {
+                const td = document.createElement('td');
+                td.textContent = cells[c] == null ? '' : String(cells[c]);
+                tr.appendChild(td);
+              }
+              tbody.appendChild(tr);
+            });
+            tbl.appendChild(tbody);
+            tblWrap.appendChild(tbl);
+            bodyEl.appendChild(tblWrap);
+          } else {
+            const pageCard = document.createElement('div');
+            pageCard.className = 'cv-doc-paper';
+            let tblBuf = [];
+            const flushTbl = () => {
+              if (!tblBuf.length) return;
+              const tw = document.createElement('div');
+              tw.className = 'cv-sheet-wrap';
+              const tbl = document.createElement('table');
+              tbl.className = 'cv-doc-table';
+              tblBuf.forEach((r, ri) => {
+                const tr = document.createElement('tr');
+                r.forEach(c => {
+                  const cell = document.createElement(ri === 0 ? 'th' : 'td');
+                  cell.textContent = c == null ? '' : String(c);
+                  tr.appendChild(cell);
+                });
+                tbl.appendChild(tr);
+              });
+              tw.appendChild(tbl);
+              pageCard.appendChild(tw);
+              tblBuf = [];
+            };
+            for (const row of data.rows) {
+              const cells = Array.isArray(row) ? row : [row];
+              if (cells.length > 1) {
+                tblBuf.push(cells);
+              } else {
+                flushTbl();
+                const txt = String(cells[0] ?? '').trim();
+                if (!txt) continue;
+                const p = document.createElement('p');
+                p.className = 'cv-doc-p';
+                p.textContent = txt;
+                pageCard.appendChild(p);
+              }
+            }
+            flushTbl();
+            if (!pageCard.children.length) {
+              pageCard.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '该页暂无文本内容' : 'No text on this page') + '</div>';
+            }
+            bodyEl.appendChild(pageCard);
+          }
+          return;
+        }
+        if (data?.text) {
+          const pre = document.createElement('pre');
+          pre.className = 'cv-doc-text';
+          pre.textContent = data.text;
+          bodyEl.appendChild(pre);
+          return;
+        }
+        bodyEl.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '无可显示内容，请点击右上角「系统打开」查看原文件。' : 'Nothing to display. Click Open to view externally.') + '</div>';
+      };
+
+      const loadOfficePage = async (p, sh) => {
+        const seq = ++reqSeq;
+        curPage = Math.max(0, p || 0);
+        curSheet = sh || '';
+        current._docPage = curPage;
+        current._docSheet = curSheet;
+        if (isPdf && pdfMode === 'embed') {
+          pager.hidden = true;
+          renderDocData(lastData);
+          return;
+        }
+        bodyEl.innerHTML = '<div class="cv-doc-loading">' + (zhLoc ? '正在渲染文档预览…' : 'Rendering document preview…') + '</div>';
+        const q = new URLSearchParams({ path: current.path, page: String(curPage) });
+        if (curSheet) q.set('sheet', curSheet);
+        if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+        try {
+          const res = await fetch('/api/office/local-preview?' + q.toString());
+          if (seq !== reqSeq) return;
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.detail || ('HTTP ' + res.status));
+          }
+          const data = await res.json();
+          if (seq !== reqSeq) return;
+          lastData = data;
+          const extra = data.total
+            ? (zhLoc ? ` · ${data.total} 页` : ` · ${data.total} pages`)
+            : (Array.isArray(data.sheets) ? (zhLoc ? ` · ${data.sheets.length} 个工作表` : ` · ${data.sheets.length} sheets`) : '');
+          if (metaEl) metaEl.textContent = `${sizeStr}${extra}`;
+          if (sbLines) sbLines.textContent = `${fmt.toUpperCase()} · ${sizeStr}${extra}`;
+          if (sbPos) sbPos.textContent = data.total ? `${curPage + 1} / ${data.total}` : (data.title || (zhLoc ? `第 ${curPage + 1} 页` : `Page ${curPage + 1}`));
+          if (Array.isArray(data.sheets) && data.sheets.length) {
+            sheetSel.hidden = false;
+            if (!sheetSel.options.length) {
+              for (const sname of data.sheets) {
+                const opt = document.createElement('option');
+                opt.value = sname;
+                opt.textContent = sname;
+                sheetSel.appendChild(opt);
+              }
+            }
+            sheetSel.value = data.title || curSheet || data.sheets[0];
+          } else {
+            sheetSel.hidden = true;
+          }
+          prevBtn.disabled = curPage <= 0;
+          nextBtn.disabled = !data.more;
+          pageInfo.textContent = data.total ? `${curPage + 1} / ${data.total}` : `${curPage + 1}`;
+          pager.hidden = !data.more && curPage === 0 && !data.total;
+          renderDocData(data);
+        } catch (err) {
+          if (seq !== reqSeq) return;
+          if (isPdf) {
+            // Automatic fallback to native PDF viewer if server-side PDF rendering failed
+            pdfMode = 'embed';
+            current._pdfMode = 'embed';
+            syncPdfModeBtns();
+            pager.hidden = true;
+            renderDocData(null);
+            return;
+          }
+          bodyEl.replaceChildren();
+          const errBox = document.createElement('div');
+          errBox.className = 'cv-doc-err';
+          errBox.innerHTML =
+            '<div class="cv-doc-err-title">' + (zhLoc ? '无法直接渲染此文档' : 'Unable to preview document') + '</div>' +
+            '<div class="cv-doc-err-sub">' + escHtml(err?.message || '') + '</div>';
+          bodyEl.appendChild(errBox);
+        }
+      };
+
+      modeBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.pdfmode || 'page';
+          if (nextMode === pdfMode) return;
+          pdfMode = nextMode;
+          current._pdfMode = pdfMode;
+          syncPdfModeBtns();
+          if (pdfMode === 'embed') {
+            pager.hidden = true;
+            renderDocData(lastData);
+          } else if (lastData) {
+            pager.hidden = !lastData.more && curPage === 0 && !lastData.total;
+            renderDocData(lastData);
+          } else {
+            loadOfficePage(curPage, curSheet);
+          }
+        });
+      });
+      prevBtn?.addEventListener('click', () => loadOfficePage(curPage - 1, curSheet));
+      nextBtn?.addEventListener('click', () => loadOfficePage(curPage + 1, curSheet));
+      sheetSel?.addEventListener('change', () => loadOfficePage(0, sheetSel.value));
+
+      linesEl.replaceChildren(wrap);
+      loadOfficePage(curPage, curSheet);
+      return;
+    }
+
+    if (isMedia) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const sizeStr = formatImgBytes(current.size);
+      if (sbLines) sbLines.textContent = `${(current.media_type === 'audio' ? (zhLoc ? '音频' : 'Audio') : (zhLoc ? '视频' : 'Video'))} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = current.mime || '';
+      const qRaw = new URLSearchParams({ path: current.path, _t: String(current._loadedAt || Date.now()) });
+      if (typeof conversationId === 'string' && conversationId) qRaw.set('conversation_id', conversationId);
+      const rawUrl = '/api/file-raw?' + qRaw.toString();
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-doc-view';
+      wrap.innerHTML =
+        '<div class="cv-doc-bar">' +
+          '<div class="cv-doc-left">' +
+            '<span class="cv-doc-badge is-media">' + escHtml((ext || current.media_type || 'MEDIA').toUpperCase()) + '</span>' +
+            '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn" data-act="open">' + (zhLoc ? '系统打开' : 'Open') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-media-stage"></div>';
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+      const stage = wrap.querySelector('.cv-media-stage');
+      const player = document.createElement(current.media_type === 'audio' ? 'audio' : 'video');
+      player.className = current.media_type === 'audio' ? 'cv-audio-el' : 'cv-video-el';
+      player.controls = true;
+      player.src = rawUrl;
+      stage.appendChild(player);
+      linesEl.replaceChildren(wrap);
+      return;
+    }
+
+    if (isBinary) {
+      if (editStage) editStage.hidden = true;
+      if (linesEl) linesEl.hidden = false;
+      const sizeStr = formatImgBytes(current.size);
+      const magic = current.magic || (zhLoc ? '二进制文件' : 'Binary file');
+      const archiveEntries = Array.isArray(current.archive_entries) ? current.archive_entries : [];
+      const sqliteTables = Array.isArray(current.sqlite_tables) ? current.sqlite_tables : [];
+      const stringsList = Array.isArray(current.strings_preview) ? current.strings_preview : [];
+      if (sbLines) sbLines.textContent = `${magic} · ${sizeStr}`;
+      if (sbPos) sbPos.textContent = current.hex_bytes ? (zhLoc ? `前 ${current.hex_bytes} B` : `First ${current.hex_bytes} B`) : '';
+
+      const tabs = [];
+      if (archiveEntries.length) tabs.push({ id: 'archive', label: (zhLoc ? '压缩包内容' : 'Archive') + ` (${current.archive_total || archiveEntries.length})` });
+      if (sqliteTables.length) tabs.push({ id: 'sqlite', label: (zhLoc ? '数据表' : 'Tables') + ` (${sqliteTables.length})` });
+      tabs.push({ id: 'hex', label: zhLoc ? '十六进制预览' : 'Hex Dump' });
+      tabs.push({ id: 'strings', label: (zhLoc ? '可读字符串' : 'Strings') + (stringsList.length ? ` (${stringsList.length})` : '') });
+      let activeBinTab = current._binTab && tabs.some(t => t.id === current._binTab) ? current._binTab : tabs[0].id;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cv-bin-view';
+      wrap.innerHTML =
+        '<div class="cv-bin-hero">' +
+          '<div class="cv-bin-info">' +
+            '<div class="cv-bin-title-row">' +
+              '<span class="cv-doc-badge is-bin">' + escHtml((ext || 'BIN').toUpperCase()) + '</span>' +
+              '<strong class="cv-bin-magic">' + escHtml(magic) + '</strong>' +
+              '<span class="cv-doc-meta">' + escHtml(sizeStr) + '</span>' +
+            '</div>' +
+            '<div class="cv-bin-sub">' +
+              '<span>MIME: <code>' + escHtml(current.mime || 'application/octet-stream') + '</code></span>' +
+              (current.sha256 ? '<span>SHA-256: <code title="' + escHtml(current.sha256) + '">' + escHtml(current.sha256.slice(0, 16)) + '…</code></span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="cv-doc-actions">' +
+            '<button type="button" class="cv-doc-btn is-primary" data-act="open">' + (zhLoc ? '用系统应用打开' : 'Open externally') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="cv-bin-tabs" role="tablist">' +
+          tabs.map(t => '<button type="button" class="cv-bin-tab' + (t.id === activeBinTab ? ' is-on' : '') + '" data-bintab="' + t.id + '">' + escHtml(t.label) + '</button>').join('') +
+        '</div>' +
+        '<div class="cv-bin-stage"></div>';
+
+      wrap.querySelector('[data-act="open"]')?.addEventListener('click', () => openExternalPath(current.path));
+      wrap.querySelector('[data-act="reveal"]')?.addEventListener('click', () => revealExternalPath(current.path));
+
+      const stage = wrap.querySelector('.cv-bin-stage');
+      const renderBinTab = () => {
+        stage.replaceChildren();
+        wrap.querySelectorAll('.cv-bin-tab').forEach(b => b.classList.toggle('is-on', b.dataset.bintab === activeBinTab));
+        if (activeBinTab === 'archive') {
+          const tblWrap = document.createElement('div');
+          tblWrap.className = 'cv-sheet-wrap';
+          const tbl = document.createElement('table');
+          tbl.className = 'cv-doc-table cv-bin-table';
+          tbl.innerHTML = '<thead><tr><th>' + (zhLoc ? '条目路径' : 'Entry') + '</th><th>' + (zhLoc ? '原始大小' : 'Size') + '</th><th>' + (zhLoc ? '压缩后' : 'Compressed') + '</th></tr></thead>';
+          const tbody = document.createElement('tbody');
+          for (const item of archiveEntries) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td>' + escHtml(item.name) + '</td><td>' + (item.is_dir ? '—' : escHtml(formatImgBytes(item.size))) + '</td><td>' + (item.is_dir ? '—' : escHtml(formatImgBytes(item.compressed))) + '</td>';
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          tblWrap.appendChild(tbl);
+          stage.appendChild(tblWrap);
+        } else if (activeBinTab === 'sqlite') {
+          const tblWrap = document.createElement('div');
+          tblWrap.className = 'cv-sheet-wrap';
+          const tbl = document.createElement('table');
+          tbl.className = 'cv-doc-table cv-bin-table';
+          tbl.innerHTML = '<thead><tr><th>' + (zhLoc ? '对象名称' : 'Name') + '</th><th>' + (zhLoc ? '类型' : 'Type') + '</th></tr></thead>';
+          const tbody = document.createElement('tbody');
+          for (const item of sqliteTables) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td><code>' + escHtml(item.name) + '</code></td><td>' + escHtml(item.type) + '</td>';
+            tbody.appendChild(tr);
+          }
+          tbl.appendChild(tbody);
+          tblWrap.appendChild(tbl);
+          stage.appendChild(tblWrap);
+        } else if (activeBinTab === 'strings') {
+          if (!stringsList.length) {
+            stage.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '文件头部未检测到可读 ASCII 字符串。' : 'No printable ASCII strings found in file header.') + '</div>';
+          } else {
+            const filterInput = document.createElement('input');
+            filterInput.type = 'search';
+            filterInput.className = 'cv-bin-filter';
+            filterInput.placeholder = zhLoc ? '筛选字符串…' : 'Filter strings…';
+            const pre = document.createElement('pre');
+            pre.className = 'cv-bin-hex';
+            const syncStrings = () => {
+              const q = filterInput.value.trim().toLowerCase();
+              const filtered = q ? stringsList.filter(s => s.toLowerCase().includes(q)) : stringsList;
+              pre.textContent = filtered.length ? filtered.join('\n') : (zhLoc ? '无匹配字符串' : 'No matching strings');
+            };
+            filterInput.addEventListener('input', syncStrings);
+            syncStrings();
+            stage.append(filterInput, pre);
+          }
+        } else {
+          const note = document.createElement('div');
+          note.className = 'cv-bin-note';
+          note.textContent = current.size > (current.hex_bytes || 0)
+            ? (zhLoc ? `显示文件前 ${current.hex_bytes} 字节的十六进制与 ASCII 对照（总计 ${sizeStr}）` : `Showing first ${current.hex_bytes} bytes of ${sizeStr}`)
+            : (zhLoc ? `完整十六进制与 ASCII 对照（${sizeStr}）` : `Full hex & ASCII dump (${sizeStr})`);
+          const pre = document.createElement('pre');
+          pre.className = 'cv-bin-hex';
+          pre.textContent = current.hex_preview || (zhLoc ? '（空文件）' : '(Empty file)');
+          stage.append(note, pre);
+        }
+      };
+
+      wrap.querySelectorAll('.cv-bin-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeBinTab = btn.dataset.bintab || 'hex';
+          current._binTab = activeBinTab;
+          renderBinTab();
+        });
+      });
+
+      renderBinTab();
+      linesEl.replaceChildren(wrap);
+      return;
+    }
+    if (sbLines) sbLines.textContent = zhLoc ? `${totalLines} 行` : `${totalLines} lines`;
+    if (sbPos) sbPos.textContent = zhLoc ? '行 1' : 'Ln 1';
+    if (editStage && editorEl && linesEl) {
+      editStage.hidden = !editMode;
+      linesEl.hidden = editMode;
+      if (editMode) {
+        editorEl.value = String(current.draftContent ?? current.content ?? '');
+        editorEl.wrap = wrapLines ? 'soft' : 'off';
+        editStage.classList.toggle('is-wrap', wrapLines);
+        pane._syncEditorMeta?.(current);
+        requestAnimationFrame(() => {
+          if (options.focusLine) pane._focusEditorLine?.(options.focusLine);
+          else editorEl.focus();
+        });
+        return;
+      }
+    }
+
+    if (diffText && diffMode) {
+      if (splitDiff) {
+        renderSplitDiff(linesEl, diffText);
+        return;
+      }
+      const diffLines = String(diffText).split('\n');
+      const diffFrag = document.createDocumentFragment();
+      for (let start = 0; start < diffLines.length; start += CV_CHUNK_SIZE) {
+        const chunk = document.createElement('div');
+        chunk.className = 'cv-chunk';
+        let chunkHtml = '';
+        const end = Math.min(diffLines.length, start + CV_CHUNK_SIZE);
+        for (let idx = start; idx < end; idx++) {
+          const lineText = diffLines[idx];
+          const kind = lineText.startsWith('+') && !lineText.startsWith('+++') ? ' is-diff-add'
+            : lineText.startsWith('-') && !lineText.startsWith('---') ? ' is-diff-del'
+            : lineText.startsWith('@@') ? ' is-diff-hunk' : '';
+          chunkHtml += '<div class="cv-line' + kind + '"><span class="cv-ln">' + (idx + 1) + '</span><span class="cv-code">' + (escHtml(lineText) || ' ') + '</span></div>';
+        }
+        chunk.innerHTML = chunkHtml;
+        diffFrag.appendChild(chunk);
+      }
+      linesEl.replaceChildren(diffFrag);
+      return;
+    }
+
+    if (mdPreviewActive) {
+      const mdRaw = String(current.draftContent ?? current.content ?? '');
+      const mdLines = mdRaw.split('\n').length;
+      const mdChars = mdRaw.replace(/\s+/g, '').length;
+      if (sbLines) sbLines.textContent = zhLoc ? `${mdLines} 行 · ${mdChars.toLocaleString()} 字` : `${mdLines} lines · ${mdChars.toLocaleString()} chars`;
+      if (sbPos) sbPos.textContent = zhLoc ? '预览模式' : 'Preview';
+
+      const resolveSiblingPath = (baseFilePath, relUrl) => {
+        const cleanUrl = String(relUrl || '').trim().split('#')[0].split('?')[0];
+        if (!cleanUrl || current.virtual) return '';
+        let decoded = cleanUrl;
+        try { decoded = decodeURIComponent(cleanUrl); } catch {}
+        if (/^([a-zA-Z]:[\\/]|\/)/.test(decoded)) return decoded;
+        const rawBase = String(baseFilePath || '').replace(/\\/g, '/');
+        const slashIdx = rawBase.lastIndexOf('/');
+        const baseDir = slashIdx >= 0 ? rawBase.slice(0, slashIdx) : '';
+        const isAbs = baseDir.startsWith('/') || /^[a-zA-Z]:/.test(baseDir);
+        const prefix = baseDir.startsWith('/') ? '/' : '';
+        const parts = (baseDir ? baseDir.split('/') : []).concat(decoded.split('/'));
+        const stack = [];
+        for (const seg of parts) {
+          if (!seg || seg === '.') continue;
+          if (seg === '..') {
+            if (stack.length && !(stack.length === 1 && /^[a-zA-Z]:$/.test(stack[0]))) stack.pop();
+          } else {
+            stack.push(seg);
+          }
+        }
+        return (isAbs && prefix ? prefix : '') + stack.join('/');
+      };
+
+      // Parse optional YAML frontmatter (---\n...\n---) into a sleek metadata strip
+      let bodyText = mdRaw.replace(/\r\n?/g, '\n');
+      const fmEntries = [];
+      const fmMatch = bodyText.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+      if (fmMatch) {
+        const fmLines = fmMatch[1].split('\n');
+        let validFm = true;
+        for (const fl of fmLines) {
+          const trimmed = fl.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          const kv = trimmed.match(/^([A-Za-z0-9_-]{1,32})\s*:\s*(.*)$/);
+          if (kv) fmEntries.push([kv[1], kv[2].replace(/^['"]|['"]$/g, '').trim()]);
+          else if (!/^\s+[-*]/.test(fl)) { validFm = false; break; }
+        }
+        if (validFm && fmEntries.length) {
+          bodyText = bodyText.slice(fmMatch[0].length);
+        } else {
+          fmEntries.length = 0;
+        }
+      }
+
+      // Safely normalize common GitHub README HTML layout tags outside fenced code blocks
+      // (still rendered exclusively through CCodeMarkdown's strict HTML escaper — zero raw HTML injection).
+      const isDarkUi = typeof document !== 'undefined' && document.body.classList.contains('theme-dark');
+      const normalizeReadmeHtmlOutsideFences = (src) => {
+        const parts = src.split(/(^```[^\n]*\n[\s\S]*?^```\s*$)/gm);
+        return parts.map((seg, idx) => {
+          if (idx % 2 === 1) return seg;
+          let s = seg;
+          // <picture> with dark/light <source> + fallback <img> -> Markdown image
+          s = s.replace(/<picture\b[^>]*>([\s\S]*?)<\/picture>/gi, (_, inner) => {
+            const scheme = isDarkUi ? 'dark' : 'light';
+            const sourceRe = new RegExp(`<source[^>]*prefers-color-scheme:\\s*${scheme}[^>]*srcset=["']([^"']+)["'][^>]*>`, 'i');
+            const sourceRe2 = new RegExp(`<source[^>]*srcset=["']([^"']+)["'][^>]*prefers-color-scheme:\\s*${scheme}[^>]*>`, 'i');
+            const imgSrc = (inner.match(sourceRe) || inner.match(sourceRe2) || inner.match(/<img[^>]*src=["']([^"']+)["']/i) || [])[1] || '';
+            const alt = (inner.match(/<img[^>]*alt=["']([^"']*)["']/i) || [])[1] || '';
+            return imgSrc ? `\n![${alt}](${imgSrc})\n` : '';
+          });
+          // Standalone <img src="..." alt="..."> -> Markdown image
+          s = s.replace(/<img\b([^>]*)\/?>/gi, (_, attrs) => {
+            const imgSrc = (attrs.match(/\bsrc=["']([^"']+)["']/i) || [])[1] || '';
+            const alt = (attrs.match(/\balt=["']([^"']*)["']/i) || [])[1] || '';
+            return imgSrc ? `![${alt}](${imgSrc})` : '';
+          });
+          // <br> tags -> clean line break
+          s = s.replace(/<br\s*\/?>/gi, '  \n');
+          // Alignment wrapper tags (<div align="center">, </p>, etc.)
+          s = s.replace(/<\/?(?:div|p|center|section|header|footer|span|sub|sup)\b[^>]*>/gi, '\n');
+          return s;
+        }).join('');
+      };
+      bodyText = normalizeReadmeHtmlOutsideFences(bodyText);
+
+      const mdOpts = {
+        headingIds: true,
+        resolveImage: (url) => {
+          const u = String(url || '').trim();
+          if (!u) return null;
+          if (/^https?:\/\//i.test(u)) return u;
+          if (/^\/api\//i.test(u)) return u;
+          const resolved = resolveSiblingPath(current.path, u);
+          if (!resolved) return null;
+          const qImg = new URLSearchParams({ path: resolved });
+          if (typeof conversationId === 'string' && conversationId) qImg.set('conversation_id', conversationId);
+          return '/api/file-raw?' + qImg.toString();
+        },
+        resolveLink: (url) => {
+          const u = String(url || '').trim();
+          if (!u) return null;
+          if (u.startsWith('#')) {
+            const rawAnchor = u.slice(1);
+            let decodedAnchor = rawAnchor;
+            try { decodedAnchor = decodeURIComponent(rawAnchor); } catch {}
+            const slug = globalThis.CCodeMarkdown?.slugifyHeading?.(decodedAnchor) || decodedAnchor;
+            return { anchor: slug };
+          }
+          if (/^(https?:\/\/|mailto:)/i.test(u)) return { href: u };
+          const resolved = resolveSiblingPath(current.path, u);
+          return resolved ? { local: resolved } : null;
+        },
+      };
+
+      const docWrap = document.createElement('article');
+      docWrap.className = 'cv-md-doc';
+
+      if (current.truncated) {
+        const banner = document.createElement('div');
+        banner.className = 'cv-trunc-banner';
+        banner.textContent = zhLoc
+          ? `文件较大（${formatImgBytes(current.size)}），当前仅预览前 256 KB 内容。`
+          : `Large file (${formatImgBytes(current.size)}) — previewing first 256 KB.`;
+        docWrap.appendChild(banner);
+      }
+
+      if (fmEntries.length) {
+        const fmCard = document.createElement('div');
+        fmCard.className = 'cv-md-frontmatter';
+        fmCard.innerHTML = fmEntries.slice(0, 12).map(([k, v]) =>
+          '<span class="cv-md-fm-chip"><strong>' + escHtml(k) + '</strong><span>' + escHtml(v || '—') + '</span></span>'
+        ).join('');
+        docWrap.appendChild(fmCard);
+      }
+
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'cv-md-body';
+      if (bodyText.trim()) {
+        bodyEl.innerHTML = globalThis.CCodeMarkdown?.render
+          ? globalThis.CCodeMarkdown.render(bodyText, mdOpts)
+          : '<pre>' + escHtml(bodyText) + '</pre>';
+      } else {
+        bodyEl.innerHTML = '<div class="cv-doc-empty">' + (zhLoc ? '（空 Markdown 文档）' : '(Empty Markdown document)') + '</div>';
+      }
+
+      // Build collapsible Table of Contents when document has >= 3 headings
+      const headings = Array.from(bodyEl.querySelectorAll('h1[data-md-heading],h2[data-md-heading],h3[data-md-heading]'));
+      if (headings.length >= 3) {
+        const toc = document.createElement('details');
+        toc.className = 'cv-md-toc';
+        const sum = document.createElement('summary');
+        sum.textContent = (zhLoc ? '目录大纲' : 'Table of Contents') + ` (${headings.length})`;
+        const list = document.createElement('nav');
+        list.className = 'cv-md-toc-list';
+        for (const h of headings.slice(0, 60)) {
+          const lvl = Number(h.tagName.slice(1)) || 1;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'cv-md-toc-item is-h' + lvl;
+          btn.textContent = h.textContent.trim();
+          btn.addEventListener('click', () => {
+            h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+          list.appendChild(btn);
+        }
+        toc.append(sum, list);
+        docWrap.appendChild(toc);
+      }
+
+      // Handle interactive anchors, local relative file links, and click-to-zoom images
+      bodyEl.addEventListener('click', ev => {
+        const anchor = ev.target.closest?.('a[data-md-anchor]');
+        if (anchor) {
+          ev.preventDefault();
+          const slug = anchor.dataset.mdAnchor || '';
+          const target = Array.from(bodyEl.querySelectorAll('[data-md-heading]')).find(
+            el => (el.dataset.mdHeading || '') === slug
+          );
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+        const localLink = ev.target.closest?.('a[data-md-local-link]');
+        if (localLink) {
+          ev.preventDefault();
+          const targetPath = localLink.dataset.mdLocalLink;
+          if (targetPath) openFile(targetPath);
+          return;
+        }
+        const img = ev.target.closest?.('img.cv-md-img');
+        if (img && img.src && typeof window.ccodeOpenImageLightbox === 'function') {
+          window.ccodeOpenImageLightbox(img.src, img.alt || current.name);
+        }
+      });
+
+      docWrap.appendChild(bodyEl);
+      linesEl.replaceChildren(docWrap);
+      return;
+    }
+
+    const rawLines = current._lines || (current._lines = String(current.content || '').split('\n'));
+    const startLine = options.startLine ?? current.startLine ?? null;
+    const endLine = options.endLine ?? current.endLine ?? startLine;
+    const frag = document.createDocumentFragment();
+    if (current.truncated) {
+      const banner = document.createElement('div');
+      banner.className = 'cv-trunc-banner';
+      banner.textContent = zhLoc
+        ? `文件较大（${formatImgBytes(current.size)}），当前仅只读预览前 256 KB 内容。`
+        : `Large file (${formatImgBytes(current.size)}) — showing first 256 KB read-only.`;
+      frag.appendChild(banner);
+    }
+    for (let start = 0; start < rawLines.length; start += CV_CHUNK_SIZE) {
+      const chunk = document.createElement('div');
+      chunk.className = 'cv-chunk';
+      let chunkHtml = '';
+      const end = Math.min(rawLines.length, start + CV_CHUNK_SIZE);
+      for (let idx = start; idx < end; idx++) {
+        const ln = idx + 1;
+        const lineText = rawLines[idx];
+        const inRange = startLine && ln >= startLine && ln <= (endLine || startLine);
+        chunkHtml +=
+          '<div class="cv-line' + (inRange ? ' is-highlighted' : '') + '" data-line="' + ln + '">' +
+            '<span class="cv-ln">' + ln + '</span>' +
+            '<button type="button" class="cv-ln-add" title="引用第 ' + ln + ' 行" aria-label="引用第 ' + ln + ' 行">+</button>' +
+            '<span class="cv-code">' + (highlightCodeLine(lineText, ext) || ' ') + '</span>' +
+          '</div>';
+      }
+      chunk.innerHTML = chunkHtml;
+      frag.appendChild(chunk);
+    }
+    linesEl.replaceChildren(frag);
+
+    if (startLine) {
+      requestAnimationFrame(() => {
+        const targetRow = linesEl.querySelector(`.cv-line[data-line="${startLine}"]`);
+        targetRow?.scrollIntoView({block: 'center', behavior: 'smooth'});
+      });
+    }
+  }
+
+  const RECENT_FILES_KEY = 'ccode.recent_files';
+  function readRecentFiles() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(RECENT_FILES_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x).slice(0, 8) : [];
+    } catch { return []; }
+  }
+  function rememberRecentFile(path) {
+    const root = window.ccodeFolderPath?.() || '';
+    const rel = normalizeTreeRelPath(path, root) || String(path || '').trim();
+    if (!rel) return;
+    const next = [rel, ...readRecentFiles().filter(x => x !== rel)].slice(0, 8);
+    try { localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(next)); } catch {}
+  }
+
+  async function openFile(rawPath, options = {}) {
+    if (!rawPath) return;
+    if (window.innerWidth <= 1100 && !options.silent) {
+      document.querySelector('.app')?.classList.add('sidebar-hidden');
+    }
+    if (options.diff !== undefined) diffMode = false;
+    const existing = openTabs.find(t => t.path === rawPath || t.name === rawPath);
+    if (existing && !options.forceReload) {
+      activeTabPath = existing.path;
+      rememberRecentFile(existing.path);
+      if (options.edit === true && existing.kind === 'text' && !existing.truncated) {
+        editMode = true;
+        diffMode = false;
+      } else if (options.edit === false) {
+        editMode = false;
+      } else {
+        editMode = existing.kind === 'text' && !existing.truncated && !!existing.dirty;
+      }
+      if (options.diff) existing.diff = options.diff;
+      if (options.startLine) {
+        existing.startLine = options.startLine;
+        existing.endLine = options.endLine;
+        existing._mdMode = 'source';
+      } else if (options.mdMode) {
+        existing._mdMode = options.mdMode;
+      }
+      if (!options.silent || !document.getElementById('codeViewerPane')?.hidden) renderActiveTab(options);
+      return;
+    }
+    try {
+      const q = new URLSearchParams({path: rawPath});
+      if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+      const r = await fetch('/api/file-view?' + q.toString());
+      if (!r.ok) {
+        const error = await r.json().catch(() => ({}));
+        if (!options.silent) toast(error.detail || '无法预览文件', 'err');
+        return;
+      }
+      const data = await r.json();
+      if (options.treeVersion != null && options.treeVersion !== treeVersion) return;
+      const idx = openTabs.findIndex(t => t.path === data.path);
+      const extLow = String(data.name || '').includes('.') ? String(data.name).split('.').pop().toLowerCase() : '';
+      const defaultMdMode = (extLow === 'md' || extLow === 'markdown' || extLow === 'mdx')
+        ? (options.startLine ? 'source' : (options.mdMode || 'preview'))
+        : undefined;
+      const entry = {
+        ...data,
+        _lines: null,
+        _loadedAt: Date.now(),
+        _mdMode: defaultMdMode,
+        diff: options.diff || '',
+        startLine: options.startLine || null,
+        endLine: options.endLine || null,
+      };
+      if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;
+      if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned, _mdMode: options.startLine ? 'source' : (openTabs[idx]._mdMode || defaultMdMode)};
+      else openTabs.push(entry);
+      activeTabPath = data.path;
+      editMode = options.edit === true && entry.kind === 'text' && !entry.truncated;
+      rememberRecentFile(data.path);
+      renderActiveTab(options);
+    } catch {}
+  }
+
+  async function openMarkdownAttachment(fileInfo) {
+    if (!fileInfo?.file_id) return;
+    try {
+      const r = await fetch('/api/files/' + encodeURIComponent(fileInfo.file_id) + '/raw');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const text = await r.text();
+      const vPath = 'attachment://' + fileInfo.file_id + '/' + (fileInfo.filename || 'document.md');
+      const idx = openTabs.findIndex(t => t.path === vPath);
+      const entry = {
+        path: vPath,
+        name: fileInfo.filename || 'document.md',
+        kind: 'text',
+        virtual: true,
+        truncated: false,
+        size: fileInfo.size || text.length,
+        content: text,
+        breadcrumbs: [lang === 'zh' ? '上传附件' : 'Attachment', fileInfo.filename || 'document.md'],
+        _lines: null,
+        _loadedAt: Date.now(),
+        _mdMode: 'preview',
+      };
+      if (idx >= 0) openTabs[idx] = { ...entry, pinned: openTabs[idx].pinned };
+      else openTabs.push(entry);
+      activeTabPath = vPath;
+      editMode = false;
+      diffMode = false;
+      renderActiveTab();
+    } catch (err) {
+      if (typeof toast === 'function') toast((lang === 'zh' ? '无法预览 Markdown 附件：' : 'Failed to preview Markdown: ') + (err?.message || ''), 'err');
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.ccodeOpenFile = openFile;
+    window.ccodeOpenMarkdownAttachment = openMarkdownAttachment;
+    window.ccodeCloseCodeViewer = closeViewer;
+    window.ccodeSyncTerminalPane = syncTerminalPane;
+    window.ccodeToggleWorkspacePane = toggleWorkspacePane;
+    window.ccodeInvalidateReviewCache = invalidateReviewCache;
+    window.ccodeRunCommandForFile = runCommandForFile;
+    window.ccodeNormalizeTreeRelPath = normalizeTreeRelPath;
+    window.ccodeAncestorDirsOf = ancestorDirsOf;
+    window.ccodeOpenInspectPane = () => {
+      const pane = ensurePane();
+      if (!pane) return;
+      pane.hidden = false;
+      document.body.classList.add('code-viewer-open');
+      setInspectOpen(true);
+    };
+  }
+  document.addEventListener('keydown', ev => {
+    const pane = document.getElementById('codeViewerPane');
+    if (!pane || pane.hidden || pane.classList.contains('is-terminal-only') || pane.classList.contains('is-image-view')) return;
+    if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey) {
+      const k = ev.key.toLowerCase();
+      if (k === 'f') {
+        ev.preventDefault();
+        pane.querySelector('#cvSearchBtn')?.click();
+      } else if (k === 's' && pane._isEditMode?.()) {
+        ev.preventDefault();
+        pane._saveActiveEditor?.();
+      }
+    }
+  });
+  document.addEventListener('click', ev => {
+    const codeChip = ev.target.closest?.('code.md-file-code');
+    if (codeChip) {
+      const text = codeChip.cloneNode(true);
+      text.querySelector('.md-file-badge')?.remove();
+      const file = text.textContent.trim();
+      if (file) openFile(file);
+    }
+  });
+})();
+
+(function setupComposerModelAndModeUI() {
+  if (typeof document === 'undefined' || !document.addEventListener) return;
+  const escHtml = globalThis.CCodeUtils?.esc || (typeof escapeStepHtml === 'function' ? escapeStepHtml : (s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))));
+  const liveProviderModels = new Map();
+  const liveFetchInFlight = new Map();
+  let unconfirmedCustomUrl = false;
+  window.ccodeConfirmModelUrl = confirmed => { unconfirmedCustomUrl = !confirmed; };
+  window.ccodeCancelCloudModels = (prov = selectedProvider) => {
+    const job = liveFetchInFlight.get(prov);
+    liveFetchInFlight.delete(prov);
+    job?.controller.abort();
+    window.ccodeSyncCloudModelPicker?.(prov, {loading: false});
+  };
+  const ollamaHealth = {checked:false, loading:false, ok:false, count:0, ts:0};
+  window.ccodeOllamaStatus = (state, count=0) => {
+    Object.assign(ollamaHealth, {checked:state!=='loading', loading:state==='loading',
+      ok:state==='ready', count, ts:Date.now()});
+    const pop = document.getElementById('modelPop');
+    if (pop && !pop.hidden && selectedProvider === 'ollama') renderModelPop();
+  };
+  const PROVIDERS = [
+    {id: 'ollama', label: 'Ollama'},
+    {id: 'gemini', label: 'Gemini API'},
+    {id: 'antigravity', label: 'Antigravity'},
+    {id: 'codex', label: 'Codex'},
+    {id: 'claude', label: 'Claude'},
+    {id: 'deepseek', label: 'DeepSeek'},
+    {id: 'custom', label: 'Custom'}
+  ];
+  window.ccodeModelTier = localStorage.getItem('ccode.model_tier') || 'Medium';
+
+  function baseUrlForProvider(prov) {
+    if (prov === 'ollama') return (document.getElementById('ollamaUrl')?.value || 'http://127.0.0.1:11434').trim();
+    if (prov === 'custom') return (document.getElementById('customBaseUrl')?.value || '').trim();
+    return '';
+  }
+
+  async function fetchLiveProviderModels(prov, { force = false } = {}) {
+    if (!prov) return;
+    if (['codex','antigravity','claude'].includes(prov)) {
+      if (force && selectedProvider === prov) await loadModels();
+      return;
+    }
+    if (prov === 'ollama') {
+      if (prov === selectedProvider && (force || (!ollamaHealth.loading && Date.now()-ollamaHealth.ts >= 15000))) await loadModels();
+      return;
+    }
+    if (prov !== selectedProvider) return;
+    const apiKey = document.getElementById('apiKey')?.value?.trim() || '';
+    const baseUrl = baseUrlForProvider(prov);
+    if (prov === 'custom' && unconfirmedCustomUrl && typeof hasProviderKey === 'function' && hasProviderKey(prov)) {
+      window.ccodeSyncCloudModelPicker?.(prov, {loading:false, warning:'接口地址已更改，请确认 API Key 与新地址匹配后点击「获取模型」'});
+      return;
+    }
+    const cacheKey = `${prov}|${baseUrl}|${apiKey ? apiKey.slice(-6) : ''}`;
+    const cached = liveProviderModels.get(prov);
+    if (!force && cached && cached.key === cacheKey && (Date.now() - cached.ts) < 60000) {
+      window.ccodeSyncCloudModelPicker?.(prov, cached);
+      return;
+    }
+    if (liveFetchInFlight.get(prov)?.key === cacheKey && !force) return;
+    liveFetchInFlight.get(prov)?.controller.abort();
+    const controller = new AbortController();
+    const job = {key:cacheKey, controller};
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const diagnostic = msg => prov === 'custom' && /401|403/.test(msg)
+      ? msg + ' · 若刚切换了接口厂商预设，请确认上方 API Key 与当前接口地址匹配' : msg;
+    liveFetchInFlight.set(prov, job);
+    liveProviderModels.delete(prov);
+    window.ccodeSyncCloudModelPicker?.(prov, {loading: true, models: [], live: false, warning: ''});
+    const current = () => liveFetchInFlight.get(prov) === job && selectedProvider === prov &&
+      baseUrlForProvider(prov) === baseUrl && (document.getElementById('apiKey')?.value?.trim() || '') === apiKey;
+    try {
+      const resp = await fetch('/api/models', {
+        signal: controller.signal, method: 'POST',
+        headers: {'Content-Type': 'application/json', ...(typeof profileHeaders === 'function' ? profileHeaders(prov) : {})},
+        body: JSON.stringify({ provider: prov, ollama_url: baseUrl, api_key: apiKey }),
+      });
+      if (!resp.ok) throw Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (!current()) return;
+      const names = (data.models || []).map(m => String(m?.name || '').trim()).filter(Boolean);
+      const entry = {
+        key: cacheKey,
+        ts: Date.now(),
+        models: names,
+        live: Boolean(data.live),
+        warning: diagnostic(String(data.warning || '')),
+      };
+      liveProviderModels.set(prov, entry);
+      window.ccodeSyncCloudModelPicker?.(prov, entry);
+      if (entry.live) window.ccodeRefreshRuntimeCapabilities?.();
+      const pop = document.getElementById('modelPop');
+      if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
+    } catch (err) {
+      if (!current()) return;
+      const entry = {key:cacheKey, ts:Date.now(), models:[], live:false, warning: controller.signal.aborted ? '拉取模型列表超时，请检查网络/代理设置或直接手动输入模型名' : diagnostic(String(err?.message || ''))};
+      liveProviderModels.set(prov, entry);
+      window.ccodeSyncCloudModelPicker?.(prov, entry);
+      const pop = document.getElementById('modelPop');
+      if (pop && !pop.hidden && selectedProvider === prov) renderModelPop();
+    } finally {
+      clearTimeout(timer);
+      if (liveFetchInFlight.get(prov) === job) {
+        const stale = !current();
+        liveFetchInFlight.delete(prov);
+        if (stale && selectedProvider === prov) window.ccodeSyncCloudModelPicker?.(prov, {loading:false});
+      }
+    }
+  }
+  window.ccodeRefreshCloudModels = (prov, force = true) => fetchLiveProviderModels(prov || selectedProvider, { force });
+
+  function ensureModelPop() {
+    let pop = document.getElementById('modelPop');
+    if (pop) return pop;
+    const wrap = document.querySelector('.input-wrap');
+    if (!wrap) return null;
+    pop = document.createElement('div');
+    pop.id = 'modelPop';
+    pop.className = 'model-pop';
+    pop.hidden = true;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'Model selector');
+    wrap.appendChild(pop);
+    return pop;
+  }
+
+  function collectModelsForProvider(prov) {
+    const items = [];
+    const seen = new Set();
+    const add = (name, running = false, installed = null) => {
+      const clean = String(name || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({name: clean, running, installed});
+    };
+    if (['codex','antigravity','claude'].includes(prov)) {
+      for (const opt of document.getElementById('modelSelect').options) if (opt.value) add(opt.value);
+      return items;
+    }
+    if (prov === 'ollama') {
+      const sel = document.getElementById('modelSelect');
+      if (sel) {
+        for (const opt of sel.options) {
+          if (!opt.value) continue;
+          add(opt.value, /\(running\)/i.test(opt.textContent || ''), true);
+        }
+      }
+    } else {
+      const remote = liveProviderModels.get(prov)?.models || [];
+      for (const name of remote) add(name, true, true);
+    }
+    return items;
+  }
+
+  function selectProviderAndModel(prov, modelName) {
+    const provSel = document.getElementById('providerSelect');
+    const provChanged = Boolean(prov && prov !== selectedProvider && provSel);
+    if (provChanged) {
+      if (modelName) window._ccodeSuppressSwitchNotice = true;
+      try {
+        provSel.value = prov;
+        provSel.dispatchEvent(new Event('change', {bubbles: true}));
+      } finally {
+        if (modelName) window._ccodeSuppressSwitchNotice = false;
+      }
+    }
+    if (modelName) {
+      selectedModel = modelName;
+      if (['ollama','codex','antigravity','claude'].includes(selectedProvider)) {
+        const sel = document.getElementById('modelSelect');
+        if (sel) {
+          if (![...sel.options].some(o => o.value === modelName)) {
+            const opt = document.createElement('option');
+            opt.value = modelName;
+            opt.textContent = modelName;
+            sel.appendChild(opt);
+          }
+          sel.value = modelName;
+        }
+      } else {
+        const custom = document.getElementById('modelCustom');
+        if (custom) custom.value = modelName;
+      }
+      if (typeof saveSettings === 'function') saveSettings();
+      if (typeof updateModelBadge === 'function') updateModelBadge();
+      window.ccodePrewarmProvider?.(selectedProvider, modelName);
+      window.ccodeNotifyModelSwitch?.({ kind: 'model', provider: selectedProvider, model: modelName });
+    }
+  }
+
+  function renderModelPop() {
+    const pop = ensureModelPop();
+    if (!pop) return;
+    const currentModel = (typeof getModel === 'function' ? getModel() : '') || '';
+    const models = collectModelsForProvider(selectedProvider);
+    const tier = selectedProvider === 'codex' ? codexEffort(currentModel)
+      : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffort(currentModel)
+      : window.ccodeModelTier || 'Medium';
+    const zhPop = lang === 'zh';
+    let statusHtml = '';
+    if (selectedProvider === 'ollama') {
+      if (!ollamaHealth.checked) {
+        statusHtml = `<div class="mp-status-bar is-checking"><span class="mp-status-dot"></span><span>${zhPop ? '正在检测本地 Ollama 服务…' : 'Checking local Ollama…'}</span></div>`;
+      } else if (ollamaHealth.ok) {
+        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${zhPop ? `Ollama 本地已连接 · ${ollamaHealth.count} 个已安装模型` : `Ollama connected · ${ollamaHealth.count} installed`}</span></div>`;
+      } else {
+        statusHtml = `<div class="mp-status-bar is-warn"><span class="mp-status-dot"></span><span>${zhPop ? 'Ollama 本地未连接（请先启动 ollama serve）' : 'Ollama unreachable (start ollama serve)'}</span></div>`;
+      }
+    } else {
+      const cached = liveProviderModels.get(selectedProvider);
+      if (cached && !cached.live) {
+        statusHtml = '<div class="mp-status-bar is-warn">' + escHtml(cached.warning || (zhPop ? '模型同步失败，请刷新或手动输入模型 ID' : 'Sync failed. Refresh or enter a model ID.')) + '</div>';
+      } else if (cached?.live) {
+        statusHtml = `<div class="mp-status-bar is-ok"><span class="mp-status-dot"></span><span>${escHtml(cached.models.length ? (zhPop ? `已实时同步 · ${cached.models.length} 个可用模型` : `Live synced · ${cached.models.length} models`) : (cached.warning || (zhPop ? '接口返回空列表，可手动输入模型 ID' : 'Empty model list; enter a model ID manually')))}</span></div>`;
+      }
+    }
+    pop.innerHTML =
+      '<div class="mp-head">' +
+        '<div class="mp-providers" role="tablist">' +
+          PROVIDERS.map(p => `<button type="button" class="mp-prov${p.id === selectedProvider ? ' is-active' : ''}" data-mp-prov="${p.id}">${p.label}</button>`).join('') +
+        '</div>' +
+      '</div>' +
+      statusHtml +
+      (['codex','antigravity','claude','ollama'].includes(selectedProvider) ? '' : '<div class="mp-custom-row">' +
+        '<input type="text" class="mp-input" id="mpCustomInput" value="' + escHtml(currentModel) + '" placeholder="' + (lang === 'zh' ? '输入或选择模型名称…' : 'Type or pick a model…') + '" autocomplete="off" spellcheck="false">' +
+        '<button type="button" class="mp-apply" id="mpApplyBtn">' + (lang === 'zh' ? '选用' : 'Use') + '</button>' +
+      '</div>') +
+      '<div class="mp-list" role="listbox">' +
+        models.map(m => {
+          const on = m.name === currentModel;
+          const stateBadge = selectedProvider === 'ollama' && m.installed !== null
+            ? (m.installed
+              ? `<span class="mp-item-state is-installed">${zhPop ? '已安装' : 'Installed'}</span>`
+              : `<span class="mp-item-state is-pull">${zhPop ? '需拉取' : 'Pull'}</span>`)
+            : '';
+          return `<button type="button" class="mp-item${on ? ' is-selected' : ''}" data-mp-model="${escHtml(m.name)}">` +
+            `<span class="mp-item-dot${m.running ? ' is-running' : ''}"></span>` +
+            `<span class="mp-item-name">${escHtml(selectedProvider === 'codex' ? codexModelLabel(m.name) : selectedProvider === 'antigravity' ? agyLabel(m.name) : selectedProvider === 'claude' && typeof claudeModelLabel === 'function' ? claudeModelLabel(m.name) : m.name)}</span>` +
+            stateBadge +
+            `<span class="mp-item-tier">${escHtml(selectedProvider === 'codex' ? codexEffortLabel(codexEffort(m.name)) : selectedProvider === 'claude' && typeof claudeEffort === 'function' ? claudeEffortLabel(claudeEffort(m.name)) : tier)}</span>` +
+            (on ? '<span class="mp-item-check">✓</span>' : '') +
+          `</button>`;
+        }).join('') +
+      '</div>' +
+      '<div class="mp-tier-bar">' +
+        '<span class="mp-tier-label">' + (lang === 'zh' ? '推理强度' : 'Effort') + '</span>' +
+        '<div class="mp-tiers">' +
+          (selectedProvider === 'codex' ? codexEfforts(currentModel) : selectedProvider === 'claude' && typeof claudeEfforts === 'function' ? claudeEfforts(currentModel) : ['Low', 'Medium', 'High']).map(tName => {
+            const tips = lang === 'zh'
+              ? { Low: '极速直出（关闭长思考链，响应最快）', Medium: '均衡推理（使用模型默认思考链）', High: '深度思考（开启完整思考与依据摘要）' }
+              : { Low: 'Fast direct reply (disables long thinking)', Medium: 'Balanced reasoning (model default)', High: 'Deep reasoning with evidence summary' };
+            const btnLbl = selectedProvider === 'codex' ? codexEffortLabel(tName) : selectedProvider === 'claude' && typeof claudeEffortLabel === 'function' ? claudeEffortLabel(tName) : tName;
+            return `<button type="button" class="mp-tier-btn${tier === tName ? ' is-active' : ''}" data-mp-tier="${tName}" title="${escHtml(tips[tName] || '')}">${btnLbl}</button>`;
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="mp-foot">' +
+        '<button type="button" class="mp-settings-link" id="mpOpenSettings">' +
+          (lang === 'zh' ? '⚙ 模型接口与 API Key 设置 →' : '⚙ API Key & Provider Settings →') +
+        '</button>' +
+        '<button type="button" class="mp-refresh-btn" id="mpRefreshModels" title="' + (lang === 'zh' ? '从当前接口实时拉取可用模型列表' : 'Fetch live models from API') + '">↻</button>' +
+      '</div>';
+
+    if (selectedProvider === 'antigravity') {
+      pop.querySelectorAll('.mp-custom-row,.mp-tier-bar,.mp-item-tier').forEach(el => el.remove());
+      if (!models.length) pop.querySelector('.mp-list').textContent = $('agyStatus').textContent;
+    }
+    if (selectedProvider === 'codex') {
+      pop.querySelector('.mp-custom-row')?.remove();
+      pop.querySelector('.mp-tiers')?.classList.add('cx-efforts');
+      if (!codexEfforts(currentModel).length) pop.querySelector('.mp-tier-bar')?.remove();
+      if (!models.length) {
+        pop.querySelector('.mp-tier-bar')?.remove();
+        pop.querySelector('.mp-list').textContent = $('codexStatus').textContent;
+      }
+      pop.querySelector('#mpOpenSettings').textContent = zhPop ? 'Codex 账号与额度 →' : 'Codex account & limits →';
+    }
+    if (selectedProvider === 'claude') {
+      pop.querySelector('.mp-custom-row')?.remove();
+      pop.querySelector('.mp-tiers')?.classList.add('cx-efforts');
+      if (typeof claudeEfforts === 'function' && !claudeEfforts(currentModel).length) pop.querySelector('.mp-tier-bar')?.remove();
+      if (!models.length) {
+        pop.querySelector('.mp-tier-bar')?.remove();
+        pop.querySelector('.mp-list').textContent = $('claudeStatus')?.textContent || '';
+      }
+      pop.querySelector('#mpOpenSettings').textContent = zhPop ? 'Claude 账号与额度 →' : 'Claude account & limits →';
+    }
+    pop.querySelectorAll('[data-mp-prov]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        selectProviderAndModel(btn.dataset.mpProv, null);
+        fetchLiveProviderModels(btn.dataset.mpProv);
+        setTimeout(renderModelPop, 60);
+      });
+    });
+    pop.querySelectorAll('[data-mp-model]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        selectProviderAndModel(selectedProvider, btn.dataset.mpModel);
+        pop.hidden = true;
+      });
+    });
+    pop.querySelectorAll('[data-mp-tier]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const nextTier = btn.dataset.mpTier;
+        if (selectedProvider === 'codex') {
+          localStorage.setItem('ccode.codex.effort', nextTier);
+          updateModelBadge();
+          renderModelPop();
+          window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: codexEffortLabel(nextTier) });
+          return;
+        }
+        if (selectedProvider === 'claude') {
+          localStorage.setItem('ccode.claude.effort', nextTier);
+          updateModelBadge();
+          renderModelPop();
+          window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: typeof claudeEffortLabel === 'function' ? claudeEffortLabel(nextTier) : nextTier });
+          return;
+        }
+        window.ccodeModelTier = nextTier;
+        try { localStorage.setItem('ccode.model_tier', nextTier); } catch {}
+        if (typeof deepThink !== 'undefined') {
+          deepThink = nextTier === 'High';
+          try { localStorage.setItem('ccode.deepthink', deepThink ? '1' : '0'); } catch {}
+          if (typeof applyDeepThink === 'function') applyDeepThink();
+        }
+        if (typeof updateModelBadge === 'function') updateModelBadge();
+        renderModelPop();
+        window.ccodeNotifyModelSwitch?.({ kind: 'tier', provider: selectedProvider, model: getModel?.(), tier: nextTier });
+      });
+    });
+    const applyCustom = () => {
+      const val = pop.querySelector('#mpCustomInput')?.value.trim();
+      if (val) {
+        selectProviderAndModel(selectedProvider, val);
+        pop.hidden = true;
+      }
+    };
+    pop.querySelector('#mpApplyBtn')?.addEventListener('click', applyCustom);
+    pop.querySelector('#mpCustomInput')?.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); applyCustom(); }
+      if (ev.key === 'Escape') { ev.stopPropagation(); pop.hidden = true; }
+    });
+    pop.querySelector('#mpOpenSettings')?.addEventListener('click', () => {
+      pop.hidden = true;
+      if (typeof openSettings === 'function') openSettings(['ollama','codex','antigravity','claude'].includes(selectedProvider) ? 'modelSelect' : 'modelCustom');
+    });
+    pop.querySelector('#mpRefreshModels')?.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        await fetchLiveProviderModels(selectedProvider, { force: true });
+        renderModelPop();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  window.ccodeSyncCodexPicker = () => {
+    const pop = document.getElementById('modelPop');
+    if (pop && !pop.hidden && ['codex','antigravity','claude'].includes(selectedProvider)) renderModelPop();
+  };
+  window.ccodeToggleModelPop = function(ev) {
+    ev?.stopPropagation();
+    const pop = ensureModelPop();
+    if (!pop) return;
+    if (!pop.hidden) { pop.hidden = true; return; }
+    if (typeof hideTargetPop === 'function') hideTargetPop();
+    if (typeof hideSlashMenu === 'function') hideSlashMenu();
+    renderModelPop();
+    pop.hidden = false;
+    fetchLiveProviderModels(selectedProvider);
+  };
+
+  function setupFooterLayout() {
+    // Preserve our unified Fluent composer & topbar layout; only hydrate the model badge.
+    if (typeof updateModelBadge === 'function') updateModelBadge();
+  }
+
+  document.addEventListener('mousedown', ev => {
+    const pop = document.getElementById('modelPop');
+    if (!pop || pop.hidden) return;
+    if (ev.target.closest('#modelPop') || ev.target.closest('#composerModel')) return;
+    pop.hidden = true;
+  });
+
+  // ─── Project File Quick-Open Fuzzy Finder (Cmd/Ctrl+P) & Goto-Line (Cmd/Ctrl+G) ───
+  let fqoOverlay = null;
+  let fqoItems = [];
+  let fqoIndex = 0;
+  let fqoSeq = 0;
+  let fqoTimer = 0;
+
+  function ensureQuickOpen() {
+    if (fqoOverlay) return fqoOverlay;
+    const ov = document.createElement('div');
+    ov.id = 'fileQuickOpen';
+    ov.className = 'fqo-overlay';
+    ov.hidden = true;
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+    ov.innerHTML =
+      '<div class="fqo-dialog">' +
+        '<div class="fqo-head">' +
+          '<span aria-hidden="true">⌕</span>' +
+          '<input type="text" class="fqo-input" id="fqoInput" autocomplete="off" spellcheck="false" placeholder="' + (zhLoc ? '输入文件名快速打开或引用项目文件…' : 'Type a filename to open or cite…') + '">' +
+        '</div>' +
+        '<div class="fqo-list" id="fqoList" role="listbox"></div>' +
+        '<div class="fqo-foot">' +
+          '<span><kbd>↑</kbd><kbd>↓</kbd> ' + (zhLoc ? '选择' : 'Move') + '</span>' +
+          '<span><kbd>Enter</kbd> ' + (zhLoc ? '在代码查看器打开' : 'Open file') + '</span>' +
+          '<span><kbd>Shift+Enter</kbd> ' + (zhLoc ? '插入 @ 引用到对话' : 'Cite @ in chat') + '</span>' +
+          '<span><kbd>Esc</kbd> ' + (zhLoc ? '关闭' : 'Close') + '</span>' +
+        '</div>' +
+      '</div>';
+    ov.addEventListener('click', ev => { if (ev.target === ov) closeQuickOpen(); });
+    const input = ov.querySelector('#fqoInput');
+    const list = ov.querySelector('#fqoList');
+    const selectRow = idx => {
+      if (!fqoItems.length) return;
+      fqoIndex = (idx + fqoItems.length) % fqoItems.length;
+      list.querySelectorAll('.fqo-item').forEach((el, i) => {
+        const on = i === fqoIndex;
+        el.classList.toggle('on', on);
+        el.setAttribute('aria-selected', String(on));
+        if (on) el.scrollIntoView({ block: 'nearest' });
+      });
+    };
+    const triggerItem = (item, citeOnly) => {
+      if (!item) return;
+      const rel = typeof item === 'string' ? item : String(item.path || item.name || '');
+      if (!rel) return;
+      closeQuickOpen();
+      if (citeOnly) {
+        const inp = document.getElementById('userInput');
+        if (inp) {
+          const cur = inp.value || '';
+          const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+          inp.value = cur + sep + '@' + rel + ' ';
+          inp.focus();
+          if (typeof autosizeComposer === 'function') autosizeComposer();
+          if (typeof updateComposerStatus === 'function') updateComposerStatus();
+          if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 @' : 'Cited @') + rel, 'ok');
+        }
+      } else if (typeof window.ccodeOpenFile === 'function') {
+        window.ccodeOpenFile(rel);
+      }
+    };
+    const renderList = () => {
+      const zhNow = typeof lang === 'undefined' || lang === 'zh';
+      if (!fqoItems.length) {
+        list.innerHTML = '<div class="fqo-empty">' + (window.ccodeFolderPath?.()
+          ? (zhNow ? '没有匹配的项目文件' : 'No matching project files')
+          : (zhNow ? '请先挂载一个项目文件夹' : 'Open a project folder first')) + '</div>';
+        return;
+      }
+      list.innerHTML = fqoItems.map((item, i) => {
+        const p = typeof item === 'string' ? item : String(item.path || '');
+        const isRecent = typeof item === 'object' && item?.recent;
+        const parts = p.split('/');
+        const base = parts.pop() || p;
+        const dir = parts.join('/');
+        const recentPill = isRecent ? `<span class="fqo-recent">${zhNow ? '最近' : 'Recent'}</span>` : '';
+        return `<button type="button" class="fqo-item${i === fqoIndex ? ' on' : ''}" role="option" aria-selected="${i === fqoIndex}" data-fqo-idx="${i}">` +
+          `<span class="fqo-name">${escHtml(base)}</span>` +
+          `<span class="fqo-dir">${escHtml(dir)}</span>` +
+          recentPill +
+        `</button>`;
+      }).join('');
+      list.querySelectorAll('.fqo-item').forEach(btn => {
+        btn.addEventListener('click', ev => triggerItem(fqoItems[Number(btn.dataset.fqoIdx)], ev.shiftKey));
+      });
+    };
+    const queryFiles = q => {
+      clearTimeout(fqoTimer);
+      const seq = ++fqoSeq;
+      fqoTimer = setTimeout(async () => {
+        try {
+          const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+          const r = await fetch('/api/project/files?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q) + '&limit=28');
+          if (!r.ok || seq !== fqoSeq) return;
+          const data = await r.json();
+          if (seq !== fqoSeq) return;
+          const remote = Array.isArray(data.files) ? data.files : [];
+          if (!q) {
+            const seen = new Set();
+            const merged = [];
+            for (const rp of readRecentFiles()) {
+              if (!seen.has(rp)) { seen.add(rp); merged.push({ path: rp, recent: true }); }
+            }
+            for (const f of remote) {
+              const fp = typeof f === 'string' ? f : String(f.path || '');
+              if (fp && !seen.has(fp)) { seen.add(fp); merged.push(f); }
+            }
+            fqoItems = merged;
+          } else {
+            fqoItems = remote;
+          }
+          fqoIndex = 0;
+          renderList();
+        } catch {
+          fqoItems = [];
+          renderList();
+        }
+      }, q ? 65 : 0);
+    };
+    input.addEventListener('input', () => queryFiles(input.value.trim()));
+    input.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeQuickOpen(); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); selectRow(fqoIndex + 1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); selectRow(fqoIndex - 1); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); triggerItem(fqoItems[fqoIndex], ev.shiftKey); }
+    });
+    ov._queryFiles = queryFiles;
+    document.body.appendChild(ov);
+    fqoOverlay = ov;
+    return ov;
+  }
+
+  function closeQuickOpen() {
+    if (fqoOverlay) fqoOverlay.hidden = true;
+  }
+
+  window.ccodeOpenFileQuickOpen = function(initialQuery = '') {
+    const ov = ensureQuickOpen();
+    const inp = ov.querySelector('#fqoInput');
+    ov.hidden = false;
+    if (inp) {
+      inp.value = String(initialQuery || '');
+      inp.focus();
+      ov._queryFiles(inp.value.trim());
+    }
+  };
+
+  document.addEventListener('keydown', ev => {
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (!mod || ev.altKey) return;
+    const k = String(ev.key || '').toLowerCase();
+    if (k === 'p' && !ev.shiftKey) {
+      ev.preventDefault();
+      window.ccodeOpenFileQuickOpen('');
+      return;
+    }
+    if (k === 'g' && !ev.shiftKey && document.body.classList.contains('code-viewer-open')) {
+      ev.preventDefault();
+      const bar = document.getElementById('cvSearchBar');
+      const inp = document.getElementById('cvSearchInput');
+      if (bar && inp) {
+        bar.hidden = false;
+        inp.value = ':';
+        inp.focus();
+        inp.setSelectionRange(1, 1);
+      }
+    }
+  });
+
+  if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', setupFooterLayout);
+  else setupFooterLayout();
+})();

@@ -1,0 +1,131 @@
+"""Local plan preview, validated dependencies and evidence accounting. No model calls."""
+from __future__ import annotations
+
+import re
+from graphlib import CycleError, TopologicalSorter
+from pathlib import PureWindowsPath
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Budget(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    tokens: int | None = Field(None, gt=0)
+    seconds: float | None = Field(None, gt=0, le=86400)
+    usd: float | None = Field(None, gt=0, le=1e9)
+    usd_per_million: float | None = Field(None, ge=1e-9, le=1e12)
+
+    @model_validator(mode="after")
+    def check_rate(self):
+        if self.usd is not None and not self.usd_per_million:
+            raise ValueError("设置美元预算时必须填写每百万 Token 的预算单价")
+        if self.token_cap() == 0:
+            raise ValueError("预算不足一个 Token")
+        return self
+
+    def token_cap(self):
+        cap = self.tokens
+        if self.usd is not None:
+            cost_cap = int(self.usd * 1_000_000 / self.usd_per_million)
+            cap = min(cap, cost_cap) if cap else cost_cap
+        return cap
+
+
+class TaskSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    key: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")
+    role: Literal["research", "browser", "coder", "reviewer"]
+    prompt: str = Field(min_length=1, max_length=12000)
+    acceptance: str = Field(min_length=1, max_length=500)
+    depends_on: list[str] = Field(default_factory=list, max_length=32)
+    writes: list[str] = Field(default_factory=list, max_length=100)
+    required: list[str] = Field(default_factory=list, max_length=20)
+    budget: Budget | None = None
+
+    @model_validator(mode="after")
+    def paths(self):
+        if self.writes and self.role != "coder":
+            raise ValueError("只有编码任务可以声明写入路径")
+        for path in self.writes:
+            if (not path or PureWindowsPath(path).anchor or "\x00" in path
+                    or any(p in {"", ".", "..", ".git"} for p in path.replace("\\", "/").split("/"))):
+                raise ValueError("写入路径必须是项目内的相对文件路径")
+        if any(not s or len(s) > 256 for s in self.required):
+            raise ValueError("验收关键词为空或过长")
+        return self
+
+
+def validate_graph(tasks: list[TaskSpec]) -> tuple[str, ...]:
+    graph = {t.key: t.depends_on for t in tasks}
+    if not 1 <= len(tasks) <= 32 or len(graph) != len(tasks):
+        raise ValueError("计划需要 1–32 个编号唯一的任务")
+    if any(d not in graph for deps in graph.values() for d in deps):
+        raise ValueError("依赖指向不存在的任务")
+    try:
+        return tuple(TopologicalSorter(graph).static_order())
+    except CycleError as exc:
+        raise ValueError("循环依赖：" + " → ".join(exc.args[1])) from exc
+
+
+CRITERIA = {
+    "research": "列出与目标相关的发现和可追溯出处或文件位置",
+    "browser": "列出观察到的页面、实际结果和未完成步骤",
+    "coder": "列出变更路径、验证方式和实际结果，标明未验证项",
+    "reviewer": "逐项核对上游交付物，列出证据、遗漏与风险",
+}
+
+
+def decompose(goal: str, *, read_only: bool = False) -> list[TaskSpec]:
+    """Split explicit clauses; add discovery and review for a single broad objective."""
+    clauses = re.split(r"([;；\n]+|[，,。]?[ \t]*(?:然后|接着|最后|并且|再(?=检查|修改|实现|验证|审查|分析|调研|读取))|[ \t]+then[ \t]+)",
+                       goal, flags=re.I)
+    parts = [(part.strip(" ，,。"), bool(i and re.search(r"然后|接着|最后|再|then", clauses[i-1], re.I)))
+             for i, part in enumerate(clauses) if not i % 2 and part.strip(" ，,。")]
+    if not parts or len(parts) > 30:
+        raise ValueError("请提供 1–30 个明确目标")
+    tasks = []
+    for part, sequential in parts:
+        role = "research"
+        if re.search(r"审[查阅]|验收|复核|验证|review|verify", part, re.I):
+            role = "reviewer"
+        elif not read_only and re.search(r"修复|修改|实现|编写|重构|新增|开发|\b(fix|edit|implement|refactor|write)\b", part, re.I):
+            role = "coder"
+        elif not read_only and re.search(r"打开网页|浏览器|\bbrowse\b", part, re.I):
+            role = "browser"
+        if not tasks and (role != "research" or len(parts) == 1):
+            tasks.append(TaskSpec(key="scope", role="research", prompt="只读梳理范围、约束和验收清单：" + part[:11800],
+                                  acceptance="列出范围、约束与可检查的交付项"))
+        needs_context = sequential or role != "research" or (tasks and tasks[-1].key == "scope")
+        deps = [t.key for t in tasks] if needs_context else []
+        tasks.append(TaskSpec(key=f"task{len(tasks)+1}", role=role, prompt=part,
+                              depends_on=deps, acceptance=CRITERIA[role] + "：" + part[:180]))
+    if tasks[-1].role != "reviewer":
+        tasks.append(TaskSpec(key="review", role="reviewer", prompt="核对原始目标与每项证据，汇总结论，明确遗漏：" + goal[:11500],
+                              acceptance=CRITERIA["reviewer"], depends_on=[t.key for t in tasks]))
+    validate_graph(tasks)
+    return tasks
+
+
+def gaps(task: TaskSpec, output: str) -> list[str]:
+    """Check observable deliverables only; a nonempty answer alone is not proof."""
+    missing = [k for k in task.required if k.casefold() not in output.casefold()]
+    if not re.search(r"(?im)^\s*(?:验收证据|evidence)\s*[:：]\s*\S", output):
+        missing.append("缺少验收证据")
+    for issue in re.findall(r"(?im)^[ \t]*(?:遗漏|missing)[ \t]*[:：][ \t]*(.+)$", output):
+        if issue.strip().casefold() not in {"none", "n/a", "无", "无。"}:
+            missing.append(issue.strip()[:240])
+    return missing[:32]
+
+
+def route_models(candidates: list[str], fallback: str) -> dict[str, str]:
+    """Only choose among the current provider's explicitly offered models."""
+    patterns = {
+        "research": r"mini|flash|haiku|fast|lite",
+        "coder": r"codex|coder|code|sonnet",
+        "browser": r"vision|multimodal|(?:^|[-_])vl(?:$|[-_])",
+        "reviewer": r"reason|thinking|opus|(?:^|[-_])(?:pro|o3|r1)(?:$|[-_])",
+    }
+    pool = [name for name in candidates if name and len(name) <= 160]
+    return {role: next((name for name in pool if re.search(pattern, name, re.I)), fallback)
+            for role, pattern in patterns.items()}
