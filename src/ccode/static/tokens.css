@@ -6117,6 +6117,10 @@ body .app .sa-controls { display: flex; align-items: center; gap: 6px; flex-wrap
 body .app .sa-controls span { flex: 1; }
 body .app .sa-options summary, body .app .sa-plan summary { cursor: pointer; }
 body .app .sa-plan section { padding: 6px 9px; border-left: 2px solid color-mix(in srgb, var(--ink) 15%, transparent); }
+body .app .sa-controls[hidden] { display: none; }
+body .app #saBatch, body .app .sa-plan .sa-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+body .app .sa-timeline { margin: 6px 0; padding: 0 0 0 10px; list-style: none; border-left: 1px solid currentColor; font-size: 11px; font-variant-numeric: tabular-nums; }
+body .app .sa-timeline li { padding: 2px 0; overflow-wrap: anywhere; }
 body .app .sa-plan strong { color: var(--ink); }
 body .app .sa-plan small { display: block; }
 body .app .sa-followup[hidden], body .app .sa-wt-toggle[hidden] { display: none; }

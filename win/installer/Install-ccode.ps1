@@ -19,7 +19,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 $AppName = "ccode"
-$AppVersion = "1.0.0"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\$AppName"
 $StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$AppName"
 $DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "$AppName.lnk"
@@ -69,6 +68,7 @@ if (!(Test-Path $SourceExe)) {
     throw "未在当前目录找到 ccode.exe：$SourceDir"
 }
 
+$AppVersion = (Get-Item -LiteralPath $SourceExe).VersionInfo.ProductVersion
 Write-Host "正在安装 $AppName $AppVersion 到 $InstallDir..."
 Stop-InstalledApp $InstallDir
 

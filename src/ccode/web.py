@@ -2405,10 +2405,14 @@ async def desktop_release():
                 return {'current': __version__, 'latest': None, 'newer': False}
             response.raise_for_status()
             tag = response.json()['tag_name']
-            if not isinstance(tag, str) or not re.fullmatch('v?[0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8}', tag):
+            if not isinstance(tag, str) or not re.fullmatch('v?[0-9]{1,8}(?:\\.[0-9]{1,8}){2,3}', tag):
                 raise ValueError()
             latest = tag.removeprefix('v')
-            newer = tuple(map(int, latest.split('.'))) > tuple(map(int, __version__.split('.')))
+
+            def version_key(value: str) -> tuple[int, ...]:
+                parts = tuple(map(int, value.split('.')))
+                return parts + (0,) * (4 - len(parts))
+            newer = version_key(latest) > version_key(__version__)
             return {'current': __version__, 'latest': latest, 'newer': newer}
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(502, '暂时无法核对 GitHub 正式版，请稍后重试。') from exc
@@ -4836,8 +4840,12 @@ class SubagentSpawnBody(BaseModel):
 
 class CollaborationBody(SubagentSpawnBody):
     candidates: list[str] = Field(default_factory=list, max_length=256)
+    vision: dict[str, StrictBool] = Field(default_factory=dict, max_length=256)
     tasks: list[TaskSpec] | None = Field(default=None, max_length=32)
     models: dict[str, str] = Field(default_factory=dict, max_length=4)
+
+    def routed_models(self) -> dict[str, str]:
+        return route_models(self.candidates, self.model, vision=self.vision if self.provider == 'ollama' else None)
 
 class SubagentMessageBody(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
@@ -4857,7 +4865,7 @@ def _subagent_parent(body: SubagentSpawnBody):
 async def api_preview_plan(body: CollaborationBody):
     try:
         readonly = body.sandbox_mode == 'read_only' or sandbox.get_mode(body.conversation_id) == 'read_only'
-        return {'tasks': decompose(body.prompt, read_only=readonly), 'models': route_models(body.candidates, body.model)}
+        return {'tasks': decompose(body.prompt, read_only=readonly), 'models': body.routed_models()}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -4868,10 +4876,40 @@ async def api_submit_plan(body: CollaborationBody):
         if any((k not in SUBAGENT_SPECS or not v.strip() or len(v) > 160 for k, v in body.models.items())):
             raise ValueError('请指定有效的角色模型')
         tasks = body.tasks if body.tasks is not None else decompose(body.prompt, read_only=req.sandbox_mode == 'read_only')
-        pid = subagents.submit(tasks, cid=body.conversation_id, request=req, mode=req.sandbox_mode, root=req.folder_path, workspace=body.workspace, models={**route_models(body.candidates, body.model), **body.models}, budget=body.budget)
+        pid = subagents.submit(tasks, cid=body.conversation_id, request=req, mode=req.sandbox_mode, root=req.folder_path, workspace=body.workspace, models={**body.routed_models(), **body.models}, budget=body.budget)
         return {'plan_id': pid, 'count': len(tasks)}
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+@app.get('/api/subagents/{subagent_id}/preview')
+async def api_subagent_preview(subagent_id: str, conversation_id: str):
+    """Read-only preview; never select the child's project or apply its patch."""
+    rec = subagents.get(subagent_id)
+    if not rec or rec.parent_conversation_id != conversation_id:
+        raise HTTPException(404, '未找到当前对话的子代理')
+    root = rec.workspace_root
+    if rec.workspace_mode != 'worktree' or not rec._done_event.is_set() or (not root) or (root == rec.source) or (not rec.source):
+        raise HTTPException(409, '仅可预览已结束的独立工作区')
+    selected = project_store.get(conversation_id)
+    meta = workspaces.get(root)
+    if not selected or not meta or meta['status'] != 'isolated' or (selected['root'] != rec.source) or (meta['source'] != rec.source):
+        raise HTTPException(409, '当前项目与子任务工作区不匹配')
+    idle_workspace(conversation_id, root)
+    try:
+        page = await workspace_operation(conversation_id, [root, rec.source], workspaces.preview, root)
+        return {key: page[key] for key in ('diff', 'sha256', 'limited', 'bytes')}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+@app.post('/api/subagents/batch')
+async def api_control_subagent_group(conversation_id: str, action: str, plan_id: str | None=None):
+    try:
+        changed = await subagents.control_group(conversation_id, action, plan_id)
+        return {'changed': changed}
+    except KeyError as exc:
+        raise HTTPException(404, '未找到当前对话的协作任务') from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -4903,9 +4941,9 @@ async def api_list_subagents(conversation_id: str | None=None) -> dict[str, obje
     return {'subagents': subagents.list_for(conversation_id), 'plans': subagents.reports(conversation_id), 'roles': {k: {'label_zh': v['label_zh'], 'label_en': v['label_en'], 'read_only': v['read_only']} for k, v in SUBAGENT_SPECS.items()}}
 
 @app.get('/api/subagents/{subagent_id}')
-async def api_get_subagent(subagent_id: str) -> dict[str, object]:
+async def api_get_subagent(subagent_id: str, conversation_id: str | None=None) -> dict[str, object]:
     rec = subagents.get(subagent_id)
-    if rec is None:
+    if rec is None or (conversation_id is not None and rec.parent_conversation_id != conversation_id):
         raise HTTPException(404, f'未找到子代理：{subagent_id}')
     return rec.to_dict(include_output=True)
 
