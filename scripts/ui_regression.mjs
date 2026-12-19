@@ -128,6 +128,29 @@ async function checkChatOverlays() {
   assert.equal(await evaluate('document.activeElement.id'), 'userInput');
   await evaluate('CcodeLongform.resetSearch()');
   pass('Escape after find navigation clears highlights and restores focus without interrupting IME');
+
+  // No terminal session or click handler: exercise just the polling renderer.
+  const cards = await evaluate(`(() => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    try {
+      const row = {id: 41, command: 'fixture', note: 'pending'};
+      renderTermPending([row], host);
+      const button = host.querySelector('[data-approve-deny]');
+      button.focus();
+      renderTermPending([{...row}], host);
+      const focused = document.activeElement === button && button.isConnected;
+      renderTermPending([{...row, note: 'changed'}], host);
+      const updated = host.textContent.includes('changed');
+      host.replaceChildren();
+      renderTermPending([row], host);
+      const restored = !!host.querySelector('[data-approve]');
+      renderTermPending([], host);
+      return {focused, updated, restored, cleared: !host.childElementCount};
+    } finally { host.remove(); }
+  })()`);
+  assert.deepEqual(cards, {focused:true, updated:true, restored:true, cleared:true});
+  pass('unchanged pending cards preserve focus, changed and cleared cards refresh');
 }
 
 async function openTerminal() {
