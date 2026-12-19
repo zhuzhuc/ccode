@@ -690,5 +690,6 @@ try {
   writeFileSync(resolve(out,'browser-errors.json'), JSON.stringify({pageErrors,consoleErrors},null,2));
   ws?.close();
   await stop(chrome); await stop(backend);
-  rmSync(temp,{recursive:true,force:true});
+  // Chromium helpers may still be flushing the disposable profile after exit.
+  rmSync(temp, {recursive:true, force:true, maxRetries:8, retryDelay:150});
 }
