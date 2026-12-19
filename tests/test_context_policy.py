@@ -234,3 +234,58 @@ def test_child_model_cannot_inherit_parent_memory_or_grant(monkeypatch):
         assert parent._memory_extra == "private" and parent.media_ids == ["pic"]
         assert policy.active_limit.get() == 4096 and policy.file_reads.get() == {}
     asyncio.run(scenario())
+
+
+def test_private_turns_do_not_evict_or_summarize_visible_history(store):
+    from ccode.conversations import compression_plan, overflow_count
+
+    key = policy.owner("custom", "a")
+    mine = [{"role": "user", "content": "goal", "_origin": key},
+            {"role": "assistant", "content": "noted", "_origin": key}]
+    other = [{"role": "user", "content": "private-B", "_origin": policy.owner("custom", "b")}] * 40
+    store.save("mixed", mine + other)
+    raw = store.open_history("mixed")
+    rows, _, restricted = policy.scoped_history(raw, key, "private", None)
+    scoped = policy.ScopedMemory(store, rows, restricted, raw)
+    assert [m["content"] for m in context_window(rows)] == ["goal", "noted"]
+    for history in (rows, rows[2:], rows[2:] + mine):
+        assert overflow_count(history) == 0
+        assert asyncio.run(refresh_memory(scoped, "mixed", history, None)) is None
+        plan = compression_plan(scoped, "mixed", history, keep_recent=2)
+        assert not plan["start"] and plan["end"] == 0
+    assert not store.load_memory("mixed")
+
+
+def test_hidden_rows_do_not_age_tools_or_spend_window_budget(store):
+    from ccode.conversations import overflow_count
+
+    tool = {"role": "tool", "content": "T" * 3000}
+    hidden = {"role": "assistant", "content": "local", "local_only": True}
+    visible = {"role": "user", "content": "OK"}
+    store.save("paged", [visible, tool] + [hidden] * 135 + [visible])
+    rows = store.open_history("paged")
+    assert context_window(rows, max_messages=2) == [tool, visible]
+    assert context_window(rows, max_messages=0) == []
+    assert context_window(rows, budget=3002) == [tool, visible]
+    assert overflow_count(rows, budget=3002) == 1
+    assert overflow_count(rows, budget=2) == 2
+    assert context_window([tool] + [visible] * 4)[0]["content"] != tool["content"]
+
+
+def test_private_compaction_keeps_visible_tail_at_original_offsets(store):
+    target = {"provider": "custom", "model": "a", "keep_recent": 2}
+    key = policy.owner("custom", "a")
+    visible = [{"role": "user", "content": str(i) + "x" * 900, "_origin": key} for i in range(3)]
+    hidden = {"role": "assistant", "content": "private-B", "_origin": policy.owner("custom", "b")}
+    stored = [hidden, visible[0], hidden, visible[1], hidden, visible[2], hidden]
+    store.save("offsets", stored)
+    client = TestClient(web.app)
+    url = "/api/chat/offsets/memory/"
+    preview = client.post(url + "preview", json=target).json()
+    assert preview["plan"]["end"] == 2 and preview["plan"]["keep"] == 2
+    result = client.post(url + "compact", json=dict(target, preview_id=preview["preview_id"]))
+    assert result.status_code == 200
+    status = result.json()
+    assert status["covers"] == 2 and status["in_window"] == 2
+    assert "private-B" not in status["summary"] and not status["plan"]["start"]
+    assert store.load("offsets") == stored
