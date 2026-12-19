@@ -82,6 +82,77 @@ async function field(selector, value, event = 'input') {
 async function send(message) { await field('#userInput', message); await click('#sendBtn'); }
 async function idle() { await waitFor(() => evaluate('!isChatBusy()'), 'turn settled'); }
 function pass(label) { console.log('PASS ' + label); }
+async function checkChatOverlays() {
+  // Resize while the panel stays open, including after the composer grows.
+  const draft = Array.from({length: 15}, (_, i) => '草稿 ' + i).join('\n');
+  await click('#memoryPill');
+  await waitFor(() => evaluate("!!document.querySelector('#memSave')"), 'memory settings loaded');
+  await field('#userInput', draft);
+  for (const [width, height] of [[1024, 600], [390, 844], [320, 520]]) {
+    await cdp('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+    await waitFor(() => evaluate(`(() => {
+      const pop = document.querySelector('#memoryPop');
+      pop.scrollTop = 0;
+      const b = pop.getBoundingClientRect();
+      const title = pop.querySelector('.mem-head').getBoundingClientRect();
+      return innerWidth === ${width} && b.left >= 0 && b.right <= innerWidth &&
+        b.top >= document.querySelector('#chatScroll').getBoundingClientRect().top &&
+        b.bottom <= innerHeight && pop.scrollWidth <= pop.clientWidth &&
+        pop.contains(document.elementFromPoint(title.x + 5, title.y + 5));
+    })()`), 'memory panel bounds at ' + width);
+    await evaluate("document.querySelector('#memoryPop').scrollTop = document.querySelector('#memoryPop').scrollHeight");
+    await waitFor(() => evaluate(`(() => {
+      const button = document.querySelector('#memSave');
+      const b = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+    })()`), 'memory save button reachable at ' + width);
+  }
+  await cdp('Emulation.clearDeviceMetricsOverride');
+  await click('#memoryPill');
+  assert.equal(await evaluate("document.querySelector('#userInput').value"), draft);
+  await field('#userInput', '');
+  pass('memory panel stays reachable with a multiline draft on small screens');
+
+  await evaluate("document.querySelector('#userInput').focus(); CcodeLongform.toggleSearch(true)");
+  await waitFor(() => evaluate("document.activeElement.id === 'chatSearchInput'"), 'find input focused');
+  await field('#chatSearchInput', 'hello');
+  await waitFor(() => evaluate("document.querySelector('#chatSearchCount').textContent === '1/2'"), 'two hello matches');
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, isComposing:true}))");
+  assert.equal(await evaluate("document.querySelector('#chatSearchBar').hidden"), false);
+  await click('#chatSearchNext');
+  assert.equal(await evaluate("document.querySelector('#chatSearchCount').textContent"), '2/2');
+  for (const type of ['keyDown', 'keyUp']) {
+    await cdp('Input.dispatchKeyEvent', {type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+  }
+  assert.ok(await evaluate("document.querySelector('#chatSearchBar').hidden && !document.querySelector('mark.chat-find-hit')"));
+  assert.equal(await evaluate('document.activeElement.id'), 'userInput');
+  await evaluate('CcodeLongform.resetSearch()');
+  pass('Escape after find navigation clears highlights and restores focus without interrupting IME');
+
+  // No terminal session or click handler: exercise just the polling renderer.
+  const cards = await evaluate(`(() => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    try {
+      const row = {id: 41, command: 'fixture', note: 'pending'};
+      renderTermPending([row], host);
+      const button = host.querySelector('[data-approve-deny]');
+      button.focus();
+      renderTermPending([{...row}], host);
+      const focused = document.activeElement === button && button.isConnected;
+      renderTermPending([{...row, note: 'changed'}], host);
+      const updated = host.textContent.includes('changed');
+      host.replaceChildren();
+      renderTermPending([row], host);
+      const restored = !!host.querySelector('[data-approve]');
+      renderTermPending([], host);
+      return {focused, updated, restored, cleared: !host.childElementCount};
+    } finally { host.remove(); }
+  })()`);
+  assert.deepEqual(cards, {focused:true, updated:true, restored:true, cleared:true});
+  pass('unchanged pending cards preserve focus, changed and cleared cards refresh');
+}
+
 async function openTerminal() {
   await evaluate('toggleTerminal(true)');
   await waitFor(() => evaluate("!document.querySelector('#terminalDrawer').hidden"), 'terminal open');
@@ -123,6 +194,7 @@ try {
   let shot = await cdp('Page.captureScreenshot', {format:'png'});
   writeFileSync(resolve(out,'harness-hello.png'), Buffer.from(shot.data,'base64'));
   pass('hello produces one direct answer with no tool loop or fake task UI');
+  await checkChatOverlays();
   await send('运行本地验证');
   await waitFor(() => evaluate("!!document.querySelector('.harness-step[data-status=running]')"), 'tool shown before completion');
   shot = await cdp('Page.captureScreenshot', {format:'png'});
@@ -618,5 +690,6 @@ try {
   writeFileSync(resolve(out,'browser-errors.json'), JSON.stringify({pageErrors,consoleErrors},null,2));
   ws?.close();
   await stop(chrome); await stop(backend);
-  rmSync(temp,{recursive:true,force:true});
+  // Chromium helpers may still be flushing the disposable profile after exit.
+  rmSync(temp, {recursive:true, force:true, maxRetries:8, retryDelay:150});
 }

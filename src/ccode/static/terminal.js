@@ -385,11 +385,15 @@ function renderTermEntry(e) {
   return div;
 }
 
-function renderTermPending(list) {
-  const host = $('termPending');
+// Cache against the rendered node so clearing a session also invalidates the cache.
+const pendingCardMarkup = new WeakMap();
+function renderTermPending(list, host = $('termPending')) {
   if (!host) return;
-  if (!list.length) { host.innerHTML = ''; return; }
-  host.innerHTML = list.map(p =>
+  if (!list.length) {
+    if (host.firstElementChild) host.replaceChildren();
+    return;
+  }
+  const markup = list.map(p =>
     '<div class="term-approve">' +
       '<div class="ta-txt"><strong>' + esc(t('term_pending_title')) + '</strong>' +
       '<code>' + esc(p.command) + '</code>' +
@@ -399,6 +403,9 @@ function renderTermPending(list) {
         '<button type="button" class="ta-no" data-approve-deny="' + p.id + '">' + esc(t('term_deny')) + '</button>' +
       '</div>' +
     '</div>').join('');
+  if (pendingCardMarkup.get(host.firstElementChild) === markup) return;
+  host.innerHTML = markup;
+  pendingCardMarkup.set(host.firstElementChild, markup);
 }
 
 function renderTermJobs(jobs) {

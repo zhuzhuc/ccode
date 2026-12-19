@@ -322,6 +322,18 @@
     return pill;
   }
 
+  function fitMemoryPop(pop) {
+    if (pop.hidden || !pop.parentElement) return;
+    const wrap = pop.parentElement.getBoundingClientRect();
+    const chat = document.getElementById('chatScroll')?.getBoundingClientRect();
+    const top = Math.max(0, chat?.top || 0) + 8;
+    const bottom = wrap.top - 8;
+    // On very short screens allow a scrollable panel to cover part of the draft.
+    const edge = Math.min(innerHeight - 8, Math.max(bottom, top + 144));
+    pop.style.setProperty('--mem-room', Math.max(0, edge - top) + 'px');
+    pop.style.setProperty('--mem-overlap', (edge - bottom) + 'px');
+  }
+
   function ensurePop() {
     let pop = document.getElementById('memoryPop');
     if (pop) return pop;
@@ -335,6 +347,10 @@
     pop.setAttribute('aria-label', isZh() ? '对话记忆' : 'Conversation memory');
     pop.addEventListener('click', ev => ev.stopPropagation());
     wrap.appendChild(pop);
+    const observer = new ResizeObserver(() => fitMemoryPop(pop));
+    for (const element of [wrap, wrap.closest('.main'), document.getElementById('chatScroll')]) {
+      if (element) observer.observe(element);
+    }
     document.addEventListener('click', () => { pop.hidden = true; });
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape') pop.hidden = true; });
     return pop;
@@ -481,6 +497,7 @@
     if (!pop) return;
     if (!pop.hidden && !force) { pop.hidden = true; return; }
     pop.hidden = false;
+    fitMemoryPop(pop);
     pop.innerHTML = '<div class="mem-loading">' + (isZh() ? '正在读取记忆…' : 'Loading memory…') + '</div>';
     const cid = conversationId || ensureConversationId();
     const key = scopeKey(cid);
@@ -512,6 +529,7 @@
   // ---- In-conversation search (⌘⇧F) & Full Markdown export (⌘⇧E) -----------------
   let chatSearchMatches = [];
   let chatSearchIdx = -1;
+  let searchReturnFocus = null;
   let localSearchTimer = 0;
   let chatRemoteSearchTimer = 0;
   let chatRemoteSearchSeq = 0;
@@ -548,7 +566,13 @@
     inp.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') { ev.preventDefault(); stepChatSearch(ev.shiftKey ? -1 : 1); }
-      else if (ev.key === 'Escape') { ev.preventDefault(); toggleSearch(false); }
+    });
+    bar.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      ev.stopPropagation();
+      if (ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      toggleSearch(false);
     });
     bar.querySelector('#chatSearchPrev').addEventListener('click', () => stepChatSearch(-1));
     bar.querySelector('#chatSearchNext').addEventListener('click', () => stepChatSearch(1));
@@ -709,6 +733,7 @@
   }
 
   function resetSearch() {
+    searchReturnFocus = null;
     const bar = document.getElementById('chatSearchBar');
     if (!bar) return;
     bar.hidden = true;
@@ -720,13 +745,21 @@
     const bar = ensureSearchBar();
     if (!bar) return;
     const open = typeof force === 'boolean' ? force : bar.hidden;
+    if (open && bar.hidden) searchReturnFocus = document.activeElement;
+    const restoreFocus = !open && bar.contains(document.activeElement);
     bar.hidden = !open;
     const inp = bar.querySelector('#chatSearchInput');
     if (open && inp) {
-      requestAnimationFrame(() => { inp.focus(); inp.select(); });
+      requestAnimationFrame(() => { if (!bar.hidden) { inp.focus(); inp.select(); } });
       if (inp.value) runChatSearch(inp.value);
     } else {
       runChatSearch('');
+      if (restoreFocus) {
+        const target = searchReturnFocus;
+        if (target?.isConnected && target !== document.body) target.focus({preventScroll: true});
+        if (document.activeElement === document.body) document.getElementById('userInput')?.focus({preventScroll: true});
+      }
+      searchReturnFocus = null;
     }
   }
 
