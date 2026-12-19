@@ -622,6 +622,41 @@ def _compact_old_tool_output(content: str, limit: int = 1800) -> str:
     return f"{head}\n…[已压缩 {omitted} 字符历史工具输出]…\n{tail}"
 
 
+def _recent_visible(messages, page_size):
+    """Walk backwards in bounded pages without renumbering SQLite history rows."""
+    for stop in range(len(messages), 0, -page_size):
+        page = messages[max(0, stop - page_size):stop]
+        for offset, message in enumerate(reversed(page), 1):
+            if not message.get("local_only"):
+                yield stop - offset, message
+
+
+def _window(messages, budget, max_messages, *, check_overflow=False):
+    """Return the visible suffix and, if requested, the first excluded prefix's length."""
+    result = []
+    for index, message in _recent_visible(messages, min(128, max_messages)):
+        if len(result) >= max_messages or budget <= 0:
+            return result[::-1], index + 1
+        role = message.get("role", "")
+        content = message.get("content", "")
+        # Only sendable messages count toward the age of a tool result.
+        if len(result) >= 4 and role in {"observation", "tool"} and len(content) > 2200:
+            content = _compact_old_tool_output(content)
+            message = {**message, "content": content}
+        if len(content) > budget:
+            if result:
+                return result[::-1], index + 1
+            content = content[-budget:]
+            message = {**message, "content": content}
+        result.append(message)
+        budget -= len(content)
+        # A plain prompt needs no lookahead. For overflow, find the next
+        # visible row so leading hidden rows never trigger summarization.
+        if not check_overflow and (len(result) >= max_messages or budget <= 0):
+            break
+    return result[::-1], 0
+
+
 def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
                    model: str | None = None, provider: str | None = None,
                    max_messages: int | None = None) -> list[dict[str, str]]:
@@ -629,41 +664,20 @@ def context_window(messages: list[dict[str, str]], budget: int | None = None, *,
     default_budget, default_max = model_context_budget(model, provider=provider)
     eff_budget = default_budget if budget is None else int(budget)
     eff_max = default_max if max_messages is None else int(max_messages)
-    tail_slice = messages[-eff_max:] if eff_max > 0 else []
-    result = []
-    for rev_idx, message in enumerate(reversed(tail_slice)):
-        if message.get("local_only"):
-            continue
-        role = message.get("role", "")
-        content = message.get("content", "")
-        # Trim verbose older tool outputs before letting them evict real user/assistant turns.
-        if rev_idx >= 4 and role in {"observation", "tool"} and len(content) > 2200:
-            content = _compact_old_tool_output(content)
-            message = {**message, "content": content}
-        if eff_budget <= 0:
-            break
-        if len(content) > eff_budget:
-            if not result:
-                result.append({**message, "content": content[-eff_budget:]})
-            break
-        result.append(message)
-        eff_budget -= len(content)
-    return list(reversed(result))
+    if eff_max <= 0 or eff_budget <= 0:
+        return []
+    return _window(messages, eff_budget, eff_max)[0]
 
 
 def overflow_count(messages: list[dict[str, str]], *, model: str | None = None,
-                   provider: str | None = None, budget: int | None = None) -> int:
-    """How many leading messages are no longer sent verbatim to the model."""
-    tail = context_window(messages, model=model, provider=provider, budget=budget)
-    if not tail:
-        return len(messages)
-    remaining = len(tail)
-    for offset, msg in enumerate(reversed(messages), 1):
-        if not msg.get("local_only"):
-            remaining -= 1
-            if remaining == 0:
-                return len(messages) - offset
-    return 0
+                   provider: str | None = None, budget: int | None = None,
+                   keep_recent: int | None = None) -> int:
+    """Raw sequence boundary after the last visible message outside the window."""
+    default_budget, limit = model_context_budget(model, provider=provider)
+    if keep_recent is not None:
+        limit = min(limit, max(2, min(int(keep_recent), 20)))
+    available = default_budget if budget is None else int(budget)
+    return _window(messages, available, limit, check_overflow=True)[1]
 
 
 def fork_cut(messages: list[dict[str, str]], user_text: str, same_after: int = 0,
@@ -883,15 +897,15 @@ def _compaction(store, cid, messages, keep_recent=8, *, model=None, provider=Non
     saved = store.load_memory(cid) or {"summary": "", "covers": 0}
     start = min(saved["covers"], len(messages))
     if end is None:
-        end = max(start, overflow_count(messages, model=model, provider=provider),
-                  len(messages) - max(2, min(int(keep_recent), 20)))
+        end = max(start, overflow_count(messages, model=model, provider=provider, keep_recent=keep_recent))
     batch = list(messages[start:end])
     summary = extractive_summary(saved["summary"], batch) if batch else saved["summary"]
     prefix, excerpt = _memory_parts(summary, end, model, provider)
     old_prefix, old_excerpt = _memory_parts(saved["summary"], start, model, provider)
     raw = sum(len(m["content"]) for m in batch if not m.get("local_only"))
     savings = len(old_excerpt) + raw - len(excerpt)
-    plan = {"start": start + 1 if batch else None, "end": end, "keep": len(messages) - end,
+    kept = sum(1 for m in messages[end:] if not m.get("local_only"))
+    plan = {"start": start + 1 if batch else None, "end": end, "keep": kept,
             "released_chars": savings, "net_chars": savings + len(old_prefix) - len(prefix),
             "excerpted": excerpt != summary, "summary": excerpt}
     return plan, summary
@@ -914,8 +928,7 @@ async def compact_memory(store: ConversationStore | None, cid: str,
             store.save_memory(cid, archive, plan["end"])
         return store.load_memory(cid)
     total = len(messages)
-    keep = max(2, min(int(keep_recent), 20))
-    target_covers = max(overflow_count(messages, model=model, provider=provider), max(0, total - keep))
+    target_covers = overflow_count(messages, model=model, provider=provider, keep_recent=keep_recent)
     if target_covers <= 0:
         existing = store.load_memory(cid)
         return existing if existing and existing.get("summary") else None
