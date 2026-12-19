@@ -2522,18 +2522,27 @@ async def cancel_chat(conversation_id: str) -> dict[str, object]:
 
 def account_context(history, stats=None, *, reserved=0):
     """Bounded excerpts from this chat only. Never include local-only or tool messages."""
+    # Apply the account history cap after filtering. Reversed SQLite slices
+    # read pages lazily, so long stretches of private rows cannot evict text.
+    limit = 160 if policy.active_limit.get() else 64
+    selected = []
+    for message in reversed(history):
+        if message.get("local_only") or message.get("role") not in ("user", "assistant"):
+            continue
+        selected.append({"role": message["role"], "content": str(message.get("content") or "")})
+        if len(selected) == limit:
+            break
+    selected.reverse()
     if policy.active_limit.get():
         budget, _ = model_context_budget()
-        selected = [m for m in history[-160:] if m.get("role") in ("user", "assistant") and not m.get("local_only")]
         current = context_window(selected, budget=budget - reserved)
         chars = sum(len(m["content"]) for m in current)
         if stats is not None:
             stats.update(context_scope="history", context_budget=budget, context_chars=chars,
                          context_messages=len(current), context_compacted=len(current) < len(selected),
                          context_pct=min(100, round(100 * chars / budget)))
-        return [{"role": m["role"], "content": m["content"]} for m in current]
-    messages = [{"role": m["role"], "content": str(m.get("content") or "")}
-                for m in history[-64:] if not m.get("local_only") and m.get("role") in ("user", "assistant")]
+        return current
+    messages = selected
     chars = sum(len(m["content"]) for m in messages)
     compact = len(messages) > 16 or chars > 24000 - reserved
     if stats is not None:

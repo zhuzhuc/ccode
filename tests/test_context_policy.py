@@ -289,3 +289,24 @@ def test_private_compaction_keeps_visible_tail_at_original_offsets(store):
     assert status["covers"] == 2 and status["in_window"] == 2
     assert "private-B" not in status["summary"] and not status["plan"]["start"]
     assert store.load("offsets") == stored
+
+
+@pytest.mark.parametrize("limit", [None, 65536])
+def test_account_context_matches_visible_preview_after_long_model_switch(store, limit):
+    from ccode.conversations import compression_plan
+
+    key = policy.owner("codex", "A")
+    mine = [{"_origin": key, "role": "user", "content": "keep original"},
+            {"_origin": key, "role": "assistant", "content": "keep answer"}]
+    hidden = [{"_origin": policy.owner("codex", "B"), "role": "user", "content": "B only"}] * 180
+    store.save("switched", mine + hidden)
+    history = store.open_history("switched")
+    rows, _, restricted = policy.scoped_history(history, key, "private", None)
+    scoped = policy.ScopedMemory(store, rows, restricted, history)
+    token = policy.active_limit.set(limit)
+    try:
+        plan = compression_plan(scoped, "switched", rows)
+        assert not plan["start"] and plan["keep"] == 2
+        assert web.account_context(rows) == context_window(rows) == rows[:2]
+    finally:
+        policy.active_limit.reset(token)
