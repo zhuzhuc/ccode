@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from fastapi import HTTPException
 from ccode.api_models import ChatRequest
-from ccode.conversations import context_window, memory_prompt, refresh_memory
+from ccode.conversations import context_window, memory_prompt, model_context_budget, refresh_memory
 from ccode.chat_support import (
     is_conversation_only, is_office_task, may_need_tools, requested_home_file, clean_reply, directory_result, _progress_delta, _progress_reset,
     _PROP_TYPES,
@@ -415,7 +415,6 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         req_max_tokens = getattr(request, "max_output_tokens", None)
         if req_max_tokens is not None and int(req_max_tokens) > 0 and hasattr(client, "max_tokens"):
             client.max_tokens = int(req_max_tokens)
-        custom_ctx_budget = None
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
@@ -692,7 +691,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
             None if request.stream else client, model=request.model, provider=request.provider,
         )
         covered = (memory or {}).get("covers", 0)
-        tail_prompt += memory_prompt(memory) + request._memory_extra
+        history_note = memory_prompt(memory, model=request.model, provider=request.provider)
+        custom_ctx_budget = model_context_budget(request.model, request.provider)[0] - len(history_note)
+        tail_prompt += history_note + request._memory_extra
 
         # Native tool callers already receive tool schemas out-of-band; avoid sending 5k-8k duplicate prose tokens.
         native_system_prompt = base_system_prompt + native_tool_block + tail_prompt

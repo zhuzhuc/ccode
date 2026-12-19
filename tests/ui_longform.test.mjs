@@ -20,6 +20,7 @@ test('memory preview never compresses on open and text sharing is bound to one t
   pop.hidden = true;
   pop.querySelector = control;
   let model = 'alpha';
+  let net = 500;
   const calls = [];
   const context = vm.createContext({
     lang: 'zh', conversationId: 'demo', selectedProvider: 'custom',
@@ -28,7 +29,7 @@ test('memory preview never compresses on open and text sharing is bound to one t
     document: { readyState: 'loading', addEventListener() {}, getElementById: control },
     apiJson: async (url, opts) => {
       calls.push([url, JSON.parse(opts.body)]);
-      return {plan: {start: 1, end: 4, keep: 8, released_chars: 500}, preview_id: 'p',
+      return {plan: {start: 1, end: 4, keep: 8, released_chars: 700, net_chars: net}, preview_id: 'p',
         preferences: {enabled: false, notes: []}, total: 12, covers: 0, stale: []};
     }
   });
@@ -48,6 +49,12 @@ test('memory preview never compresses on open and text sharing is bound to one t
   model = 'alpha';
   await control('#memCompactBtn').onclick({currentTarget: {}});
   assert.equal(calls[1][1].preview_id, 'p');
+  net = -120;
+  await ui.compactNow();
+  assert.match(pop.innerHTML, /预计增加 120 字符/);
+  assert.match(pop.innerHTML, /id="memCompactBtn" disabled/);
+  await control('#memCompactBtn').onclick({currentTarget: {}});
+  assert.equal(calls.filter(([url]) => url.endsWith('/compact')).length, 1);
 });
 
 test('forkPlan locates branch cut and disambiguates duplicate user messages', () => {

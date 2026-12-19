@@ -228,9 +228,16 @@ def test_full_history_search_export_remaining_and_manual_compact(tmp_path):
 def test_model_aware_context_window_tool_trimming_and_global_search(tmp_path):
     from ccode.conversations import model_context_budget
 
-    # 1. Model-aware dynamic budgets
-    assert model_context_budget('claude-sonnet-4')[0] > model_context_budget('qwen2.5:7b')[0]
-    assert model_context_budget('gpt-4o')[0] > model_context_budget(None)[0]
+    # 1. Unknown deployment aliases must not imply different windows.
+    from ccode.context_policy import active_limit
+    baseline = model_context_budget(None)
+    for alias in ('claude-sonnet-4', 'qwen2.5:7b', 'gpt-4o', 'tinyllama', 'my-gpt-5'):
+        assert model_context_budget(alias, 'custom') == baseline
+    token = active_limit.set(128000)
+    try:
+        assert model_context_budget('tinyllama', 'custom')[0] > baseline[0]
+    finally:
+        active_limit.reset(token)
 
     # 2. Old huge tool output is compacted instead of evicting real user requirements
     msgs = [

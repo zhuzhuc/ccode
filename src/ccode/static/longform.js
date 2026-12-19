@@ -397,10 +397,21 @@
     const source = data.context_source === 'manual' ? (zh ? '手动设置' : 'manual') : data.context_source;
     const capacity = data.context_tokens ? data.context_tokens.toLocaleString() + ' tokens · ' + source :
       (zh ? '服务未上报窗口，当前使用估算预算' : 'Window unknown, using an estimated budget');
-    const range = plan.start ? (zh ?
-      '将压缩第 ' + plan.start + '–' + plan.end + ' 条，保留最近 ' + plan.keep + ' 条，预计节省约 ' + plan.released_chars.toLocaleString() + ' 字符' :
-      'Summarize ' + plan.start + '–' + plan.end + ', keep ' + plan.keep + ' recent messages, save ≈' + plan.released_chars.toLocaleString() + ' characters') :
-      (zh ? '暂无需要压缩的新消息' : 'No new messages to compact');
+    const net = plan.net_chars ?? plan.released_chars;
+    const canCompact = plan.start && net > 0;
+    let range = zh ? '暂无需要压缩的新消息' : 'No new messages to compact';
+    if (plan.start) {
+      range = zh ? '第 ' + plan.start + '–' + plan.end + ' 条，保留最近 ' + plan.keep + ' 条。' :
+        'Messages ' + plan.start + '–' + plan.end + ', keep ' + plan.keep + ' recent messages. ';
+      const amount = Math.abs(net).toLocaleString();
+      if (canCompact) {
+        range += zh ? '预计节省约 ' + amount + ' 字符' : 'Estimated savings ≈' + amount + ' characters';
+      } else {
+        range += zh ? '预计增加 ' + amount + ' 字符，暂不压缩' : 'Would add ' + amount + ' characters. Compaction disabled.';
+      }
+      if (plan.excerpted) range += zh ? '。完整记录保存在本机，模型仅接收摘要摘录。' :
+        ' Full records stay local. The model receives an excerpt.';
+    }
     const stats = zh ? '共 ' + data.total + ' 条 · 已压缩 ' + data.covers + ' 条' : data.total + ' messages · ' + data.covers + ' compacted';
     pop.innerHTML =
       '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (zh ? '上下文与记忆' : 'Context and memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
@@ -408,7 +419,7 @@
       (data.stale.length ? '<br>' + esc((zh ? '已排除旧文件信息 · ' : 'Stale files excluded · ') + data.stale.join(', ')) : '') + '</div>' +
       '<pre class="mem-summary"></pre>' +
       '<div class="mem-actions">' +
-        '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (plan.start ? '' : ' disabled') + '>' + (zh ? '确认压缩' : 'Confirm compaction') + '</button>' +
+        '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (canCompact ? '' : ' disabled') + '>' + (zh ? '确认压缩' : 'Confirm compaction') + '</button>' +
         '<button type="button" class="mem-act-btn" id="memCopyBtn"' + (data.summary ? '' : ' disabled') + '>' + (zh ? '复制摘要' : 'Copy summary') + '</button>' +
       '</div>' +
       '<div class="mem-options">' +
@@ -441,6 +452,7 @@
       } catch (e) { toast(e.message, 'err'); }
     };
     pop.querySelector('#memCompactBtn').onclick = async ev => {
+      if (!canCompact) return;
       const btn = ev.currentTarget;
       if (key !== scopeKey(conversationId)) return togglePop(true);
       btn.disabled = true;

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -214,6 +215,7 @@ class PrivacyScreenshotManager:
         self.max_retained = max(1, int(max_retained))
         self.retention_seconds = max(5.0, float(retention_seconds))
         self._records: dict[str, ScreenshotRecord] = {}
+        self._lock = threading.Lock()
 
     def _ensure_dir(self) -> None:
         self.store_dir.mkdir(parents=True, exist_ok=True)
@@ -291,64 +293,62 @@ class PrivacyScreenshotManager:
             created_at=now,
             expires_at=now + self.retention_seconds,
         )
-        self._records[shot_id] = rec
-        self.prune()
+        with self._lock:
+            self._records[shot_id] = rec
+            if len(self._records) > self.max_retained:
+                oldest = min(self._records.values(), key=lambda r: r.created_at)
+                self._remove_locked(oldest)
         return rec
+
+    def _remove_locked(self, rec: ScreenshotRecord) -> None:
+        rec.path.unlink(missing_ok=True)
+        del self._records[rec.shot_id]
 
     def get(self, shot_id: str) -> ScreenshotRecord | None:
         self.prune()
-        rec = self._records.get(shot_id)
-        if rec is None or not rec.path.is_file():
-            self._records.pop(shot_id, None)
-            return None
-        return rec
+        with self._lock:
+            return self._records.get(shot_id)
 
     def latest(self, conversation_id: str) -> ScreenshotRecord | None:
         self.prune()
-        matches = [r for r in self._records.values() if r.conversation_id == conversation_id and r.path.is_file()]
-        if not matches:
-            return None
-        matches.sort(key=lambda r: r.created_at, reverse=True)
-        return matches[0]
+        with self._lock:
+            return max((r for r in self._records.values() if r.conversation_id == conversation_id),
+                       key=lambda r: r.created_at, default=None)
 
     def prune(self, *, now: float | None = None) -> int:
         ts = now if now is not None else time.time()
+        # File checks release the GIL. Polling must not block a new frame or a wipe.
+        with self._lock:
+            snapshot = tuple(self._records.values())
+        expired = [r for r in snapshot if ts > r.expires_at or not r.path.is_file()]
         removed = 0
-        for sid, rec in list(self._records.items()):
-            if ts > rec.expires_at or not rec.path.is_file():
-                self._records.pop(sid, None)
-                rec.path.unlink(missing_ok=True)
-                removed += 1
-        if len(self._records) > self.max_retained:
-            ordered = sorted(self._records.values(), key=lambda r: r.created_at)
-            for rec in ordered[: len(self._records) - self.max_retained]:
-                self._records.pop(rec.shot_id, None)
-                rec.path.unlink(missing_ok=True)
-                removed += 1
+        with self._lock:
+            for rec in expired:
+                if self._records.get(rec.shot_id) is rec:
+                    self._remove_locked(rec)
+                    removed += 1
         return removed
 
     def wipe_conversation(self, conversation_id: str) -> int:
-        removed = 0
-        for sid, rec in list(self._records.items()):
-            if rec.conversation_id == conversation_id:
-                self._records.pop(sid, None)
-                rec.path.unlink(missing_ok=True)
-                removed += 1
-        return removed
+        with self._lock:
+            matches = [r for r in self._records.values() if r.conversation_id == conversation_id]
+            for rec in matches:
+                self._remove_locked(rec)
+            return len(matches)
 
     def wipe_all(self) -> int:
-        removed = 0
-        for sid, rec in list(self._records.items()):
-            self._records.pop(sid, None)
-            rec.path.unlink(missing_ok=True)
-            removed += 1
-        return removed
+        with self._lock:
+            records = tuple(self._records.values())
+            for rec in records:
+                self._remove_locked(rec)
+            return len(records)
 
     def count(self, conversation_id: str | None = None) -> int:
         self.prune()
-        if conversation_id:
-            return sum(1 for r in self._records.values() if r.conversation_id == conversation_id)
-        return len(self._records)
+        with self._lock:
+            if conversation_id is not None:
+                return sum(1 for r in self._records.values() if r.conversation_id == conversation_id)
+            return len(self._records)
 
 
 # ─── Desktop Adapter Protocol & System Implementation ────────────────────────

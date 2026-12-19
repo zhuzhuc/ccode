@@ -138,6 +138,30 @@ def test_logout_rpc_uses_parameterless_protocol():
     assert b'"params"' not in pipe.data
 
 
+def test_desktop_rejects_text_only_model_before_sending_image(rpc, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "_catalogs", {})
+    rpc.responses["model/list"]["data"][-1]["inputModalities"] = ["text"]
+    request = SimpleNamespace(model="visible", reasoning_effort="medium", message="observation")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(codex.generate(request, [], lambda _: None, desktop_prompt="planner", desktop_image=tmp_path/"test.png"))
+    assert exc.value.status_code == 415 and "thread/start" not in dict(rpc.calls)
+
+
+@pytest.mark.parametrize("phase", ["commentary", "partial_answer"])
+def test_planner_cannot_execute_intermediate_messages(rpc, phase):
+    request = SimpleNamespace(model="visible", reasoning_effort="medium", message="observation")
+    unsafe = {"type": "agentMessage", "text": '{"action":"click","target":1}', "phase": phase}
+    for method, data in [
+        ("item/agentMessage/delta", {"delta": unsafe["text"]}),
+        ("item/completed", {"item": unsafe}),
+        ("turn/completed", {"turn": {"id": "turn", "status": "completed", "items": [unsafe]}}),
+    ]:
+        rpc.events.put_nowait({"method": method, "params": {"threadId": "thread", **data}})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(codex.generate(request, [], lambda _: None, desktop_prompt="planner"))
+    assert exc.value.status_code == 502
+
+
 def test_ccode_ignores_external_credentials(tmp_path, monkeypatch):
     external = tmp_path / "external"
     external.mkdir()

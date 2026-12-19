@@ -43,6 +43,8 @@ def test_browser_intent_routing():
     assert browser_intent(req("帮我点击登录后的设置按钮"), browser_open=True) == "run"
     assert browser_intent(req("总结一下当前网页的内容"), browser_open=True) == "run"
     assert browser_intent(req("帮我修改 src/main.py 的样式"), browser_open=True) == ""
+    assert browser_intent(req("优化内建浏览器的登录状态"), browser_open=True) == ""
+    assert browser_intent(req("@computer 截图"), browser_open=True) == ""
 
     # Never hijack security scans, refusals, or ask/plan mode
     assert browser_intent(req("用 sqlmap 扫描 http://127.0.0.1:8080")) == ""
@@ -166,12 +168,78 @@ def test_agent_login_pause_resume_and_high_risk_approval(tmp_path):
     asyncio.run(scenario())
 
 
+def test_takeover_cancels_stalled_plan_and_reobserves(tmp_path):
+    async def scenario():
+        browser = _FakeBrowser(tmp_path)
+        browser._logged_in_hosts = [{"host": "private.example.org"}]
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        seen = []
+
+        async def planner(obs):
+            seen.append(obs)
+            if len(seen) == 1:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return BROWSER_DECISION.validate_python({"action": "done", "summary": "fresh"})
+
+        req = ChatRequest(message="@browser 查看当前网页")
+        run = BrowserAgentRun(browser, req, lambda *a, **k: None, planner=planner)
+        task = asyncio.create_task(run.run())
+        await asyncio.wait_for(started.wait(), 2)
+        other = BrowserAgentRun(browser, req, lambda *a, **k: None, planner=planner)
+        assert "已有任务" in await other.run()
+        browser.takeover()
+        browser._title = "New page"
+        browser.resume_agent()
+        assert await asyncio.wait_for(task, 2) == "fresh"
+        assert cancelled.is_set() and len(seen) == 2 and seen[1]["title"] == "New page"
+        assert "private.example.org" not in str(seen) and not browser.actions
+        assert not browser.agent_busy
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("decision", [
+    {"action": "press_key", "key": "Enter"},
+    {"action": "type_text", "ref": 1, "text": "a", "submit": True},
+    {"action": "click", "ref": 1, "label": "普通按钮"},
+])
+def test_approval_invalid_after_navigation(tmp_path, decision):
+    async def scenario():
+        browser = _FakeBrowser(tmp_path)
+        async def planner(obs):
+            return BROWSER_DECISION.validate_python(decision)
+
+        def approve():
+            ap = browser._pending_approval
+            browser.page_revision += 1
+            browser.resolve_approval(ap.token, "allow")
+
+        def report(phase, *args, **kwargs):
+            if phase == "approval":
+                asyncio.get_running_loop().call_soon(approve)
+
+        run = BrowserAgentRun(browser, ChatRequest(message="@browser 处理当前页"), report, planner)
+        assert "审批期间" in await asyncio.wait_for(run.run(), 2)
+        assert not browser.actions and run.status == "cancelled"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.skipif(not find_chromium_binary(), reason="Chromium/Chrome/Edge not installed")
 def test_real_cdp_builtin_browser_login_session_persistence(tmp_path):
     """End-to-end test against a real local HTML login site verifying DOM control + persistent login cookies."""
     html_login = """<!doctype html><html><head><title>Ccode Login Demo</title></head><body>
       <h1>Login Portal</h1>
       <input id="user" type="text" placeholder="Username">
+      <input type="password" value="private-password">
+      <input autocomplete="one-time-code" value="private-code">
+      <button id="stale">Old name</button>
+      <input id="redirect" onfocus="document.getElementById('user').focus()">
       <button id="go" onclick="document.cookie='ccode_demo_user='+encodeURIComponent(document.getElementById('user').value)+'; path=/; max-age=3600'; location.href='/dashboard';">Sign In</button>
     </body></html>"""
     html_dash = """<!doctype html><html><head><title>Logged Dashboard</title></head><body>
@@ -206,9 +274,20 @@ def test_real_cdp_builtin_browser_login_session_persistence(tmp_path):
             await mgr1.start(mode="embedded", url=f"http://127.0.0.1:{port}/login")
             snap1 = await mgr1.snapshot()
             assert "Login Portal" in snap1["text"]
+            assert "private-password" not in str(snap1) and "private-code" not in str(snap1)
+            stale = next(e for e in snap1["elements"] if e["name"] == "Old name")
+            await mgr1._cdp.send("Runtime.evaluate", {"expression": "document.getElementById('stale').innerText='Changed'"})
+            with pytest.raises(ValueError, match="目标已变化"):
+                await mgr1.click(ref=stale["ref"])
+            redirect = [e for e in snap1["elements"] if e["tag"] == "input"][-1]
+            with pytest.raises(PermissionError, match="焦点"):
+                await mgr1.type_text("Wrong field", ref=redirect["ref"])
             user_el = next(e for e in snap1["elements"] if e["tag"] == "input")
-            btn_el = next(e for e in snap1["elements"] if e["tag"] == "button")
-            await mgr1.type_text("Alice", ref=user_el["ref"])
+            btn_el = next(e for e in snap1["elements"] if e["name"] == "Sign In")
+            mgr1.begin_agent()
+            mgr1._planned_revision = mgr1.page_revision
+            await mgr1.type_text("Alice", ref=user_el["ref"], submit=True)
+            mgr1.end_agent()
             await mgr1.click(ref=btn_el["ref"])
             snap2 = await mgr1.snapshot()
             assert "Hello Alice" in snap2["text"]
@@ -227,6 +306,13 @@ def test_real_cdp_builtin_browser_login_session_persistence(tmp_path):
             await mgr2.click(ref=action_btn["ref"])
             snap4 = await mgr2.snapshot()
             assert "Clicked OK" in snap4["text"]
+            original = mgr2._active_target_id
+            await mgr2.new_tab()
+            assert mgr2._active_target_id != original
+            with pytest.raises(ValueError, match="页面已切换"):
+                await mgr2.click(ref=action_btn["ref"])
+            await mgr2.activate_tab(original)
+            assert "Clicked OK" in (await mgr2.snapshot())["text"]
         finally:
             await mgr2.stop()
 

@@ -58,9 +58,31 @@ class Cards(FakeDesktopAdapter):
 
 
 @pytest.mark.skipif(not os.getenv("CCODE_VISION_MODEL"), reason="explicit live model selection required")
+def test_real_model_synthetic_probe(tmp_path):
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=Cards())
+    req = ChatRequest(conversation_id="probe", sandbox_mode="workspace", stream=True,
+        provider=os.getenv("CCODE_VISION_PROVIDER", "codex"), model=os.environ["CCODE_VISION_MODEL"],
+        ollama_url=os.getenv("CCODE_VISION_URL", "http://127.0.0.1:11434"), api_key="local-test-only",
+        reasoning_effort="low", message="@computer 测试图像通道")
+    class ProbePlanner(DesktopPlanner):
+        async def __call__(self, observation, image):
+            decision = await super().__call__(observation, image)
+            print("Synthetic probe:", decision, flush=True)
+            return decision
+
+    run = DesktopRun(ctrl, req, lambda *_: None, ProbePlanner(req))
+    reply = asyncio.run(run.run(intent(req)))
+    assert run.status == "completed", reply
+    assert not ctrl._session("probe").authorized_hwnd and not ctrl.screenshots.latest("probe")
+    assert not ctrl.adapter.click_calls and run.model_called
+
+
+@pytest.mark.skipif(not os.getenv("CCODE_VISION_MODEL"), reason="explicit live model selection required")
 def test_real_model_two_cards(tmp_path):
     from ccode import codex_provider
     desktop = Cards()
+    if os.getenv("CCODE_VISION_REPEATED_DIGITS") == "1":
+        desktop.codes[202] = "311112"
     ctrl = ComputerUseController(base_dir=tmp_path, adapter=desktop)
     ctrl.authorize_window("cards", hwnd=101, capture_initial_preview=False)
     request = ChatRequest(conversation_id="cards", sandbox_mode="computer_use", stream=True,

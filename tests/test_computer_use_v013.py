@@ -30,6 +30,47 @@ from ccode.computer_use import (
 from ccode.sandbox import SandboxManager
 
 
+def test_screenshot_polling_during_registration_and_wipe(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from ccode.computer_use.adapter import PrivacyScreenshotManager
+
+    image = tmp_path / "synthetic.png"
+    with fitz.open() as pdf:
+        pdf.new_page(width=40, height=40).get_pixmap().save(str(image))
+    cache = PrivacyScreenshotManager(tmp_path / "shots", max_retained=4)
+
+    def add(cid):
+        return cache.register(conversation_id=cid, hwnd=1, app="fixture", png_path=image)
+
+    first = add("a")
+    other = add("b")
+    original = Path.is_file
+    with ThreadPoolExecutor(1) as pool:
+        def interleave(path):
+            # Mutate the cache on a separate thread every time polling performs I/O.
+            if threading.current_thread() is threading.main_thread() and path == first.path:
+                pool.submit(add, "a").result(timeout=3)
+            return original(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "is_file", interleave)
+            current = cache.latest("a")
+        assert current and current.shot_id != first.shot_id
+        assert cache.count() == 3 and cache.get(first.shot_id) is first
+        assert cache.latest("b") is other
+
+        def remove_during_read(path):
+            if threading.current_thread() is threading.main_thread() and path == current.path:
+                pool.submit(cache.wipe_conversation, "a").result(timeout=3)
+            return original(path)
+
+        monkeypatch.setattr(Path, "is_file", remove_during_read)
+        assert cache.latest("a") is None
+        assert cache.count("a") == 0 and cache.get(other.shot_id) is other
+        assert cache.wipe_all() == 1
+
+
 def _run(coro):
     return asyncio.run(coro)
 
@@ -321,6 +362,8 @@ def test_c11_to_c15_drag_drop_browser_word_excel_pdf(tmp_path):
     br_blocked = ctrl.execute_action(cid, action="browser_office", params={"op": "navigate", "url": "https://portal.example.com/report"})
     assert br_blocked["ok"] is False and br_blocked["blocked"] is True
     sb.grant_network(cid, "https://portal.example.com", purpose="读取报表")
+    unsupported = ctrl.execute_action(cid, action="browser_office", params={"op": "navigate", "url": "https://portal.example.com/report"})
+    assert not unsupported["ok"] and not unsupported["verified"] and "内建浏览器" in unsupported["reason"]
     br_req = ctrl.execute_action(cid, action="browser_office", params={"op": "extract_visible_text", "url": "https://portal.example.com/report"})
     ctrl.resolve_approval(br_req["approval_card"]["token"], "allow_once")
     br_ok = ctrl.execute_action(cid, action="browser_office", params={"op": "extract_visible_text", "url": "https://portal.example.com/report"}, approval_token=br_req["approval_card"]["token"])

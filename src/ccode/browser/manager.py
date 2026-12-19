@@ -44,8 +44,24 @@ _SNAPSHOT_JS = r"""
     return true;
   };
 
-  // Clear stale refs first
-  document.querySelectorAll('[data-ccode-ref]').forEach(n => n.removeAttribute('data-ccode-ref'));
+  // Keep the original nodes in a CDP isolated world. Page scripts cannot forge refs.
+  const refs = new Map();
+  const focus = document.activeElement;
+  globalThis.ccodeFocusUnchanged = () => document.activeElement === focus &&
+    (focus === document.body || [...refs.values()].some(entry =>
+      entry.el === focus && entry.signature === identity(focus)));
+  const identity = el => JSON.stringify([el.tagName, el.type, el.role, el.href, el.id, el.name,
+    el.getAttribute('aria-label'), el.title, el.placeholder, el.form?.action, el.formAction,
+    el.isContentEditable ? '' : el.innerText, el.labels?.[0]?.innerText, el.autocomplete,
+    ['button', 'submit', 'reset'].includes(el.type) ? el.value : '']);
+  globalThis.ccodeTarget = ref => {
+    const saved = refs.get(ref);
+    if (!saved) return null;
+    const { el, signature } = saved;
+    if (!el.isConnected || el.matches(':disabled,[aria-disabled="true"]') ||
+        !isVisible(el) || identity(el) !== signature) return null;
+    return el;
+  };
 
   const selector = [
     'a[href]',
@@ -87,9 +103,9 @@ _SNAPSHOT_JS = r"""
         if (lbl) label = (lbl.innerText || lbl.textContent || '').trim();
       } catch {}
     }
-    if (!label) {
-      label = (el.innerText || el.textContent || el.value || placeholder || '').trim();
-    }
+    if (!label && ['button', 'submit', 'reset'].includes(type)) label = el.value;
+    if (!label) label = (el.isContentEditable || tag === 'textarea' ? placeholder :
+      (el.innerText || el.textContent || placeholder || '')).trim();
     label = label.replace(/\s+/g, ' ').slice(0, 96);
     if (!label && !placeholder && tag === 'a') {
       const img = el.querySelector('img[alt]');
@@ -98,15 +114,10 @@ _SNAPSHOT_JS = r"""
     if (!label && !placeholder && !['input', 'textarea', 'select'].includes(tag)) continue;
 
     ref += 1;
-    el.setAttribute('data-ccode-ref', String(ref));
-
-    const isSecret = type === 'password' || /password|passwd|otp|verification|验证码|密码/i.test(`${el.name || ''} ${el.id || ''} ${aria} ${placeholder}`);
-    let val = '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      val = isSecret ? (el.value ? '[REDACTED]' : '') : String(el.value || '').slice(0, 120);
-    } else if (el.isContentEditable) {
-      val = String(el.innerText || '').trim().slice(0, 120);
-    }
+    const isSecret = type === 'password' || type === 'file' ||
+      /password|passwd|otp|verification|one-time-code|cc-number|cc-csc|验证码|密码/i.test(
+        [el.name, el.id, aria, placeholder, label, el.autocomplete].join(' '));
+    if (!isSecret) refs.set(ref, { el, signature: identity(el) });
 
     const item = {
       ref,
@@ -117,7 +128,8 @@ _SNAPSHOT_JS = r"""
     };
     if (type) item.type = type;
     if (placeholder && placeholder !== item.name) item.placeholder = placeholder.slice(0, 80);
-    if (val) item.value = val;
+    if (el === document.activeElement) item.focused = true;
+    if (el.type === 'submit' && el.form) item.submits = true;
     if (tag === 'a' && el.href) item.href = String(el.href).slice(0, 180);
     if (type === 'checkbox' || type === 'radio') item.checked = !!el.checked;
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
@@ -261,6 +273,7 @@ class BuiltinBrowserManager:
         self._mode: str = "embedded"  # "embedded" (headless streaming) or "window" (visible pop-out Chrome/Edge)
         self._cdp: CdpSession | None = None
         self._active_target_id: str = ""
+        self._snapshot_context: int | None = None
         self._viewport_w: int = 1280
         self._viewport_h: int = 820
         self._dpr: float = 1.0
@@ -280,6 +293,9 @@ class BuiltinBrowserManager:
 
         # AI agent coordination state
         self.ai_active: bool = False
+        self.agent_busy = False
+        self.page_revision = 0
+        self._planned_revision: int | None = None
         self.ai_paused: bool = False
         self.ai_status: str = "idle"  # idle | running | awaiting_login | awaiting_approval | paused
         self.ai_message: str = ""
@@ -365,6 +381,7 @@ class BuiltinBrowserManager:
         if self._last_frame_b64:
             queue.put_nowait({
                 "type": "frame",
+                "target_id": self._active_target_id,
                 "data": self._last_frame_b64,
                 "width": self._viewport_w,
                 "height": self._viewport_h,
@@ -503,8 +520,11 @@ class BuiltinBrowserManager:
         await cdp.connect(timeout=10.0)
         self._cdp = cdp
         self._active_target_id = target_id
+        self._last_frame_b64 = ""
+        self._snapshot_context = None
+        self.page_revision += 1
 
-        cdp.on("Page.screencastFrame", self._on_screencast_frame)
+        cdp.on("Page.screencastFrame", lambda params: self._on_screencast_frame(cdp, params))
         cdp.on("Page.frameNavigated", self._on_frame_navigated)
         cdp.on("Page.navigatedWithinDocument", self._on_navigated_within_doc)
         cdp.on("Page.loadEventFired", self._on_load_event)
@@ -522,6 +542,7 @@ class BuiltinBrowserManager:
             await self._apply_viewport()
         await self._sync_url_title()
         if self._viewers:
+            self.broadcast_state()
             await self._start_screencast()
             await self._push_single_frame()
 
@@ -563,13 +584,15 @@ class BuiltinBrowserManager:
         if not self._cdp or not self._cdp.connected or not self._viewers:
             return
         try:
-            res = await self._cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 82}, timeout=6.0)
+            cdp = self._cdp
+            res = await cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 82}, timeout=6.0)
             data = res.get("data") or ""
-            if data:
+            if data and self._cdp is cdp:
                 self._last_frame_b64 = data
                 self._last_frame_ts = time.time()
                 self._broadcast({
                     "type": "frame",
+                    "target_id": self._active_target_id,
                     "data": data,
                     "width": self._viewport_w,
                     "height": self._viewport_h,
@@ -577,19 +600,20 @@ class BuiltinBrowserManager:
         except Exception:
             pass
 
-    async def _on_screencast_frame(self, params: dict[str, Any]) -> None:
+    async def _on_screencast_frame(self, cdp: CdpSession, params: dict[str, Any]) -> None:
         sid = params.get("sessionId")
         data = params.get("data") or ""
-        if self._cdp and self._cdp.connected and sid is not None:
+        if cdp.connected and sid is not None:
             try:
-                await self._cdp.send("Page.screencastFrameAck", {"sessionId": sid}, timeout=3.0)
+                await cdp.send("Page.screencastFrameAck", {"sessionId": sid}, timeout=3.0)
             except Exception:
                 pass
-        if data:
+        if data and self._cdp is cdp:
             self._last_frame_b64 = data
             self._last_frame_ts = time.time()
             self._broadcast({
                 "type": "frame",
+                "target_id": self._active_target_id,
                 "data": data,
                 "width": self._viewport_w,
                 "height": self._viewport_h,
@@ -598,6 +622,7 @@ class BuiltinBrowserManager:
     async def _on_frame_navigated(self, params: dict[str, Any]) -> None:
         frame = params.get("frame") or {}
         if not frame.get("parentId"):
+            self.page_revision += 1
             url = frame.get("url")
             if url:
                 self._url = str(url)
@@ -607,6 +632,7 @@ class BuiltinBrowserManager:
             self.broadcast_state()
 
     async def _on_navigated_within_doc(self, params: dict[str, Any]) -> None:
+        self.page_revision += 1
         url = params.get("url")
         if url:
             self._url = str(url)
@@ -734,6 +760,8 @@ class BuiltinBrowserManager:
                 pass
         self._port = 0
         self._active_target_id = ""
+        self._last_frame_b64 = ""
+        self._snapshot_context = None
         self._tabs = []
         self._loading = False
         self._last_cursor = None
@@ -779,7 +807,12 @@ class BuiltinBrowserManager:
         self._loading = True
         self._url = normalized
         self.broadcast_state()
-        await self._cdp.send("Page.navigate", {"url": normalized}, timeout=20.0)
+        result = await self._cdp.send("Page.navigate", {"url": normalized}, timeout=20.0)
+        if result.get("errorText") or result.get("isDownload"):
+            self._loading = False
+            await self._sync_url_title()
+            self.broadcast_state()
+            raise ValueError("网页未能打开，请检查地址、网络或下载提示。")
         await asyncio.sleep(0.35)
         await self._sync_url_title()
         await self._refresh_tabs()
@@ -901,12 +934,10 @@ class BuiltinBrowserManager:
     ) -> None:
         if not self.running:
             return
-        if from_human and self.ai_active and event_type in {"mousePressed", "mouseWheel"}:
-            self.human_takeover = True
-            self.ai_paused = True
-            self.ai_status = "paused"
-            self.ai_message = "用户已手动接管浏览器，操作完成后点击「继续 AI」"
-            self.broadcast_state()
+        if from_human and event_type in {"mousePressed", "mouseWheel"}:
+            self.takeover()
+        elif not from_human and event_type != "mouseReleased":
+            self._check_input()
         params: dict[str, Any] = {
             "type": event_type,
             "x": float(x),
@@ -934,12 +965,10 @@ class BuiltinBrowserManager:
     ) -> None:
         if not self.running:
             return
-        if from_human and self.ai_active and event_type in {"keyDown", "rawKeyDown"}:
-            self.human_takeover = True
-            self.ai_paused = True
-            self.ai_status = "paused"
-            self.ai_message = "用户正在手动输入，完成后点击「继续 AI」"
-            self.broadcast_state()
+        if from_human and event_type in {"keyDown", "rawKeyDown"}:
+            self.takeover()
+        elif not from_human and event_type != "keyUp":
+            self._check_input()
         spec = _SPECIAL_KEYS.get(key)
         resolved_code = code or (spec[0] if spec else "")
         resolved_vk = windows_vk or (spec[1] if spec else (ord(key.upper()) if len(key) == 1 and key.isascii() else 0))
@@ -962,21 +991,26 @@ class BuiltinBrowserManager:
     async def insert_text(self, text: str, *, from_human: bool = True) -> None:
         if not self.running or not text:
             return
-        if from_human and self.ai_active:
-            self.human_takeover = True
-            self.ai_paused = True
-            self.ai_status = "paused"
-            self.ai_message = "用户正在手动输入，完成后点击「继续 AI」"
-            self.broadcast_state()
+        if from_human:
+            self.takeover()
+        else:
+            self._check_input()
         await self._cdp.send("Input.insertText", {"text": text}, timeout=5.0)
 
     # ── AI Observation & Control Primitives ──
 
     async def snapshot(self, *, max_elements: int = 80, max_text: int = 4500) -> dict[str, Any]:
         await self.ensure_running()
-        res = await self._cdp.send(
+        cdp = self._cdp
+        tree = await cdp.send("Page.getFrameTree")
+        world = await cdp.send("Page.createIsolatedWorld", {
+            "frameId": tree["frameTree"]["frame"]["id"], "worldName": "ccode-observer",
+        })
+        self._snapshot_context = world["executionContextId"]
+        res = await cdp.send(
             "Runtime.evaluate",
             {
+                "contextId": self._snapshot_context,
                 "expression": f"({_SNAPSHOT_JS})({int(max_elements)}, {int(max_text)})",
                 "returnByValue": True,
                 "awaitPromise": True,
@@ -984,32 +1018,26 @@ class BuiltinBrowserManager:
             timeout=10.0,
         )
         val = (res.get("result") or {}).get("value")
-        if not isinstance(val, dict):
-            return {
-                "url": self._url,
-                "title": self._title,
-                "elements": [],
-                "text": "",
-                "has_password_field": False,
-                "looks_like_login_page": False,
-                "looks_like_captcha": False,
-            }
+        if cdp is not self._cdp or not isinstance(val, dict):
+            raise ValueError("无法确认当前页面，请等待加载后重试。")
         self._url = str(val.get("url") or self._url)
         self._title = str(val.get("title") or self._title)
         return val
 
     async def _resolve_element_center(self, *, ref: int | None = None, selector: str | None = None) -> dict[str, Any]:
         if ref is not None:
-            sel = f'[data-ccode-ref="{int(ref)}"]'
+            target = f"globalThis.ccodeTarget?.({int(ref)})"
         elif selector:
-            sel = selector
+            target = f"document.querySelector({json.dumps(selector)})"
         else:
             raise ValueError("需要指定元素 ref 或 selector")
         js = f"""(() => {{
-          const el = document.querySelector({json.dumps(sel)});
+          const el = {target};
           if (!el) return null;
           el.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }});
           const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!hit || !el.contains(hit)) return null;
           const tag = (el.tagName || '').toLowerCase();
           const type = (el.getAttribute('type') || '').toLowerCase();
           const label = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.placeholder || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
@@ -1024,10 +1052,15 @@ class BuiltinBrowserManager:
             sensitive: type === 'password'
           }};
         }})()"""
-        res = await self._cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True}, timeout=6.0)
+        params = {"expression": js, "returnByValue": True}
+        if ref is not None:
+            if self._snapshot_context is None:
+                raise ValueError("页面已切换，请重新观察。")
+            params["contextId"] = self._snapshot_context
+        res = await self._cdp.send("Runtime.evaluate", params, timeout=6.0)
         val = (res.get("result") or {}).get("value")
         if not isinstance(val, dict):
-            raise ValueError(f"未在当前页面找到目标元素（{sel}），请重新观察页面。")
+            raise ValueError("目标已变化、被遮挡或不可用，请重新观察页面。")
         return val
 
     async def click(
@@ -1055,6 +1088,10 @@ class BuiltinBrowserManager:
         self._emit_cursor(cx, cy, "click", target_label)
         await self.dispatch_mouse("mouseMoved", cx, cy, from_human=False)
         await asyncio.sleep(0.06)
+        if ref is not None:
+            current = await self._resolve_element_center(ref=ref)
+            if (current["x"], current["y"]) != (cx, cy):
+                raise PermissionError("目标移动，已取消点击。")
         await self.dispatch_mouse("mousePressed", cx, cy, button="left", click_count=click_count, from_human=False)
         await asyncio.sleep(0.04)
         await self.dispatch_mouse("mouseReleased", cx, cy, button="left", click_count=click_count, from_human=False)
@@ -1072,6 +1109,20 @@ class BuiltinBrowserManager:
             "title": self._title,
             "navigated": self._url != before_url,
         }
+
+    async def _check_editable_focus(self, ref: int | None) -> None:
+        if ref is None:
+            return
+        js = f"""(() => {{
+          const el = globalThis.ccodeTarget?.({int(ref)});
+          return !!el && el === document.activeElement && !el.readOnly &&
+            (el.isContentEditable || el.matches('textarea,input:not([type]),input[type=text],input[type=search],input[type=email],input[type=url],input[type=tel],input[type=number]'));
+        }})()"""
+        res = await self._cdp.send("Runtime.evaluate", {
+            "expression": js, "contextId": self._snapshot_context, "returnByValue": True,
+        })
+        if (res.get("result") or {}).get("value") is not True:
+            raise PermissionError("输入焦点或字段已变化，已停止后续输入。")
 
     async def type_text(
         self,
@@ -1095,24 +1146,35 @@ class BuiltinBrowserManager:
             await self.dispatch_mouse("mouseReleased", cx, cy, button="left", click_count=1, from_human=False)
             await asyncio.sleep(0.06)
         if clear:
+            await self._check_editable_focus(ref)
             mod = 4 if sys.platform == "darwin" else 2  # Meta on macOS, Ctrl on Win/Linux
             await self.dispatch_key("rawKeyDown", "a", code="KeyA", modifiers=mod, windows_vk=65, from_human=False)
             await self.dispatch_key("keyUp", "a", code="KeyA", modifiers=mod, windows_vk=65, from_human=False)
             await self.dispatch_key("rawKeyDown", "Backspace", from_human=False)
             await self.dispatch_key("keyUp", "Backspace", from_human=False)
             await asyncio.sleep(0.04)
+        await self._check_editable_focus(ref)
         await self.insert_text(text, from_human=False)
         if submit:
             await asyncio.sleep(0.06)
-            await self.press_key("Enter")
+            await self.press_key("Enter", editable_ref=ref)
         await asyncio.sleep(0.25)
         await self._sync_url_title()
         self.broadcast_state()
         await self._push_single_frame()
         return {"ok": True, "url": self._url, "title": self._title, "submitted": submit}
 
-    async def press_key(self, key: str) -> dict[str, Any]:
+    async def press_key(self, key: str, *, editable_ref: int | None = None) -> dict[str, Any]:
         await self.ensure_running()
+        if editable_ref is not None:
+            await self._check_editable_focus(editable_ref)
+        elif self.agent_busy:
+            res = await self._cdp.send("Runtime.evaluate", {
+                "expression": "globalThis.ccodeFocusUnchanged?.()",
+                "contextId": self._snapshot_context, "returnByValue": True,
+            })
+            if (res.get("result") or {}).get("value") is not True:
+                raise PermissionError("按键目标已变化或不可用，未发送按键。")
         await self.dispatch_key("keyDown", key, from_human=False)
         await self.dispatch_key("keyUp", key, from_human=False)
         await asyncio.sleep(0.2)
@@ -1133,8 +1195,9 @@ class BuiltinBrowserManager:
 
     async def select_option(self, ref: int, value: str) -> dict[str, Any]:
         await self.ensure_running()
+        self._check_input()
         js = f"""(() => {{
-          const el = document.querySelector('[data-ccode-ref="{int(ref)}"]');
+          const el = globalThis.ccodeTarget?.({int(ref)});
           if (!el || el.tagName.toLowerCase() !== 'select') return false;
           for (const opt of Array.from(el.options)) {{
             if (opt.value === {json.dumps(value)} || opt.textContent.trim() === {json.dumps(value)}) {{
@@ -1146,7 +1209,7 @@ class BuiltinBrowserManager:
           }}
           return false;
         }})()"""
-        res = await self._cdp.send("Runtime.evaluate", {"expression": js, "returnByValue": True}, timeout=5.0)
+        res = await self._cdp.send("Runtime.evaluate", {"expression": js, "contextId": self._snapshot_context, "returnByValue": True}, timeout=5.0)
         ok = bool((res.get("result") or {}).get("value"))
         await asyncio.sleep(0.2)
         await self._push_single_frame()
@@ -1191,7 +1254,18 @@ class BuiltinBrowserManager:
 
     # ── AI Run Lifecycle & Human-in-the-Loop Login / Approval Gates ──
 
+    def takeover(self) -> None:
+        if self.ai_active:
+            self.human_takeover = True
+            self.pause_agent("用户已接管浏览器，点击「继续 AI」后将重新读取页面。")
+
+    def _check_input(self) -> None:
+        if self.agent_busy and (self.ai_paused or self._abort_requested
+                                or self._planned_revision != self.page_revision):
+            raise PermissionError("浏览器控制权或页面已改变，已停止后续输入。")
+
     def begin_agent(self, message: str = "AI 正在操控内建浏览器…") -> None:
+        self.agent_busy = True
         self.ai_active = True
         self.ai_paused = False
         self.human_takeover = False
@@ -1202,6 +1276,8 @@ class BuiltinBrowserManager:
         self.broadcast_state()
 
     def end_agent(self) -> None:
+        self.agent_busy = False
+        self._planned_revision = None
         self.ai_active = False
         self.ai_paused = False
         self.human_takeover = False
@@ -1215,12 +1291,19 @@ class BuiltinBrowserManager:
     def pause_agent(self, reason: str = "已暂停 AI 操作，你可以自由操作网页") -> None:
         if not self.ai_active:
             return
+        self.page_revision += 1
+        if self._pending_approval:
+            self.resolve_approval(self._pending_approval.token, "deny")
+        if self.ai_status == "awaiting_login":
+            return
         self.ai_paused = True
         self.ai_status = "paused"
         self.ai_message = reason
         self.broadcast_state()
 
     def resume_agent(self) -> None:
+        if self._pending_approval:
+            return
         self.ai_paused = False
         self.human_takeover = False
         if self.ai_active:
@@ -1231,6 +1314,7 @@ class BuiltinBrowserManager:
         self.broadcast_state()
 
     def abort_agent(self) -> None:
+        self.page_revision += 1
         self._abort_requested = True
         if self._resume_event is not None:
             self._resume_event.set()
@@ -1244,6 +1328,8 @@ class BuiltinBrowserManager:
         self.broadcast_state()
 
     async def wait_for_user_resume(self, *, status: str = "awaiting_login", message: str, timeout: float = 300.0) -> bool:
+        if self._abort_requested:
+            return False
         self.ai_paused = True
         self.ai_status = status
         self.ai_message = message

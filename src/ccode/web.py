@@ -2193,7 +2193,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             if result.get("local_only"):
                 # Local hardware summaries have no model usage or generation rate.
                 stream_timing = runtime.streams.complete(cid, response=task_response)
-                runtime.tasks.finish(task_id, state=task_status if desktop_kind else "completed")
+                runtime.tasks.finish(task_id, state=task_status if desktop_kind or browser_kind else "completed")
                 result["runtime"] = {
                     "task_id": task_id,
                     "event_seq": runtime.event_bus.last_seq(cid),
@@ -2234,8 +2234,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
             reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
             stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
-            runtime.tasks.finish(task_id, state=task_status if desktop_kind else "completed")
-            if not desktop_kind or task_status == "completed":
+            runtime.tasks.finish(task_id, state=task_status if desktop_kind or browser_kind else "completed")
+            if not (desktop_kind or browser_kind) or task_status == "completed":
                 runtime.health.record_success(
                     request.provider,
                     active_slot,
@@ -2520,12 +2520,12 @@ async def cancel_chat(conversation_id: str) -> dict[str, object]:
     return {"status": "idle", "auto_resend_blocked": False, "cancelled_subagents": killed_subagents}
 
 
-def account_context(history, stats=None):
+def account_context(history, stats=None, *, reserved=0):
     """Bounded excerpts from this chat only. Never include local-only or tool messages."""
     if policy.active_limit.get():
         budget, _ = model_context_budget()
         selected = [m for m in history[-160:] if m.get("role") in ("user", "assistant") and not m.get("local_only")]
-        current = context_window(selected)
+        current = context_window(selected, budget=budget - reserved)
         chars = sum(len(m["content"]) for m in current)
         if stats is not None:
             stats.update(context_scope="history", context_budget=budget, context_chars=chars,
@@ -2535,14 +2535,14 @@ def account_context(history, stats=None):
     messages = [{"role": m["role"], "content": str(m.get("content") or "")}
                 for m in history[-64:] if not m.get("local_only") and m.get("role") in ("user", "assistant")]
     chars = sum(len(m["content"]) for m in messages)
-    compact = len(messages) > 16 or chars > 24000
+    compact = len(messages) > 16 or chars > 24000 - reserved
     if stats is not None:
         stats.update(context_scope="history", context_budget=24000, context_compacted=compact,
                      context_messages=len(messages), context_chars=chars,
                      context_pct=min(100, (chars + 239)//240))
     if not compact:
         return messages
-    remaining = 21600
+    remaining = 21600 - reserved
     split = len(messages)
     while split and len(messages) - split < 15:
         size = len(messages[split-1]["content"])
@@ -2757,11 +2757,10 @@ async def _browser_turn(request: ChatRequest, kind: str) -> dict[str, object]:
             raise
 
     succeeded = run.status == "completed"
-    if succeeded:
-        for st in steps:
-            if st.get("status") == "running":
-                st["status"] = "completed"
-                st["ok"] = True
+    for st in steps:
+        if st.get("status") == "running":
+            st["status"] = run.status
+            st["ok"] = succeeded
     outcome = "已完成" if succeeded else "已停止"
     detail_suffix = f" · 已执行 {len(run.completed)} 步" if run.completed else ""
     report("end", f"内建浏览器任务{outcome}{detail_suffix}", ok=succeeded, status="completed" if succeeded else "failed")
@@ -3053,8 +3052,9 @@ async def _run_scoped_turn(request, history, store):
         context_stats = {}
         memory = await refresh_memory(store, cid, history, None, model=request.model, provider=request.provider)
         covered = (memory or {}).get("covers", 0)
-        context = account_context(history[covered:], context_stats)
-        extra = memory_prompt(memory) + request._memory_extra
+        history_note = memory_prompt(memory, model=request.model, provider=request.provider)
+        context = account_context(history[covered:], context_stats, reserved=len(history_note))
+        extra = history_note + request._memory_extra
         if extra:
             context.insert(0, {"role": "user", "content": extra})
         if context_stats["context_compacted"]:
@@ -4385,7 +4385,9 @@ def _preview_context(cid, target):
         args = dict(provider=target.provider, model=target.model)
         plan = compression_plan(store, cid, messages, target.keep_recent, **args)
         status = memory_status(store, cid, messages, include_summary=True)
-        status["in_window"] = len(context_window(messages[status["covers"]:], **args))
+        reserved = len(memory_prompt(status, **args))
+        available = model_context_budget(target.model, target.provider)[0] - reserved
+        status["in_window"] = len(context_window(messages[status["covers"]:], budget=available, **args))
         fingerprint = [cid, key, len(raw), getattr(raw, "revision", None), status["covers"], plan, stale]
         preview_id = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False).encode()).hexdigest()
         plan.pop("summary")
@@ -4410,6 +4412,8 @@ async def chat_memory_compact(conversation_id: str, keep_recent: int = 8,
         preview = _preview_context(conversation_id, target)
         if target.preview_id != preview["preview_id"]:
             raise HTTPException(409, "上下文已变化，请重新预览压缩范围")
+        if preview["plan"]["start"] and preview["plan"]["net_chars"] <= 0:
+            raise HTTPException(409, "本次压缩不会节省上下文空间，已保留原始消息。")
         token = policy.active_limit.set(preview["context_tokens"])
         try:
             if preview["plan"]["start"]:
@@ -6535,6 +6539,8 @@ async def api_browser_status() -> dict[str, object]:
 @app.post("/api/browser/start")
 async def api_browser_start(body: BrowserStartRequest) -> dict[str, object]:
     try:
+        if body.url:
+            builtin_browser.takeover()
         return await builtin_browser.start(mode=body.mode, url=body.url, width=body.width, height=body.height)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -6550,6 +6556,7 @@ async def api_browser_stop() -> dict[str, object]:
 @app.post("/api/browser/mode")
 async def api_browser_mode(body: BrowserModeRequest) -> dict[str, object]:
     try:
+        builtin_browser.takeover()
         return await builtin_browser.switch_mode(body.mode)
     except Exception as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -6558,6 +6565,7 @@ async def api_browser_mode(body: BrowserModeRequest) -> dict[str, object]:
 @app.post("/api/browser/navigate")
 async def api_browser_navigate(body: BrowserNavigateRequest) -> dict[str, object]:
     try:
+        builtin_browser.takeover()
         res = await builtin_browser.navigate(body.url)
         return {**builtin_browser.status_dict(), **res}
     except ValueError as exc:
@@ -6570,6 +6578,8 @@ async def api_browser_navigate(body: BrowserNavigateRequest) -> dict[str, object
 async def api_browser_action(body: BrowserActionRequest) -> dict[str, object]:
     try:
         act = body.action
+        if act != "screenshot":
+            builtin_browser.takeover()
         if act == "back":
             await builtin_browser.back()
         elif act == "forward":

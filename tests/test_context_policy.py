@@ -88,6 +88,47 @@ def test_preview_is_read_only_exact_and_detects_changes(store):
     assert sum(len(m["content"]) for m in stored[:16]) - len(confirmed["summary"]) == preview["plan"]["released_chars"]
 
 
+def test_compaction_bounds_model_view_without_losing_pinned_history(store):
+    from ccode.conversations import compression_plan, memory_prompt
+
+    rows = [{"role": "user", "content": f"待办：检查模块{i} " + "x"*160} for i in range(50)]
+    token = policy.active_limit.set(1024)
+    try:
+        plan = compression_plan(store, "big", rows, 2)
+        saved = asyncio.run(compact_memory(store, "big", rows, keep_recent=2))
+        raw = sum(len(m["content"]) for m in rows[:plan["end"]])
+        prompt = memory_prompt(saved)
+        assert plan["excerpted"] and plan["summary"] in prompt
+        assert plan["net_chars"] == raw - len(prompt) > 0
+        assert len(prompt) <= 768 and "Partial memory" in prompt
+        assert all(m["content"] in saved["summary"] for m in rows[:plan["end"]])
+        prompts = []
+
+        class Model:
+            async def complete_text(self, prompt):
+                prompts.append(prompt)
+                return "new summary"
+
+        auto = asyncio.run(refresh_memory(store, "auto", rows, Model()))
+        assert len(prompts) == 1 and len(prompts[0]) <= 1536
+        assert len(memory_prompt(auto)) <= 768
+        assert all(m["content"] in auto["summary"] for m in rows[:auto["covers"]])
+    finally:
+        policy.active_limit.reset(token)
+
+
+def test_non_saving_preview_cannot_overwrite_history(store):
+    rows = [{"role": "user", "content": "hi", "_origin": policy.owner("custom", "small")}] * 4
+    store.save("small", rows)
+    body = {"provider": "custom", "model": "small", "keep_recent": 2}
+    client = TestClient(web.app)
+    url = "/api/chat/small/memory/"
+    data = client.post(url + "preview", json=body).json()
+    assert data["plan"]["net_chars"] < 0
+    assert client.post(url + "compact", json=dict(body, preview_id=data["preview_id"])).status_code == 409
+    assert not store.load_memory("small") and store.load("small") == rows
+
+
 def test_structured_evidence_survives_repeated_compaction_and_overflow(store):
     history = [{"role": "assistant", "content": f"决定：采用选项 {i}\n- [ ] 检查任务 {i} " + "a"*300}
                for i in range(55)]

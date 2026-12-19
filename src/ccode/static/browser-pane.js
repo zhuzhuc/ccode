@@ -37,6 +37,9 @@
   let lastMoveSent = 0;
   let isComposing = false;
   let dragActive = false;
+  let decoding = false;
+  let nextFrame = null;
+  let frameGeneration = 0;
 
   const $id = (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null);
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -75,18 +78,40 @@
       state.viewportW = w;
       state.viewportH = h;
     }
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    // Assigning either dimension clears a canvas, even when the size is unchanged.
+    if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr);
+    if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr);
     sendWs({ type: 'resize', width: w, height: h, dpr });
+  }
+
+  function resetFrames() {
+    frameGeneration++;
+    nextFrame = null;
+    state.hasFrame = false;
+    updateStageOverlays();
   }
 
   function drawFrameBase64(b64) {
     const canvas = $id('bpCanvas');
     if (!canvas || !b64) return;
+    if (decoding) {
+      nextFrame = b64;
+      return;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    decoding = true;
+    const generation = frameGeneration;
     const img = new Image();
+    const finish = () => {
+      decoding = false;
+      const pending = nextFrame;
+      nextFrame = null;
+      if (pending) drawFrameBase64(pending);
+    };
+    img.onerror = finish;
     img.onload = () => {
+      if (generation !== frameGeneration) return finish();
       if (canvas.width === 0 || canvas.height === 0) {
         canvas.width = img.naturalWidth || 1280;
         canvas.height = img.naturalHeight || 820;
@@ -95,6 +120,7 @@
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       state.hasFrame = true;
       updateStageOverlays();
+      finish();
     };
     img.src = 'data:image/jpeg;base64,' + b64;
   }
@@ -169,13 +195,16 @@
     if (typeof data.title === 'string') state.title = data.title;
     if (typeof data.loading === 'boolean') state.loading = data.loading;
     if (Array.isArray(data.tabs)) state.tabs = data.tabs;
-    if (typeof data.active_target_id === 'string') state.activeTargetId = data.active_target_id;
+    if (typeof data.active_target_id === 'string' && data.active_target_id !== state.activeTargetId) {
+      state.activeTargetId = data.active_target_id;
+      resetFrames();
+    }
     if (Array.isArray(data.logged_in_hosts)) state.loggedInHosts = data.logged_in_hosts;
     if (typeof data.ai_active === 'boolean') state.aiActive = data.ai_active;
     if (typeof data.ai_paused === 'boolean') state.aiPaused = data.ai_paused;
     if (typeof data.ai_status === 'string') state.aiStatus = data.ai_status;
     if (typeof data.ai_message === 'string') state.aiMessage = data.ai_message;
-    state.pendingApproval = data.pending_approval || null;
+    if ('pending_approval' in data) state.pendingApproval = data.pending_approval;
     if (data.viewport && typeof data.viewport.width === 'number' && typeof data.viewport.height === 'number') {
       state.viewportW = data.viewport.width;
       state.viewportH = data.viewport.height;
@@ -219,7 +248,7 @@
     const sessCount = state.loggedInHosts.length;
     if (sessBtn) {
       const label = sessCount > 0
-        ? (zh ? `已登录 ${sessCount}` : `${sessCount} sites`)
+        ? (zh ? `${sessCount} 个站点` : `${sessCount} sites`)
         : (zh ? '会话' : 'Session');
       sessBtn.querySelector('span').textContent = label;
       sessBtn.classList.toggle('has-session', sessCount > 0);
@@ -330,13 +359,17 @@
     } catch {
       return;
     }
+    const socket = ws;
     ws.onopen = () => {
+      if (socket !== ws) return;
       syncViewportToServer();
     };
     ws.onmessage = (ev) => {
+      if (socket !== ws) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'frame') {
+          if (msg.target_id && state.activeTargetId && msg.target_id !== state.activeTargetId) return;
           drawFrameBase64(msg.data);
         } else if (msg.type === 'state') {
           applyState(msg);
@@ -346,18 +379,21 @@
       } catch {}
     };
     ws.onclose = () => {
+      if (socket !== ws) return;
       ws = null;
+      resetFrames();
       if (state.open) {
         wsReconnectTimer = setTimeout(connectWs, 1200);
       }
     };
     ws.onerror = () => {
-      try { ws?.close(); } catch {}
+      try { socket.close(); } catch {}
     };
   }
 
   function disconnectWs() {
     clearTimeout(wsReconnectTimer);
+    resetFrames();
     if (ws) {
       try { ws.close(); } catch {}
       ws = null;
@@ -372,7 +408,7 @@
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
-    applyState(d);
+    if (typeof d.running === 'boolean') applyState(d);
     return d;
   }
 
@@ -784,7 +820,7 @@
     }
     if (event.phase === 'end') {
       void refreshStatus();
-    } else if (state.open) {
+    } else if (state.open && ws?.readyState !== 1) {
       void refreshStatus();
     }
   };

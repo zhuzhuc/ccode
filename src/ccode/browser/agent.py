@@ -193,6 +193,12 @@ def browser_intent(request: Any, *, browser_open: bool = False) -> str:
     msg = (getattr(request, "message", "") or "").strip()
     if not msg or _REFUSAL_OR_META_RE.search(msg) or _SECURITY_SCAN_RE.search(msg):
         return ""
+    if re.match(r"^@(?:computer\b|电脑操控)", msg, re.I):
+        return ""
+    if not _EXPLICIT_PREFIX.search(msg) and re.search(
+        r"(?:优化|修复|重构|开发|实现|设计).{0,16}浏览器|浏览器.{0,10}(?:优化|修复|重构|代码|实现原理)", msg
+    ):
+        return ""
 
     explicit = bool(_EXPLICIT_PREFIX.search(msg) or _EXPLICIT_BROWSER_PHRASE.search(msg))
     url = extract_initial_url(msg)
@@ -286,6 +292,8 @@ class BrowserPlanner:
                 {"role": "user", "content": obs_json},
             ]
             resp = await self.client.chat_tools(messages, [])
+            if resp.get("tool_calls"):
+                raise ValueError("Unexpected browser tool call")
             raw = resp.get("content") or ""
             self.usage = dict(getattr(self.client, "usage", None) or {})
         return BROWSER_DECISION.validate_json(_extract_json_object(raw))
@@ -314,7 +322,22 @@ class BrowserAgentRun:
         self.status = "failed"
         self.model_called = False
 
+    async def _plan(self, observation, revision):
+        task = asyncio.create_task(self.planner(observation))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=.2)
+                if self.browser.page_revision != revision:
+                    return None
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def run(self) -> str:
+        if self.browser.agent_busy:
+            return "已有任务正在使用内建浏览器，请等待完成或先停止该任务。"
         goal = _EXPLICIT_PREFIX.sub("", (self.request.message or "").strip()).strip()
         if not goal:
             await self.browser.ensure_running()
@@ -327,12 +350,13 @@ class BrowserAgentRun:
             await self.browser.ensure_running()
 
             init_url = extract_initial_url(goal)
-            if init_url and init_url != self.browser._url:
+            if init_url and not self.browser.ai_paused and not self.browser._abort_requested:
                 self.report("navigate", f"正在打开 {init_url}", extra={"open_browser": True, "url": init_url})
-                await self.browser.navigate(init_url)
-                self.completed.append({"action": "navigate", "url": init_url})
+                if init_url != self.browser._url:
+                    await self.browser.navigate(init_url)
+                    self.completed.append({"action": "navigate", "url": init_url})
                 # Simple "open URL" or "open URL and screenshot" fast-path without unnecessary LLM roundtrips
-                if re.fullmatch(
+                if not self.browser.ai_paused and not self.browser._abort_requested and re.fullmatch(
                     r"(?:请|帮我|给我)?(?:用?(?:内建|内置)?浏览器)?(?:打开|访问|前往|浏览|open|visit)\s*\S+(?:\s*(?:并|再|然后)?\s*(?:截(?:个|张)?图|看看|预览))?[。！!.]*",
                     goal,
                     re.I,
@@ -341,7 +365,7 @@ class BrowserAgentRun:
                     shot = await self.browser.capture_screenshot()
                     self.status = "completed"
                     title = snap.get("title") or snap.get("url") or init_url
-                    login_tip = "\n\n> 检测到登录页面：你可以直接在右侧内建浏览器中登录（或点击右上角「弹出窗口」完成 OAuth/扫码登录），登录状态会永久保存在本地。" if snap.get("looks_like_login_page") else ""
+                    login_tip = "\n\n> 可在右侧登录，或点击「弹出窗口」完成扫码。登录有效期由网站决定。" if snap.get("looks_like_login_page") else ""
                     return (
                         f"已在内建浏览器中打开 **{title}**（`{snap.get('url') or init_url}`）：\n\n"
                         f"![{title}]({shot['url']}){login_tip}"
@@ -364,7 +388,10 @@ class BrowserAgentRun:
                         return "已停止内建浏览器任务。"
 
                 self.report("observe", f"第 {step_idx + 1} 步 · 读取当前网页状态", extra={"open_browser": True})
+                revision = self.browser.page_revision
                 snap = await self.browser.snapshot()
+                if revision != self.browser.page_revision:
+                    continue
 
                 # Never bypass CAPTCHAs: automatically pause for human verification.
                 if snap.get("looks_like_captcha"):
@@ -376,8 +403,9 @@ class BrowserAgentRun:
                     if not resumed:
                         self.status = "cancelled"
                         return "人机验证未完成或任务已停止。"
-                    snap = await self.browser.snapshot()
+                    continue
 
+                tabs = self.browser._tabs[:12]
                 observation = {
                     "goal": goal,
                     "step": step_idx + 1,
@@ -389,10 +417,9 @@ class BrowserAgentRun:
                     "viewport_height": snap.get("viewport_height", 0),
                     "has_password_field": bool(snap.get("has_password_field")),
                     "looks_like_login_page": bool(snap.get("looks_like_login_page")),
-                    "logged_in_hosts": [h["host"] for h in self.browser._logged_in_hosts[:12]],
                     "tabs": [
-                        {"index": i, "title": t.get("title", ""), "url": t.get("url", ""), "active": bool(t.get("active"))}
-                        for i, t in enumerate(self.browser._tabs[:12])
+                        {"index": i, "title": t.get("title", ""), "active": bool(t.get("active"))}
+                        for i, t in enumerate(tabs)
                     ],
                     "completed_steps": self.completed[-6:],
                     "elements": snap.get("elements", [])[:80],
@@ -403,13 +430,17 @@ class BrowserAgentRun:
                 self.model_called = True
                 from ccode.subagents.control import checkpoint
                 await checkpoint(before_action=True)
-                decision = await self.planner(observation)
+                decision = await asyncio.wait_for(self._plan(observation, revision), timeout=120)
                 await checkpoint(getattr(self.planner, "usage", {}) or {},
                                  before_action=not isinstance(decision, DoneAction))
 
                 if self.browser._abort_requested:
                     self.status = "cancelled"
                     return "已停止内建浏览器任务。"
+
+                if decision is None or revision != self.browser.page_revision:
+                    self.report("observe", "页面或控制权已变化，丢弃旧计划并重新观察。")
+                    continue
 
                 if isinstance(decision, DoneAction):
                     self.status = "completed"
@@ -434,19 +465,30 @@ class BrowserAgentRun:
                     self.completed.append({"action": "user_login_completed"})
                     continue
 
-                action_sig = (decision.action, decision.model_dump())
+                action_sig = (decision.action, decision.model_dump(exclude={"label"}))
                 if action_sig == previous_sig and decision.action not in {"scroll", "wait"}:
-                    self.status = "completed"
                     return f"检测到重复网页操作，已停止在当前页面（`{snap.get('url', '')}`）。请在内建浏览器中查看最新状态。"
-                previous_sig = action_sig
+                if not isinstance(decision, WaitAction):
+                    previous_sig = action_sig
 
                 # High-risk action approval gate inside Built-in Browser
-                if decision.action in {"click", "type_text"}:
+                if isinstance(decision, (ClickAction, TypeTextAction, SelectOptionAction, PressKeyAction)):
                     el_map = {int(e["ref"]): e for e in snap.get("elements", []) if isinstance(e, dict) and "ref" in e}
-                    el_info = el_map.get(getattr(decision, "ref", -1), {})
-                    risk_text = f"{getattr(decision, 'label', '')} {el_info.get('name', '')} {getattr(decision, 'text', '') if getattr(decision, 'submit', False) else ''}"
-                    if _HIGH_RISK_ACTION_RE.search(risk_text):
-                        target_lbl = getattr(decision, "label", "") or el_info.get("name", f"元素 #{decision.ref}")
+                    if isinstance(decision, PressKeyAction):
+                        el_info = next((e for e in el_map.values() if e.get("focused")), {})
+                    else:
+                        el_info = el_map.get(decision.ref)
+                        if not el_info or el_info.get("disabled"):
+                            raise PermissionError("目标不在当前页面的可操作元素中，已停止。")
+                    if el_info.get("sensitive") or el_info.get("type") in {"password", "file"}:
+                        raise PermissionError("涉及敏感字段，请手动接管浏览器。")
+                    risk_text = f"{getattr(decision, 'label', '')} {el_info.get('name', '')} {getattr(decision, 'value', '')}"
+                    submit = (getattr(decision, "submit", False) or el_info.get("submits")
+                              or getattr(decision, "key", "") in {"Enter", "Return", " ", "Delete"})
+                    if submit or _HIGH_RISK_ACTION_RE.search(risk_text):
+                        target_lbl = el_info.get("name") or getattr(decision, "key", "") or "网页控件"
+                        if submit:
+                            target_lbl += "（可能提交或更改数据）"
                         self.report("approval", f"等待你确认高风险网页操作：{target_lbl}", extra={"open_browser": True})
                         allowed = await self.browser.request_approval(
                             action=decision.action,
@@ -457,6 +499,9 @@ class BrowserAgentRun:
                             self.status = "cancelled"
                             return f"你已拒绝或取消高风险操作「{target_lbl}」，任务已停止。"
 
+                if revision != self.browser.page_revision:
+                    raise PermissionError("审批期间页面或控制权已变更，已取消操作。")
+                self.browser._planned_revision = revision
                 # Execute the planned CDP action
                 if isinstance(decision, NavigateAction):
                     self.report("execute", f"导航至 {decision.url}", extra={"open_browser": True})
@@ -488,19 +533,20 @@ class BrowserAgentRun:
                     self.completed.append({"action": "scroll", "direction": decision.direction})
                 elif isinstance(decision, SelectOptionAction):
                     self.report("execute", f"选择下拉选项「{decision.value}」", extra={"open_browser": True})
-                    await self.browser.select_option(decision.ref, decision.value)
+                    if not (await self.browser.select_option(decision.ref, decision.value)).get("ok"):
+                        return "未找到可选项，已停止网页操作。"
                     self.completed.append({"action": "select_option", "ref": decision.ref, "value": decision.value})
                 elif isinstance(decision, NewTabAction):
                     self.report("execute", f"新建标签页 {decision.url}", extra={"open_browser": True})
                     await self.browser.new_tab(decision.url)
                     self.completed.append({"action": "new_tab", "url": decision.url})
                 elif isinstance(decision, SwitchTabAction):
-                    tabs = self.browser._tabs
-                    if 0 <= decision.tab_index < len(tabs):
-                        tid = tabs[decision.tab_index]["id"]
-                        self.report("execute", f"切换标签页 · {tabs[decision.tab_index].get('title', '')[:30]}", extra={"open_browser": True})
-                        await self.browser.activate_tab(tid)
-                        self.completed.append({"action": "switch_tab", "tab_index": decision.tab_index})
+                    if decision.tab_index >= len(tabs):
+                        return "目标标签页不在本次观察范围内，未切换。"
+                    tab = tabs[decision.tab_index]
+                    self.report("execute", f"切换标签页 · {tab.get('title', '')[:30]}", extra={"open_browser": True})
+                    await self.browser.activate_tab(tab["id"])
+                    self.completed.append({"action": "switch_tab", "tab_index": decision.tab_index})
                 elif isinstance(decision, BackAction):
                     self.report("execute", "返回上一页", extra={"open_browser": True})
                     await self.browser.back()
@@ -511,19 +557,14 @@ class BrowserAgentRun:
                     self.completed.append({"action": "wait", "seconds": decision.seconds})
 
             # Reached MAX_BROWSER_STEPS
-            self.status = "completed"
-            shot = None
-            try:
-                shot = await self.browser.capture_screenshot()
-            except Exception:
-                pass
-            suffix = f"\n\n![当前页面截图]({shot['url']})" if shot else ""
-            return f"已完成 {MAX_BROWSER_STEPS} 步内建浏览器操作，当前位于 **{self.browser._title}**（`{self.browser._url}`）。如需继续，请直接发送下一步指令。{suffix}"
+            return f"已达到 {MAX_BROWSER_STEPS} 步上限，尚未验证任务完成。请查看当前页面。"
         except PermissionError as exc:
             self.status = "cancelled"
             return str(exc)
-        except Exception as exc:
+        except asyncio.TimeoutError:
+            return "网页任务等待超时，已停止。"
+        except Exception:
             self.status = "failed"
-            return f"内建浏览器操作中断：{exc}"
+            return "内建浏览器操作中断，未重复执行。请检查当前页面、目标元素和模型连接。"
         finally:
             self.browser.end_agent()

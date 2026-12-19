@@ -82,6 +82,31 @@ def test_queue_fifo_and_conversation_independence():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("reply", [
+    "Evidence: 未验证", "Evidence: not tested", "验收证据：**尚未执行**。",
+    "Evidence: README.md\nEvidence: tests not yet run", "Evidence: N/A.",
+    "验收证据：未进行测试，缺少工具", "Evidence: unverified",
+])
+def test_negative_evidence_blocks_dependents(reply):
+    async def scenario():
+        called = []
+
+        async def runner(record, *_):
+            called.append(record.spec.key)
+            return reply
+
+        manager = SubagentManager(runner_cb=runner)
+        submit(manager, [task("check"), task("dependent", ["check"])])
+        await finish(manager)
+        report = manager.reports("A")[0]
+        assert called == ["check"] and not report["results"]
+        rows = {r["task"]: r for r in report["outstanding"]}
+        assert rows["check"]["status"] == "failed" and rows["check"]["missing"]
+        assert rows["dependent"]["status"] == "blocked"
+
+    asyncio.run(scenario())
+
+
 def test_retry_failure_only_and_propagate_in_reverse_graph():
     async def scenario():
         counts = Counter()

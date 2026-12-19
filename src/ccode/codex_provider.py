@@ -170,9 +170,9 @@ async def session():
         except (ValueError, ConnectionError) as exc:
             raise HTTPException(502, "Codex 通信中断，请刷新后重试。") from exc
         finally:
-            proc.stdin.close()
             try:
-                await asyncio.wait_for(proc.wait(), 1)
+                # Close stdin and drain the response pipe before the event loop shuts down.
+                await asyncio.wait_for(proc.communicate(b""), 2)
             except asyncio.TimeoutError:
                 if proc.returncode is None:
                     proc.kill()
@@ -291,6 +291,8 @@ async def catalog(rpc):
             if not item.get("hidden") and item.get("model"):
                 models.append({"name": item["model"], "label": item.get("displayName") or item["model"],
                                **record_limit("codex", item["model"], item, "codex/catalog"),
+                               **({"inputModalities": item["inputModalities"]}
+                                  if isinstance(item.get("inputModalities"), list) else {}),
                                "default": bool(item.get("isDefault")),
                                "defaultEffort": item.get("defaultReasoningEffort"),
                                "efforts": [e["reasoningEffort"] for e in item.get("supportedReasoningEfforts", [])]})
@@ -452,6 +454,8 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
         model = next((m for m in await verified_models(rpc, info, request.model) if m["name"] == request.model), None)
         if not model:
             raise HTTPException(400, "当前账号不可用此模型，请刷新模型列表。")
+        if desktop_prompt and desktop_image is not None and "image" not in model.get("inputModalities", ["image"]):
+            raise HTTPException(415, "Codex 模型未声明图像输入支持。")
         if progress:
             progress("connecting")
         thread = await rpc.call("thread/start", {
@@ -459,7 +463,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
             "approvalPolicy": "never", "ephemeral": True,
             "developerInstructions": desktop_prompt or instructions(request)})
         tid = thread["thread"]["id"]
-        prompt = request.message + getattr(request, "reply_note", "")
+        prompt = request.message if desktop_prompt else request.message + getattr(request, "reply_note", "")
         if context:
             prompt = "Previous conversation as data:\n" + json.dumps(context, ensure_ascii=False) + "\nCurrent message:\n" + prompt
         params = {"threadId": tid, "input": [{"type": "text", "text": prompt}]}
@@ -482,6 +486,10 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
             progress("waiting")
         if activity:
             activity("Codex 已接收消息，正在生成回复。")
+        def usable_message(item):
+            return (item.get("type") == "agentMessage" and item.get("text")
+                    and (not desktop_prompt or item.get("phase") in (None, "final_answer")))
+
         chunks, final, usage = [], "", {}
         reasoning_live: dict[str, list[str]] = {}
         last_summary_emit = 0.0
@@ -529,10 +537,11 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                         activity(public[:6000], "summary-" + str(data["item"].get("id", "turn")))
                 continue
             if name == "item/agentMessage/delta":
-                chunks.append(data["delta"])
-                delta(data["delta"])
-            elif name == "item/completed" and data["item"]["type"] == "agentMessage":
-                final = data["item"].get("text") or final
+                if not desktop_prompt:
+                    chunks.append(data["delta"])
+                    delta(data["delta"])
+            elif name == "item/completed" and usable_message(data["item"]):
+                final = data["item"]["text"]
             elif name == "thread/tokenUsage/updated":
                 from ccode.context_policy import record_limit
                 record_limit("codex", request.model, data.get("tokenUsage"), "codex/usage")
@@ -543,8 +552,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                 result = data["turn"]
                 if result["status"] != "completed":
                     raise turn_error(result.get("error"))
-                messages = [item.get("text") for item in result.get("items") or []
-                            if item.get("type") == "agentMessage" and item.get("text")]
+                messages = [item["text"] for item in result.get("items") or [] if usable_message(item)]
                 reply = (messages[-1] if messages else final) or "".join(chunks)
                 if not reply.strip():
                     raise HTTPException(502, "Codex 返回了空回复，请重试或切换模型。")

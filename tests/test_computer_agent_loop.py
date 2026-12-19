@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from ccode.api_models import ChatRequest
 from ccode.computer_use import ComputerUseController
 from ccode.computer_use.agent_loop import DesktopRun, intent
-from ccode.computer_use.planner import DECISION, DesktopPlanner, messages_for
+from ccode.computer_use.planner import DECISION, DesktopPlanner, messages_for, planner_prompt
 from test_computer_use_v013 import FakeDesktopAdapter
 
 CID = "auto-test"
@@ -222,6 +222,83 @@ def test_strict_schema():
                 {"action": "type_text", "text": "go\n", "target": 1}]:
         with pytest.raises(ValidationError):
             DECISION.validate_python(bad)
+
+
+def test_planner_only_advertises_current_actions():
+    visual = {"mode": "act", "visual_click": True, "controls": []}
+    system = planner_prompt(visual)
+    assert '"visual_click"' in system and '"click"' not in system and '"type_text"' not in system
+    observe = planner_prompt({**visual, "mode": "observe"})
+    assert '"visual_click"' not in observe and '"wait"' in observe
+    focused = planner_prompt({"mode": "act", "controls": [{"role": "edit", "focused": True}]})
+    assert '"type_text"' in focused and '"click"' in focused and '"visual_click"' not in focused
+
+
+def test_wait_keeps_repeat_guard_and_reobserves(desktop):
+    click = {"action": "click", "target": 1}
+    reply, seen = drive(desktop, request(), [click, {"action": "wait", "seconds": 1}, click])
+    assert "重复" in reply and len(seen) == 3
+    assert len(desktop.adapter.click_calls) == 1
+    assert seen[-1][0]["verified_actions"] == seen[-2][0]["verified_actions"]
+    with pytest.raises(ValidationError):
+        DECISION.validate_python({"action": "wait", "seconds": 4})
+
+
+@pytest.mark.parametrize("goal", ["点击保存按钮，只返回六位数字", "click Save and return only its six digits"])
+def test_numeric_readback_never_replays_input(desktop, goal):
+    click = {"action": "click", "target": 1}
+    short = {"action": "done", "summary": "31112"}
+    reply, seen = drive(desktop, request(goal), [click, short, {"action": "done", "summary": "311112"}])
+    assert reply == "311112" and len(desktop.adapter.click_calls) == 1
+    assert seen[-1][0]["mode"] == "observe" and not seen[-1][0]["can_act"]
+    reply, _ = drive(desktop, request("描述当前窗口，只返回6位数字"), [short, click])
+    assert "复核只允许读取" in reply and len(desktop.adapter.click_calls) == 1
+
+
+@pytest.mark.parametrize("provider", ["ollama", "custom", "openai", "codex"])
+def test_vision_probe_without_desktop(tmp_path, monkeypatch, provider):
+    from ccode import codex_provider, llm
+    from ccode.computer_use import agent_loop
+    import httpx
+
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=FakeDesktopAdapter())
+    req = request("@computer 测试图像通道", provider=provider, api_key="fixture")
+    assert intent(req) == "vision_probe"
+    monkeypatch.setattr(agent_loop.secrets, "randbelow", lambda n: 234567)
+    images, paths = [], []
+    answer = '{"action":"done","summary":"334567"}'
+
+    async def codex(turn, history, delta, *, desktop_prompt, desktop_image):
+        assert not history and "334567" not in turn.message and "334567" not in desktop_prompt
+        paths.append(desktop_image)
+        images.append(desktop_image.read_bytes())
+        return answer, {}
+
+    async def post(self, url, payload, **kw):
+        msg = payload["messages"][-1]
+        if provider == "ollama":
+            assert url.endswith("/api/chat") and "334567" not in msg["content"]
+            images.append(base64.b64decode(msg["images"][0]))
+            return httpx.Response(200, json={"message": {"content": answer}, "done": True})
+        assert url.endswith("/chat/completions") and "334567" not in msg["content"][0]["text"]
+        images.append(base64.b64decode(msg["content"][1]["image_url"]["url"].split(",")[1]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(codex_provider, "generate", codex)
+    monkeypatch.setattr(llm.LLMProvider, "_post_with_retry", post)
+    run = DesktopRun(ctrl, req, lambda *_: None)
+    assert "正确读出" in asyncio.run(run.run(intent(req)))
+    assert run.status == "completed" and not run.completed
+    assert len(images) == 1 and images[0].startswith(b"\x89PNG")
+    assert not any(path.exists() for path in paths)
+    assert not ctrl.screenshots.latest(CID) and not ctrl._session(CID).authorized_hwnd
+
+
+def test_vision_probe_rejects_guess_and_never_acts(desktop):
+    for decision in [{"action": "done", "summary": "000000"}, {"action": "click", "target": 1}]:
+        reply, seen = drive(desktop, request("@computer test vision"), [decision])
+        assert "未正确读出" in reply and not seen[0][1].exists()
+    assert not desktop.adapter.click_calls
 
 
 def test_codex_planner(desktop, monkeypatch):

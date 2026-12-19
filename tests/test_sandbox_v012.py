@@ -120,7 +120,8 @@ def test_s01_s04_s05_s10_os_sandbox_temp_workspace_limits_and_no_process_residue
 
 # ─── S02: Out-of-Bounds Access & Symlink Escape Blocked ──────────────────────
 
-def test_s02_out_of_bounds_and_symlink_escape_blocked(tmp_path):
+@pytest.fixture
+def sandbox_paths(tmp_path):
     sb = SandboxManager(tmp_path / "sb_data")
     sb.initialize()
 
@@ -134,13 +135,14 @@ def test_s02_out_of_bounds_and_symlink_escape_blocked(tmp_path):
     secret_file = outside_dir / "secret.txt"
     secret_file.write_text("TOP_SECRET", encoding="utf-8")
 
-    # Symlink inside project pointing outside
-    evil_link = project_dir / "link_to_secret.txt"
-    evil_link.symlink_to(secret_file)
-
     cid = "sb-path-conv"
     sb.set_mode(cid, "workspace")
     sb.authorize_directory(cid, project_dir)
+    return sb, cid, project_dir, good_file, secret_file
+
+
+def test_s02_out_of_bounds_and_mode_permissions(sandbox_paths):
+    sb, cid, project_dir, good_file, secret_file = sandbox_paths
 
     # Authorized path passes read & write
     assert sb.check_file_access(cid, good_file, write=False).allowed is True
@@ -154,17 +156,6 @@ def test_s02_out_of_bounds_and_symlink_escape_blocked(tmp_path):
     # Relative '..' traversal blocked
     d_rel = sb.check_file_access(cid, "../outside/secret.txt", write=False)
     assert d_rel.allowed is False
-
-    # Symlink escape blocked
-    d_sym = sb.check_file_access(cid, evil_link, write=False)
-    assert d_sym.allowed is False
-
-    # Even in-project symlink pointing inside is blocked for safety
-    inner_link = project_dir / "inner_link.py"
-    inner_link.symlink_to(good_file)
-    d_inner_sym = sb.check_file_access(cid, inner_link, write=True)
-    assert d_inner_sym.allowed is False
-    assert d_inner_sym.symlink_blocked is True
 
     # Writing .git metadata blocked
     assert sb.check_file_access(cid, project_dir / ".git" / "config", write=True).allowed is False
@@ -183,6 +174,23 @@ def test_s02_out_of_bounds_and_symlink_escape_blocked(tmp_path):
     sb.set_mode(cid, "chat_only")
     assert sb.check_file_access(cid, good_file, write=False).allowed is False
     assert sb.check_file_access(cid, good_file, write=True).allowed is False
+
+
+def test_s02_symlink_access_blocked(sandbox_paths):
+    sb, cid, project_dir, good_file, secret_file = sandbox_paths
+    evil_link = project_dir / "link_to_secret.txt"
+    inner_link = project_dir / "inner_link.py"
+    try:
+        evil_link.symlink_to(secret_file)
+        inner_link.symlink_to(good_file)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege not enabled")
+        raise
+    assert sb.check_file_access(cid, evil_link, write=False).allowed is False
+    d_inner_sym = sb.check_file_access(cid, inner_link, write=True)
+    assert d_inner_sym.allowed is False
+    assert d_inner_sym.symlink_blocked is True
 
 
 # ─── S03 & S07: Network Permissions, Cross-Session Isolation, and Revocation ─

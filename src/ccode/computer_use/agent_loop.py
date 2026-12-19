@@ -3,18 +3,39 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
+import tempfile
 import threading
 import time
 from collections import Counter
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
-from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick
+from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
 from .safety import classify_action_risk
 from .visual import locate
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
+IMAGE_PROVIDERS = {"ollama", "custom", "openai", "codex"}
+_DIGIT_COUNT = re.compile(
+    r"\b(?:return|answer|report|output)\s+only\s+(?:(?:the|its)\s+)?"
+    r"(two|three|four|five|six|seven|eight|nine|ten|[2-9]|1[0-2])[- ]digits?\b"
+    r"|[仅只](?:返回|输出|回答)\s*([二三四五六七八九十]|[2-9]|1[0-2])\s*位数字", re.I)
+
+
+def expected_digits(goal: str) -> int | None:
+    match = _DIGIT_COUNT.search(goal)
+    if not match:
+        return None
+    token = (match[1] or match[2]).lower()
+    if token.isdigit():
+        return int(token)
+    words = "two three four five six seven eight nine ten".split() if match[1] else "二三四五六七八九十"
+    return words.index(token) + 2
+
+
 _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截张图|截个屏|截图|截屏|截一张图|截一张|预览|我看看|给我看看|给我看|看看|看下|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
 _LAUNCH_APP = re.compile(
     r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
@@ -89,6 +110,8 @@ def intent(request, *, has_authorized_window=False) -> str:
         # for clear desktop commands; restricted sandboxes (read_only, chat_only, isolated) still require explicit switch.
         if request.sandbox_mode not in {None, "workspace", "office"}:
             return "enable"
+    if explicit and text.casefold() in {"测试图像通道", "test vision"}:
+        return "vision_probe"
     if _SHOT.fullmatch(text) and _LOOK.search(text):
         return "preview"
     if launch_app and not _ACT.search(text) and not switching and not _OBSERVE_ANALYSIS.search(text):
@@ -126,14 +149,15 @@ class DesktopRun:
         self.model_called = False
         self.status = "failed"
 
-    def check(self, *, authorizing=False):
+    def check(self, *, authorizing=False, probe=False):
         s = self.session
         sandbox = self.ctrl.sandbox
-        if sandbox and (sandbox.is_fail_closed or sandbox.get_mode(self.cid) != "computer_use"):
+        modes = {"workspace", "office", "computer_use"} if probe else {"computer_use"}
+        if sandbox and (sandbox.is_fail_closed or sandbox.get_mode(self.cid) not in modes):
             raise Halt("请先在当前对话选择 Computer Use 模式。")
         if self.cancelled.is_set() or self.ctrl._emergency_stopped_global:
             raise Halt("桌面任务已停止。")
-        if s.generation != self.generation or (not authorizing and s.state != "running"):
+        if s.generation != self.generation or (not authorizing and not probe and s.state != "running"):
             raise Halt(s.pause_reason or "窗口授权或任务状态已改变，请重新发起任务。")
 
     def window(self, focused=False):
@@ -326,6 +350,10 @@ class DesktopRun:
             # Provider errors can contain screenshots, control names or request payloads.
             if getattr(exc, "status_code", None) == 429:
                 return "模型请求受到速率或额度限制，桌面任务已停止。请检查额度后重新发起。"
+            if getattr(exc, "status_code", None) == 415:
+                return "当前模型通道不接受图像，请关闭截图分享或切换模型。"
+            if kind == "vision_probe":
+                return "图像测试未通过，请检查模型登录、服务连接及图片输入支持。未读取桌面。"
             return "无法完成窗口观察或模型规划。请检查系统权限、模型图像支持与返回格式，未重放桌面操作。"
         finally:
             self.session.task_active = False
@@ -334,25 +362,52 @@ class DesktopRun:
                 self.pending.status = "cancelled"
             _DESKTOP.release()
 
-    async def plan(self, observation, image):
-        self.check()
+    async def plan(self, observation, image, *, probe=False):
+        self.check(probe=probe)
         self.model_called = True
         task = asyncio.create_task(self.planner(observation, image))
         try:
             while not task.done():
                 await asyncio.wait({task}, timeout=.2)
-                self.check()
+                self.check(probe=probe)
             return task.result()
         finally:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def probe_vision(self):
+        """Send just a synthetic challenge through the same planner as real screenshots."""
+        self.check(probe=True)
+        if self.req.provider not in IMAGE_PROVIDERS:
+            raise Halt("此通道未接入桌面图像输入，未发送测试图。")
+        import fitz
+        code = str(100000 + secrets.randbelow(900000))
+        dest = f"{self.req.provider} / {self.req.model}"
+        self.report("planning", f"正在向 {dest} 发送随机数字测试图，不读取桌面。")
+        with tempfile.TemporaryDirectory(prefix="ccode-vision-") as folder:
+            path = Path(folder) / "test.png"
+            with fitz.open() as doc:
+                page = doc.new_page(width=640, height=400)
+                page.insert_text((32, 63), "IMAGE TEST", fontsize=28)
+                page.insert_text((110, 233), code, fontsize=100)
+                page.get_pixmap().save(str(path))
+            result = await self.plan({
+                "mode": "observe", "controls": [], "visual_click": False, "switch_window": False,
+                "goal": "Read the number below IMAGE TEST. Return only its six digits as summary.",
+            }, path, probe=True)
+        self.check(probe=True)
+        if not isinstance(result, Finish) or result.action != "done" or result.summary.strip() != code:
+            raise Halt(f"{dest} 未正确读出测试图，暂不能确认图像能力。未读取桌面。")
+        return f"{dest} 已正确读出随机六位数字。仅验证本次图片传输和识别，未读取桌面或授权截图分享。"
+
     async def loop(self, kind):
         req = self.req
         if _HANDOFF.search(req.message):
             app = self.session.authorized_app or "目标应用"
             raise Halt(f"涉及登录、发送或支付等敏感操作，请手动接管，在「{app}」中完成后再继续。")
+        if kind == "vision_probe":
+            return await self.probe_vision()
         win = await self.authorize()
         if kind == "preview":
             rec = await asyncio.to_thread(self.capture)
@@ -375,7 +430,7 @@ class DesktopRun:
         if (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
                 or is_sensitive_ocr_text(req.message) or _HANDOFF.search(req.message)):
             raise Halt("任务涉及敏感或高影响操作，请手动接管。")
-        if req.computer_images and req.provider not in {"ollama", "custom", "openai", "codex"}:
+        if req.computer_images and req.provider not in IMAGE_PROVIDERS:
             raise Halt("此通道未启用图片输入，请关闭发送截图后重试。")
         dest = f"{req.provider} / {req.model}"
         if req.provider in {"custom", "ollama"}:
@@ -386,6 +441,9 @@ class DesktopRun:
         can_switch = kind == "act" and bool(_SWITCH.search(req.message))
         can_act = kind == "act" and bool(_ACT.search(req.message))
         previous = None
+        waits = 0
+        digits = expected_digits(req.message)
+        reread = False
         for index in range(MAX_ACTIONS + 1):
             self.check()
             self.report("observe", f"第 {index+1} 次观察 · {win.app}")
@@ -402,12 +460,17 @@ class DesktopRun:
             if not controls and not image and (not can_switch or isinstance(previous, SwitchWindow)):
                 raise Halt("窗口没有可读取的控件。可在 Computer 面板启用本次截图分享后重试。")
             title_in_goal = win.title if win.title and win.title.casefold() in req.message.casefold() else ""
-            observation = {"goal": req.message, "mode": kind, "verified_actions": list(self.completed),
-                           "current_app": win.app, "requested_window": title_in_goal, "switch_window": can_switch,
-                           "visual_click": can_act and bool(frame),
+            observation = {"goal": req.message, "mode": "observe" if reread else kind, "verified_actions": list(self.completed),
+                           "current_app": win.app, "requested_window": title_in_goal,
+                           "can_act": can_act and index < MAX_ACTIONS,
+                           "switch_window": can_switch and not isinstance(previous, SwitchWindow) and index < MAX_ACTIONS,
+                           "visual_click": can_act and bool(frame) and index < MAX_ACTIONS,
                            "controls": [{"id": i, "role": c.role[:60], "name": c.name[:100],
                                          "focused": c.focused, "scrollable": c.scrollable,
                                          "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)]}
+            if reread:
+                observation.update(can_act=False, visual_click=False, switch_window=False,
+                    verification=f"Read again from left to right, counting repeated digits. Return exactly {digits} digits.")
             self.check()
             self.report("planning", f"正在分析第 {index+1} 次观察 · {dest}")
             decision = await self.plan(observation, image)
@@ -420,7 +483,24 @@ class DesktopRun:
                     raise Halt("请手动接管。" + decision.summary)
                 if kind == "act" and not self.completed:
                     raise Halt("尚未执行任何桌面操作，无法确认任务完成。")
+                if digits and not re.fullmatch(rf"[0-9]{{{digits}}}", decision.summary.strip()):
+                    if reread or index >= MAX_ACTIONS:
+                        raise Halt(f"无法确认 {digits} 位数字，请手动核对窗口。")
+                    reread = True
+                    self.report("observe", f"返回内容不符合 {digits} 位数字要求，重新读取一次，不重复操作。")
+                    continue
                 return decision.summary
+            if reread:
+                raise Halt("复核只允许读取窗口，未执行新的操作。")
+            if isinstance(decision, Wait):
+                if waits >= 2 or index >= MAX_ACTIONS:
+                    raise Halt("窗口仍在加载，已达到等待上限，未重复输入。")
+                waits += 1
+                self.report("wait", f"等待 {decision.seconds} 秒后重新观察 · {win.app}")
+                for _ in range(decision.seconds * 5):
+                    await asyncio.sleep(.2)
+                    self.check()
+                continue
             if kind != "act" or index >= MAX_ACTIONS:
                 raise Halt("已达到本次任务的操作范围或步数上限，未继续操作。")
             if isinstance(decision, SwitchWindow):

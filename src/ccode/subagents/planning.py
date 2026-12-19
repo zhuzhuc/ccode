@@ -114,18 +114,39 @@ def decompose(goal: str, *, read_only: bool = False) -> list[TaskSpec]:
     return tasks
 
 
+_EVIDENCE = re.compile(r"^[ \t]*(?:验收证据|evidence)[ \t]*[:：]([^\r\n]*)", re.I | re.M)
+_NEGATIVE = re.compile(
+    r"(?:尚未|未能|未经|没有|无法|未|待)(?:进行|完成)?(?:验证|核实|测试|执行|运行|检查|验收)"
+    r"|(?:暂无|没有|缺少|无)(?:有效|验收)?证据"
+    r"|\b(?:unverified|untested|not\s+(?:yet\s+)?(?:tested|verified|checked|run|executed)"
+    r"|did\s+not\s+(?:test|verify|run)|no\s+evidence)\b", re.I)
+
+
+def _evidence(output: str) -> tuple[list[str], list[str]]:
+    citations, unverified = [], []
+    for match in _EVIDENCE.finditer(output):
+        value = match[1].strip()
+        normalized = value.strip(" \t.*_~。!！\x60-—…").casefold()
+        if normalized in {"", "none", "n/a", "null", "无", "暂无", "todo", "tbd", "pending"}:
+            continue
+        if _NEGATIVE.search(value):
+            unverified.append(value[:240])
+        elif len(citations) < 16:
+            citations.append(value[:500])
+    return citations, unverified
+
+
 def evidence_lines(output: str) -> list[str]:
-    """Only explicit, non-placeholder, same-line citations count as evidence."""
-    values = re.findall(r"(?im)^[ \t]*(?:验收证据|evidence)[ \t]*[:：]([^\r\n]*)", output)
-    return [v.strip()[:500] for v in values
-            if v.strip().casefold() not in {"", "-", "none", "n/a", "无", "无。"}][:16]
+    return _evidence(output)[0]
 
 
 def gaps(task: TaskSpec, output: str) -> list[str]:
     """Check observable deliverables only; a nonempty answer alone is not proof."""
     missing = [k for k in task.required if k.casefold() not in output.casefold()]
-    if not evidence_lines(output):
+    evidence, unverified = _evidence(output)
+    if not evidence:
         missing.append("缺少验收证据")
+    missing.extend(unverified)
     for issue in re.findall(r"(?im)^[ \t]*(?:遗漏|missing)[ \t]*[:：][ \t]*(.+)$", output):
         if issue.strip().casefold() not in {"none", "n/a", "无", "无。"}:
             missing.append(issue.strip()[:240])

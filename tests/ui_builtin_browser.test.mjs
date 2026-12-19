@@ -122,4 +122,46 @@ test('Built-in Browser pane markup, /browser command, tabs, login banner, and AI
   });
   assert.match(els.bpBanner.innerHTML, /data-bp-ap="allow"/);
   assert.match(els.bpBanner.innerHTML, /data-bp-ap="deny"/);
+  sandbox.ccodeBrowserApplyState({ title: 'Updated while approval is pending' });
+  assert.match(els.bpBanner.innerHTML, /ap123/);
+});
+
+test('browser drops stale sockets, stale tab frames and excess pending decodes', () => {
+  const sockets = [], images = [], drawn = [];
+  const classList = { contains: () => false, add() {}, remove() {} };
+  const els = {
+    browserPane: { style: {} },
+    bpCanvas: {
+      width: 800, height: 600,
+      getContext: () => ({ clearRect() {}, drawImage: img => drawn.push(img.src.split(',')[1]) }),
+    },
+  };
+  const sandbox = {
+    window: { innerWidth: 1400 },
+    document: { body: { classList }, getElementById: id => els[id], addEventListener() {} },
+    localStorage: { getItem: () => null },
+    setTimeout() {}, clearTimeout() {},
+    Image: class { constructor() { images.push(this); } },
+    WebSocket: class { constructor() { sockets.push(this); } close() {} },
+    fetch: async () => ({ ok: false }),
+  };
+  vm.runInNewContext(bpSrc, sandbox);
+  sandbox.ccodeBrowserApplyState({ running: true, active_target_id: 'a', url: 'https://example.com' });
+  sandbox.ccodeOpenBrowser();
+  sandbox.ccodeCloseBrowser();
+  sandbox.ccodeOpenBrowser();
+  const frame = (i, target_id, data) => sockets[i].onmessage({
+    data: JSON.stringify({ type: 'frame', target_id, data }),
+  });
+  sockets[0].onclose();
+  frame(0, 'a', 'stale socket');
+  frame(1, 'a', 'stale decode');
+  sandbox.ccodeBrowserApplyState({ active_target_id: 'b' });
+  frame(1, 'a', 'stale tab');
+  frame(1, 'b', 'superseded');
+  frame(1, 'b', 'latest');
+  assert.equal(images.length, 1);
+  images[0].onload();
+  images[1].onload();
+  assert.deepEqual(drawn, ['latest']);
 });

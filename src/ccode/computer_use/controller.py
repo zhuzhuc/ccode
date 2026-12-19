@@ -1011,6 +1011,10 @@ class ComputerUseController:
             if not net_dec.allowed:
                 entry = self._record_step(sess, action="browser_office", target=url, status="blocked", started=started, failure_reason=net_dec.reason)
                 return {"ok": False, "blocked": True, "reason": net_dec.reason, "timeline_entry": entry.to_dict()}
+        if sub_op not in {"extract_visible_text", "click_element"}:
+            reason = "当前窗口不支持此浏览器操作，请使用内建浏览器进行导航或填写。"
+            entry = self._record_step(sess, action="browser_office", target=target, status="failed", started=started, failure_reason=reason)
+            return {"ok": False, "verified": False, "reason": reason, "timeline_entry": entry.to_dict()}
 
         ok_ap, gate_resp = self._gate_approval(
             sess,
@@ -1036,20 +1040,15 @@ class ComputerUseController:
             entry = self._record_step(sess, action="browser_office", target=target, status="ok", started=started, verified=True, verification_detail=f"已提取 {len(visible_texts)} 条可见非敏感文本")
             return {"ok": True, "verified": True, "visible_texts": visible_texts, "timeline_entry": entry.to_dict()}
 
-        if sub_op == "click_element":
-            ctrl = self._locate_control(controls, control_id=p.get("control_id"), name=p.get("control_name"), role=p.get("role"))
-            if ctrl is None:
-                entry = self._record_step(sess, action="browser_office", target=target, status="failed", started=started, failure_reason=f"未找到页面元素 {target}")
-                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
-            cx, cy = ctrl.center()
-            self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
-            clicked = self.adapter.click(cx, cy)
-            entry = self._record_step(sess, action="browser_office", target=ctrl.name or ctrl.control_id, status="ok" if clicked else "failed", started=started, verified=bool(clicked), verification_detail="已点击浏览器办公控件" if clicked else "", failure_reason="" if clicked else "点击失败")
-            return {"ok": bool(clicked), "verified": bool(clicked), "timeline_entry": entry.to_dict()}
-
-        # Default navigate/fill acknowledgement verified against live browser window
-        entry = self._record_step(sess, action="browser_office", target=target, status="ok", started=started, verified=True, verification_detail=f"浏览器办公操作 {sub_op} 已在授权窗口 {win.app} 中确认")
-        return {"ok": True, "verified": True, "op": sub_op, "target": target, "window": win.to_dict(), "timeline_entry": entry.to_dict()}
+        ctrl = self._locate_control(controls, control_id=p.get("control_id"), name=p.get("control_name"), role=p.get("role"))
+        if not ctrl or not ctrl.visible or not ctrl.enabled or ctrl.sensitive or is_sensitive_control(ctrl.role, ctrl.name):
+            entry = self._record_step(sess, action="browser_office", target=target, status="failed", started=started, failure_reason="未找到可操作的非敏感页面元素")
+            return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+        cx, cy = ctrl.center()
+        self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
+        clicked = self.adapter.click(cx, cy)
+        entry = self._record_step(sess, action="browser_office", target=ctrl.name or ctrl.control_id, status="ok" if clicked else "failed", started=started, verified=bool(clicked), verification_detail="已点击浏览器办公控件" if clicked else "", failure_reason="" if clicked else "点击失败")
+        return {"ok": bool(clicked), "verified": bool(clicked), "timeline_entry": entry.to_dict()}
 
     # ─── C13 Word, C14 Excel, C15 PDF Structured Office Automation (P1) ──────
 
