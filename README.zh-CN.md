@@ -62,7 +62,7 @@
   - **macOS**：采用原生 SwiftUI + WKWebView（`.dmg` 约 3.7 MB），支持原生文件夹选择、拖拽、钥匙串按槽位隔离、平台统一快捷键与深浅零白屏启动动画。
   - **Windows**：采用原生 Rust（`tao` + `wry`）+ 内嵌 `WebView2Loader.dll`，并自动打包精简独立 Python 3.12 运行时（安装包约 32 MB，开箱即用），支持原生主题同步与窗口关闭按钮行为配置。
 - **多模型引擎与多账号槽位隔离**
-  - 支持 **Claude（Anthropic）**（OAuth 2.0 PKCE 一键登录、导入本机 Claude Code CLI 凭证、`claude setup-token` / API Key、扩展思考链实时流式展示）、**Codex（ChatGPT）**、**Antigravity**（按槽位隔离 OS 钥匙串）、**Ollama（本地模型 15 分钟保活）**、**DeepSeek** 及自定义 OpenAI-Compatible 接口。
+  - 支持 **Claude（Anthropic）**（OAuth 2.0 PKCE 一键登录、导入本机 Claude Code CLI 凭证、`claude setup-token` / API Key、扩展思考链实时流式展示）、**Codex（ChatGPT）**、**Antigravity**（每个账号使用独立的登录文件）、**Ollama（本地模型 15 分钟保活）**、**DeepSeek** 及自定义 OpenAI-Compatible 接口。
   - 每个账号型提供商均支持 **3 个独立账号槽位（`#1 / #2 / #3`）** 及本机代理自动同步（Clash / v2rayN / 系统代理）。
 - **极速首字响应（TTFT 优化）与跨模型上下文延续**
   - 应用启动后台预热、会话亲和热池、账号状态 TTL 缓存，显著降低首字等待时间；同一对话内随时切换模型可自动保留完整对话与项目文件读取上下文。
@@ -157,7 +157,7 @@ ccode/
 ├── src/ccode/                # FastAPI 后端、Agent 调度、多模型适配与 SQLite 存储
 │   ├── web.py                # 本地 HTTP/SSE 服务与文件/图片/额度 API
 │   ├── claude_provider.py    # Claude OAuth 2.0 PKCE、CLI 导入与 Messages 流式直连
-│   ├── antigravity.py        # Antigravity 热池、按槽位钥匙串与额度解析
+│   ├── antigravity.py        # Antigravity 热池、独立账号登录与额度解析
 │   ├── codex_provider.py     # Codex CLI 协议适配与账号缓存
 │   ├── llm.py                # Ollama / DeepSeek / OpenAI-Compatible 客户端
 │   ├── office_suite.py       # 内置 Office 全家桶 MCP & Skills（Word/Excel/PPT/PDF）

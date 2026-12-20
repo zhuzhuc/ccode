@@ -767,17 +767,6 @@ async def lifespan(_app: FastAPI):
                             await asyncio.wait_for(codex_provider.verified_models(rpc, info), 8)
                 except Exception:
                     pass
-            # Prewarm Antigravity login cache + default standby process if profile exists
-            agy_home = base / _prof_dir("antigravity-account")
-            if agy_home.is_dir() and any(agy_home.iterdir()):
-                try:
-                    if await asyncio.wait_for(antigravity.signed_in(reuse=True), 10):
-                        code, out = await asyncio.wait_for(antigravity.command("models", timeout=10), 12)
-                        models = [] if code else antigravity.parse_models(out)
-                        if models and antigravity.prewarm_enabled:
-                            antigravity.prepare_next(models[0]["name"])
-                except Exception:
-                    pass
         finally:
             _prof_var.reset(tok)
 
@@ -3678,8 +3667,7 @@ async def get_accounts_quotas(refresh: bool = False) -> dict[str, object]:
     async def _probe_agy(slot: str):
         tok = _prof_var.set(slot)
         try:
-            home = base / _prof_dir("antigravity-account")
-            if not (home.is_dir() and any(home.iterdir())):
+            if not antigravity.has_file_login():
                 return None
             logged = await asyncio.wait_for(antigravity.signed_in(reuse=not refresh), 8)
             if not logged:
@@ -3839,8 +3827,7 @@ def _detect_provider_auth_state(provider: str, slot: str = "1") -> bool:
                 return (base / _prof_dir("codex-account") / "auth.json").is_file()
             if prov == "claude":
                 return (base / _prof_dir("claude-account") / "credentials.json").is_file()
-            home = base / _prof_dir("antigravity-account")
-            return home.is_dir() and any(home.iterdir())
+            return antigravity.has_file_login()
         finally:
             _prof_var.reset(tok)
     if prov in {"deepseek", "custom", "openai", "gemini"}:

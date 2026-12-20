@@ -3,7 +3,18 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from ccode import antigravity as agy
+
+
+@pytest.fixture
+def file_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
+    path = agy._token_file()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"fixture")
+    return path
 
 
 def test_private_profile(tmp_path, monkeypatch):
@@ -23,7 +34,7 @@ def test_quota_no_invented_values():
     assert not agy.parse_usage([{"remainingPercent": False}, {"remainingPercent": 140}, {"used": 15}])
 
 
-def test_models_without_waiting_for_usage(monkeypatch):
+def test_models_without_waiting_for_usage(monkeypatch, file_login):
     command = AsyncMock(side_effect=[(1, ""), (0, ""), (0, "gemini-test  Gemini Test")])
     monkeypatch.setattr(agy, "command", command)
     assert not asyncio.run(agy.status())["loggedIn"]
@@ -31,7 +42,7 @@ def test_models_without_waiting_for_usage(monkeypatch):
     assert command.await_count == 3
 
 
-def test_stream(monkeypatch):
+def test_stream(monkeypatch, file_login):
     async def events():
         yield b'{"step_update":{"step_type":"agent_response","text_delta":"Hello"}}'
         yield b'{"event":"result","result":{"status":"SUCCESS","response":"Hello"}}'
@@ -49,7 +60,7 @@ def test_stream(monkeypatch):
     assert reply == "Hello" == "".join(chunks)
 
 
-def test_status_precedes_catalog(monkeypatch):
+def test_status_precedes_catalog(monkeypatch, file_login):
     command = AsyncMock(side_effect=[(0, ""), (0, "gemini-test  Gemini Test")])
     monkeypatch.setattr(agy, "command", command)
     seen = []
@@ -213,7 +224,7 @@ def test_effort_skipped_for_suffixed_model_and_warm_conversation_pool(monkeypatc
     asyncio.run(run())
 
 
-def test_ineligible_account_reports_notice_instead_of_silent_empty_catalog(monkeypatch):
+def test_ineligible_account_reports_notice_instead_of_silent_empty_catalog(monkeypatch, file_login):
     monkeypatch.setattr(agy, "command", AsyncMock(side_effect=[(0, ""), (1, "")]))
     monkeypatch.setattr(agy, "failure_reason", AsyncMock(return_value=agy.describe_failure(
         "Fetching available models...\nError: Eligibility check failed: Your current account is not "
@@ -279,7 +290,7 @@ def test_account_proxy_modes_and_env_injection(tmp_path, monkeypatch):
     assert r_bad.status_code == 400
 
 
-def test_login_succeeds_with_warning_when_eligibility_fails_after_oauth(monkeypatch):
+def test_login_succeeds_with_warning_when_eligibility_fails_after_oauth(monkeypatch, file_login):
     agy._verified_at.clear()
     agy._identities.clear()
     monkeypatch.setattr(
@@ -307,86 +318,123 @@ def test_parse_status_email_and_usage_meta():
     assert meta == {"email": "alice.dev@gmail.com", "plan": "Google AI Ultra"}
 
 
-def test_per_slot_os_keyring_vault_prevents_overwrite(tmp_path, monkeypatch):
-    from ccode.account_profile import profile
+def test_app_startup_does_not_prewarm_antigravity(file_login, monkeypatch):
+    from ccode import web
 
-    class FakeOSKeyring:
-        def __init__(self):
-            self.current: bytes | None = None
-
-        def read(self) -> bytes | None:
-            return self.current
-
-        def write(self, blob: bytes) -> None:
-            self.current = bytes(blob)
-
-        def delete(self) -> None:
-            self.current = None
-
-        def protect(self, blob: bytes) -> bytes:
-            return b"DPAPI:" + blob
-
-        def unprotect(self, blob: bytes) -> bytes | None:
-            return blob[6:] if blob.startswith(b"DPAPI:") else None
-
-    fake_os = FakeOSKeyring()
-    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(agy, "_keyring_override", fake_os)
-    monkeypatch.setattr(agy, "_cred_lock", None)
+    monkeypatch.setattr(web.mcp_manager, "connect_all", AsyncMock())
+    monkeypatch.setattr(agy, "signed_in", AsyncMock(return_value=True))
+    monkeypatch.setattr(agy, "command", AsyncMock(return_value=(0, "gemini-test  Test")))
+    monkeypatch.setattr(agy, "prepare_next", Mock())
 
     async def run():
-        # Slot 1 signs in as Alice
-        t1 = profile.set("1")
-        try:
-            async with agy._slot_keyring_scope("login"):
-                assert fake_os.current is None
-                fake_os.write(b"token-alice")
-        finally:
-            profile.reset(t1)
+        async with web.lifespan(web.app):
+            # Wait through the delayed startup pass, even with a valid ccode profile.
+            await asyncio.sleep(2.7)
+            agy.signed_in.assert_not_awaited()
+            agy.command.assert_not_awaited()
+            agy.prepare_next.assert_not_called()
 
-        # Slot 2 has NOT signed in yet -> must see empty OS keyring, NOT Alice's token!
-        t2 = profile.set("2")
-        try:
-            async with agy._slot_keyring_scope("use"):
-                assert fake_os.current is None
-            # Slot 2 signs in as Bob
-            async with agy._slot_keyring_scope("login"):
-                assert fake_os.current is None
-                fake_os.write(b"token-bob")
-        finally:
-            profile.reset(t2)
+    asyncio.run(run())
+    assert file_login.read_bytes() == b"fixture"
 
-        # Slot 1 still loads Alice's token (NOT overwritten by Bob!)
-        t1b = profile.set("1")
-        try:
-            async with agy._slot_keyring_scope("use"):
-                assert fake_os.current == b"token-alice"
-                # Simulate token refresh by agy CLI
-                fake_os.write(b"token-alice-refreshed")
-        finally:
-            profile.reset(t1b)
 
-        # Slot 2 still loads Bob's token
-        t2b = profile.set("2")
-        try:
-            async with agy._slot_keyring_scope("use"):
-                assert fake_os.current == b"token-bob"
-            # Logout Slot 2 only clears Slot 2
-            async with agy._slot_keyring_scope("logout"):
-                pass
-            async with agy._slot_keyring_scope("use"):
-                assert fake_os.current is None
-        finally:
-            profile.reset(t2b)
+def test_old_profile_does_not_activate_local_account(tmp_path, monkeypatch):
+    from ccode import web
 
-        # Slot 1 STILL has its refreshed Alice token intact!
-        t1c = profile.set("1")
+    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
+    root = tmp_path / "antigravity-account"
+    (root / ".gemini").mkdir(parents=True)
+    legacy = root / ".ccode-keyring-vault.bin"
+    legacy.write_bytes(b"legacy")
+    (root / ".gemini" / "antigravity-unified-session").write_text("legacy")
+    monkeypatch.setattr(agy, "_verified_at", {"1": agy.time.monotonic()})
+    monkeypatch.setattr(agy, "_identities", {"1": {"email": "old@example.invalid"}})
+    monkeypatch.setattr(agy, "prewarm_enabled", True)
+    spawn = AsyncMock(side_effect=AssertionError("unexpected CLI launch"))
+    monkeypatch.setattr(agy.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(agy, "prepare_next", Mock(side_effect=AssertionError("unexpected prewarm")))
+    monkeypatch.setattr(web, "_ACCOUNTS_QUOTA_CACHE", {"data": None, "at": 0.0})
+
+    async def run():
+        assert not web._detect_provider_auth_state("antigravity")
+        assert not await agy.signed_in(reuse=True)
+        assert not (await agy.status())["loggedIn"]
+        assert not (await agy.limits())["email"]
+        await agy.prewarm_endpoint({"model": "gemini-test"})
+        assert not (await web.get_accounts_quotas(refresh=True))["accounts"]
+        assert (await agy.logout())["ok"]
+        spawn.assert_not_awaited()
+
+    asyncio.run(run())
+    assert legacy.read_bytes() == b"legacy"
+
+
+def test_file_login_isolated_across_commands_and_persistent_sessions(tmp_path, monkeypatch):
+    from ccode.account_profile import profile
+
+    monkeypatch.setenv("CCODE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "false")
+    monkeypatch.setenv("AGY_UNIFIED_LOGIN", "true")
+    binary = tmp_path / "agy.exe"
+    binary.write_bytes(b"fixture AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+    monkeypatch.setattr(agy, "executable", lambda: str(binary))
+    calls = []
+
+    async def spawn(exe, *args, env, **kwargs):
+        assert exe == str(binary)
+        assert env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true"
+        assert env["AGY_UNIFIED_LOGIN"] == "false"
+        slot = profile.get()
+        home = tmp_path.resolve() / ("antigravity-account" if slot == "1" else "antigravity-account-" + slot)
+        assert env["HOME"] == env["USERPROFILE"] == str(home)
+        path = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        calls.append((slot, args[0]))
+        if args == ("login",):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(slot)
+        else:
+            assert path.read_text() == slot
+        return SimpleNamespace(returncode=0, stdin=None, communicate=AsyncMock(return_value=(b"", b"")))
+
+    monkeypatch.setattr(agy.asyncio, "create_subprocess_exec", spawn)
+
+    async def run():
+        for slot in ("1", "2", "3"):
+            token = profile.set(slot)
+            try:
+                assert not await agy.signed_in(reuse=True)
+                assert (await agy.login())["ok"]
+                await agy.command("models")
+                await agy.usage_details()
+                session = await agy._spawn_persistent("gemini-test")
+                await session.close()
+                assert [op for s, op in calls if s == slot] == ["login", "login", "models", "usage", "--input-format"]
+            finally:
+                profile.reset(token)
+        token = profile.set("2")
         try:
-            async with agy._slot_keyring_scope("use"):
-                assert fake_os.current == b"token-alice-refreshed"
+            assert (await agy.logout())["ok"]
+            assert not agy.has_file_login()
         finally:
-            profile.reset(t1c)
+            profile.reset(token)
+        assert agy.has_file_login()
+        assert (tmp_path / "antigravity-account-3" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").read_text() == "3"
+        assert all(op != "logout" for _, op in calls)
 
     asyncio.run(run())
 
 
+def test_unsupported_cli_fails_before_process_start(file_login, monkeypatch):
+    binary = file_login.parent / "old-agy.exe"
+    binary.write_bytes(b"fixture without isolated storage")
+    monkeypatch.setattr(agy, "executable", lambda: str(binary))
+    spawn = AsyncMock()
+    monkeypatch.setattr(agy.asyncio, "create_subprocess_exec", spawn)
+
+    async def run():
+        for operation in (agy.login(), agy.status(), agy._spawn_persistent("gemini-test")):
+            with pytest.raises(agy.HTTPException, match="独立登录"):
+                await operation
+        spawn.assert_not_awaited()
+
+    asyncio.run(run())

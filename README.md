@@ -62,7 +62,7 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
   - **macOS**: Built with SwiftUI + WKWebView (~3.7 MB DMG), featuring native folder selection, drag-and-drop, macOS Keychain isolation, unified shortcuts, and a zero-white-flash boot animation synced to your theme.
   - **Windows**: Built with Rust (`tao` + `wry`) + embedded `WebView2Loader.dll` and an automatically trimmed standalone Python 3.12 runtime (~32 MB Setup EXE) that runs out of the box—complete with native theme sync and configurable close-button behavior.
 - **Multi-Model & Multi-Account Orchestration**
-  - Supports **Claude (Anthropic)** (OAuth 2.0 PKCE login, Claude Code CLI credential import, `claude setup-token` / API key, extended thinking), **Codex (ChatGPT)**, **Antigravity** (per-slot OS Keychain isolation), **Ollama** (local models with `15m` keep-alive), **DeepSeek**, and **Custom OpenAI-Compatible** endpoints.
+  - Supports **Claude (Anthropic)** (OAuth 2.0 PKCE login, Claude Code CLI credential import, `claude setup-token` / API key, extended thinking), **Codex (ChatGPT)**, **Antigravity** (separate file-based sign-in for each account slot), **Ollama** (local models with `15m` keep-alive), **DeepSeek**, and **Custom OpenAI-Compatible** endpoints.
   - Up to **3 isolated account slots (`#1 / #2 / #3`)** per provider with automatic local proxy sync (Clash / v2rayN / system proxy).
 - **Fast Time-To-First-Token (TTFT) & Cross-Model Continuity**
   - Background boot prewarming, conversation-affinity warm session pools, TTL account/auth caching, and seamless conversation + file-read context preservation when switching models mid-thread.
@@ -157,7 +157,7 @@ ccode/
 ├── src/ccode/                # FastAPI backend, agent loop, providers & SQLite storage
 │   ├── web.py                # Local HTTP/SSE server, file/image/quota APIs
 │   ├── claude_provider.py    # Claude OAuth 2.0 PKCE, CLI import & Messages streaming
-│   ├── antigravity.py        # Antigravity warm pool, per-slot keychain & quota parser
+│   ├── antigravity.py        # Antigravity warm pool, per-slot sign-in & quota parser
 │   ├── codex_provider.py     # Codex CLI protocol adapter & account TTL cache
 │   ├── llm.py                # Ollama / DeepSeek / OpenAI-compatible client
 │   ├── office_suite.py       # Built-in Office Suite MCP & Skills (Word/Excel/PPT/PDF)

@@ -111,7 +111,7 @@ function refreshAgyLabels() {
   const refresh = $('agyRefresh');
   refresh.textContent = codexText('刷新','Refresh');
   logout.textContent = codexText('退出登录','Sign out');
-  $('agyHint').textContent = codexText('独立登录 · 自动模式支持本机只读查询。向模型发送目录名称列表或硬件概览前会逐次询问。历史最多 16 条、24,000 字符，超出后使用早期消息摘录，仅限本地的内容不发送。','Separate sign-in. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
+  $('agyHint').textContent = codexText('每个账号在 ccode 中单独登录，不共用本机 Antigravity 的登录凭据。向模型发送目录名称列表或硬件概览前会逐次询问。历史最多 16 条、24,000 字符，超出后使用早期消息摘录，仅限本地的内容不发送。','Each ccode slot signs in separately from your local Antigravity app. Agent asks before sharing file names or hardware summaries. Up to 16 messages and 24,000 characters including excerpts. Local-only content stays on device.');
   if (!agyBusy) login.textContent = codexText('使用 Google 登录','Sign in with Google');
   if (agyData?.loggedIn && selectedModel && !agyData.error && !agyBusy)
     $('agyStatus').textContent = agySignedInText(agyData);
@@ -160,7 +160,7 @@ async function loadAgyAccount(current) {
     select.replaceChildren(...data.models.map(m => new Option(m.label,m.name)));
     selectedModel = select.value = data.models.find(m => m.name === (selectedModel || preferred))?.name || data.models[0]?.name || '';
     select.disabled = !selectedModel;
-    status.textContent = !data.loggedIn ? codexText('尚未登录 Google','Signed out') :
+    status.textContent = !data.loggedIn ? codexText('请在 ccode 中单独登录 Google','Sign in to Google separately in ccode') :
       selectedModel ? agySignedInText(agyData) :
       data.notice ? agySignedInText(agyData) + ' · ' + data.notice :
       codexText('已登录，未获取到模型，请刷新','Signed in. Refresh to retry loading models.');

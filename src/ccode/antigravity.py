@@ -1,15 +1,14 @@
 """Google Antigravity CLI provider, with an app-specific user profile."""
 import asyncio
-import ctypes
 import json
+import mmap
 import os
 import re
 import shutil
-import subprocess
-import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -22,307 +21,53 @@ _verified_at = {}
 _identities = {}
 _login = None
 _login_slot = None
-_cred_lock: asyncio.Lock | None = None
-_keyring_override = None
-
-_WINCRED_TARGET = "gemini:antigravity-unified"
-_WINCRED_USER = "antigravity-unified"
-_MAC_KEYCHAIN_SERVICE = "gemini"
-_MAC_KEYCHAIN_ACCOUNT = "antigravity-unified"
-_VAULT_FILENAME = ".ccode-keyring-vault.bin"
+_FILE_AUTH_FLAG = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 
 
-def _get_cred_lock() -> asyncio.Lock:
-    global _cred_lock
-    if _cred_lock is None:
-        _cred_lock = asyncio.Lock()
-    return _cred_lock
+def _profile_root() -> Path:
+    base = data_dir(str(Path.home() / ".ccode")).expanduser().resolve()
+    return base / profile_directory("antigravity-account")
 
 
-class _WinCredKeyring:
-    """Windows Credential Manager + DPAPI vault backend for isolating agy per-slot OAuth tokens."""
-
-    def __init__(self):
-        import ctypes.wintypes as wt
-
-        class _CREDENTIALW(ctypes.Structure):
-            _fields_ = [
-                ("Flags", wt.DWORD),
-                ("Type", wt.DWORD),
-                ("TargetName", wt.LPWSTR),
-                ("Comment", wt.LPWSTR),
-                ("LastWritten", wt.FILETIME),
-                ("CredentialBlobSize", wt.DWORD),
-                ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
-                ("Persist", wt.DWORD),
-                ("AttributeCount", wt.DWORD),
-                ("Attributes", ctypes.c_void_p),
-                ("TargetAlias", wt.LPWSTR),
-                ("UserName", wt.LPWSTR),
-            ]
-
-        class _DATA_BLOB(ctypes.Structure):
-            _fields_ = [
-                ("cbData", wt.DWORD),
-                ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
-            ]
-
-        self._wt = wt
-        self._CREDENTIALW = _CREDENTIALW
-        self._DATA_BLOB = _DATA_BLOB
-        self._adv = ctypes.WinDLL("advapi32", use_last_error=True)
-        self._adv.CredReadW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.POINTER(ctypes.POINTER(_CREDENTIALW))]
-        self._adv.CredReadW.restype = wt.BOOL
-        self._adv.CredWriteW.argtypes = [ctypes.POINTER(_CREDENTIALW), wt.DWORD]
-        self._adv.CredWriteW.restype = wt.BOOL
-        self._adv.CredDeleteW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD]
-        self._adv.CredDeleteW.restype = wt.BOOL
-        self._adv.CredFree.argtypes = [ctypes.c_void_p]
-        self._adv.CredFree.restype = None
-
-        self._crypt = ctypes.WinDLL("crypt32", use_last_error=True)
-        self._crypt.CryptProtectData.argtypes = [
-            ctypes.POINTER(_DATA_BLOB), wt.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_DATA_BLOB),
-        ]
-        self._crypt.CryptProtectData.restype = wt.BOOL
-        self._crypt.CryptUnprotectData.argtypes = [
-            ctypes.POINTER(_DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_DATA_BLOB),
-        ]
-        self._crypt.CryptUnprotectData.restype = wt.BOOL
-
-        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._k32.LocalFree.argtypes = [ctypes.c_void_p]
-        self._k32.LocalFree.restype = ctypes.c_void_p
-
-    def read(self) -> bytes | None:
-        ptr = ctypes.POINTER(self._CREDENTIALW)()
-        if not self._adv.CredReadW(_WINCRED_TARGET, 1, 0, ctypes.byref(ptr)):
-            return None
-        try:
-            cred = ptr.contents
-            size = int(cred.CredentialBlobSize or 0)
-            if size <= 0 or not cred.CredentialBlob:
-                return None
-            return bytes(ctypes.string_at(cred.CredentialBlob, size))
-        finally:
-            self._adv.CredFree(ptr)
-
-    def write(self, blob: bytes) -> None:
-        if not blob:
-            self.delete()
-            return
-        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
-        cred = self._CREDENTIALW()
-        cred.Type = 1  # CRED_TYPE_GENERIC
-        cred.TargetName = _WINCRED_TARGET
-        cred.CredentialBlobSize = len(blob)
-        cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
-        cred.Persist = 2  # CRED_PERSIST_LOCAL_MACHINE
-        cred.UserName = _WINCRED_USER
-        self._adv.CredWriteW(ctypes.byref(cred), 0)
-
-    def delete(self) -> None:
-        self._adv.CredDeleteW(_WINCRED_TARGET, 1, 0)
-
-    def protect(self, blob: bytes) -> bytes:
-        if not blob:
-            return b""
-        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
-        in_blob = self._DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
-        out_blob = self._DATA_BLOB()
-        if not self._crypt.CryptProtectData(ctypes.byref(in_blob), "ccode-agy-slot", None, None, None, 0x1, ctypes.byref(out_blob)):
-            raise OSError("CryptProtectData failed")
-        try:
-            return bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
-        finally:
-            self._k32.LocalFree(out_blob.pbData)
-
-    def unprotect(self, blob: bytes) -> bytes | None:
-        if not blob:
-            return None
-        buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
-        in_blob = self._DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
-        out_blob = self._DATA_BLOB()
-        if not self._crypt.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)):
-            return None
-        try:
-            return bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
-        finally:
-            self._k32.LocalFree(out_blob.pbData)
-
-
-class _MacKeychainKeyring:
-    """macOS Keychain vault backend for isolating agy per-slot OAuth tokens."""
-
-    def read(self) -> bytes | None:
-        proc = subprocess.run(
-            ["security", "find-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-        if proc.returncode != 0:
-            return None
-        val = proc.stdout.rstrip("\r\n")
-        return val.encode("utf-8") if val else None
-
-    def write(self, blob: bytes) -> None:
-        if not blob:
-            self.delete()
-            return
-        subprocess.run(
-            ["security", "add-generic-password", "-U", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w", blob.decode("utf-8", "replace")],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-
-    def delete(self) -> None:
-        subprocess.run(
-            ["security", "delete-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
-
-    def protect(self, blob: bytes) -> bytes:
-        return blob
-
-    def unprotect(self, blob: bytes) -> bytes | None:
-        return blob or None
-
-
-_singleton_keyring = None
-
-
-def _active_keyring():
-    global _singleton_keyring
-    if _keyring_override is not None:
-        return _keyring_override
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return None
-    if _singleton_keyring is None:
-        if os.name == "nt":
-            _singleton_keyring = _WinCredKeyring()
-        elif sys.platform == "darwin":
-            _singleton_keyring = _MacKeychainKeyring()
-        else:
-            _singleton_keyring = False
-    return _singleton_keyring or None
-
-
-def _profile_root_for(slot: str | None = None) -> Path:
-    tok = profile.set(slot) if slot is not None else None
+def _token_file() -> Path:
+    # Only the CLI's private file login counts. Never import legacy vaults
+    # or consult the shared Antigravity keyring, even to check login status.
+    path = _profile_root() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
     try:
-        return data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("antigravity-account")
-    finally:
-        if tok is not None:
-            profile.reset(tok)
+        if path.resolve() != path:
+            raise HTTPException(503, "Antigravity 登录目录必须独立。")
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(503, "无法验证 Antigravity 登录目录。") from exc
+    return path
 
 
-def _vault_path_for(slot: str | None = None) -> Path:
-    return _profile_root_for(slot) / _VAULT_FILENAME
-
-
-def _save_slot_vault(backend, blob: bytes, slot: str | None = None) -> None:
-    path = _vault_path_for(slot)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    sealed = backend.protect(blob)
-    tmp = path.with_suffix(".bin.tmp")
-    tmp.write_bytes(sealed)
-    if os.name != "nt":
-        try:
-            tmp.chmod(0o600)
-        except OSError:
-            pass
-    tmp.replace(path)
-    if os.name != "nt":
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
-
-
-def _load_slot_vault(backend, slot: str | None = None) -> bytes | None:
-    path = _vault_path_for(slot)
-    if not path.is_file():
-        return None
+def has_file_login() -> bool:
     try:
-        return backend.unprotect(path.read_bytes())
-    except OSError:
-        return None
+        path = _token_file()
+        return path.is_file() and path.stat().st_size > 0
+    except (OSError, HTTPException):
+        return False
 
 
-def _delete_slot_vault(slot: str | None = None) -> None:
+@lru_cache(maxsize=8)
+def _supports_file_auth(binary: str, mtime_ns: int, size: int) -> bool:
+    # Older agy builds silently ignore unknown environment variables.
+    # Check the installed executable once per build without running it.
+    if not size:
+        return False
+    with open(binary, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return data.find(_FILE_AUTH_FLAG.encode("ascii")) >= 0
+
+
+def _isolated_executable() -> str:
+    binary = executable()
     try:
-        _vault_path_for(slot).unlink(missing_ok=True)
-    except OSError:
+        stat = os.stat(binary)
+        if _supports_file_auth(binary, stat.st_mtime_ns, stat.st_size):
+            return binary
+    except (OSError, ValueError):
         pass
-
-
-def _maybe_migrate_legacy_slot1(backend) -> None:
-    """If an existing Slot 1 user upgraded from pre-vault ccode, snapshot their current OS keyring entry into Slot 1 once."""
-    if _vault_path_for("1").is_file():
-        return
-    if any(_vault_path_for(s).is_file() for s in ("2", "3")):
-        return
-    if not (_profile_root_for("1") / ".gemini" / "antigravity-unified-session").is_file():
-        return
-    existing = backend.read()
-    if existing:
-        try:
-            _save_slot_vault(backend, existing, "1")
-        except OSError:
-            pass
-
-
-def _keyring_mode_for_args(args: tuple) -> str:
-    if not args:
-        return "use"
-    first = str(args[0])
-    if first == "login" and "--status" not in args:
-        return "login"
-    if first == "logout":
-        return "logout"
-    return "use"
-
-
-@asynccontextmanager
-async def _slot_keyring_scope(mode: str = "use"):
-    backend = _active_keyring()
-    if backend is None:
-        yield
-        return
-    slot = profile.get()
-    async with _get_cred_lock():
-        _maybe_migrate_legacy_slot1(backend)
-        loaded_blob: bytes | None = None
-        if mode == "login":
-            # Start login with a clean OS keyring entry so agy cannot reuse another slot's token.
-            backend.delete()
-        else:
-            loaded_blob = _load_slot_vault(backend, slot)
-            if loaded_blob:
-                backend.write(loaded_blob)
-            else:
-                backend.delete()
-        try:
-            yield
-        finally:
-            if mode == "logout":
-                _delete_slot_vault(slot)
-                backend.delete()
-            elif mode == "login":
-                fresh = backend.read()
-                if fresh:
-                    try:
-                        _save_slot_vault(backend, fresh, slot)
-                    except OSError:
-                        pass
-            else:
-                if loaded_blob is not None:
-                    updated = backend.read()
-                    if updated and updated != loaded_blob:
-                        try:
-                            _save_slot_vault(backend, updated, slot)
-                        except OSError:
-                            pass
+    raise HTTPException(503, "无法确认 Antigravity CLI 支持独立登录，请更新 agy 后重试。")
 
 
 def executable():
@@ -382,16 +127,18 @@ def _sync_local_mcp_config(root: Path) -> Path | None:
 
 
 def environment():
-    root = data_dir(str(Path.home() / ".ccode")).expanduser().resolve() / profile_directory("antigravity-account")
+    root = _profile_root()
+    token_dir = _token_file().parent
     try:
-        if root.is_symlink() or (root / ".gemini").is_symlink():
-            raise HTTPException(503, "Antigravity 登录目录必须独立。")
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
         raise HTTPException(503, "无法创建独立登录目录。") from exc
     _sync_local_mcp_config(root)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("CCODE_", "CYBERFOX_", "CODEX_", "OPENAI_", "GOOGLE_", "GEMINI_", "AGY_", "ANTIGRAVITY_", "XDG_"))}
+    env[_FILE_AUTH_FLAG] = "true"
+    env["AGY_UNIFIED_LOGIN"] = "false"
     env.update(HOME=str(root), USERPROFILE=str(root), NO_COLOR="1", TERM="dumb",
                XDG_CONFIG_HOME=str(root / ".config"), XDG_DATA_HOME=str(root / ".local/share"),
                XDG_CACHE_HOME=str(root / ".cache"), CLOUDSDK_CONFIG=str(root / ".config/gcloud"))
@@ -400,33 +147,38 @@ def environment():
     return apply_account_proxy(env, probe_ports=True)
 
 
+async def _spawn_cli(args, cwd, *, pipe=False, stderr=False):
+    if args != ("login",) and not has_file_login():
+        raise HTTPException(401, "请先在 ccode 中单独登录 Google Antigravity。")
+    binary = await asyncio.to_thread(_isolated_executable)
+    return await asyncio.create_subprocess_exec(
+        binary, *args, cwd=cwd, env=environment(),
+        stdin=asyncio.subprocess.PIPE if pipe else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL,
+        limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0)
+
+
 @asynccontextmanager
 async def process(*args, pipe=False, stderr=False):
-    mode = _keyring_mode_for_args(args)
-    async with _slot_keyring_scope(mode):
-        with tempfile.TemporaryDirectory(prefix="ccode-agy-") as cwd:
-            try:
-                child = await asyncio.create_subprocess_exec(
-                    executable(), *args, cwd=cwd, env=environment(),
-                    stdin=asyncio.subprocess.PIPE if pipe else asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE if stderr else asyncio.subprocess.DEVNULL,
-                    limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0)
-            except OSError as exc:
-                raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
-            try:
-                yield child
-            finally:
-                if child.returncode is None:
-                    try:
-                        child.terminate()
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        await asyncio.wait_for(child.wait(), 2)
-                    except asyncio.TimeoutError:
-                        child.kill()
-                        await child.communicate()
+    with tempfile.TemporaryDirectory(prefix="ccode-agy-") as cwd:
+        try:
+            child = await _spawn_cli(args, cwd, pipe=pipe, stderr=stderr)
+        except OSError as exc:
+            raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
+        try:
+            yield child
+        finally:
+            if child.returncode is None:
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(child.wait(), 2)
+                except asyncio.TimeoutError:
+                    child.kill()
+                    await child.communicate()
 
 
 async def command(*args, timeout=25):
@@ -553,6 +305,8 @@ def parse_usage(value, group=""):
 
 
 async def usage_details():
+    if not has_file_login():
+        return {"limits": []}
     try:
         code, text, err = await command_with_stderr("usage", "--json", timeout=12)
         if code:
@@ -572,6 +326,8 @@ async def usage_details():
 
 
 async def usage():
+    if not has_file_login():
+        return []
     try:
         code, text = await command("usage", "--json", timeout=12)
         if code:
@@ -595,6 +351,10 @@ async def status():
 
 async def signed_in(*, reuse=False):
     slot = profile.get()
+    if not has_file_login():
+        _verified_at.pop(slot, None)
+        _identities.pop(slot, None)
+        return False
     verified = _verified_at.get(slot)
     if reuse and verified is not None and time.monotonic() - verified < 600:
         return True
@@ -653,7 +413,8 @@ async def login():
             if await signed_in():
                 return {"ok": True, "warning": describe_failure(combined, login=False), **cached_identity()}
             raise HTTPException(401, describe_failure(combined, login=True))
-        await signed_in()
+        if not await signed_in():
+            raise HTTPException(401, "未确认独立登录，请更新 Antigravity CLI 后在 ccode 中重新登录。")
         return {"ok": True, **cached_identity()}
     except asyncio.CancelledError:
         raise HTTPException(409, "已取消 Google 登录。")
@@ -678,9 +439,11 @@ async def logout():
     await clear_prepared()
     if _login:
         raise HTTPException(409, "请先取消登录。")
-    code, _ = await command("logout")
-    if code:
-        raise HTTPException(502, "Antigravity 退出失败。")
+    # agy logout can clear credentials shared with the desktop app.
+    try:
+        _token_file().unlink(missing_ok=True)
+    except OSError as exc:
+        raise HTTPException(502, "无法清除 ccode 的 Antigravity 登录。") from exc
     return {"ok": True}
 
 
@@ -847,34 +610,14 @@ class StreamSession:
 
 async def _spawn_persistent(model: str, effort: str = "", signature=None) -> StreamSession:
     tmpdir = tempfile.TemporaryDirectory(prefix="ccode-agy-")
-    backend = _active_keyring()
     try:
-        if backend is not None:
-            async with _get_cred_lock():
-                _maybe_migrate_legacy_slot1(backend)
-                blob = _load_slot_vault(backend, profile.get())
-                if blob:
-                    backend.write(blob)
-                else:
-                    backend.delete()
-                child = await asyncio.create_subprocess_exec(
-                    executable(), *_cli_args_for_model(model, effort),
-                    cwd=tmpdir.name, env=environment(),
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                    limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
-                )
-                # Give agy a brief startup window to read its keyring token before releasing the lock.
-                await asyncio.sleep(0.35)
-        else:
-            child = await asyncio.create_subprocess_exec(
-                executable(), *_cli_args_for_model(model, effort),
-                cwd=tmpdir.name, env=environment(),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                limit=8 * 1024 * 1024, creationflags=0x08000000 if os.name == "nt" else 0,
-            )
+        child = await _spawn_cli(_cli_args_for_model(model, effort), tmpdir.name, pipe=True)
     except OSError as exc:
         tmpdir.cleanup()
         raise HTTPException(503, "无法启动 Antigravity CLI。") from exc
+    except BaseException:
+        tmpdir.cleanup()
+        raise
     return StreamSession(child, tmpdir=tmpdir, signature=signature)
 
 
@@ -1033,7 +776,7 @@ async def prewarm_endpoint(body: dict | None = None):
     data = body or {}
     model = str(data.get("model") or "").strip()
     effort = str(data.get("effort") or "").strip()
-    if model and _VALID_MODEL_RE.fullmatch(model) and prewarm_enabled:
+    if model and _VALID_MODEL_RE.fullmatch(model) and prewarm_enabled and has_file_login():
         prepare_next(model, effort)
     return {"ok": True}
 
