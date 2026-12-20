@@ -146,7 +146,7 @@ def test_capabilities(monkeypatch):
 
 def test_version():
     config = (Path(__file__).parents[1] / "pyproject.toml").read_text()
-    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "0.1.3.10"
+    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "0.1.3.11"
 
 
 def test_desktop_handoff_has_no_model_or_input():

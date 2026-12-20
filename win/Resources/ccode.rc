@@ -3,8 +3,8 @@
 1 ICON "AppIcon.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     0,1,3,10
-PRODUCTVERSION  0,1,3,10
+FILEVERSION     0,1,3,11
+PRODUCTVERSION  0,1,3,11
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0
 FILEOS          VOS_NT_WINDOWS32
@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "ccode"
             VALUE "FileDescription",  "ccode Desktop Client"
-            VALUE "FileVersion",      "0.1.3.10"
+            VALUE "FileVersion",      "0.1.3.11"
             VALUE "InternalName",     "ccode"
             VALUE "OriginalFilename", "ccode.exe"
             VALUE "ProductName",      "ccode"
-            VALUE "ProductVersion",   "0.1.3.10"
+            VALUE "ProductVersion",   "0.1.3.11"
         END
     END
     BLOCK "VarFileInfo"

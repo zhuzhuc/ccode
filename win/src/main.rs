@@ -1265,7 +1265,7 @@ fn main() {
                             "硬件加速（默认）"
                         };
                         let text = format!(
-                            "ccode Windows 客户端 0.1.3.10\n\n服务状态：{}\n服务地址：{}\n渲染模式：{}\n数据目录：{}\n\n最近日志：\n{}",
+                            "ccode Windows 客户端 0.1.3.11\n\n服务状态：{}\n服务地址：{}\n渲染模式：{}\n数据目录：{}\n\n最近日志：\n{}",
                             snap.phase.status_short(),
                             url_line,
                             gpu_mode,
