@@ -22,7 +22,7 @@ from datetime import datetime
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, UploadFile, File, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from starlette.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -2189,7 +2189,15 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             result['history_seq'] = len(conversations[cid])
             result['user_seq'] = history_start + 1 if len(conversations[cid]) > history_start else None
             if request.provider in {"codex", "antigravity", "claude"}:
-                account_context(conversations[cid], result.setdefault("telemetry", {}))
+                telemetry = result.setdefault("telemetry", {})
+                if "context_scope" not in telemetry:
+                    # Desktop/browser turns and one-turn sharing have no reusable
+                    # private view. Attribute new rows before filtering them.
+                    raw = conversations[cid]
+                    for row in raw[history_start:]:
+                        row["_origin"] = key
+                    telemetry.update(await asyncio.to_thread(
+                        _private_account_usage, cid, request, raw, request.folder_path))
             if result.get("local_only"):
                 # Local hardware summaries have no model usage or generation rate.
                 stream_timing = runtime.streams.complete(cid, response=task_response)
@@ -2573,12 +2581,43 @@ def account_context(history, stats=None, *, reserved=0):
     return result
 
 
-@app.get("/api/chat/{conversation_id}/history-usage")
-async def history_usage(conversation_id: str):
-    def measure():
-        stats = {}
-        account_context(conversation_store.open_history(conversation_id), stats)
+def _account_usage(cid, target, messages, store):
+    """Estimate the next private history window without refreshing or saving memory."""
+    key = policy.target_id(target)
+    stats = policy.limit_for(key, policy.preferences(conversation_store, key), target).copy()
+    token = policy.active_limit.set(stats["context_tokens"])
+    try:
+        memory = store.load_memory(cid)
+        if memory and memory["covers"] > len(messages):
+            memory = None
+        covered = memory["covers"] if memory else 0
+        reserved = len(memory_prompt(memory, model=target.model, provider=target.provider))
+        window = account_context(messages[covered:], stats, reserved=reserved)
+        stats.update(context_messages=len(window), context_provider=target.provider,
+                     context_model=target.model, context_profile=account_slot_var.get(),
+                     context_message_limit=model_context_budget()[1] if stats["context_tokens"] else 16)
+        stats["context_chars"] += reserved
+        stats["context_compacted"] |= bool(reserved)
+        budget = stats["context_budget"]
+        stats["context_pct"] = min(100, (100 * stats["context_chars"] + budget - 1) // budget)
         return stats
+    finally:
+        policy.active_limit.reset(token)
+
+
+def _private_account_usage(cid, target, raw, root):
+    rows, _, restricted = policy.scoped_history(raw, policy.target_id(target), "private", root)
+    return _account_usage(cid, target, rows, policy.ScopedMemory(conversation_store, rows, restricted))
+
+
+@app.get("/api/chat/{conversation_id}/history-usage")
+async def history_usage(conversation_id: str, provider: Literal["codex", "antigravity", "claude"],
+                        model: str = Query(max_length=256)):
+    def measure():
+        project = project_store.get(conversation_id)
+        return _private_account_usage(
+            conversation_id, policy.ModelTarget(provider=provider, model=model),
+            conversation_store.open_history(conversation_id), project["root"] if project else None)
     return await asyncio.to_thread(measure)
 
 
@@ -2893,6 +2932,10 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
     before = len(history)
     try:
         result = await _run_scoped_turn(request, history, store)
+        if request.provider in {"codex", "antigravity", "claude"} and request.context_share == "private":
+            # Reuse the already filtered history, including this turn's new rows.
+            result.setdefault("telemetry", {}).update(await asyncio.to_thread(
+                _account_usage, cid, request, history, store))
         result["context_stale"] = stale
         return result
     finally:

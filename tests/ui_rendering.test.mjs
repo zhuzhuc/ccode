@@ -2249,3 +2249,44 @@ test('subagent preview forwards only current Ollama candidate capability observa
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(body.vision,{'vision-old':false, 'local-42':true});
 });
+
+test('context meter scopes restoration to conversation, account and model, rejecting late replies', async () => {
+  const calls = [];
+  let model = 'A + B', slot = '1';
+  const ring = {
+    setAttribute(k,v) { this[k] = v; },
+    querySelector() { return {setAttribute() {}}; }
+  };
+  const ctx = vm.createContext({
+    window: {}, lang: 'en', conversationId: 'mixed', selectedProvider: 'codex',
+    getModel: () => model, accountSlot: () => slot,
+    profileHeaders: () => ({'X-Ccode-Profile': slot}),
+    URLSearchParams, AbortController,
+    document: {addEventListener() {}, getElementById: id => id === 'composerInlineRing' ? ring : null},
+    chatHistory: [{activity:{telemetry:{context_scope:'history', context_chars:999, context_budget:1000}}}],
+    apiJson: (url, opts) => new Promise(resolve => calls.push({url, opts, resolve}))
+  });
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js', import.meta.url), 'utf8'), ctx);
+  const old = ctx.window.ccodeRestoreUsage();
+  const url = new URL(calls[0].url, 'http://localhost');
+  assert.equal(url.searchParams.get('model'), model);
+  assert.equal(url.searchParams.get('provider'), 'codex');
+  assert.equal(calls[0].opts.headers['X-Ccode-Profile'], '1');
+  model = 'B'; slot = '2';
+  const fresh = ctx.window.ccodeRestoreUsage();
+  assert.equal(calls[1].opts.headers['X-Ccode-Profile'], '2');
+  assert.equal(ring['data-usage'], '—');
+  const response = context_chars => ({context_scope:'history',context_chars,context_budget:100});
+  calls[1].resolve(response(2));
+  await fresh;
+  calls[0].resolve(response(99));
+  await old;
+  assert.equal(ring['data-usage'], '≈2%');
+  ctx.window.ccodeUpdateTelemetry({...response(80), context_provider:'codex', context_model:'B', context_profile:'1'});
+  assert.equal(ring['data-usage'], '≈2%');
+  const late = ctx.window.ccodeRestoreUsage();
+  slot = '3';
+  calls[2].resolve(response(77));
+  await late;
+  assert.equal(ring['data-usage'], '—');
+});
