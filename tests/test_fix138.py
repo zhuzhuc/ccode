@@ -119,7 +119,8 @@ def test_failed_desktop_step_is_closed_once(monkeypatch):
     assert [s["status"] for s in events] == ["running", "failed"]
     assert events[0]["call_id"] == events[1]["call_id"]
     assert result["steps"] == [events[-1]]
-    assert events[-1]["phase"] == "end" and events[-1]["summary"] == result["response"]
+    assert events[-1]["phase"] == "end" and events[-1]["summary"] == "桌面任务未完成"
+    assert result["response"] == "窗口未稳定在前台" and events[-1]["summary"] != result["response"]
     assert not events[-1]["task_active"] and events[-1]["duration_ms"] >= 0
 
 
@@ -146,7 +147,7 @@ def test_capabilities(monkeypatch):
 
 def test_version():
     config = (Path(__file__).parents[1] / "pyproject.toml").read_text()
-    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "0.1.3.11"
+    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "0.1.3.12"
 
 
 def test_desktop_handoff_has_no_model_or_input():
