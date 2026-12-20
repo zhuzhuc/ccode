@@ -89,9 +89,16 @@ def planner_prompt(observation: dict) -> str:
     return PROMPT.replace("<actions>", "\n".join(actions))
 
 
+def _window_bundle(image: Path):
+    from ccode.multimodal import MediaBundle, prepare_image
+    return MediaBundle(images=[prepare_image(image, filename="window.png", source_kind="tool_screenshot")])
+
+
 def messages_for(provider: str, prompt: str, image: Path | None, system: str = "") -> list[dict]:
     user = {"role": "user", "content": prompt}
-    if image:
+    if image and provider == "gemini":
+        user["_media_bundle"] = _window_bundle(image)
+    elif image:
         encoded = base64.b64encode(image.read_bytes()).decode("ascii")
         if provider == "ollama":
             user["images"] = [encoded]
@@ -149,14 +156,24 @@ class DesktopPlanner:
         req = self.request
         prompt = json.dumps(observation, ensure_ascii=False)
         system = planner_prompt(observation)
-        if req.provider == "codex":
-            from ccode import codex_provider
-            turn = req.model_copy(update={"message": prompt, "mode": "ask", "use_tools": False,
-                                          "clear_replies": False})
-            raw, usage = await codex_provider.generate(
-                turn, [], lambda _: None, desktop_prompt=system, desktop_image=image)
+        if req.provider in {"codex", "claude"}:
+            from ccode.api_models import ChatRequest
+            # Only the approved observation belongs in this turn, even for
+            # text-only requests originating from a chat with attachments.
+            turn = ChatRequest(message=prompt, provider=req.provider, model=req.model, mode="ask",
+                               use_tools=False, reasoning_effort=req.reasoning_effort, codex_effort=req.codex_effort)
+            if req.provider == "codex":
+                from ccode import codex_provider
+                raw, usage = await codex_provider.generate(
+                    turn, [], lambda _: None, desktop_prompt=system, desktop_image=image)
+            else:
+                from ccode import claude_provider
+                if image:
+                    turn._media_bundle = await asyncio.to_thread(_window_bundle, image)
+                raw, usage = await claude_provider.generate(turn, [], lambda _: None, desktop_prompt=system)
             for key, value in usage.items():
-                self.usage[key] = self.usage.get(key, 0) + (value or 0)
+                if isinstance(value, (int, float)):
+                    self.usage[key] = self.usage.get(key, 0) + value
         else:
             from ccode.llm import create_llm
             if self.client is None:

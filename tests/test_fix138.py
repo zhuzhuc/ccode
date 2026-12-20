@@ -106,6 +106,23 @@ def test_step_settlement(monkeypatch):
     assert all(s["ok"] for s in result["steps"])
 
 
+def test_failed_desktop_step_is_closed_once(monkeypatch):
+    events = []
+    async def run(self, kind):
+        self.report("launch", "正在启动")
+        return "窗口未稳定在前台"
+    monkeypatch.setattr(web.DesktopRun, "run", run)
+    monkeypatch.setattr(web, "_progress_add", lambda cid, step: events.append(step))
+    req = ChatRequest(message="打开qq音乐", sandbox_mode="computer_use", conversation_id="launch-test", stream=True)
+    monkeypatch.setitem(web.conversations, req.conversation_id, [])
+    result = asyncio.run(web._desktop_turn(req, "preview"))
+    assert [s["status"] for s in events] == ["running", "failed"]
+    assert events[0]["call_id"] == events[1]["call_id"]
+    assert result["steps"] == [events[-1]]
+    assert events[-1]["phase"] == "end" and events[-1]["summary"] == result["response"]
+    assert not events[-1]["task_active"] and events[-1]["duration_ms"] >= 0
+
+
 def test_capabilities(monkeypatch):
     monkeypatch.setattr(configuration, "list_saved_credentials",lambda:{p:{"saved":True} for p in ("custom","deepseek","gemini")})
     for prov in ("custom","deepseek","gemini"):

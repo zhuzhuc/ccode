@@ -1060,8 +1060,9 @@ class SystemDesktopAdapter:
             if not chosen.active or chosen.minimized:
                 if not self.focus_window(chosen.hwnd):
                     return None
-            max_attempts = 12 if sys.platform == "darwin" else 5
-            for attempt in range(max_attempts):
+            # Restoring a minimized window on Windows can take several
+            # foreground updates. Poll the original handle without refocusing.
+            for attempt in range(12):
                 if attempt:
                     time.sleep(0.15 if sys.platform == "darwin" else 0.12)
                 current = next((w for w in self.list_windows() if w.hwnd == chosen.hwnd), None)
@@ -1280,6 +1281,7 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
         "match": ("wechat", "weixin", "微信"),
     },
     {'label': 'QQ Music',
+     'dynamic_title': True,
      'aliases': ('qq音乐', 'qq music', 'qqmusic'),
      'win_exes': ('QQMusic.exe',),
      'win_paths': ('%ProgramFiles(x86)%\\Tencent\\QQMusic\\QQMusic.exe',
@@ -1288,6 +1290,7 @@ _APP_CATALOG: tuple[dict[str, Any], ...] = (
      'mac_app': 'QQMusic',
      'match': ('qqmusic', 'qq音乐', 'qq music')},
     {'label': 'NetEase Cloud Music',
+     'dynamic_title': True,
      'aliases': ('网易云音乐', '网易云', 'cloudmusic'),
      'win_exes': ('cloudmusic.exe',),
      'win_paths': ('%ProgramFiles(x86)%\\NetEase\\CloudMusic\\cloudmusic.exe',

@@ -1156,7 +1156,8 @@ async def _generate_via_cli(request, context, delta, *, activity=None, progress=
         return (reply, usage) if reply else None
 
 
-async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None) -> tuple[str, dict[str, object]]:
+async def generate(request, context, delta, *, progress=None, on_limits=None, activity=None,
+                   desktop_prompt=None) -> tuple[str, dict[str, object]]:
     from ccode.account_tools import instructions
 
     if not _VALID_MODEL_RE.fullmatch(str(request.model or "").strip()):
@@ -1177,7 +1178,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
     body: dict[str, object] = {
         "model": request.model,
         "max_tokens": max_tokens,
-        "system": instructions(request),
+        "system": desktop_prompt or instructions(request),
         "messages": _build_anthropic_messages(
             context,
             (request.message + getattr(request, "reply_note", "")),
@@ -1212,7 +1213,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                         raise HTTPException(429, "Claude 额度已达当前窗口上限或请求过快，请查看额度重置时间。")
                     if resp.status_code in (400, 403):
                         err_raw = (await resp.aread()).decode("utf-8", errors="ignore")
-                        if resp.status_code == 403 and _auth_mode(creds) != "api_key":
+                        if resp.status_code == 403 and not desktop_prompt and _auth_mode(creds) != "api_key":
                             cli_res = await _generate_via_cli(request, context, delta, activity=activity, progress=progress)
                             if cli_res is not None:
                                 return cli_res

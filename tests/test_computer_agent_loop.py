@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
@@ -28,6 +29,9 @@ def request(message="点击保存按钮", **kw):
     ("修改输入框样式", ""), ("写一个点击按钮的脚本", ""), ("别点击保存", ""),
     ("never click save", ""), ("take a screenshot", "preview"), ("在记事本中输入 abc", "act"),
     ("切换到记事本窗口", "act"), ("切换到深色模式", ""), ("switch to Notepad", "act"),
+    ("打开qq音乐播放回想", "act"), ("打开 QQ Music 并搜索测试", "act"),
+    ("打开qq音乐截个图", "preview"), ("打开qq音乐", "preview"),
+    ("播放回想", ""), ("别播放回想", ""), ("@computer 搜索测试", "act"),
 ])
 def test_route(message, expected):
     assert intent(request(message)) == expected
@@ -77,7 +81,62 @@ def drive(ctrl, req, decisions, *, approve=True, on_step=None):
             ctrl.resolve_approval(card["token"], "allow_once" if approve else "deny", extra_confirmed=True)
 
     run = DesktopRun(ctrl, req, report, plan)
-    return asyncio.run(run.run(intent(req))), seen
+    locked = bool(ctrl._session(CID).authorized_hwnd)
+    return asyncio.run(run.run(intent(req, has_authorized_window=locked))), seen
+
+
+def test_scoped_followup_can_act(desktop):
+    assert intent(request("播放回想"), has_authorized_window=True) == "act"
+    assert not intent(request("别播放回想"), has_authorized_window=True)
+    assert intent(request("描述当前窗口的播放列表"), has_authorized_window=True) == "observe"
+    reply, seen = drive(desktop, request("选中保存按钮"), [
+        {"action": "click", "target": 1}, {"action": "done", "summary": "已选择"}])
+    assert reply == "已选择" and seen[0][0]["can_act"]
+    assert len(desktop.adapter.click_calls) == 1
+
+
+def test_launch_waits_for_stable_window_and_executes_once(tmp_path):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "Ready"
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    launches = []
+    adapter.launch_app = lambda name: launches.append(name) or replace(win, title="Starting")
+    snapshots = iter([[replace(win, active=False)], [win], [win]])
+    adapter.list_windows = lambda: next(snapshots, [win])
+    reply, seen = drive(ctrl, request("打开qq音乐搜索测试"), [
+        {"action": "type_text", "target": 2, "text": "测试"}, {"action": "done", "summary": "已输入"}])
+    assert reply == "已输入" and seen[0][0]["can_act"]
+    assert launches == ["qq音乐"] and adapter.type_calls == ["测试"]
+    assert ctrl._session(CID).authorized_title == "Ready"
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"pid": 42}, "窗口已更换"), ({"hwnd": 90}, "已关闭"), ({"active": False}, "未稳定"),
+    ({"title": "Different document"}, "标题已改变"),
+])
+def test_unstable_or_replaced_window_never_authorized(tmp_path, change, reason):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app = "Firefox"
+    adapter.launch_app = lambda name: replace(win)
+    adapter.list_windows = lambda: [replace(win, **change)]
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Firefox截图"), [])
+    assert reason in reply and not seen and not ctrl._session(CID).authorized_hwnd
+    assert not ctrl.screenshots.latest(CID)
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"provider": "unknown"}, "未接入"), ({"model": " "}, "选择模型"),
+    ({"provider": "deepseek", "computer_images": True}, "图片输入"),
+])
+def test_planner_rejected_before_launch(tmp_path, options, reason):
+    adapter = FakeDesktopAdapter()
+    adapter.launch_app = lambda name: pytest.fail("unexpected launch")
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开qq音乐播放回想", **options), [])
+    assert reason in reply and not seen and not ctrl._session(CID).authorized_hwnd
 
 
 def test_local_preview_and_multimodal_payloads(desktop):
@@ -213,7 +272,7 @@ def test_scroll_budget_and_unsupported_provider(desktop, monkeypatch):
     scroll = {"action": "scroll", "direction": "down"}
     reply, seen = drive(desktop, request("scroll down"), [scroll, scroll])
     assert "步数上限" in reply and len(seen) == 2 and desktop.adapter.scroll_calls == [-3]
-    reply, seen = drive(desktop, request("查看当前窗口", provider="claude"), [])
+    reply, seen = drive(desktop, request("查看当前窗口", provider="unknown"), [])
     assert "未接入" in reply and not seen
 
 
@@ -255,7 +314,7 @@ def test_numeric_readback_never_replays_input(desktop, goal):
     assert "复核只允许读取" in reply and len(desktop.adapter.click_calls) == 1
 
 
-@pytest.mark.parametrize("provider", ["ollama", "custom", "openai", "codex"])
+@pytest.mark.parametrize("provider", ["ollama", "custom", "openai", "codex", "gemini"])
 def test_vision_probe_without_desktop(tmp_path, monkeypatch, provider):
     from ccode import codex_provider, llm
     from ccode.computer_use import agent_loop
@@ -275,6 +334,11 @@ def test_vision_probe_without_desktop(tmp_path, monkeypatch, provider):
         return answer, {}
 
     async def post(self, url, payload, **kw):
+        if provider == "gemini":
+            parts = payload["contents"][-1]["parts"]
+            assert "334567" not in parts[-1]["text"]
+            images.append(base64.b64decode(parts[0]["inline_data"]["data"]))
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": answer}]}}]})
         msg = payload["messages"][-1]
         if provider == "ollama":
             assert url.endswith("/api/chat") and "334567" not in msg["content"]
@@ -301,6 +365,68 @@ def test_vision_probe_rejects_guess_and_never_acts(desktop):
     assert not desktop.adapter.click_calls
 
 
+@pytest.mark.parametrize("with_image", [False, True])
+def test_claude_desktop_payload_is_isolated(desktop, monkeypatch, with_image):
+    import httpx
+    from ccode import claude_provider
+
+    req = request(provider="claude", model="claude-sonnet-4-6", clear_replies=True)
+    req._media_bundle = object()
+    req._memory_extra = "unrelated chat memory"
+    state = {"mode": "observe", "goal": "test"}
+    desktop.capture_preview(CID)
+    image = desktop.screenshots.latest(CID).path if with_image else None
+    async def credentials():
+        return {"accessToken": "fixture", "authMode": "oauth"}
+
+    def respond(http_request):
+        body = json.loads(http_request.content)
+        assert body["system"] == planner_prompt(state) and "tools" not in body
+        message, = body["messages"]
+        content = message["content"]
+        if with_image:
+            block, text = content
+            assert base64.b64decode(block["source"]["data"]) == image.read_bytes()
+            content = text["text"]
+        assert json.loads(content) == state
+        event = {"type": "content_block_delta", "delta": {
+            "type": "text_delta", "text": '{"action":"done","summary":"ok"}'}}
+        return httpx.Response(200, text="data: " + json.dumps(event) + "\n")
+
+    monkeypatch.setattr(claude_provider, "ensure_credentials", credentials)
+    monkeypatch.setattr(claude_provider, "_http_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    decision = asyncio.run(DesktopPlanner(req)(state, image))
+    assert decision.summary == "ok"
+
+
+def test_claude_desktop_auth_failure_does_not_fall_back_to_cli(desktop, monkeypatch):
+    import httpx
+    from ccode import claude_provider
+
+    async def credentials():
+        return {"accessToken": "fixture", "authMode": "oauth"}
+
+    def cli(*args, **kwargs):
+        pytest.fail("desktop observations must not fall back to a tool-enabled CLI")
+
+    def respond(http_request):
+        return httpx.Response(403, json={"error": {"message": "private provider detail"}})
+
+    monkeypatch.setattr(claude_provider, "ensure_credentials", credentials)
+    monkeypatch.setattr(claude_provider, "_generate_via_cli", cli)
+    monkeypatch.setattr(claude_provider, "_http_client",
+                        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    req = request("查看当前窗口", provider="claude", model="claude-sonnet-4-6")
+    def report(phase, _):
+        if phase == "approval":
+            card, = desktop.approvals.pending_for(CID)
+            desktop.resolve_approval(card["token"], "allow_once", extra_confirmed=True)
+    reply = asyncio.run(DesktopRun(desktop, req, report).run("observe"))
+    assert "调用权限" in reply and "private provider detail" not in reply
+    assert not desktop.adapter.click_calls
+
+
 def test_codex_planner(desktop, monkeypatch):
     from ccode import codex_provider
 
@@ -316,16 +442,47 @@ def test_codex_planner(desktop, monkeypatch):
     assert decision.summary == "ok" and planner.usage["prompt_tokens"] == 2
 
 
-def test_stream_authorize_and_approve(desktop, monkeypatch):
+def test_workspace_preflight_keeps_mode_and_never_launches(desktop, monkeypatch):
     import uuid
     import httpx
     from ccode import web
 
     cid = "desktop-test-" + uuid.uuid4().hex
     monkeypatch.setattr(web, "computer_use", desktop)
+    desktop.adapter.launch_app = lambda name: pytest.fail("unexpected launch")
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
+            response = await client.post("/api/chat", json={
+                "conversation_id": cid, "message": "打开qq音乐播放回想",
+                "sandbox_mode": "workspace", "provider": "antigravity", "model": "fixture",
+            })
+            response.raise_for_status()
+            result = response.json()
+            assert result["status"] == "failed" and result["local_only"]
+            assert "antigravity" in result["response"] and "未接入" in result["response"]
+            assert result["sandbox_mode"] == web.sandbox.get_mode(cid) == "workspace"
+            step, = result["steps"]
+            assert step["phase"] == "end" and not desktop._session(cid).authorized_hwnd
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("auto_launch", [False, True])
+def test_stream_authorize_and_approve(desktop, monkeypatch, auto_launch):
+    import uuid
+    import httpx
+    from ccode import web
+
+    cid = "desktop-test-" + uuid.uuid4().hex
+    monkeypatch.setattr(web, "computer_use", desktop)
+    launches = []
+    if auto_launch:
+        win = desktop.adapter.windows[0]
+        win.app = "QQMusic.exe"
+        desktop.adapter.launch_app = lambda query: launches.append(query) or win
 
     async def plan(self, state, image):
         assert image is None
+        assert state["can_act"]
         if state["verified_actions"]:
             return DECISION.validate_python({"action": "done", "summary": "完成回读"})
         return DECISION.validate_python({"action": "click", "target": 1})
@@ -335,13 +492,15 @@ def test_stream_authorize_and_approve(desktop, monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://test") as client:
             body = request().model_dump()
             body["conversation_id"] = cid
+            if auto_launch:
+                body.update(message="打开qq音乐搜索测试", sandbox_mode="workspace")
             task = asyncio.create_task(client.post("/api/chat/stream", json=body))
             decisions = []
             for _ in range(250):
                 if task.done():
                     break
                 state = (await client.get("/api/computer/status", params={"conversation_id": cid})).json()
-                if not state["session"]["authorized_hwnd"] and desktop._session(cid).state == "idle":
+                if not auto_launch and not state["session"]["authorized_hwnd"] and desktop._session(cid).state == "idle":
                     auth = await client.post("/api/computer/authorize", json={"conversation_id": cid, "hwnd": 101})
                     auth.raise_for_status()
                 for card in state["pending_approvals"]:
@@ -353,6 +512,7 @@ def test_stream_authorize_and_approve(desktop, monkeypatch):
             response = await asyncio.wait_for(task, 2)
             assert response.status_code == 200 and "完成回读" in response.text, response.text[-900:]
             assert decisions == ["observe", "click"]
+            assert launches == (["qq音乐"] if auto_launch else [])
             assert len(desktop.adapter.click_calls) == 1
             assert "s3cr3t" not in response.text
     asyncio.run(scenario())

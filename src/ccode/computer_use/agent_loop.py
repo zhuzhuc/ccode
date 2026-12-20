@@ -18,7 +18,8 @@ from .visual import locate
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
-IMAGE_PROVIDERS = {"ollama", "custom", "openai", "codex"}
+IMAGE_PROVIDERS = {"ollama", "custom", "openai", "codex", "gemini", "claude"}
+PLANNER_PROVIDERS = IMAGE_PROVIDERS | {"deepseek", "groq"}
 _DIGIT_COUNT = re.compile(
     r"\b(?:return|answer|report|output)\s+only\s+(?:(?:the|its)\s+)?"
     r"(two|three|four|five|six|seven|eight|nine|ten|[2-9]|1[0-2])[- ]digits?\b"
@@ -37,6 +38,7 @@ def expected_digits(goal: str) -> int | None:
 
 
 _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截张图|截个屏|截图|截屏|截一张图|截一张|预览|我看看|给我看看|给我看|看看|看下|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
+_DESKTOP_PREFIX = re.compile(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", re.I)
 _LAUNCH_APP = re.compile(
     r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
     r"(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,28})",
@@ -51,7 +53,7 @@ _LAUNCH_NON_APPS = re.compile(
 )
 _OBSERVE_ANALYSIS = re.compile(r"分析|描述|读取|识别|总结|检查|看看.{0,6}什么|看下.{0,6}什么|显示什么|内容是什么|describe|read|analyze|inspect", re.I)
 _QUESTION = re.compile(
-    r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动)|禁止|解释|教程|代码中|"
+    r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动|打开|启动|播放|暂停|搜索|选择|关闭)|禁止|解释|教程|代码中|"
     r"(?:编写|开发|优化|修复|重构|设计|写个|写一个).*(?:代码|功能|组件|脚本|界面|按钮|事件|截图|滚动)|"
     r"\b(?:how (?:to|do|can)|do not|don't|never|explain|implement|example|write (?:a |the )?(?:script|code))\b", re.I)
 _ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|double[- ]?click|scroll|type\s|fill)\b", re.I)
@@ -62,14 +64,14 @@ _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在
 
 def extract_launch_app(message: str) -> str:
     """Extract an explicitly requested application name from '打开 Chrome 截个图' / 'open notepad'."""
-    text = re.sub(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", "", (message or "").strip(), flags=re.I)
+    text = _DESKTOP_PREFIX.sub("", (message or "").strip())
     m = _LAUNCH_APP.search(text)
     if not m:
         return ""
     raw = m.group("app").strip()
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
     raw = re.split(r"(?:并|然后|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
-    raw = re.split(r"搜一下|搜索|播放|暂停|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
+    raw = re.split(r"搜一下|搜索|播放|暂停|下一首|上一首|切歌|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
     # "运行" is also used for shell commands and project tasks.
     if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
         return ""
@@ -78,7 +80,18 @@ def extract_launch_app(message: str) -> str:
     return raw
 
 
-_FOLLOWUP = re.compile(r"选择|选中|搜一下|搜索|播放|暂停|下一首|上一首|切歌|关闭|最小化|最大化|返回|确认|取消|打开菜单")
+_FOLLOWUP = re.compile(
+    r"^(?:[\s，,。；;]|请|帮我|给我|然后|接着|继续|并且|并|再|后|先)*"
+    r"(?:选择|选中|搜一下|搜索(?!框)|播放(?!列表|器)|暂停|下一首|上一首|切歌|关闭|最小化|最大化|返回|确认|取消|打开菜单)")
+
+
+def _action_requested(text: str, app: str, *, followup: bool) -> bool:
+    if _ACT.search(text):
+        return True
+    if app:
+        match = _LAUNCH_APP.search(text)
+        text = text[match.start("app") + len(app):]
+    return bool((app or followup) and _FOLLOWUP.match(text))
 
 
 def intent(request, *, has_authorized_window=False) -> str:
@@ -86,15 +99,16 @@ def intent(request, *, has_authorized_window=False) -> str:
             or request.resume_task_id or request.approved_app):
         return ""
     text = request.message.strip()
-    explicit = re.match(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", text, re.I)
+    explicit = _DESKTOP_PREFIX.match(text)
     if explicit:
         text = text[explicit.end():].strip()
     if not text or _QUESTION.search(text):
         return ""
     locked = request.sandbox_mode == "computer_use" and has_authorized_window
-    if locked and (_HANDOFF.search(text) or _FOLLOWUP.search(text)):
-        return "act"
     launch_app = extract_launch_app(text)
+    action = _action_requested(text, launch_app, followup=bool(explicit or locked))
+    if locked and (_HANDOFF.search(text) or action):
+        return "act"
     switching = _SWITCH.search(text) and (explicit or _ACT.search(text) or _LOOK.search(text)
                 or re.search(r"窗口|应用|记事本|浏览器|\b(?:app|window|TextEdit|Notepad)\b", text, re.I))
     if not explicit and not (launch_app or switching or _ACT.search(text) or _LOOK.search(text)):
@@ -114,9 +128,22 @@ def intent(request, *, has_authorized_window=False) -> str:
         return "vision_probe"
     if _SHOT.fullmatch(text) and _LOOK.search(text):
         return "preview"
-    if launch_app and not _ACT.search(text) and not switching and not _OBSERVE_ANALYSIS.search(text):
+    if launch_app and not action and not switching and not _OBSERVE_ANALYSIS.search(text):
         return "preview"
-    return "act" if _ACT.search(text) or switching else "observe"
+    return "act" if action or switching else "observe"
+
+
+def planner_problem(req, kind: str) -> str:
+    if kind == "preview":
+        return ""
+    if not req.model.strip() or not req.provider.strip():
+        return "请先在输入框右下角选择模型，再发送桌面指令。也可以只请求本地截图。"
+    if req.provider not in PLANNER_PROVIDERS:
+        name = req.provider if re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", req.provider) else "当前"
+        return f"{name} 通道未接入桌面规划。请切换至 Codex、Claude、Gemini、Ollama 或 OpenAI 兼容模型，或仅请求本地截图。"
+    if (req.computer_images or kind == "vision_probe") and req.provider not in IMAGE_PROVIDERS:
+        return f"{req.provider} 通道未启用图片输入，请关闭截图分享或切换至支持图片的模型。"
+    return ""
 
 
 class Halt(Exception):
@@ -185,23 +212,43 @@ class DesktopRun:
                 raise Halt(f"未能自动启动或找到「{label}」窗口，请确认本机已安装该应用，或在右侧 Computer 面板手动选择窗口。")
             identity, title = win.identity_fingerprint(), win.title
 
-            def validate_launch(current):
-                self.check(authorizing=True)
-                if (current.identity_fingerprint() != identity or current.title != title
-                        or not current.active or current.minimized):
-                    raise Halt("启动后窗口已切换或失焦，请重新选择窗口。")
+            class LaunchPending(Exception):
+                pass
 
-            await asyncio.to_thread(
-                self.ctrl.authorize_window,
-                self.cid,
-                hwnd=win.hwnd,
-                before_authorize=validate_launch,
-                capture_initial_preview=False,
-                purpose=f"用户指令自动打开并授权 {label}",
-            )
+            def validate_launch(current):
+                nonlocal title
+                self.check(authorizing=True)
+                if current.identity_fingerprint() != identity or not window_matches_app(current, spec):
+                    raise Halt("启动后目标窗口已更换，请重新选择窗口。")
+                if not current.active or current.minimized:
+                    raise LaunchPending
+                if current.title != title:
+                    if not spec.get("dynamic_title"):
+                        raise Halt("启动后窗口标题已改变，请检查并重新选择窗口。")
+                    # A media player's caption can update during startup. Require
+                    # another foreground sample of the same process, handle and title.
+                    title = current.title
+                    raise LaunchPending
+
+            retries = 10
+            for attempt in range(retries + 1):
+                self.check(authorizing=True)
+                try:
+                    await asyncio.to_thread(
+                        self.ctrl.authorize_window, self.cid, hwnd=win.hwnd,
+                        before_authorize=validate_launch, capture_initial_preview=False,
+                        purpose=f"用户指令自动打开并授权 {label}",
+                    )
+                    break
+                except KeyError:
+                    raise Halt("启动后找不到原窗口，请检查窗口是否已关闭或切换。") from None
+                except LaunchPending:
+                    if attempt == retries:
+                        raise Halt(f"「{label}」窗口未稳定在前台，请切回该窗口后重试。") from None
+                    await asyncio.sleep(.12)
             self.generation = s.generation
             self._auto_launched_label = label
-            self.report("authorize", f"已打开并锁定窗口 · {win.app}（{win.title or label}）")
+            self.report("authorize", f"已打开并锁定窗口 · {win.app}（{title or label}）")
             self.check()
             return await asyncio.to_thread(self.window)
         if not s.authorized_hwnd:
@@ -348,6 +395,8 @@ class DesktopRun:
             return "桌面任务超时，已停止。请检查当前界面。"
         except Exception as exc:
             # Provider errors can contain screenshots, control names or request payloads.
+            if getattr(exc, "status_code", None) in {401, 403}:
+                return "当前模型未登录或没有调用权限，请检查账号和模型授权后重试。"
             if getattr(exc, "status_code", None) == 429:
                 return "模型请求受到速率或额度限制，桌面任务已停止。请检查额度后重新发起。"
             if getattr(exc, "status_code", None) == 415:
@@ -379,8 +428,6 @@ class DesktopRun:
     async def probe_vision(self):
         """Send just a synthetic challenge through the same planner as real screenshots."""
         self.check(probe=True)
-        if self.req.provider not in IMAGE_PROVIDERS:
-            raise Halt("此通道未接入桌面图像输入，未发送测试图。")
         import fitz
         code = str(100000 + secrets.randbelow(900000))
         dest = f"{self.req.provider} / {self.req.model}"
@@ -406,8 +453,14 @@ class DesktopRun:
         if _HANDOFF.search(req.message):
             app = self.session.authorized_app or "目标应用"
             raise Halt(f"涉及登录、发送或支付等敏感操作，请手动接管，在「{app}」中完成后再继续。")
+        problem = planner_problem(req, kind)
+        if problem:
+            raise Halt(problem)
         if kind == "vision_probe":
             return await self.probe_vision()
+        if kind != "preview" and (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
+                                  or is_sensitive_ocr_text(req.message)):
+            raise Halt("任务涉及敏感或高影响操作，请手动接管。")
         win = await self.authorize()
         if kind == "preview":
             rec = await asyncio.to_thread(self.capture)
@@ -425,13 +478,6 @@ class DesktopRun:
                 f"已截取授权窗口 **{win.app}**{title_part}（{rec.width}×{rec.height}，图片未发送给模型）：\n\n"
                 f"![{win.app} 窗口截图]({shot_url})"
             )
-        if req.provider not in {"ollama", "custom", "openai", "codex", "deepseek", "groq"}:
-            raise Halt("当前模型通道未接入桌面规划。可使用本地截图，或切换至 Codex、Ollama 或 OpenAI 兼容模型。")
-        if (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
-                or is_sensitive_ocr_text(req.message) or _HANDOFF.search(req.message)):
-            raise Halt("任务涉及敏感或高影响操作，请手动接管。")
-        if req.computer_images and req.provider not in IMAGE_PROVIDERS:
-            raise Halt("此通道未启用图片输入，请关闭发送截图后重试。")
         dest = f"{req.provider} / {req.model}"
         if req.provider in {"custom", "ollama"}:
             dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
@@ -439,7 +485,8 @@ class DesktopRun:
         if kind == "act":
             await self._refocus_after_approval()
         can_switch = kind == "act" and bool(_SWITCH.search(req.message))
-        can_act = kind == "act" and bool(_ACT.search(req.message))
+        goal = _DESKTOP_PREFIX.sub("", req.message.strip())
+        can_act = kind == "act" and _action_requested(goal, extract_launch_app(goal), followup=True)
         previous = None
         waits = 0
         digits = expected_digits(req.message)

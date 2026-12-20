@@ -127,7 +127,7 @@ from ccode.sandbox import ResourceLimits, SandboxManager, normalize_sandbox_mode
 sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
 from ccode.computer_use import ComputerUseController
-from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent
+from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent, planner_problem
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
 from contextvars import ContextVar
 from ccode.browser import BrowserAgentRun, BuiltinBrowserManager, browser_intent
@@ -1872,6 +1872,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         desktop_kind in {"preview", "observe", "act"}
         and effective_sandbox_mode in {"workspace", "office"}
         and not sandbox.is_fail_closed
+        and not planner_problem(request, desktop_kind)
     ):
         sandbox.set_mode(cid, "computer_use")
         effective_sandbox_mode = "computer_use"
@@ -2865,10 +2866,20 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     else:
         reply = await run.run(kind)
     succeeded = run.status == "completed"
-    settle(succeeded)
-    outcome = "已完成" if succeeded else "已停止"
     detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
-    report("end", f"桌面任务{outcome}{detail_suffix}", ok=succeeded, status="completed" if succeeded else "failed")
+    if succeeded:
+        report("end", f"桌面任务已完成{detail_suffix}", status="completed")
+    elif steps and steps[-1]["status"] == "running":
+        # Close the same activity in the stream and transcript. The HUD needs
+        # the terminal phase, while the timeline deduplicates by call_id.
+        last = steps[-1]
+        last.update(_hud_snapshot())
+        last.update(phase="end", summary=reply, ok=False, status=run.status,
+                    duration_ms=round((time.monotonic() - started) * 1000))
+        if request.stream:
+            _progress_add(cid, dict(last))
+    else:
+        report("end", reply, ok=False, status=run.status)
     conversations[cid].extend([
         {"role": "user", "content": request.message, "local_only": True},
         {"role": "assistant", "content": reply, "local_only": True},

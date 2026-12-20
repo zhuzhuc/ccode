@@ -33,6 +33,24 @@ def test_select_owner_not_document_or_partial_process(monkeypatch, tmp_path, pla
         ctrl.authorize_window("c", app="记事本", capture_initial_preview=False)
 
 
+def test_windows_waits_for_delayed_foreground_without_stealing_focus(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(adapter.time, "sleep", lambda _: None)
+    desktop = SystemDesktopAdapter()
+    win = WindowInfo(101, 22, "QQMusic.exe", "Ready", 0, 0, 600, 480, False)
+    attempts, focus_calls = [], []
+
+    def windows():
+        attempts.append(1)
+        win.active = len(attempts) >= 8
+        return [win]
+
+    desktop.list_windows = windows
+    desktop.focus_window = lambda hwnd: focus_calls.append(hwnd) or True
+    assert desktop.launch_app("qq音乐") is win
+    assert focus_calls == [101]
+
+
 def test_launch_never_returns_stale_window(monkeypatch):
     desktop = SystemDesktopAdapter()
     original = WindowInfo(1, 22, "Firefox", "Doc", 0, 0, 600, 480, True)

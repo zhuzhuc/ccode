@@ -4422,7 +4422,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             if ctx["request"] is not None
             else ChatRequest(conversation_id=ctx["conversation_id"], message=prompt, sandbox_mode="computer_use")
         )
-        kind = desktop_intent(sub_req) or "observe"
+        locked = bool(cu._session(sub_req.conversation_id).authorized_hwnd)
+        kind = desktop_intent(sub_req, has_authorized_window=locked) or "observe"
         if kind == "enable":
             kind = "observe"
         run = DesktopRun(cu, sub_req, lambda *_a, **_kw: None)
