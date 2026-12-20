@@ -310,3 +310,58 @@ def test_account_context_matches_visible_preview_after_long_model_switch(store, 
         assert web.account_context(rows) == context_window(rows) == rows[:2]
     finally:
         policy.active_limit.reset(token)
+
+
+@pytest.mark.parametrize("provider", ["codex", "antigravity", "claude"])
+def test_account_usage_is_private_read_only_and_respects_model_budget(store, provider):
+    target = {"provider": provider, "model": "A"}
+    key = policy.owner(provider, "A")
+    policy.record_limit(provider, "A", {"context_window": 4096}, "test")
+    rows = [{"role": "user", "content": "goal", "_origin": key},
+            {"role": "assistant", "content": "noted", "_origin": key},
+            {"role": "assistant", "content": "local", "local_only": True, "_origin": key},
+            {"role": "user", "content": "old", "_origin": key, "_sources": {"missing": None}},
+            {"role": "user", "content": "legacy"}]
+    rows += [{"role": "user", "content": "x"*1200, "_origin": policy.owner(provider, "B")}] * 40
+    store.save("mixed", rows)
+    url = "/api/chat/mixed/history-usage"
+    client = TestClient(web.app)
+    usage = client.get(url, params=target).json()
+    assert (usage["context_messages"], usage["context_chars"], usage["context_budget"]) == (2, 9, 6144)
+    assert not usage["context_compacted"] and usage["context_tokens"] == 4096
+    other = client.get(url, params=target, headers={"X-Ccode-Profile": "2"}).json()
+    assert other["context_messages"] == other["context_chars"] == 0
+    assert not other["context_compacted"] and other["context_tokens"] is None
+    assert store.load("mixed") == rows and not store.load_memory("mixed")
+
+
+def test_account_usage_counts_saved_memory_once(store):
+    from ccode.conversations import memory_prompt
+
+    target = {"provider": "codex", "model": "demo"}
+    key = policy.owner("codex", "demo")
+    rows = [{"role": "user", "content": "x"*4000, "_origin": key},
+            {"role": "assistant", "content": "recent", "_origin": key}]
+    store.save("condensed", rows)
+    store.save_memory("condensed", "short summary", 1)
+    saved = store.load_memory("condensed")
+    usage = TestClient(web.app).get("/api/chat/condensed/history-usage", params=target).json()
+    assert usage["context_chars"] == len(memory_prompt(saved)) + len("recent")
+    assert usage["context_compacted"] and store.load_memory("condensed") == saved
+
+
+@pytest.mark.parametrize("sharing", ["private", "text"])
+def test_account_usage_live_matches_restore_after_turn(store, monkeypatch, sharing):
+    async def generate(request, context, *args, **kwargs):
+        assert ("foreign" in str(context)) == (sharing == "text")
+        return "ok", {}
+
+    monkeypatch.setattr(web.codex_provider, "generate", generate)
+    store.save("grant", [{"role": "user", "content": "foreign", "_origin": policy.owner("codex", "B")}])
+    target = {"provider": "codex", "model": "A"}
+    req = web.ChatRequest(**target, conversation_id="grant", mode="ask", message="hi", context_share=sharing)
+    live = asyncio.run(web.chat(req))["telemetry"]
+    restored = TestClient(web.app).get("/api/chat/grant/history-usage", params=target).json()
+    for data in (live, restored):
+        assert (data["context_chars"], data["context_messages"]) == (4, 2)
+        assert not data["context_compacted"]

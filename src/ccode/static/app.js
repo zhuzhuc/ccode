@@ -3898,6 +3898,7 @@ function refreshModelFavorites(model) {
 }
 
 function updateModelBadge() {
+  window.ccodeRestoreUsage?.(true);
   window.ccodeSyncSettingsModel?.();
   refreshModelFavorites(getModel());
   var model = getModel();

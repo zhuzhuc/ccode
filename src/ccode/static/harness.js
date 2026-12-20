@@ -2159,26 +2159,39 @@ function highlightCodeLine(line, ext) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
-  let restoredUsage, usageRequest;
-  window.ccodeRestoreUsage = async () => {
+  let restoredUsage, usageRequest, usageScope;
+  function accountUsageKey() {
+    if (!conversationId || !['codex','antigravity','claude'].includes(selectedProvider)) return null;
+    return JSON.stringify([conversationId, selectedProvider, getModel() || '', accountSlot(selectedProvider)]);
+  }
+  window.ccodeRestoreUsage = async (onlyIfChanged = false) => {
+    const key = accountUsageKey();
+    if (onlyIfChanged && key === usageScope) return;
+    usageScope = key;
     usageRequest?.abort();
     restoredUsage = null;
     renderTelemetry();
-    if (!conversationId || !['codex','antigravity','claude'].includes(selectedProvider)) return;
-    const cid = conversationId, request = usageRequest = new AbortController();
+    if (!key) return;
+    const request = usageRequest = new AbortController();
+    const params = new URLSearchParams({provider:selectedProvider, model:getModel() || ''});
     try {
-      const usage = await apiJson('/api/chat/' + encodeURIComponent(cid) + '/history-usage', {signal:request.signal});
-      if (request.signal.aborted || conversationId !== cid) return;
-      restoredUsage = {cid,usage};
+      const usage = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/history-usage?' + params,
+        {signal:request.signal, headers:profileHeaders(selectedProvider)});
+      if (request.signal.aborted || accountUsageKey() !== key) return;
+      restoredUsage = {key,usage};
       renderTelemetry();
-    } catch { /* Retain last known measurements if offline. */ }
+    } catch { /* Never fall back to another profile's saved telemetry. */ }
   };
   function renderTelemetry(data, draftOnly = false) {
     const ring = document.getElementById('composerInlineRing');
     const history = typeof chatHistory !== 'undefined' && Array.isArray(chatHistory) ? chatHistory : [];
     let metrics = data || history.findLast(message => message.activity?.telemetry)?.activity.telemetry;
     const account = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
-    if (account && restoredUsage && restoredUsage.cid === conversationId) metrics = {...metrics,...restoredUsage.usage};
+    if (account) {
+      // A saved turn belongs to its original account, not necessarily the active one.
+      metrics = restoredUsage && restoredUsage.key === accountUsageKey()
+        ? {...metrics,...restoredUsage.usage} : undefined;
+    }
     const compatible = !metrics || account === (metrics.context_scope === 'history');
     if (!compatible) metrics = undefined;
     const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
@@ -2189,7 +2202,7 @@ function highlightCodeLine(line, ext) {
     const context = budget && baseline != null
       ? Math.min(100, Math.ceil((baseline + Array.from(draft).length) * 100 / budget))
       : metrics?.context_pct ?? (history.length ? undefined : 0);
-    const nearLimit = context >= 90 || metrics?.context_messages >= 15 || metrics?.context_compacted;
+    const nearLimit = context >= 90 || metrics?.context_messages >= Math.ceil((metrics?.context_message_limit || 16) * 0.9) || metrics?.context_compacted;
     const zh = lang === 'zh';
     const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
     const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
@@ -3006,8 +3019,11 @@ function highlightCodeLine(line, ext) {
   };
 
   window.ccodeUpdateTelemetry = data => {
+    if (data?.context_scope === 'history' && data.context_provider &&
+        (data.context_provider !== selectedProvider || data.context_model !== getModel() ||
+         data.context_profile !== accountSlot(selectedProvider))) return;
     usageRequest?.abort();
-    restoredUsage = data?.context_scope === 'history' ? {cid:conversationId,usage:data} : null;
+    restoredUsage = data?.context_scope === 'history' ? {key:accountUsageKey(),usage:data} : null;
     renderTelemetry(data);
     if (activeView === 'trace') renderTraceView();
   };
