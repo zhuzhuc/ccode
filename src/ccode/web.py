@@ -2895,27 +2895,33 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
         reply = await run.run(kind)
     succeeded = run.status == "completed"
     detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
+    fail_label = "桌面任务已停止" if run.status == "cancelled" else "桌面任务未完成"
     if succeeded:
-        report("end", f"桌面任务已完成{detail_suffix}", status="completed")
+        report("end", f"桌面任务已完成{detail_suffix}", status="completed", extra={"outcome": "completed"})
     elif steps and steps[-1]["status"] == "running":
-        # Close the same activity in the stream and transcript. The HUD needs
-        # the terminal phase, while the timeline deduplicates by call_id.
+        # Close the same activity in the stream and transcript without repeating
+        # the full failure reply inside the step row (reply already shows once).
         last = steps[-1]
         last.update(_hud_snapshot())
-        last.update(phase="end", summary=reply, ok=False, status=run.status,
+        last.update(phase="end", summary=fail_label, ok=False, status=run.status, outcome=run.status,
                     duration_ms=round((time.monotonic() - started) * 1000))
         if request.stream:
             _progress_add(cid, dict(last))
     else:
-        report("end", reply, ok=False, status=run.status)
+        report("end", fail_label, ok=False, status=run.status, extra={"outcome": run.status})
     conversations[cid].extend([
         {"role": "user", "content": request.message, "local_only": True},
         {"role": "assistant", "content": reply, "local_only": True},
     ])
-    return {"conversation_id": cid, "response": reply, "mode": request.mode,
-            "sandbox_mode": request.sandbox_mode,
-            "usage": run.planner.usage, "steps": steps, "tool_calls": len(run.completed),
-            "status": run.status, "local_only": not run.model_called}
+    payload: dict[str, object] = {
+        "conversation_id": cid, "response": reply, "mode": request.mode,
+        "sandbox_mode": request.sandbox_mode,
+        "usage": run.planner.usage, "steps": steps, "tool_calls": len(run.completed),
+        "status": run.status, "local_only": not run.model_called,
+    }
+    if run.recovery:
+        payload["computer_recovery"] = dict(run.recovery)
+    return payload
 
 
 async def _chat_turn(request: ChatRequest) -> dict[str, object]:

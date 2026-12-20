@@ -1458,9 +1458,12 @@ def resolve_app_spec(raw: str) -> dict[str, Any]:
     """Resolve user-provided app name (including common aliases/typos like 'chorme') to launch metadata."""
     cleaned = re.sub(r"[\s,，。！!？?]+$", "", (raw or "").strip()).strip('"\'「」《》')
     low = cleaned.lower()
+    compact = re.sub(r"\s+", "", low)
     for entry in _APP_CATALOG:
         spec = _platform_spec(entry)
-        if (low in entry["aliases"] or low == entry["label"].lower()
+        aliases_compact = {re.sub(r"\s+", "", a) for a in entry["aliases"]}
+        if (low in entry["aliases"] or compact in aliases_compact or low == entry["label"].lower()
+                or compact == re.sub(r"\s+", "", entry["label"].lower())
                 or (sys.platform == "darwin" and low in spec["match"])):
             return spec
     if low.isascii() and len(low) >= 4:

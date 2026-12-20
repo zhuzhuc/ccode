@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -133,6 +134,48 @@ def intent(request, *, has_authorized_window=False) -> str:
     return "act" if action or switching else "observe"
 
 
+_IN_APP = re.compile(
+    r"(?:在|给|对|向|用)\s*(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,24}?)\s*(?:里|中|内|上|窗口)"
+    r"|\b(?:in|inside)\s+(?P<en_app>[A-Za-z][A-Za-z0-9 ._+-]{1,24})\b",
+    re.I,
+)
+
+
+def explicit_target_app(message: str, win) -> str:
+    """Return matched app label when the user's instruction explicitly names this window's app."""
+    launch = extract_launch_app(message)
+    if launch:
+        spec = resolve_app_spec(launch)
+        if window_matches_app(win, spec):
+            return spec["label"]
+    text = _DESKTOP_PREFIX.sub("", (message or "").strip())
+    win_names = {
+        (getattr(win, "app", "") or "").strip().casefold(),
+        Path((getattr(win, "app", "") or "").strip()).stem.casefold(),
+    } - {""}
+    for match in _IN_APP.finditer(text):
+        cand = (match.group("app") or match.group("en_app") or "").strip()
+        if not cand or _LAUNCH_NON_APPS.search(cand):
+            continue
+        spec = resolve_app_spec(cand)
+        if window_matches_app(win, spec) or cand.casefold() in win_names:
+            return spec["label"]
+    return ""
+
+
+def supports_desktop_images(req) -> bool:
+    """Single source of truth for whether the active provider/model channel accepts desktop screenshots."""
+    prov = (getattr(req, "provider", "") or "").strip().lower()
+    if prov not in IMAGE_PROVIDERS:
+        return False
+    if prov == "custom":
+        from ccode.multimodal import get_custom_vision_pref
+        pref = get_custom_vision_pref(getattr(req, "ollama_url", "") or "", getattr(req, "model", "") or "")
+        if pref.get("mode") == "force_off" or pref.get("learned") is False:
+            return False
+    return True
+
+
 def planner_problem(req, kind: str) -> str:
     if kind == "preview":
         return ""
@@ -141,9 +184,19 @@ def planner_problem(req, kind: str) -> str:
     if req.provider not in PLANNER_PROVIDERS:
         name = req.provider if re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", req.provider) else "当前"
         return f"{name} 通道未接入桌面规划。请切换至 Codex、Claude、Gemini、Ollama 或 OpenAI 兼容模型，或仅请求本地截图。"
-    if (req.computer_images or kind == "vision_probe") and req.provider not in IMAGE_PROVIDERS:
-        return f"{req.provider} 通道未启用图片输入，请关闭截图分享或切换至支持图片的模型。"
+    if (req.computer_images or kind == "vision_probe") and not supports_desktop_images(req):
+        return f"{req.provider} 通道未启用图片输入，请切换至支持图片的模型，或关闭截图分享后仅使用控件模式。"
     return ""
+
+
+@dataclass(slots=True)
+class _TaskGrant:
+    """Single-task, single-window implicit authorization derived from an explicit user instruction."""
+    scope: str
+    identity: str
+    generation: int
+    app: str
+    allow_images: bool = False
 
 
 class Halt(Exception):
@@ -175,16 +228,72 @@ class DesktopRun:
         self.completed = []
         self.model_called = False
         self.status = "failed"
+        self._task_grant: _TaskGrant | None = None
+        self.recovery: dict[str, str] | None = None
+
+    def _revoke_task_grant(self) -> None:
+        self._task_grant = None
+
+    def _task_grant_valid(self, win=None, *, needs_image: bool = False) -> bool:
+        grant = self._task_grant
+        if grant is None:
+            return False
+        s = self.session
+        if (self.cancelled.is_set() or self.ctrl._emergency_stopped_global
+                or s.generation != grant.generation or s.state != "running"
+                or not s.authorized_hwnd
+                or f"{s.authorized_app}#{s.authorized_hwnd}" != grant.scope
+                or s.identity_fingerprint != grant.identity):
+            self._revoke_task_grant()
+            return False
+        if win is not None and (win.identity_fingerprint() != grant.identity
+                                or f"{win.app}#{win.hwnd}" != grant.scope):
+            self._revoke_task_grant()
+            return False
+        if needs_image and not grant.allow_images:
+            return False
+        return True
+
+    def _mint_task_token(self, win, action, scope, purpose, destination, target="", marker=None) -> str:
+        self.check()
+        if not self._task_grant_valid(win, needs_image=bool(marker)):
+            raise Halt("窗口授权已变更或终止，请重新发起任务。")
+        if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
+            raise Halt("目标涉及敏感或高影响操作，已交还用户。")
+        card = self.ctrl.approvals.create_task_token(
+            conversation_id=self.cid,
+            action=action,
+            scope=scope,
+            purpose=purpose,
+            data_destination=destination,
+            target=target,
+            visual_target=marker,
+        )
+        audit = getattr(self.ctrl, "_audit", None)
+        if callable(audit):
+            audit(
+                self.cid,
+                event_type="approval",
+                action=f"task_grant:{action}",
+                decision="allowed_task",
+                target=target or scope,
+                reason=purpose,
+            )
+        self.pending = card
+        return card.token
 
     def check(self, *, authorizing=False, probe=False):
         s = self.session
         sandbox = self.ctrl.sandbox
         modes = {"workspace", "office", "computer_use"} if probe else {"computer_use"}
         if sandbox and (sandbox.is_fail_closed or sandbox.get_mode(self.cid) not in modes):
+            self._revoke_task_grant()
             raise Halt("请先在当前对话选择 Computer Use 模式。")
         if self.cancelled.is_set() or self.ctrl._emergency_stopped_global:
+            self._revoke_task_grant()
             raise Halt("桌面任务已停止。")
         if s.generation != self.generation or (not authorizing and not probe and s.state != "running"):
+            self._revoke_task_grant()
             raise Halt(s.pause_reason or "窗口授权或任务状态已改变，请重新发起任务。")
 
     def window(self, focused=False):
@@ -320,6 +429,8 @@ class DesktopRun:
         return rec
 
     async def switch(self, decision, source):
+        # Single-task grants are bound strictly to one app/window and never carry over across apps.
+        self._revoke_task_grant()
         name = decision.app.strip().casefold()
         if (not name or name not in self.req.message.casefold() or not _SWITCH.search(self.req.message)
                 or _HANDOFF.search(name) or is_sensitive_control("", name)):
@@ -371,10 +482,14 @@ class DesktopRun:
         self.report("verified", f"已确认新的前台窗口 · {win.app}")
         return win
 
-    async def share(self, win, dest, remaining):
+    async def share(self, win, dest, remaining, *, include_images: bool | None = None, reason_prefix: str = ""):
         scope = f"{win.app}#{win.hwnd}"
-        sharing = "控件摘要及每步遮挡后的截图（可能含私人信息）" if self.req.computer_images else "可见控件名称与状态（不含截图）"
-        await self.approve("observe", scope, f"仅本次任务，向模型发送任务描述和{sharing}，最多 {remaining} 次。", dest)
+        use_images = self.req.computer_images if include_images is None else bool(include_images)
+        if use_images:
+            sharing = "该目标窗口的隐私遮挡后截图（仅限此窗口，不含其他窗口或整个桌面）"
+        else:
+            sharing = "可见控件名称与状态（不含截图）"
+        await self.approve("observe", scope, f"{reason_prefix}仅本次任务，向模型发送任务描述和{sharing}，最多 {remaining} 次。", dest)
         self.pending.status = "cancelled"
         self.pending = None
         return scope
@@ -400,11 +515,18 @@ class DesktopRun:
             if getattr(exc, "status_code", None) == 429:
                 return "模型请求受到速率或额度限制，桌面任务已停止。请检查额度后重新发起。"
             if getattr(exc, "status_code", None) == 415:
-                return "当前模型通道不接受图像，请关闭截图分享或切换模型。"
+                self.recovery = {
+                    "kind": "switch_vision_model",
+                    "provider": self.req.provider,
+                    "model": self.req.model,
+                    "app": self.session.authorized_app,
+                }
+                return "当前模型通道不接受图像，请切换至支持图片的模型，或手动接管完成操作。"
             if kind == "vision_probe":
                 return "图像测试未通过，请检查模型登录、服务连接及图片输入支持。未读取桌面。"
             return "无法完成窗口观察或模型规划。请检查系统权限、模型图像支持与返回格式，未重放桌面操作。"
         finally:
+            self._revoke_task_grant()
             self.session.task_active = False
             self.cancelled.set()
             if self.pending and self.pending.status in {"pending", "allowed_once"}:
@@ -481,8 +603,19 @@ class DesktopRun:
         dest = f"{req.provider} / {req.model}"
         if req.provider in {"custom", "ollama"}:
             dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
-        scope = await self.share(win, dest, MAX_ACTIONS + 1)
-        if kind == "act":
+        scope = f"{win.app}#{win.hwnd}"
+        explicit_app = getattr(self, "_auto_launched_label", "") or explicit_target_app(req.message, win)
+        if req.mode == "agent" and explicit_app:
+            self._task_grant = _TaskGrant(
+                scope=scope,
+                identity=win.identity_fingerprint(),
+                generation=self.generation,
+                app=win.app,
+                allow_images=bool(req.computer_images and supports_desktop_images(req)),
+            )
+        shared_controls_win: str | None = win.identity_fingerprint() if self._task_grant_valid(win) else None
+        shared_images_win: str | None = win.identity_fingerprint() if self._task_grant_valid(win, needs_image=True) else None
+        if kind == "act" and self._task_grant_valid(win):
             await self._refocus_after_approval()
         can_switch = kind == "act" and bool(_SWITCH.search(req.message))
         goal = _DESKTOP_PREFIX.sub("", req.message.strip())
@@ -495,17 +628,83 @@ class DesktopRun:
             self.check()
             self.report("observe", f"第 {index+1} 次观察 · {win.app}")
             win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+            scope = f"{win.app}#{win.hwnd}"
+            win_id = win.identity_fingerprint()
             raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
             if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                 raise Halt("敏感字段拥有焦点，请手动接管。")
             controls = public_controls(raw_controls)
-            frame = await asyncio.to_thread(self.capture) if req.computer_images else None
+            want_images = bool(req.computer_images) or (shared_images_win == win_id)
+            need_visual_fallback = not controls and not want_images and (not can_switch or isinstance(previous, SwitchWindow))
+            if need_visual_fallback:
+                if not supports_desktop_images(req):
+                    self.recovery = {
+                        "kind": "switch_vision_model",
+                        "provider": req.provider,
+                        "model": req.model,
+                        "app": win.app,
+                    }
+                    raise Halt(
+                        f"当前窗口「{win.app}」没有可读取的控件（悬浮窗画面仅为本地预览，未发送给模型）。"
+                        f"当前通道 {req.provider} / {req.model} 不支持图片输入，无法使用视觉定位。"
+                        "请切换至支持图片的模型后重试，或手动接管完成操作。"
+                    )
+                if not req.stream:
+                    self.recovery = {
+                        "kind": "enable_screenshot_share",
+                        "provider": req.provider,
+                        "model": req.model,
+                        "app": win.app,
+                    }
+                    raise Halt(
+                        f"当前窗口「{win.app}」没有可读取的控件（本地预览未发送给模型）。"
+                        "请在交互式对话中确认额外向模型发送该目标窗口的脱敏截图，或手动接管完成操作。"
+                    )
+                scope = await self.share(
+                    win,
+                    dest,
+                    MAX_ACTIONS + 1 - index,
+                    include_images=True,
+                    reason_prefix=f"当前窗口「{win.app}」没有可读取的控件。",
+                )
+                if kind == "act":
+                    await self._refocus_after_approval()
+                win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+                win_id = win.identity_fingerprint()
+                shared_controls_win = win_id
+                shared_images_win = win_id
+                if self._task_grant_valid(win):
+                    self._task_grant.allow_images = True
+                want_images = True
+                raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+                if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+                    raise Halt("敏感字段拥有焦点，请手动接管。")
+                controls = public_controls(raw_controls)
+            else:
+                already_shared = (shared_images_win == win_id) if want_images else (shared_controls_win == win_id)
+                if not already_shared:
+                    if self._task_grant_valid(win, needs_image=want_images):
+                        shared_controls_win = win_id
+                        if want_images:
+                            shared_images_win = win_id
+                    else:
+                        scope = await self.share(win, dest, MAX_ACTIONS + 1 - index, include_images=want_images)
+                        if kind == "act":
+                            await self._refocus_after_approval()
+                        win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+                        win_id = win.identity_fingerprint()
+                        shared_controls_win = win_id
+                        if want_images:
+                            shared_images_win = win_id
+                        raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+                        if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+                            raise Halt("敏感字段拥有焦点，请手动接管。")
+                        controls = public_controls(raw_controls)
+            frame = await asyncio.to_thread(self.capture) if want_images else None
             image = frame.path if frame else None
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title:
                 raise Halt("观察期间窗口内容已切换，请检查后重新发起任务。")
-            if not controls and not image and (not can_switch or isinstance(previous, SwitchWindow)):
-                raise Halt("窗口没有可读取的控件。可在 Computer 面板启用本次截图分享后重试。")
             title_in_goal = win.title if win.title and win.title.casefold() in req.message.casefold() else ""
             observation = {"goal": req.message, "mode": "observe" if reread else kind, "verified_actions": list(self.completed),
                            "current_app": win.app, "requested_window": title_in_goal,
@@ -554,7 +753,8 @@ class DesktopRun:
                 if not can_switch or isinstance(previous, SwitchWindow):
                     raise Halt("未获跨窗口操作指令或连续切换目标不明确。")
                 win = await self.switch(decision, win)
-                scope = await self.share(win, dest, MAX_ACTIONS - index)
+                shared_controls_win = None
+                shared_images_win = None
                 previous = decision
                 continue
             if not can_act:
@@ -609,13 +809,24 @@ class DesktopRun:
                 purpose = f"在「{target}」输入：{decision.text}"
         if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
             raise Halt("目标涉及敏感或高影响操作，已交还用户。")
-        token = await self.approve(action, scope, purpose, "仅操作本机授权窗口", target,
-                                   visual.marker() if visual else None)
-        await self._refocus_after_approval()
+        if self._task_grant_valid(win, needs_image=bool(visual)):
+            token = self._mint_task_token(
+                win, action, scope, purpose, "仅操作本机授权窗口", target,
+                visual.marker() if visual else None,
+            )
+        else:
+            token = await self.approve(action, scope, purpose, "仅操作本机授权窗口", target,
+                                       visual.marker() if visual else None)
+            await self._refocus_after_approval()
         await self.foreground()
 
-        def validate(ctrl):
+        def guard_action():
             self.check()
+            if self._task_grant is not None and not self._task_grant_valid(win, needs_image=bool(visual)):
+                raise Halt("目标窗口身份已变化，本次授权已终止。")
+
+        def validate(ctrl):
+            guard_action()
             x, y = win.x + win.width / 2, win.y + win.height / 2
             if ctrl is not None:
                 if signature(ctrl) != expected or not ctrl.enabled or ctrl.sensitive or not ctrl.visible:
@@ -629,17 +840,17 @@ class DesktopRun:
             hit_test = getattr(self.ctrl.adapter, "point_in_window", None)
             if hit_test and not hit_test(win.hwnd, x, y):
                 raise Halt("目标区域被遮挡或已失焦，未发送输入。")
-            self.check()
+            guard_action()
 
         self.report("execute", f"执行并验证第 {len(self.completed)+1} 步 · {action}")
-        self.check()
+        guard_action()
         if visual:
             result = await asyncio.to_thread(self.ctrl.visual_click, self.cid, target=visual,
-                                             purpose=purpose, token=token, guard=self.check)
+                                             purpose=purpose, token=token, guard=guard_action)
         else:
             result = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action=action,
                 params=params, purpose=purpose, approval_token=token, before_input=validate)
-        if self.pending.status == "allowed_once":
+        if self.pending and self.pending.status == "allowed_once":
             self.pending.status = "cancelled"
         self.check()
         if not result.get("verified"):

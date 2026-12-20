@@ -1236,10 +1236,11 @@ class HarnessTurn {
       label.classList.toggle('is-shimmer', activityShimmer);
     } else {
       label.classList.remove('is-shimmer');
+      const allComputer = values.length > 0 && values.every(s => s.tool === 'computer_use' || s.tool === 'computer_use_task' || s.type === 'computer');
       if (values.some(s => ['denied', 'cancelled'].includes(s.status))) {
-        label.textContent = zh ? '已停止或拒绝' : 'Stopped or denied';
+        label.textContent = allComputer ? (zh ? '桌面任务已停止' : 'Desktop task stopped') : (zh ? '已停止或拒绝' : 'Stopped or denied');
       } else if (failed) {
-        label.textContent = zh ? `${failed} 项失败` : `${failed} failed`;
+        label.textContent = allComputer ? (zh ? '桌面任务未完成' : 'Desktop task incomplete') : (zh ? `${failed} 项失败` : `${failed} failed`);
       } else if (this.mode === 'plan') {
         label.textContent = zh ? '方案规划完成' : 'Plan ready';
       } else {
@@ -1319,11 +1320,12 @@ class HarnessTurn {
       }
     }
     const values = [...this.steps.values()];
+    const allComputer = values.length > 0 && values.every(s => s.tool === 'computer_use' || s.tool === 'computer_use_task' || s.type === 'computer');
     const hasStepProblem = values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
-    // Antigravity + Claude + Codex ergonomics: keep healthy traces cleanly collapsed
-    // into a compact summary pill so the answer or error card takes clear visual focus.
+    // Antigravity + Claude + Codex ergonomics: keep healthy traces (and desktop turns whose
+    // single explanation is rendered directly in the reply bubble) cleanly collapsed by default.
     if (!this._userToggledActivity) {
-      this.activity.open = hasStepProblem;
+      this.activity.open = (allComputer && Boolean(this.text)) ? false : hasStepProblem;
     }
     this.activity.dataset.state = status;
     this.updateHeading();
@@ -1404,7 +1406,7 @@ class HarnessTurn {
     if (tools) tools.before(this.changesEl);
     else this.answerEl.appendChild(this.changesEl);
   }
-  renderNextActions(finalChanges, verification) {
+  renderNextActions(finalChanges, verification, computerRecovery = null) {
     this.root.querySelector('.harness-next-bar')?.remove();
     if (typeof document === 'undefined') return;
     const zh = typeof lang === 'undefined' || lang === 'zh';
@@ -1430,6 +1432,37 @@ class HarnessTurn {
     }
     const realChanges = HarnessTurn.filterRealChanges(finalChanges);
     const chips = [];
+    if (computerRecovery?.kind === 'switch_vision_model') {
+      chips.push({
+        id: 'switch-vision-model',
+        label: zh ? '切换视觉模型' : 'Switch vision model',
+        primary: true,
+        run: () => {
+          const btn = document.getElementById('composerModel');
+          if (btn) btn.click();
+          else if (typeof openSettings === 'function') openSettings('providerSelect');
+        },
+      });
+      chips.push({
+        id: 'computer-takeover',
+        label: zh ? '手动接管' : 'Take over manually',
+        primary: false,
+        run: () => void window.ccodeComputerTakeover?.(),
+      });
+    } else if (computerRecovery?.kind === 'enable_screenshot_share') {
+      chips.push({
+        id: 'open-computer-panel',
+        label: zh ? '打开 Computer 面板' : 'Open Computer panel',
+        primary: true,
+        run: () => window.ccodeShowComputer?.(),
+      });
+      chips.push({
+        id: 'computer-takeover',
+        label: zh ? '手动接管' : 'Take over manually',
+        primary: false,
+        run: () => void window.ccodeComputerTakeover?.(),
+      });
+    }
     if (verification?.status === 'failed') {
       chips.push({
         label: zh ? '修复失败项' : 'Fix verification errors',
@@ -1478,13 +1511,14 @@ class HarnessTurn {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'hnb-btn' + (chip.primary ? ' is-primary' : '');
+      if (chip.id && btn.dataset) btn.dataset.hnb = chip.id;
       btn.textContent = chip.label;
       btn.addEventListener('click', chip.run);
       bar.appendChild(btn);
     }
     this.root.appendChild(bar);
   }
-  answer(text, {mode = null, status = 'completed', persist = true, directory = null, verification = null, changes = null, taskId = null, telemetry = null, completedAt = null, historySeq = null, userSeq = null} = {}) {
+  answer(text, {mode = null, status = 'completed', persist = true, directory = null, verification = null, changes = null, taskId = null, telemetry = null, completedAt = null, historySeq = null, userSeq = null, computerRecovery = null} = {}) {
     const follow = !window.__ccodeBulkRender && chatNearBottom();
     if (mode) { this.mode = mode; this.root.dataset.mode = mode; }
     this.text = String(text || '');
@@ -1539,7 +1573,7 @@ class HarnessTurn {
     const finalVer = verification || this.verification;
     if (finalVer) this.showVerification(finalVer);
     if (this.verificationEl && !this.changesEl && tools) tools.before(this.verificationEl);
-    this.renderNextActions(finalChanges, finalVer);
+    this.renderNextActions(finalChanges, finalVer, computerRecovery);
     if (persist && !this.committed) {
       chatHistory.push({type:'agent', text:this.text, activity:this.snapshot(), directory, seq:historySeq});
       const user = [...chatHistory].reverse().find(m => m.type === 'user');

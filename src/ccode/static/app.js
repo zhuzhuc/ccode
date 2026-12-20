@@ -1519,6 +1519,7 @@ window.ccodeNotifyModelSwitch = function (opts = {}) {
   const sr = $('srLiveStatus');
   if (sr) sr.textContent = `${prefix}：${detail}`;
   window.ccodeSyncSessionSwitch?.({ provider: prov, model: rawModel });
+  window.ccodeComputerSyncShareCapability?.();
 
   const chip = $('composerModel');
   if (chip) {

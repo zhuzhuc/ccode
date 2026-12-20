@@ -22,12 +22,18 @@
     move: { zh: '移动', en: 'Move' },
   };
 
+  const IMAGE_PROVIDERS = new Set(['ollama', 'custom', 'openai', 'codex', 'gemini', 'claude']);
+
   const hudState = {
     visible: false,
     dismissed: false,
-    collapsed: false,
+    manualOpen: false,
+    controlsVisible: false,
+    hovered: false,
+    focused: false,
     active: false,
     state: 'idle',
+    lastOutcome: '',
     app: '',
     windowTitle: '',
     step: '',
@@ -43,7 +49,6 @@
   };
   let hudPollTimer = null;
   let lastHudImgSrc = '';
-  let lastHudApprovalSig = '';
 
   async function submitComputerApproval(token, decision, extraConfirmed = false) {
     try {
@@ -82,40 +87,45 @@
     return lbl && lbl !== actText ? `${actText} · ${lbl.slice(0, 18)}` : actText;
   }
 
+  function syncShareImageAvailability() {
+    if (typeof document === 'undefined') return;
+    const share = document.getElementById('cuShareImage');
+    const wrap = document.getElementById('cuShareImageWrap') || share?.closest?.('label');
+    const textEl = document.getElementById('cuShareImageText');
+    if (!share) return;
+    const prov = String(typeof selectedProvider === 'string' ? selectedProvider : (document.getElementById('providerSelect')?.value || '')).trim().toLowerCase();
+    const supported = !prov || IMAGE_PROVIDERS.has(prov);
+    const zh = isZh();
+    share.disabled = !supported;
+    if (!supported) share.checked = false;
+    wrap?.classList?.toggle?.('is-disabled', !supported);
+    if (textEl) {
+      textEl.textContent = supported
+        ? (zh ? '下次桌面任务允许发送目标窗口脱敏截图给模型' : 'Allow sharing redacted target-window screenshots on next desktop task')
+        : (zh ? '当前模型通道不支持图片输入（仅本机预览）' : 'Current model channel does not accept images (local preview only)');
+    }
+  }
+
   function syncNativeHud() {
     if (typeof window === 'undefined' || typeof window.ccodeNative?.updateComputerHud !== 'function') return;
-    const zh = isZh();
     const stKey = hudState.emergencyStopped ? 'emergency_stopped' : (hudState.state || 'idle');
-    const meta = STATE_META[stKey] || STATE_META.idle;
-    let stateLabel = zh ? meta.zh : meta.en;
-    if (stKey === 'running' && !hudState.active) {
-      stateLabel = zh ? '已就绪' : 'Ready';
-    }
     try {
-      const topAp = Array.isArray(hudState.pendingApprovals) && hudState.pendingApprovals.length
-        ? hudState.pendingApprovals[0]
-        : null;
       window.ccodeNative.updateComputerHud({
         visible: !!hudState.visible,
         active: !!hudState.active,
-        collapsed: !!hudState.collapsed,
+        minimal: true,
         state: stKey,
-        stateLabel: topAp ? (zh ? '待审批' : 'Approval') : stateLabel,
         app: hudState.app || 'Computer Use',
         windowTitle: hudState.windowTitle || '',
-        step: hudState.step || '',
         previewUrl: hudState.previewUrl || '',
         previewTs: hudState.previewTs || 0,
         previewWidth: hudState.previewW || 0,
         previewHeight: hudState.previewH || 0,
-        cursor: hudState.cursor ? { ...hudState.cursor } : null,
-        pendingApproval: topAp ? {
-          token: String(topAp.token || ''),
-          action: String(topAp.action || ''),
-          scope: String(topAp.scope || ''),
-          purpose: String(topAp.purpose || ''),
-          requiresExtraConfirm: !!topAp.requires_extra_confirm,
-          allowSessionScope: !!topAp.allow_session_scope,
+        cursor: hudState.cursor ? {
+          rel_x: hudState.cursor.rel_x,
+          rel_y: hudState.cursor.rel_y,
+          action: hudState.cursor.action,
+          seq: hudState.cursor.seq,
         } : null,
         conversationId: activeCid(),
         emergencyStopped: !!hudState.emergencyStopped,
@@ -123,7 +133,6 @@
     } catch {}
   }
 
-  let wasBusy = false, collapseTimer = null;
   function clampHud(hud) {
     if (!hud || hud.hidden || !hud.getBoundingClientRect) return;
     const sidebar = document.getElementById('sidebar')?.getBoundingClientRect?.();
@@ -138,70 +147,49 @@
     }
   }
 
-  function renderFloatingHud() {
-    const busy = Boolean(hudState.active || hudState.pendingApprovals?.length);
-    if (busy && !wasBusy) hudState.collapsed = false;
-    if (busy || !hudState.visible) globalThis.clearTimeout?.(collapseTimer);
-    else if (wasBusy) {
-      collapseTimer = globalThis.setTimeout?.(() => {
-        if (!hudState.active && !hudState.pendingApprovals?.length && hudState.visible) {
-          hudState.collapsed = true;
-          renderFloatingHud();
-        }
-      }, 5000);
+  function syncHudControlsVisibility() {
+    if (typeof document === 'undefined') return;
+    const hud = document.getElementById('cuFloatingHud');
+    const controls = document.getElementById('cuHudControls');
+    const show = Boolean(hudState.visible && (hudState.hovered || hudState.focused));
+    hudState.controlsVisible = show;
+    if (hud) {
+      if (hud.dataset) hud.dataset.controls = show ? 'visible' : 'hidden';
+      hud.classList?.toggle?.('is-controls-visible', show);
     }
-    wasBusy = busy;
+    if (controls) controls.hidden = !show;
+  }
+
+  function renderFloatingHud() {
     syncNativeHud();
     if (typeof document === 'undefined') return;
     const hud = document.getElementById('cuFloatingHud');
     if (!hud) return;
     const delegatedToNative = typeof window !== 'undefined' && !!window.ccodeNative?.hasNativeComputerHud;
     hud.hidden = delegatedToNative || !hudState.visible;
-    hud.classList?.toggle?.('is-collapsed', !!hudState.collapsed);
-    if (delegatedToNative || !hudState.visible) return;
+    if (delegatedToNative || !hudState.visible) {
+      hudState.hovered = false;
+      hudState.focused = false;
+      hudState.controlsVisible = false;
+      syncHudControlsVisibility();
+      return;
+    }
     window.requestAnimationFrame?.(() => clampHud(hud));
 
     const zh = isZh();
     const stKey = hudState.emergencyStopped ? 'emergency_stopped' : (hudState.state || 'idle');
-    const meta = STATE_META[stKey] || STATE_META.idle;
-    const dot = document.getElementById('cuHudDot');
-    const appEl = document.getElementById('cuHudApp');
-    const stateEl = document.getElementById('cuHudState');
     const imgEl = document.getElementById('cuHudImg');
     const emptyEl = document.getElementById('cuHudEmpty');
-    const emptyText = document.getElementById('cuHudEmptyText');
-    const resEl = document.getElementById('cuHudRes');
-    const coordEl = document.getElementById('cuHudCoord');
-    const pickerWrap = document.getElementById('cuHudPickerWrap');
-    const hudPicker = document.getElementById('cuHudWindowPicker');
-    const hudApproval = document.getElementById('cuHudApproval');
-    const stepEl = document.getElementById('cuHudStep');
     const cursorEl = document.getElementById('cuHudCursor');
     const rippleEl = document.getElementById('cuHudRipple');
-    const cursorTag = document.getElementById('cuHudCursorTag');
     const pauseBtn = document.getElementById('cuHudPauseBtn');
-    const emergBtn = document.getElementById('cuHudEmergencyBtn');
+    const takeoverBtn = document.getElementById('cuHudTakeoverBtn');
+    const stopBtn = document.getElementById('cuHudEmergencyBtn');
 
-    if (dot) dot.className = 'cu-hud-dot' + (meta.cls ? ' ' + meta.cls : (hudState.active ? ' is-running' : ''));
-    if (stateEl) {
-      stateEl.className = 'cu-hud-state' + (meta.cls ? ' ' + meta.cls : (hudState.active ? ' is-running' : ''));
-      stateEl.textContent = (stKey === 'running' && !hudState.active)
-        ? (zh ? '已就绪' : 'Ready')
-        : (zh ? meta.zh : meta.en);
-    }
-    if (appEl) {
-      appEl.textContent = hudState.app
-        ? (hudState.windowTitle ? `${hudState.app} · ${hudState.windowTitle}` : hudState.app)
-        : 'Computer Use';
-      appEl.title = appEl.textContent;
-    }
-    if (stepEl) {
-      const stepMsg = hudState.step || (hudState.active
-        ? (zh ? '正在操控桌面…' : 'Operating desktop…')
-        : (zh ? '已连接到桌面画面' : 'Connected to desktop view'));
-      stepEl.textContent = stepMsg;
-      stepEl.title = stepMsg;
-    }
+    hud.setAttribute?.('aria-label', hudState.app
+      ? (zh ? `${hudState.app} 窗口预览` : `${hudState.app} window preview`)
+      : (zh ? 'Computer Use 窗口预览' : 'Computer Use window preview'));
+
     if (imgEl && emptyEl) {
       if (hudState.previewUrl) {
         const nextSrc = hudState.previewUrl.startsWith('data:')
@@ -220,17 +208,6 @@
       } else {
         imgEl.hidden = true;
         emptyEl.hidden = false;
-        if (emptyText) {
-          emptyText.textContent = hudState.step || (zh ? '正在定位并获取窗口画面…' : 'Locating window preview…');
-        }
-      }
-    }
-    if (resEl) {
-      if (hudState.previewW > 0 && hudState.previewH > 0) {
-        resEl.hidden = false;
-        resEl.textContent = `${hudState.previewW}×${hudState.previewH}${hudState.active ? ' · LIVE' : ''}`;
-      } else {
-        resEl.hidden = true;
       }
     }
     if (cursorEl) {
@@ -243,19 +220,6 @@
           cursorEl.style.left = `${leftPct.toFixed(1)}%`;
           cursorEl.style.top = `${topPct.toFixed(1)}%`;
         }
-        if (cursorTag) {
-          const tag = formatCursorTag(cur);
-          cursorTag.textContent = tag;
-          cursorTag.hidden = !tag;
-        }
-        if (coordEl) {
-          if (typeof cur.x === 'number' && typeof cur.y === 'number') {
-            coordEl.hidden = false;
-            coordEl.textContent = `${Math.round(cur.x)}, ${Math.round(cur.y)}`;
-          } else {
-            coordEl.hidden = true;
-          }
-        }
         const seq = Number(cur.seq || 0);
         if (rippleEl && seq > 0 && seq !== hudState.lastRippleSeq) {
           hudState.lastRippleSeq = seq;
@@ -267,83 +231,6 @@
         }
       } else {
         cursorEl.hidden = true;
-        if (coordEl) coordEl.hidden = true;
-      }
-    }
-    const pendingList = Array.isArray(hudState.pendingApprovals) ? hudState.pendingApprovals : [];
-    if (dot && pendingList.length && !hudState.emergencyStopped) {
-      dot.className = 'cu-hud-dot is-warn';
-    }
-    if (stateEl && pendingList.length && !hudState.emergencyStopped) {
-      stateEl.className = 'cu-hud-state is-warn';
-      stateEl.textContent = zh ? '待审批' : 'Approval';
-    }
-    if (hudApproval) {
-      if (!pendingList.length) {
-        hudApproval.hidden = true;
-        if (lastHudApprovalSig) {
-          hudApproval.innerHTML = '';
-          lastHudApprovalSig = '';
-        }
-      } else {
-        const card = pendingList[0];
-        const sig = `${card.token || ''}:${card.action || ''}:${card.purpose || ''}`;
-        hudApproval.hidden = false;
-        if (sig !== lastHudApprovalSig) {
-          lastHudApprovalSig = sig;
-          const pt = card.visual_target;
-          const isVisual = card.action === 'visual_click';
-          const markerHtml = isVisual && /^[a-f0-9]{14}$/.test(pt?.shot_id) &&
-            [pt.x, pt.y].every(n => Number.isInteger(n) && n > 0 && n < 1000)
-            ? `<div class="cu-visual-target"><img alt="${zh ? '待确认点击位置' : 'Proposed click'}" src="/api/computer/screenshots/${pt.shot_id}">` +
-              `<i style="left:${pt.x / 10}%;top:${pt.y / 10}%" aria-hidden="true"></i></div>`
-            : '';
-          const extraHtml = card.requires_extra_confirm
-            ? `<label class="cu-ap-extra"><input type="checkbox" class="cu-hud-extra-cb" data-token="${escapeHtml(card.token)}"><span>${escapeHtml(zh ? '确认高风险操作' : 'Confirm high-risk action')}</span></label>`
-            : '';
-          const sessBtn = card.allow_session_scope
-            ? `<button type="button" class="cu-hud-act" data-hud-decision="allow_session" data-token="${escapeHtml(card.token)}">${zh ? '本次会话' : 'Session'}</button>`
-            : '';
-          hudApproval.innerHTML =
-            `<div class="cu-hud-ap-hdr"><strong>${escapeHtml(card.action)}</strong><span>${escapeHtml(card.scope || '')}</span></div>` +
-            `<div class="cu-hud-ap-purpose">${escapeHtml(card.purpose || '')}</div>` +
-            markerHtml +
-            extraHtml +
-            `<div class="cu-hud-ap-btns">` +
-            `<button type="button" class="cu-hud-act is-danger" data-hud-decision="deny" data-token="${escapeHtml(card.token)}">${zh ? '拒绝' : 'Deny'}</button>` +
-            `<button type="button" class="cu-hud-act is-primary" data-hud-decision="allow_once" data-token="${escapeHtml(card.token)}"${isVisual ? ' disabled' : ''}>${zh ? '允许一次' : 'Allow'}</button>` +
-            sessBtn +
-            `</div>`;
-          hudApproval.querySelectorAll('.cu-visual-target img').forEach(img => {
-            const enable = () => {
-              const btn = hudApproval.querySelector('[data-hud-decision="allow_once"]');
-              if (btn && img.naturalWidth > 0) btn.disabled = false;
-            };
-            if (img.complete) enable();
-            else img.addEventListener('load', enable, { once: true });
-          });
-          hudApproval.querySelectorAll('[data-hud-decision]').forEach(btn => {
-            btn.addEventListener('click', () => {
-              const tok = btn.dataset.token;
-              const dec = btn.dataset.hudDecision;
-              const cb = hudApproval.querySelector(`.cu-hud-extra-cb[data-token="${tok}"]`);
-              void submitComputerApproval(tok, dec, cb ? !!cb.checked : false);
-            });
-          });
-        }
-      }
-    }
-    if (pickerWrap && hudPicker) {
-      const showQuickPicker = !hudState.app && !pendingList.length && Array.isArray(hudState.windows) && hudState.windows.length > 0;
-      pickerWrap.hidden = !showQuickPicker;
-      if (showQuickPicker) {
-        const curVal = hudPicker.value || '';
-        hudPicker.innerHTML = `<option value="">${escapeHtml(zh ? '选择要操控的窗口…' : 'Select window…')}</option>` +
-          hudState.windows.slice(0, 30).map(w => {
-            const lbl = `${w.app || 'App'}${w.title ? ' — ' + w.title.slice(0, 28) : ''}`;
-            return `<option value="${w.hwnd}">${escapeHtml(lbl)}</option>`;
-          }).join('');
-        if (curVal) hudPicker.value = curVal;
       }
     }
     if (pauseBtn) {
@@ -351,10 +238,14 @@
       pauseBtn.textContent = isPaused ? (zh ? '恢复' : 'Resume') : (zh ? '暂停' : 'Pause');
       pauseBtn.dataset.action = isPaused ? 'resume' : 'pause';
     }
-    if (emergBtn) {
-      emergBtn.textContent = hudState.emergencyStopped ? (zh ? '解除' : 'Reset') : (zh ? '急停' : 'Stop');
-      emergBtn.dataset.stopped = String(!!hudState.emergencyStopped);
+    if (takeoverBtn) {
+      takeoverBtn.textContent = zh ? '接管' : 'Take over';
     }
+    if (stopBtn) {
+      stopBtn.textContent = hudState.emergencyStopped ? (zh ? '解除' : 'Reset') : (zh ? '停止' : 'Stop');
+      stopBtn.dataset.stopped = String(!!hudState.emergencyStopped);
+    }
+    syncHudControlsVisibility();
   }
 
   function startHudPolling() {
@@ -375,8 +266,9 @@
     hudPollTimer = null;
   }
 
-  function showFloatingHud(force = false) {
+  function showFloatingHud(force = false, { manual = false } = {}) {
     if (force) hudState.dismissed = false;
+    if (manual) hudState.manualOpen = true;
     if (hudState.dismissed && !force) return;
     hudState.visible = true;
     renderFloatingHud();
@@ -384,14 +276,18 @@
 
   function hideFloatingHud(userDismissed = true) {
     hudState.visible = false;
+    hudState.manualOpen = false;
+    hudState.hovered = false;
+    hudState.focused = false;
+    hudState.controlsVisible = false;
     if (userDismissed) hudState.dismissed = true;
     renderFloatingHud();
   }
 
-  function bindHudDrag() {
+  function bindHudInteractions() {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const hud = document.getElementById('cuFloatingHud');
-    const handle = document.getElementById('cuHudDragHandle');
+    const handle = document.getElementById('cuHudStage') || hud;
     if (!hud || !handle) return;
     window.addEventListener?.('resize', () => clampHud(hud));
     if (window.ResizeObserver) {
@@ -400,6 +296,33 @@
       if (sidebar) observer.observe(sidebar);
       observer.observe(hud);
     }
+    hud.addEventListener('mouseenter', () => {
+      hudState.hovered = true;
+      syncHudControlsVisibility();
+    });
+    hud.addEventListener('mouseleave', () => {
+      hudState.hovered = false;
+      syncHudControlsVisibility();
+    });
+    hud.addEventListener('focusin', () => {
+      hudState.focused = true;
+      syncHudControlsVisibility();
+    });
+    hud.addEventListener('focusout', (ev) => {
+      const next = ev?.relatedTarget;
+      if (!next || !hud.contains?.(next)) {
+        hudState.focused = false;
+        syncHudControlsVisibility();
+      }
+    });
+    hud.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey) {
+        hudState.hovered = false;
+        hudState.focused = false;
+        syncHudControlsVisibility();
+        hud.blur?.();
+      }
+    });
     handle.addEventListener('dblclick', ev => {
       if (ev.target?.closest?.('button')) return;
       for (const prop of ['left','top','right','bottom']) hud.style[prop] = '';
@@ -424,8 +347,8 @@
     });
     handle.addEventListener('pointermove', (ev) => {
       if (!dragging) return;
-      const w = hud.offsetWidth || 320;
-      const h = hud.offsetHeight || 220;
+      const w = hud.offsetWidth || 312;
+      const h = hud.offsetHeight || 195;
       const maxX = Math.max(8, (window.innerWidth || 1280) - w - 8);
       const maxY = Math.max(8, (window.innerHeight || 800) - h - 8);
       const nextX = Math.max(8, Math.min(maxX, origLeft + (ev.clientX - startX)));
@@ -454,6 +377,7 @@
     const emergBtn = document.getElementById('cuEmergencyBtn');
     const picker = document.getElementById('cuWindowPicker');
     const tabBadge = document.getElementById('rbTabComputerCount');
+    syncShareImageAvailability();
     if (!stateBadge) return;
 
     const zh = isZh();
@@ -463,7 +387,15 @@
     stateBadge.className = 'cu-state-badge' + (meta.cls ? ' ' + meta.cls : '');
     stateBadge.textContent = zh ? meta.zh : meta.en;
     if (stKey === 'running' && sess.task_active === false) {
-      stateBadge.textContent = zh ? '已授权 · 待命' : 'Authorized · Ready';
+      if (hudState.lastOutcome === 'failed') {
+        stateBadge.className = 'cu-state-badge is-err';
+        stateBadge.textContent = zh ? '任务未完成' : 'Incomplete';
+      } else if (hudState.lastOutcome === 'cancelled') {
+        stateBadge.className = 'cu-state-badge is-warn';
+        stateBadge.textContent = zh ? '已停止' : 'Stopped';
+      } else {
+        stateBadge.textContent = zh ? '已授权 · 待命' : 'Authorized · Ready';
+      }
     }
 
     if (appLabel) {
@@ -544,11 +476,6 @@
     else if (stKey === 'idle' && !hudState.active) hudState.cursor = null;
     if (Array.isArray(status?.pending_approvals)) {
       hudState.pendingApprovals = status.pending_approvals;
-      if (hudState.pendingApprovals.length) {
-        hudState.collapsed = false;
-        hudState.dismissed = false;
-        hudState.visible = true;
-      }
     }
     if (Array.isArray(windowsList)) {
       hudState.windows = windowsList;
@@ -558,6 +485,7 @@
       startHudPolling();
     } else if (!hudState.active) {
       stopHudPolling();
+      if (!hudState.manualOpen) hudState.visible = false;
     }
     renderFloatingHud();
 
@@ -724,6 +652,31 @@
     return !!(ev.metaKey || ev.ctrlKey);
   }
 
+  async function triggerTakeover() {
+    await fetch('/api/computer/takeover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: activeCid() }),
+    }).catch(() => {});
+    if (typeof toast === 'function') {
+      toast(isZh() ? '已切换为手动接管，自动桌面操作已暂停' : 'Manual takeover active; desktop automation paused', 'inf');
+    }
+    await refreshComputerPanel(false);
+  }
+
+  async function stopComputerSession() {
+    stopHudPolling();
+    hudState.active = false;
+    hudState.lastOutcome = 'cancelled';
+    await fetch('/api/computer/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: activeCid() }),
+    }).catch(() => {});
+    hideFloatingHud(false);
+    await refreshComputerPanel(false);
+  }
+
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', (ev) => {
       if (isEmergencyStopKey(ev)) {
@@ -734,7 +687,8 @@
     }, true);
 
     document.addEventListener('DOMContentLoaded', () => {
-      bindHudDrag();
+      bindHudInteractions();
+      syncShareImageAvailability();
       const requestPreview = async () => {
         try {
           const r = await fetch('/api/computer/preview', {
@@ -764,14 +718,6 @@
           if (typeof toast === 'function') toast(e.message, 'err');
         }
       };
-      const triggerTakeover = async () => {
-        await fetch('/api/computer/takeover', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ conversation_id: activeCid() }),
-        }).catch(() => {});
-        await refreshComputerPanel(false);
-      };
       const handleEmergencyClick = async (btnEl, srcLabel) => {
         if (btnEl?.dataset?.stopped === 'true') {
           await fetch('/api/computer/emergency-stop/reset', { method: 'POST' }).catch(() => {});
@@ -798,7 +744,7 @@
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(d.detail || '授权失败');
-          showFloatingHud(true);
+          hudState.lastOutcome = '';
           await refreshComputerPanel(false);
         } catch (e) {
           if (typeof toast === 'function') toast(e.message, 'err');
@@ -808,47 +754,15 @@
       document.getElementById('cuHudToggleBtn')?.addEventListener('click', () => {
         if (hudState.visible) hideFloatingHud(true);
         else {
-          showFloatingHud(true);
+          showFloatingHud(true, { manual: true });
           void refreshComputerPanel(false);
         }
       });
       document.getElementById('cuPauseBtn')?.addEventListener('click', (ev) => void togglePause(ev.currentTarget));
       document.getElementById('cuTakeoverBtn')?.addEventListener('click', () => void triggerTakeover());
-      document.getElementById('cuStopBtn')?.addEventListener('click', async () => {
-        stopHudPolling();
-        hudState.active = false;
-        await fetch('/api/computer/stop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ conversation_id: activeCid() }),
-        }).catch(() => {});
-        hideFloatingHud(false);
-        await refreshComputerPanel(false);
-      });
+      document.getElementById('cuStopBtn')?.addEventListener('click', () => void stopComputerSession());
       document.getElementById('cuEmergencyBtn')?.addEventListener('click', (ev) => void handleEmergencyClick(ev.currentTarget, '点击右侧 Computer 面板紧急停止按钮'));
 
-      // Floating Mini-Window HUD controls
-      document.getElementById('cuHudAuthorizeBtn')?.addEventListener('click', async () => {
-        const picker = document.getElementById('cuHudWindowPicker');
-        const hwnd = Number(picker?.value || 0);
-        if (!hwnd) {
-          if (typeof toast === 'function') toast(isZh() ? '请先在下拉框中选择一个窗口' : 'Select a window first', 'inf');
-          return;
-        }
-        if (typeof ensureConversationId === 'function') ensureConversationId();
-        try {
-          const r = await fetch('/api/computer/authorize', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ conversation_id: activeCid(), hwnd, purpose: '悬浮小窗快捷授权窗口' }),
-          });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(d.detail || '授权失败');
-          await refreshComputerPanel(false);
-        } catch (e) {
-          if (typeof toast === 'function') toast(e.message, 'err');
-        }
-      });
       document.getElementById('cuQuickPrompts')?.addEventListener('click', (ev) => {
         const chip = ev.target.closest?.('[data-cu-prompt]');
         if (!chip) return;
@@ -860,20 +774,17 @@
         input.focus();
         document.getElementById('sendBtn')?.click();
       });
-      document.getElementById('cuHudCollapseBtn')?.addEventListener('click', () => {
-        globalThis.clearTimeout?.(collapseTimer);
-        hudState.collapsed = !hudState.collapsed;
-        renderFloatingHud();
-      });
-      document.getElementById('cuHudPanelBtn')?.addEventListener('click', () => {
-        globalThis.ccodeShowComputer?.();
-        void refreshComputerPanel(false);
-      });
-      document.getElementById('cuHudCloseBtn')?.addEventListener('click', () => hideFloatingHud(true));
-      document.getElementById('cuHudRefreshBtn')?.addEventListener('click', () => void requestPreview());
+      // Floating HUD hover/focus minimal controls (Pause / Takeover / Stop)
       document.getElementById('cuHudPauseBtn')?.addEventListener('click', (ev) => void togglePause(ev.currentTarget));
       document.getElementById('cuHudTakeoverBtn')?.addEventListener('click', () => void triggerTakeover());
-      document.getElementById('cuHudEmergencyBtn')?.addEventListener('click', (ev) => void handleEmergencyClick(ev.currentTarget, '点击悬浮小窗紧急停止按钮'));
+      document.getElementById('cuHudEmergencyBtn')?.addEventListener('click', async (ev) => {
+        if (ev.currentTarget?.dataset?.stopped === 'true') {
+          await fetch('/api/computer/emergency-stop/reset', { method: 'POST' }).catch(() => {});
+          await refreshComputerPanel(false);
+        } else {
+          await stopComputerSession();
+        }
+      });
     });
   }
 
@@ -890,7 +801,12 @@
     stopHudPolling();
     hudState.active = false;
     hudState.visible = false;
+    hudState.manualOpen = false;
     hudState.dismissed = false;
+    hudState.hovered = false;
+    hudState.focused = false;
+    hudState.controlsVisible = false;
+    hudState.lastOutcome = '';
     hudState.app = '';
     hudState.windowTitle = '';
     hudState.step = '';
@@ -901,7 +817,6 @@
     hudState.cursor = null;
     hudState.pendingApprovals = [];
     lastHudImgSrc = '';
-    lastHudApprovalSig = '';
     const share = document.getElementById('cuShareImage');
     const label = document.getElementById('cuTaskStatus');
     const picker = document.getElementById('cuWindowPicker');
@@ -917,12 +832,13 @@
     if (activeCid() !== cid) return;
     const label = document.getElementById('cuTaskStatus');
     const share = document.getElementById('cuShareImage');
-    if (label) label.textContent = event.summary;
+    if (label && event.summary) label.textContent = event.summary;
     if (share) share.checked = false;
 
     const phase = String(event.phase || '');
     if (['auto_mode', 'launch', 'authorize', 'observe'].includes(phase)) {
       hudState.dismissed = false;
+      hudState.lastOutcome = '';
     }
     hudState.step = event.summary || hudState.step;
     if (event.app) hudState.app = event.app;
@@ -937,21 +853,27 @@
     if (event.cursor) hudState.cursor = event.cursor;
     if (Array.isArray(event.pending_approvals)) {
       hudState.pendingApprovals = event.pending_approvals;
-      if (hudState.pendingApprovals.length) {
-        hudState.collapsed = false;
-        hudState.dismissed = false;
-      }
     }
 
     if (phase === 'end') {
       hudState.active = false;
+      hudState.manualOpen = false;
+      hudState.visible = false;
+      hudState.hovered = false;
+      hudState.focused = false;
+      hudState.controlsVisible = false;
       hudState.pendingApprovals = [];
+      const failedOrCancelled = event.ok === false || event.status === 'failed' || event.status === 'cancelled'
+        || event.outcome === 'failed' || event.outcome === 'cancelled';
+      hudState.lastOutcome = failedOrCancelled ? (event.status === 'cancelled' || event.outcome === 'cancelled' ? 'cancelled' : 'failed') : 'completed';
       stopHudPolling();
-      if (!hudState.dismissed && (hudState.previewUrl || hudState.app)) hudState.visible = true;
       renderFloatingHud();
       void refreshComputerPanel(false);
     } else {
       hudState.active = true;
+      if (phase === 'approval' || (Array.isArray(event.pending_approvals) && event.pending_approvals.length)) {
+        globalThis.ccodeShowComputer?.();
+      }
       if (!hudState.dismissed) {
         hudState.visible = true;
         startHudPolling();
@@ -964,11 +886,13 @@
       }
     }
   };
-  globalThis.ccodeComputerHudShow = () => showFloatingHud(true);
+  globalThis.ccodeComputerHudShow = () => showFloatingHud(true, { manual: true });
   globalThis.ccodeComputerHudHide = () => hideFloatingHud(true);
   globalThis.ccodeComputerHudState = () => ({ ...hudState, cursor: hudState.cursor ? { ...hudState.cursor } : null });
   globalThis.ccodeRenderComputerPanel = renderComputerPanel;
   globalThis.ccodeRefreshComputerPanel = refreshComputerPanel;
+  globalThis.ccodeComputerTakeover = triggerTakeover;
+  globalThis.ccodeComputerSyncShareCapability = syncShareImageAvailability;
   globalThis.ccodeComputerEmergencyStop = triggerEmergencyStop;
   globalThis.ccodeIsEmergencyStopKey = isEmergencyStopKey;
 })();

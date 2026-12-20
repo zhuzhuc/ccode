@@ -145,6 +145,47 @@ class ApprovalGate:
         self._pending[card.token] = card
         return card
 
+    def create_task_token(
+        self,
+        *,
+        conversation_id: str,
+        action: str,
+        scope: str,
+        purpose: str,
+        data_destination: str,
+        target: str = "",
+        timeout_s: float | None = None,
+        visual_target: dict[str, Any] | None = None,
+    ) -> ComputerApprovalCard:
+        """Create a single-use automatic token already in allowed_once state for task-scoped standard actions.
+
+        Never enters pending state, cannot bypass high-risk or handoff checks, and cannot be reused.
+        """
+        risk = classify_action_risk(action, target, purpose)
+        if risk["handoff_to_user"] or risk["risk_level"] != "standard":
+            raise PermissionError(risk["reason"])
+        now = time.time()
+        card = ComputerApprovalCard(
+            token=uuid.uuid4().hex[:14],
+            conversation_id=conversation_id,
+            action=action,
+            scope=scope,
+            purpose=purpose or f"执行 {action}",
+            data_destination=data_destination or "仅本机已授权应用（不上传外部服务）",
+            risk_level=risk["risk_level"],
+            requires_extra_confirm=False,
+            automatic=True,
+            visual_target=visual_target,
+            allow_session_scope=False,
+            target=target,
+            status="allowed_once",
+            created_at=now,
+            expires_at=now + (timeout_s if timeout_s is not None else self.default_timeout_s),
+            resolved_at=now,
+        )
+        self._pending[card.token] = card
+        return card
+
     def resolve(
         self,
         token: str,

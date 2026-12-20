@@ -1618,7 +1618,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     const reqInit = {
       method:'POST', headers:{'Content-Type':'application/json',...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {})},
       body:JSON.stringify({message:msg, model, provider:selectedProvider, clear_replies:window.ccodeClearReplies?.() ?? true,
-        computer_images: effectiveMode === 'agent' && getSandboxMode() === 'computer_use' && !!$('cuShareImage')?.checked,
+        computer_images: effectiveMode === 'agent' && ['computer_use', 'workspace', 'office'].includes(getSandboxMode()) && !$('cuShareImage')?.disabled && !!$('cuShareImage')?.checked,
         browser_open: !!window.ccodeIsBrowserOpen?.(),
         context_share: window.CcodeLongform?.consumeSharing?.(cid) || 'private',
         ollama_url:getBaseUrl(), api_key:['codex','antigravity','claude'].includes(selectedProvider) ? '' : $('apiKey').value, conversation_id:cid,
@@ -1715,7 +1715,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
-        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq});
+        view.answer(event.response || (lang === 'zh' ? '没有收到回复，请重试。' : 'No response received. Please retry.'), {mode:event.mode || effectiveMode, status:event.status, directory:event.directory, verification:event.verification, changes:event.changes, taskId:event.task_id, telemetry:event.telemetry, historySeq:event.history_seq, userSeq:event.user_seq, computerRecovery:event.computer_recovery || null});
         window.ccodeRefreshRuntimeCapabilities?.();
         // Display the final answer before updating optional usage widgets.
         if (event.local_only) return;

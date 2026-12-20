@@ -510,52 +510,20 @@ final class ComputerHudPanelController {
         if panel == nil {
             let view = ComputerHudView(
                 model: model,
-                onToggleCollapse: { [weak self] in
-                    guard let self else { return }
-                    self.model.collapsed.toggle()
-                    self.resizePanelForState()
-                },
-                onOpenRightPanel: {
-                    NSApp.activate(ignoringOtherApps: true)
-                    WebViewHub.shared.webView?.window?.makeKeyAndOrderFront(nil)
-                    WebViewHub.shared.evaluate("window.ccodeShowComputer?.(); window.ccodeRefreshComputerPanel?.(false);")
-                },
-                onClose: { [weak self] in
-                    self?.model.visible = false
-                    self?.panel?.orderOut(nil)
-                    WebViewHub.shared.evaluate("window.ccodeComputerHudHide?.();")
-                },
-                onRefresh: { [weak self] in self?.postComputerAction("preview") },
                 onTogglePause: { [weak self] in
                     guard let self else { return }
                     self.postComputerAction(self.model.isPaused ? "resume" : "pause")
                 },
                 onTakeover: { [weak self] in self?.postComputerAction("takeover") },
-                onEmergency: { [weak self] in
+                onStop: { [weak self] in
                     guard let self else { return }
                     if self.model.emergencyStopped {
                         self.postComputerAction("emergency-stop/reset")
                     } else {
-                        self.postComputerAction("emergency-stop", extra: ["reason": "点击原生悬浮小窗急停按钮"])
+                        self.model.visible = false
+                        self.panel?.orderOut(nil)
+                        self.postComputerAction("stop")
                     }
-                },
-                onApprovalDecision: { [weak self] decision in
-                    guard let self else { return }
-                    let token = self.model.approvalToken
-                    guard !token.isEmpty else { return }
-                    if decision != "deny" && (self.model.approvalHighRisk || self.model.approvalAction == "visual_click") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        WebViewHub.shared.webView?.window?.makeKeyAndOrderFront(nil)
-                        WebViewHub.shared.evaluate("window.ccodeShowComputer?.(); window.ccodeRefreshComputerPanel?.(false);")
-                        return
-                    }
-                    self.model.approvalToken = ""
-                    self.resizePanelForState()
-                    self.postComputerAction("approval", extra: [
-                        "token": token,
-                        "decision": decision,
-                        "extra_confirmed": false
-                    ])
                 }
             )
             let hosting = NSHostingView(rootView: view)
@@ -563,7 +531,7 @@ final class ComputerHudPanelController {
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
             self.hostingView = hosting
 
-            let size = NSSize(width: 328, height: 274)
+            let size = NSSize(width: 312, height: 196)
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let origin = NSPoint(x: screenFrame.maxX - size.width - 20, y: screenFrame.minY + 24)
             let p = NSPanel(
@@ -590,8 +558,7 @@ final class ComputerHudPanelController {
 
     private func resizePanelForState() {
         guard let panel else { return }
-        let targetHeight: CGFloat = model.collapsed ? 46 : (model.hasPendingApproval ? 360 : 274)
-        let targetSize = model.collapsed ? NSSize(width: 260, height: targetHeight) : NSSize(width: 328, height: targetHeight)
+        let targetSize = NSSize(width: 312, height: 196)
         var frame = panel.frame
         if abs(frame.width - targetSize.width) > 1 || abs(frame.height - targetSize.height) > 1 {
             let topY = frame.maxY
@@ -711,224 +678,85 @@ private struct CursorRingPulseView: View {
 
 private struct ComputerHudView: View {
     @ObservedObject var model: ComputerHudModel
-    let onToggleCollapse: () -> Void
-    let onOpenRightPanel: () -> Void
-    let onClose: () -> Void
-    let onRefresh: () -> Void
     let onTogglePause: () -> Void
     let onTakeover: () -> Void
-    let onEmergency: () -> Void
-    let onApprovalDecision: (String) -> Void
-
-    private var statusColor: Color {
-        if model.emergencyStopped || model.state == "paused_window_closed" { return .red }
-        if model.hasPendingApproval || model.isPaused { return .orange }
-        if model.active || model.state == "running" { return .green }
-        return .secondary
-    }
+    let onStop: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            // Draggable header bar
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: statusColor.opacity(0.5), radius: 3)
-                Text(model.windowTitle.isEmpty ? model.appName : "\(model.appName) · \(model.windowTitle)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(model.stateLabel)
-                    .font(.system(size: 10, weight: .medium))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(statusColor.opacity(0.16), in: Capsule())
-                    .foregroundStyle(statusColor)
-                Spacer(minLength: 4)
-                Button(action: onToggleCollapse) {
-                    Image(systemName: model.collapsed ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 20)
+        GeometryReader { geo in
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(red: 0.05, green: 0.07, blue: 0.13))
+                if let img = model.previewImage {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
                 }
-                .buttonStyle(.plain)
-                .help("折叠/展开画面")
-                Button(action: onOpenRightPanel) {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain)
-                .help("打开主窗口 Computer 面板")
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.plain)
-                .help("隐藏悬浮小窗")
-            }
-            .padding(.horizontal, 2)
 
-            if !model.collapsed {
-                // Live Preview Stage + Animated AI Pointer + Ripple
-                GeometryReader { geo in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(red: 0.05, green: 0.07, blue: 0.13))
-                        if let img = model.previewImage {
-                            Image(nsImage: img)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: geo.size.width, height: geo.size.height)
-                        } else {
-                            VStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text(model.step.isEmpty ? "正在连接桌面画面…" : model.step)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.75))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 12)
-                            }
-                        }
-
-                        // Virtual AI Cursor Overlay
-                        if let rx = model.cursorRelX, let ry = model.cursorRelY {
-                            let px = max(10, min(geo.size.width - 10, geo.size.width * rx))
-                            let py = max(10, min(geo.size.height - 10, geo.size.height * ry))
-                            ZStack(alignment: .topLeading) {
-                                HudStageRipple(tick: model.cursorRippleTick)
-                                    .offset(x: -11, y: -11)
-                                Image(systemName: "cursorarrow")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .shadow(color: Color.blue.opacity(0.85), radius: 2)
-                                if !model.cursorTag.isEmpty {
-                                    Text(model.cursorTag)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.blue.opacity(0.92), in: Capsule())
-                                        .fixedSize()
-                                        .offset(x: 13, y: 12)
-                                }
-                            }
-                            .position(x: px + 6, y: py + 6)
-                            .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: rx)
-                            .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: ry)
-                        }
-
-                        // Resolution + LIVE pill (top-right) and screen coordinates (bottom-left)
-                        VStack {
-                            if model.previewWidth > 0 && model.previewHeight > 0 {
-                                HStack {
-                                    Spacer()
-                                    Text("\(model.previewWidth)×\(model.previewHeight)\(model.active ? " · LIVE" : "")")
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.black.opacity(0.62), in: Capsule())
-                                        .padding(6)
-                                }
-                            }
-                            Spacer()
-                            if let sx = model.cursorScreenX, let sy = model.cursorScreenY {
-                                HStack {
-                                    Text("\(sx), \(sy)")
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.86))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.black.opacity(0.62), in: Capsule())
-                                        .padding(6)
-                                    Spacer()
-                                }
-                            }
-                        }
+                // Minimal pointer + click ripple (no text bubble cluttering preview)
+                if let rx = model.cursorRelX, let ry = model.cursorRelY {
+                    let px = max(10, min(geo.size.width - 10, geo.size.width * rx))
+                    let py = max(10, min(geo.size.height - 10, geo.size.height * ry))
+                    ZStack(alignment: .topLeading) {
+                        HudStageRipple(tick: model.cursorRippleTick)
+                            .offset(x: -11, y: -11)
+                        Image(systemName: "cursorarrow")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .shadow(color: Color.blue.opacity(0.85), radius: 2)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                    )
+                    .position(x: px + 6, y: py + 6)
+                    .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: rx)
+                    .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: ry)
                 }
-                .frame(height: 178)
 
-                // Inline Pending Approval Banner (1-click allow/deny without switching windows)
-                if model.hasPendingApproval {
-                    VStack(alignment: .leading, spacing: 5) {
+                // Hover-only minimal controls (Pause / Takeover / Stop)
+                if isHovered {
+                    VStack {
+                        Spacer()
                         HStack(spacing: 6) {
-                            Text(model.approvalAction.uppercased())
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.orange)
-                            if !model.approvalScope.isEmpty {
-                                Text(model.approvalScope)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer(minLength: 0)
+                            hudButton(model.isPaused ? "恢复" : "暂停", action: onTogglePause)
+                            hudButton("接管", action: onTakeover)
+                            hudButton(model.emergencyStopped ? "解除" : "停止", danger: true, action: onStop)
                         }
-                        Text(model.approvalPurpose.isEmpty ? "请确认本次桌面操作" : model.approvalPurpose)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        HStack(spacing: 5) {
-                            hudButton("拒绝", danger: true) { onApprovalDecision("deny") }
-                            hudButton(
-                                (model.approvalHighRisk || model.approvalAction == "visual_click") ? "前往核对" : "允许一次",
-                                primary: true
-                            ) { onApprovalDecision("allow_once") }
-                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.76), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .padding(.bottom, 10)
                     }
-                    .padding(7)
-                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(Color.orange.opacity(0.32), lineWidth: 1)
-                    )
+                    .transition(.opacity)
                 }
-
-                // Live step line
-                Text(model.step.isEmpty ? "已连接到桌面画面" : model.step)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 2)
-
-                // Quick Control Bar
-                HStack(spacing: 5) {
-                    hudButton("刷新", action: onRefresh)
-                    hudButton(model.isPaused ? "恢复" : "暂停", action: onTogglePause)
-                    hudButton("接管", action: onTakeover)
-                    hudButton(model.emergencyStopped ? "解除" : "急停", danger: true, action: onEmergency)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    isHovered = hovering
                 }
             }
         }
-        .padding(9)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-        )
+        .frame(width: 312, height: 196)
     }
 
-    private func hudButton(_ title: String, danger: Bool = false, primary: Bool = false, action: @escaping () -> Void) -> some View {
+    private func hudButton(_ title: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: primary ? .semibold : .medium))
-                .frame(maxWidth: .infinity)
-                .frame(height: 25)
-                .foregroundStyle(danger ? Color.red : (primary ? Color.white : Color.primary))
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .foregroundStyle(danger ? Color(red: 1.0, green: 0.80, blue: 0.80) : Color.white)
                 .background(
-                    (danger ? Color.red.opacity(0.12) : (primary ? Color.accentColor : Color.primary.opacity(0.07))),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    (danger ? Color.red.opacity(0.28) : Color.white.opacity(0.12)),
+                    in: Capsule()
                 )
         }
         .buttonStyle(.plain)

@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=20261218-fix138">
-<link rel="stylesheet" href="/static/tokens.css?v=20261218-a23">
+<link rel="stylesheet" href="/static/tokens.css?v=20261220-cu13">
 <link rel="stylesheet" href="/static/settings.css?v=20261218-fix138">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=1">
@@ -523,7 +523,7 @@
             <button type="button" class="cu-qp-chip" data-cu-prompt="向下滚动当前窗口">向下滚动</button>
             <button type="button" class="cu-qp-chip" data-cu-prompt="@computer 测试图像通道" title="向当前模型发送一张随机数字测试图，不读取桌面">测试图像通道</button>
           </div>
-          <label class="cu-share"><input type="checkbox" id="cuShareImage"> 下次桌面任务申请发送脱敏截图给模型</label>
+          <label class="cu-share" id="cuShareImageWrap"><input type="checkbox" id="cuShareImage"> <span id="cuShareImageText">下次桌面任务允许发送目标窗口脱敏截图给模型</span></label>
           <div class="cu-win-row">
             <select id="cuWindowPicker" aria-label="选择要授权的窗口"><option value="">选择要授权的窗口…</option></select>
             <button type="button" class="cu-btn" id="cuRefreshWinsBtn" title="刷新窗口列表">刷新</button>
@@ -604,52 +604,23 @@
   <!-- Overlays must live INSIDE .app: the container sets `isolation: isolate`, so
        anything outside it paints above the whole subtree regardless of z-index. -->
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
-  <!-- Floating Live Computer Use Mini-Window (PiP HUD + Animated AI Cursor) -->
-  <section class="cu-hud" id="cuFloatingHud" role="region" aria-label="Computer Use 实时悬浮小窗" hidden>
-    <div class="cu-hud-hdr" id="cuHudDragHandle">
-      <div class="cu-hud-title-wrap">
-        <span class="cu-hud-dot" id="cuHudDot" aria-hidden="true"></span>
-        <span class="cu-hud-app" id="cuHudApp">Computer Use</span>
-        <span class="cu-hud-state" id="cuHudState">待命</span>
+  <!-- Floating Live Computer Use Mini-Window (Minimal target-window preview; hover/focus reveals 3 controls) -->
+  <section class="cu-hud" id="cuFloatingHud" role="region" aria-label="Computer Use 窗口预览" tabindex="0" data-controls="hidden" hidden>
+    <div class="cu-hud-stage" id="cuHudStage">
+      <img class="cu-hud-img" id="cuHudImg" alt="当前桌面操控画面" hidden>
+      <div class="cu-hud-empty" id="cuHudEmpty">
+        <span class="cu-hud-radar" aria-hidden="true"></span>
       </div>
-      <div class="cu-hud-win-btns">
-        <button type="button" class="cu-hud-ico-btn" id="cuHudCollapseBtn" title="折叠/展开画面" aria-label="折叠或展开悬浮小窗">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
-        </button>
-        <button type="button" class="cu-hud-ico-btn" id="cuHudPanelBtn" title="打开右侧 Computer 面板" aria-label="打开右侧 Computer 面板">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
-        </button>
-        <button type="button" class="cu-hud-ico-btn" id="cuHudCloseBtn" title="隐藏悬浮小窗" aria-label="隐藏悬浮小窗">&times;</button>
+      <div class="cu-hud-cursor" id="cuHudCursor" aria-hidden="true" hidden>
+        <span class="cu-hud-ripple" id="cuHudRipple"></span>
+        <svg class="cu-hud-cursor-svg" width="18" height="22" viewBox="0 0 18 22" fill="none">
+          <path d="M2 1.8L15.6 11.4L9.7 12.6L12.5 19.2L9.7 20.4L6.9 13.7L2.6 17.5V1.8Z" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
       </div>
-    </div>
-    <div class="cu-hud-body" id="cuHudBody">
-      <div class="cu-hud-stage" id="cuHudStage">
-        <img class="cu-hud-img" id="cuHudImg" alt="当前桌面操控画面" hidden>
-        <div class="cu-hud-empty" id="cuHudEmpty">
-          <span class="cu-hud-radar" aria-hidden="true"></span>
-          <span id="cuHudEmptyText">正在连接桌面画面…</span>
-        </div>
-        <div class="cu-hud-cursor" id="cuHudCursor" aria-hidden="true" hidden>
-          <span class="cu-hud-ripple" id="cuHudRipple"></span>
-          <svg class="cu-hud-cursor-svg" width="18" height="22" viewBox="0 0 18 22" fill="none">
-            <path d="M2 1.8L15.6 11.4L9.7 12.6L12.5 19.2L9.7 20.4L6.9 13.7L2.6 17.5V1.8Z" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
-          </svg>
-          <span class="cu-hud-cursor-tag" id="cuHudCursorTag" hidden></span>
-        </div>
-        <span class="cu-hud-res" id="cuHudRes" hidden></span>
-        <span class="cu-hud-coord" id="cuHudCoord" hidden></span>
-      </div>
-      <div class="cu-hud-picker" id="cuHudPickerWrap" hidden>
-        <select id="cuHudWindowPicker" aria-label="快捷选择授权窗口"><option value="">选择要操控的窗口…</option></select>
-        <button type="button" class="cu-hud-act is-primary" id="cuHudAuthorizeBtn">授权</button>
-      </div>
-      <div class="cu-hud-approval" id="cuHudApproval" hidden></div>
-      <div class="cu-hud-step" id="cuHudStep">准备接管桌面操作…</div>
-      <div class="cu-hud-actions">
-        <button type="button" class="cu-hud-act" id="cuHudRefreshBtn" title="刷新当前画面">刷新</button>
+      <div class="cu-hud-controls" id="cuHudControls" role="toolbar" aria-label="悬浮窗控制" hidden>
         <button type="button" class="cu-hud-act" id="cuHudPauseBtn" data-action="pause">暂停</button>
         <button type="button" class="cu-hud-act" id="cuHudTakeoverBtn">接管</button>
-        <button type="button" class="cu-hud-act is-danger" id="cuHudEmergencyBtn" title="急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">急停</button>
+        <button type="button" class="cu-hud-act is-danger" id="cuHudEmergencyBtn" title="急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">停止</button>
       </div>
     </div>
   </section>
@@ -994,10 +965,10 @@
 <script src="/static/intent.js?v=20261215-cu2"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261216-md1"></script>
-<script src="/static/harness.js?v=20261220-usage11"></script>
+<script src="/static/harness.js?v=20261220-cu13"></script>
 <script src="/static/code-viewer.js?v=20261218-fix138"></script>
-<script src="/static/chat.js?v=20261217-ctx1"></script>
-<script src="/static/computer-use.js?v=20261218-fix138"></script>
+<script src="/static/chat.js?v=20261220-cu13"></script>
+<script src="/static/computer-use.js?v=20261220-cu13"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
 <script src="/static/subagents-pane.js?v=20261218-a23"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
@@ -1008,7 +979,7 @@
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=20261220-usage11"></script>
+<script src="/static/app.js?v=20261220-cu13"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>

@@ -511,17 +511,21 @@ def test_stream_authorize_and_approve(desktop, monkeypatch, auto_launch):
                 await asyncio.sleep(.03)
             response = await asyncio.wait_for(task, 2)
             assert response.status_code == 200 and "完成回读" in response.text, response.text[-900:]
-            assert decisions == ["observe", "click"]
+            assert decisions == ([] if auto_launch else ["observe", "click"])
             assert launches == (["qq音乐"] if auto_launch else [])
             assert len(desktop.adapter.click_calls) == 1
             assert "s3cr3t" not in response.text
     asyncio.run(scenario())
 
 
-def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path):
+@pytest.mark.parametrize("platform,owner", [("darwin", "Google Chrome"), ("win32", "chrome.exe")])
+def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path, monkeypatch, platform, owner):
+    from types import SimpleNamespace
+    from ccode.computer_use import adapter as system_adapter
     from ccode.computer_use.adapter import resolve_app_spec
     from ccode.computer_use.agent_loop import extract_launch_app
 
+    monkeypatch.setattr(system_adapter, "sys", SimpleNamespace(platform=platform))
     assert extract_launch_app("打开chorme 截个图我看看") == "chorme"
     assert resolve_app_spec("chorme")["label"] == "Google Chrome"
     assert extract_launch_app("打开 README.md") == ""
@@ -530,7 +534,7 @@ def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path):
     assert intent(req) == "preview"
 
     adapter = FakeDesktopAdapter()
-    adapter.windows[0].app = "chrome.exe"
+    adapter.windows[0].app = owner
     adapter.windows[0].title = "New Tab - Google Chrome"
     launched = []
 
@@ -604,3 +608,237 @@ def test_post_approval_auto_refocuses_target_window(desktop):
     assert reply == "自动回焦并点击成功"
     assert len(desktop.adapter.click_calls) == 1
     assert 101 in focused_hwnds
+
+
+def test_explicit_app_continuous_standard_ops_zero_approvals(tmp_path):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "QQ音乐"
+    adapter.launch_app = lambda query: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    approvals = []
+    decisions = [
+        {"action": "click", "target": 1},
+        {"action": "type_text", "target": 2, "text": "测试"},
+        {"action": "scroll", "direction": "down"},
+        {"action": "done", "summary": "已搜索并浏览结果"},
+    ]
+
+    async def plan(state, image):
+        assert image is None
+        return DECISION.validate_python(decisions.pop(0))
+
+    def report(phase, _):
+        if phase == "approval":
+            approvals.extend(c["action"] for c in ctrl.approvals.pending_for(CID))
+
+    req = request("打开 QQ 音乐，搜索测试并向下滚动", provider="deepseek", model="deepseek-flash")
+    run = DesktopRun(ctrl, req, report, plan)
+    reply = asyncio.run(run.run(intent(req)))
+    assert run.status == "completed" and reply == "已搜索并浏览结果"
+    assert approvals == []
+    assert len(adapter.click_calls) == 1
+    assert adapter.type_calls == ["测试"]
+    assert adapter.scroll_calls == [-3]
+    assert run._task_grant is None
+
+
+@pytest.mark.parametrize("already_allowed", [True, False])
+def test_empty_controls_vision_channel_continues_without_replay(tmp_path, already_allowed):
+    from test_computer_vision_live import Cards
+
+    adapter = Cards()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "QQ音乐"
+    adapter.left[101] = True
+    # Step 1 has a clickable control; after step 1 verifies, the app renders a custom canvas with empty controls.
+    base_controls = list(FakeDesktopAdapter().controls[101])
+    adapter.controls = {101: base_controls}
+    orig_click = adapter.click
+
+    def fake_click(x, y, **kwargs):
+        ok = orig_click(x, y, **kwargs)
+        if adapter.controls.get(101):
+            adapter.controls[101][0].focused = True
+            adapter.controls[101][0].value = "opened"
+        return ok
+
+    adapter.click = fake_click
+    adapter.launch_app = lambda query: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+
+    approvals = []
+    seen = []
+    decisions = [
+        {"action": "click", "target": 1},
+        {"action": "visual_click", "x": 265, "y": 525, "label": "blue tile"},
+        {"action": "done", "summary": "视觉点击完成"},
+    ]
+
+    async def plan(state, image):
+        seen.append((state, image))
+        return DECISION.validate_python(decisions.pop(0))
+
+    def report(phase, _):
+        if phase == "verified" and adapter.controls.get(101):
+            adapter.controls[101] = []
+        if phase == "approval":
+            card, = ctrl.approvals.pending_for(CID)
+            approvals.append((card["action"], card["purpose"]))
+            ctrl.resolve_approval(card["token"], "allow_once")
+
+    req = request("打开 QQ 音乐，搜索测试", provider="openai", model="gpt-4o", computer_images=already_allowed)
+    run = DesktopRun(ctrl, req, report, plan)
+    reply = asyncio.run(run.run(intent(req)))
+    assert run.status == "completed" and reply == "视觉点击完成"
+    # Step 1 (control click) was never replayed; step 2 switched seamlessly to visual localization.
+    assert len(adapter.click_calls) == 2
+    assert 101 in adapter.done
+    assert seen[0][0]["verified_actions"] == []
+    assert [a["action"] for a in seen[1][0]["verified_actions"]] == ["click"]
+    assert seen[1][0]["visual_click"] is True and seen[1][1] is not None
+    if already_allowed:
+        assert approvals == []
+    else:
+        assert len(approvals) == 1
+        assert approvals[0][0] == "observe"
+        assert "仅限此窗口" in approvals[0][1]
+
+
+def test_empty_controls_non_vision_channel_skips_empty_approval_and_guides_recovery(tmp_path):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "QQ音乐"
+    adapter.controls[101] = []
+    adapter.launch_app = lambda query: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    approvals = []
+
+    def report(phase, _):
+        if phase == "approval":
+            approvals.append(phase)
+
+    req = request("打开 QQ 音乐，搜索测试", provider="deepseek", model="deepseek-flash", computer_images=False)
+    run = DesktopRun(ctrl, req, report)
+    reply = asyncio.run(run.run(intent(req)))
+    assert run.status == "failed"
+    assert approvals == []
+    assert not run.model_called
+    assert "本地预览" in reply and "不支持图片输入" in reply
+    assert "启用本次截图分享" not in reply
+    assert run.recovery == {
+        "kind": "switch_vision_model",
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "app": "QQMusic.exe",
+    }
+
+
+def test_task_grant_stops_on_window_replacement_and_never_carries_across_apps(tmp_path):
+    # 1. Window replaced (PID changes mid-task) -> task immediately stops and revokes grant.
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "QQ音乐"
+    adapter.launch_app = lambda query: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    decisions = [
+        {"action": "click", "target": 1},
+        {"action": "scroll", "direction": "down"},
+        {"action": "done", "summary": "done"},
+    ]
+
+    async def plan_replace(state, image):
+        if state["verified_actions"]:
+            win.pid += 99
+        return DECISION.validate_python(decisions.pop(0))
+
+    req = request("打开 QQ 音乐，搜索测试")
+    run = DesktopRun(ctrl, req, lambda *_: None, plan_replace)
+    reply = asyncio.run(run.run(intent(req)))
+    assert run.status == "failed"
+    assert "身份" in reply
+    assert len(adapter.click_calls) == 1 and adapter.scroll_calls == []
+    assert run._task_grant is None
+
+    # 2. Sensitive ops remain protected even on an explicitly named app.
+    adapter2 = FakeDesktopAdapter()
+    win2 = adapter2.windows[0]
+    win2.app, win2.title = "QQMusic.exe", "QQ音乐"
+    adapter2.launch_app = lambda query: win2
+    ctrl2 = ComputerUseController(base_dir=tmp_path / "s2", adapter=adapter2)
+    req_sensitive = request("打开 QQ 音乐并登录账号")
+    run_sensitive = DesktopRun(ctrl2, req_sensitive, lambda *_: None)
+    reply_s = asyncio.run(run_sensitive.run(intent(req_sensitive)))
+    assert "手动接管" in reply_s and not adapter2.click_calls
+
+    # 3. Switching to a second app revokes first app's task grant and requires fresh approval.
+    adapter3 = FakeDesktopAdapter()
+    adapter3.windows[0].app, adapter3.windows[0].title = "QQMusic.exe", "QQ音乐"
+    adapter3.windows[1].app, adapter3.windows[1].title = "Beacon", "Beacon"
+    adapter3.windows[1].x, adapter3.windows[1].y = adapter3.windows[0].x, adapter3.windows[0].y
+    adapter3.controls[202] = list(FakeDesktopAdapter().controls[101])
+    adapter3.launch_app = lambda query: adapter3.windows[0]
+    ctrl3 = ComputerUseController(base_dir=tmp_path / "s3", adapter=adapter3)
+    approvals = []
+    plan3 = [
+        {"action": "click", "target": 1},
+        {"action": "switch_window", "app": "Beacon"},
+        {"action": "click", "target": 1},
+        {"action": "done", "summary": "两窗口完成"},
+    ]
+
+    async def predict3(state, image):
+        return DECISION.validate_python(plan3.pop(0))
+
+    def report3(phase, _):
+        if phase == "approval":
+            card, = ctrl3.approvals.pending_for(CID)
+            approvals.append((card["scope"], card["action"]))
+            ctrl3.resolve_approval(card["token"], "allow_once")
+
+    req3 = request("打开 QQ 音乐搜索测试，切换到 Beacon 点击保存")
+    run3 = DesktopRun(ctrl3, req3, report3, predict3)
+    reply3 = asyncio.run(run3.run(intent(req3)))
+    assert run3.status == "completed" and reply3 == "两窗口完成"
+    # QQMusic.exe needed 0 approvals; Beacon (second app) required fresh switch + observe + click approvals.
+    assert approvals == [
+        ("Beacon#202", "switch_window"),
+        ("Beacon#202", "observe"),
+        ("Beacon#202", "click"),
+    ]
+
+
+def test_desktop_turn_failure_not_duplicated_and_exposes_recovery(tmp_path, monkeypatch):
+    from ccode import web
+
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "QQ音乐"
+    adapter.controls[101] = []
+    adapter.launch_app = lambda query: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    monkeypatch.setattr(web, "computer_use", ctrl)
+    cid = "cu-recovery-test"
+    monkeypatch.setitem(web.conversations, cid, [])
+    events = []
+    monkeypatch.setattr(web, "_progress_add", lambda _cid, step: events.append(step))
+
+    req = ChatRequest(
+        conversation_id=cid,
+        message="打开 QQ 音乐，搜索测试",
+        provider="deepseek",
+        model="deepseek-flash",
+        sandbox_mode="computer_use",
+        stream=True,
+    )
+    result = asyncio.run(web._desktop_turn(req, "act"))
+    assert result["status"] == "failed"
+    assert result["computer_recovery"] == {
+        "kind": "switch_vision_model",
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "app": "QQMusic.exe",
+    }
+    assert "不支持图片输入" in result["response"]
+    assert all(step["summary"] != result["response"] for step in result["steps"])
+    assert events[-1]["phase"] == "end" and events[-1]["ok"] is False and not events[-1]["task_active"]
