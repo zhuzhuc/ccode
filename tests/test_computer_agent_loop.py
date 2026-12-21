@@ -191,6 +191,49 @@ def test_click_verify_reobserve(desktop):
     assert not desktop.status(CID)["session"]["task_active"]
 
 
+@pytest.mark.parametrize("initial", [True, False], ids=["immediate", "deferred"])
+@pytest.mark.parametrize("change", [
+    {"hwnd": 202, "app": "Safari", "pid": 1002},
+    {"hwnd": 202},
+    {"pid": 42},
+], ids=["other-app", "same-app", "reused-handle"])
+def test_preview_cursor_follows_window_identity(desktop, initial, change):
+    from unittest.mock import Mock
+
+    adapter = desktop.adapter
+    desktop.authorize_window("other", hwnd=101)
+    other = desktop.status("other")["cursor"]
+    reply, _ = drive(desktop, request(), [{"action": "click", "target": 1},
+                                         {"action": "done", "summary": "已确认"}])
+    assert reply == "已确认"
+    old = desktop.status(CID)["cursor"]
+    assert old["action"] == "click" and old["label"] == "Save"
+    assert desktop.authorize_window(CID, hwnd=101)["session"]["cursor"] == old
+    history = desktop.timeline(CID)
+
+    target = replace(adapter.windows[0], x=300, y=250, **change)
+    adapter.windows = [target]
+    adapter.capture_window = Mock(wraps=adapter.capture_window)
+    auth = desktop.authorize_window(CID, hwnd=target.hwnd, capture_initial_preview=initial)
+    if not initial:
+        assert auth["session"]["cursor"] is None
+        assert desktop.status(CID)["cursor"] is None
+        adapter.capture_window.assert_not_called()
+        desktop.capture_preview(CID)
+
+    status = desktop.status(CID)
+    cur = status["cursor"]
+    assert status["latest_preview"]["hwnd"] == target.hwnd
+    assert cur == status["session"]["cursor"]
+    assert cur["action"] == "preview" and cur["label"] == target.app
+    assert cur["seq"] == old["seq"] + 1
+    assert (cur["rel_x"], cur["rel_y"]) == (0.5, 0.5)
+    assert (cur["x"], cur["y"]) == (target.x + target.width / 2, target.y + target.height / 2)
+    assert desktop.status("other")["cursor"] == other
+    assert desktop.timeline(CID) == history and len(adapter.click_calls) == 1
+    adapter.capture_window.assert_called_once()
+
+
 def test_denial_and_read_only(desktop):
     reply, seen = drive(desktop, request(), [], approve=False)
     assert "未获允许" in reply and not seen

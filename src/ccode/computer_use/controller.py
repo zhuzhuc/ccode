@@ -361,6 +361,8 @@ class ComputerUseController:
         if sess.authorized_hwnd and sess.identity_fingerprint != target.identity_fingerprint():
             self.approvals.cancel_conversation(conversation_id)
             self.screenshots.wipe_conversation(conversation_id)
+            # Cursor coordinates belong to the old window; keep the HUD sequence monotonic.
+            sess.last_cursor = None
         sess.authorized_app = target.app
         sess.generation += 1
         sess.authorized_hwnd = target.hwnd
