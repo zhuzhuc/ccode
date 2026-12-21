@@ -41,6 +41,35 @@ def test_route(message, expected):
     assert not intent(request(message, use_tools=False))
 
 
+@pytest.mark.parametrize("message", [
+    "OpenAI SDK 报错", "用 openpyxl 读取 Excel", "launchctl list", "检查 OpenSSL 版本",
+    "open Chrome/notes.txt", "打开 src/ccode/app.py", "打开 Chrome/README.md",
+    r"打开 C:\docs\a.pdf", r"open docs\notes.txt", "打开 https://docs.python.org",
+])
+def test_launch_intent_ignores_identifiers_and_paths(message):
+    from ccode.computer_use.agent_loop import extract_launch_app
+
+    assert extract_launch_app(message) == ""
+    for mode in ("workspace", "office", "read_only", "computer_use"):
+        assert not intent(ChatRequest(message=message, sandbox_mode=mode)), mode
+
+
+@pytest.mark.parametrize("message,app,kind", [
+    ("open Chrome and screenshot", "Chrome", "preview"),
+    ("Please LAUNCH Notepad", "Notepad", "preview"),
+    ("打开Chrome截图", "Chrome", "preview"),
+    ("请打开 Chrome 然后点击保存", "Chrome", "act"),
+    ("打开记事本并输入 docs/notes.txt", "记事本", "act"),
+    ("@computer open TextEdit and type https://docs.python.org", "TextEdit", "act"),
+])
+def test_launch_intent_keeps_explicit_commands(message, app, kind):
+    from ccode.computer_use.agent_loop import extract_launch_app
+
+    assert extract_launch_app(message) == app
+    assert intent(ChatRequest(message=message, sandbox_mode="workspace")) == kind
+    assert intent(ChatRequest(message=message, sandbox_mode="read_only")) == "enable"
+
+
 def test_codex_style_auto_computer_use_mode():
     # Workspace & office auto-route clear desktop intents without manually switching sandbox mode
     assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="workspace")) == "act"
