@@ -113,6 +113,7 @@ def test_launch_waits_for_stable_window_and_executes_once(tmp_path):
 
 @pytest.mark.parametrize("change,reason", [
     ({"pid": 42}, "窗口已更换"), ({"hwnd": 90}, "已关闭"), ({"active": False}, "未稳定"),
+    ({"width": 0}, "未稳定"), ({"pid": 42, "width": 0}, "窗口已更换"),
     ({"title": "Different document"}, "标题已改变"),
 ])
 def test_unstable_or_replaced_window_never_authorized(tmp_path, change, reason):
@@ -554,6 +555,53 @@ def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path, monkeypatch, 
     assert "![Google Chrome 窗口截图](/api/computer/screenshots/" in reply
     assert any(p == "launch" for p, _ in phases)
     assert ctrl.screenshots.latest(CID) is not None
+
+
+def test_chrome_preview_waits_for_same_window_to_regain_bounds(tmp_path):
+    from unittest.mock import Mock
+
+    adapter = FakeDesktopAdapter()
+    adapter.capture_window = Mock(wraps=adapter.capture_window)
+    win = adapter.windows[0]
+    win.app = "Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    frames = iter([[replace(win, width=0, height=0)], [win]])
+    adapter.list_windows = lambda: next(frames, [win])
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert not seen and "![Google Chrome 窗口截图]" in reply
+    adapter.capture_window.assert_called_once()
+    assert ctrl.screenshots.latest(CID).hwnd == win.hwnd
+
+
+@pytest.mark.parametrize("owner", ["Google Chrome Helper", "Safari"])
+def test_chrome_caption_cannot_authorize_another_application(tmp_path, owner):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = owner, "New Tab - Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    adapter.capture_window = lambda *args: pytest.fail("unexpected capture")
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert "无法确认" in reply and "Google Chrome" in reply
+    assert not seen and not ctrl._session(CID).authorized_hwnd
+    assert not ctrl.screenshots.latest(CID)
+
+
+@pytest.mark.parametrize("change,reason", [({"pid": 42}, "窗口已更换"), ({"hwnd": 90}, "已关闭")])
+def test_chrome_replacement_during_restore_never_authorized(tmp_path, change, reason):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app = "Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    frames = [[replace(win, height=0)], [replace(win, **change)]]
+    adapter.list_windows = lambda: frames.pop(0)
+    adapter.capture_window = lambda *args: pytest.fail("unexpected capture")
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert not frames and reason in reply
+    assert not seen and not ctrl._session(CID).authorized_hwnd
+    assert not ctrl.screenshots.latest(CID)
 
 
 def test_planner_fenced_json_extraction_and_natural_phrases():

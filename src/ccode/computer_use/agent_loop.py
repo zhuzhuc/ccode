@@ -327,8 +327,14 @@ class DesktopRun:
             def validate_launch(current):
                 nonlocal title
                 self.check(authorizing=True)
-                if current.identity_fingerprint() != identity or not window_matches_app(current, spec):
+                if current.identity_fingerprint() != identity:
                     raise Halt("启动后目标窗口已更换，请重新选择窗口。")
+                # Restoring windows can briefly report empty bounds. Wait for
+                # the same window before checking ownership and granting access.
+                if current.width <= 0 or current.height <= 0:
+                    raise LaunchPending
+                if not window_matches_app(current, spec):
+                    raise Halt(f"无法确认目标窗口属于「{label}」，请重新选择窗口。")
                 if not current.active or current.minimized:
                     raise LaunchPending
                 if current.title != title:
