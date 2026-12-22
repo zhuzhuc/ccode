@@ -595,7 +595,9 @@ class DesktopRun:
     def save_checkpoint(self):
         s = self.session
         if (self.kind not in {"act", "observe"} or not s.authorized_hwnd or not getattr(self, "identity", "")
-                or s.state in {"idle", "emergency_stopped"} or private_message(self.req.message)
+                or s.state in {"idle", "emergency_stopped", "paused_window_closed", "paused_identity_change"}
+                or (self.generation != s.generation and s.state not in {"paused", "paused_user_takeover"})
+                or s.owner != self.owner or private_message(self.req.message)
                 or s.identity_fingerprint != getattr(self, "identity", None)):
             return
         s.checkpoint = Checkpoint(secrets.token_hex(12), self.owner, self.req.message, self.kind,
@@ -613,7 +615,8 @@ class DesktopRun:
         win = next((w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
                     if w.identity_fingerprint() == cp.identity), None)
         self.check(authorizing=True)
-        if not win or win.title != cp.title or win.minimized:
+        if (s.checkpoint is not cp or not cp.public() or s.state in {"paused_window_closed", "paused_identity_change"}
+                or not win or win.title != cp.title or win.minimized):
             raise Halt("目标窗口或标题已改变，请确认后重新授权。")
         if match[1] == "重新查看结果":
             if not cp.receipt:
@@ -622,9 +625,13 @@ class DesktopRun:
             if isinstance(cp.receipt, VisualTarget):
                 marker = cp.receipt
                 before = self.ctrl.screenshots.get(marker.shot.shot_id)
-                if before is None or visual_geometry(win) != marker.window or s.state != "running":
-                    raise Halt("原画面已失效或窗口暂停，请手动核对。")
-                after = await asyncio.to_thread(self.capture)
+                if before is None or visual_geometry(win) != marker.window:
+                    raise Halt("原画面已失效，请手动核对。")
+                preview = await asyncio.to_thread(self.ctrl.capture_preview, self.cid, hwnd=win.hwnd, recheck=cp)
+                self.check(authorizing=True)
+                after = self.ctrl.screenshots.get(preview["shot_id"])
+                if not after:
+                    raise Halt("预览已失效，请手动核对。")
                 marker.check_frame(after)
                 total, local = await asyncio.to_thread(difference, before, after, marker)
                 status = "verified" if local >= 8 or total >= 80 else "unchanged"
@@ -632,6 +639,8 @@ class DesktopRun:
                 status, _ = await asyncio.to_thread(cp.receipt.wait, self.ctrl.adapter,
                     lambda: s.checkpoint is cp and self.generation == s.generation and not self.cancelled.is_set())
             self.check(authorizing=True)
+            if cp is not s.checkpoint or not cp.public():
+                raise Halt("核对请求已失效。")
             if status != "verified":
                 raise Halt("仍无法确认结果，可切回原窗口后重新查看或手动接管。未重复操作。")
             cp.completed.append(cp.pending_action)

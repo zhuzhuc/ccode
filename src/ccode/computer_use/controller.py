@@ -278,7 +278,8 @@ class ComputerUseController:
 
     # ─── C03 + C19 Privacy-Redacted Window Capture ───────────────────────────
 
-    def capture_preview(self, conversation_id: str, *, hwnd: int | None = None) -> dict[str, Any]:
+    def capture_preview(self, conversation_id: str, *, hwnd: int | None = None,
+                        recheck=None) -> dict[str, Any]:
         self._check_sandbox_ready(conversation_id, "capture_preview")
         sess = self._session(conversation_id)
         target_hwnd = int(hwnd or sess.authorized_hwnd)
@@ -286,7 +287,7 @@ class ComputerUseController:
             raise ValueError("尚未指定授权窗口。")
         if target_hwnd != sess.authorized_hwnd:
             raise PermissionError("只能截取已授权的窗口。")
-        win, error = self._verify_authorized_window(sess, require_focused=False)
+        win, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
         if error or win is None or win.minimized:
             raise RuntimeError(error or "请先恢复最小化的窗口。")
         generation = sess.generation
@@ -315,7 +316,7 @@ class ComputerUseController:
                 if block.sensitive:
                     privacy_boxes.append((block.x, block.y, block.width, block.height))
 
-            current, error = self._verify_authorized_window(sess, require_focused=False)
+            current, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
             if (error or not current or generation != sess.generation or sequence != sess.frame_seq or current.title != win.title
                     or (current.x, current.y, current.width, current.height) != (win.x, win.y, win.width, win.height)):
                 raise RuntimeError(error or "截图期间窗口已改变。")
@@ -415,13 +416,21 @@ class ComputerUseController:
         *,
         require_focused: bool = True,
         allow_refocus: bool = False,
+        recheck=None,
     ) -> tuple[WindowInfo | None, str | None]:
         """C07 + C17 + C18: Guard against emergency stop, user takeover, window close, identity change, focus loss, and preemption."""
         if self._emergency_stopped_global or sess.state == "emergency_stopped":
             return None, "全局紧急停止已生效，所有桌面自动化操作已中止。"
-        if sess.state == "paused_user_takeover":
+        # Only the matching live receipt may request a local redacted frame
+        # while paused. Do not unpause the session or permit focus/input.
+        if recheck is not None and (require_focused or allow_refocus or recheck is not sess.checkpoint
+                                    or not recheck.public() or not recheck.receipt
+                                    or recheck.identity != sess.identity_fingerprint):
+            return None, "核对请求已过期。"
+        if recheck is None and sess.state == "paused_user_takeover":
             return None, "用户已接管控制权，自动输入已暂停，需用户手动恢复。"
-        if sess.state in {"paused", "paused_identity_change", "paused_focus_lost", "paused_window_closed", "awaiting_user_auth"}:
+        if (sess.state in {"paused_identity_change", "paused_window_closed", "awaiting_user_auth"}
+                or (recheck is None and sess.state in {"paused", "paused_focus_lost"})):
             return None, sess.pause_reason or f"当前会话处于暂停状态（{sess.state}），请确认后再恢复。"
         if not sess.authorized_hwnd:
             return None, "尚未授权任何目标窗口，请先在右侧 Computer 面板选择并授权窗口。"
@@ -451,6 +460,9 @@ class ComputerUseController:
             sess.state = "paused_identity_change"
             sess.pause_reason = f"窗口身份发生变化（原 {sess.identity_fingerprint} → 现 {win.identity_fingerprint()}），已自动暂停。"
             return None, sess.pause_reason
+
+        if recheck is not None and (recheck is not sess.checkpoint or win.title != recheck.title):
+            return None, "窗口或核对请求已变化。"
 
         # C18: Detect unexpected foreground preemption by user (another app became active)
         fg = next((w for w in windows if w.active), None)

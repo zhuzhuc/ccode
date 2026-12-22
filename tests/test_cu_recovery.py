@@ -255,6 +255,31 @@ def test_recheck_visual_click_never_replays(tmp_path):
     result, _ = drive(ctrl, request("点击蓝色", computer_images=True), [VISUAL])
     assert "待确认" in result
     assert "仍无法确认" in drive(ctrl, resume(ctrl), [])[0]
+    ctrl.takeover(CID)
+    with pytest.raises(RuntimeError):
+        ctrl.capture_preview(CID)
     a.done.add(101)
     assert "已核对" in drive(ctrl, resume(ctrl), [])[0]
     assert len(a.click_calls) == 1
+    assert ctrl._session(CID).state == "paused_user_takeover"
+
+
+def test_recheck_missing_button_or_new_document_is_not_confirmation(ctrl):
+    a = ctrl.adapter
+    w = a.windows[0]
+    controls = a.inspect_controls(101)
+    receipt = feedback.Receipt.before("click", w, controls, controls[0])
+    assert receipt.compare(controls[1:], w)[0] == "missing"
+    assert receipt.compare(controls, replace(w, title="Another draft"))[0] == "window_changed"
+
+
+def test_expired_checkpoint_and_different_owner_never_replay(ctrl):
+    drive(ctrl, request(), [{"action": "handoff", "summary": "等待"}])
+    cp = resume(ctrl)
+    ctrl._session(CID).checkpoint.expires = time.monotonic() - 1
+    assert "失效" in drive(ctrl, cp, [CLICK])[0]
+    assert not ctrl.status(CID)["session"]["checkpoint"]
+    drive(ctrl, request(), [{"action": "handoff", "summary": "等待"}])
+    cp = resume(ctrl).model_copy(update={"model": "different-model"})
+    assert "更换" in drive(ctrl, cp, [CLICK])[0]
+    assert not ctrl.status(CID)["session"]["checkpoint"] and not ctrl.adapter.click_calls

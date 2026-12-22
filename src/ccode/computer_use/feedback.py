@@ -52,14 +52,13 @@ class Receipt:
         control = matches[0] if matches else None
         if control and control.sensitive:
             return "sensitive", self.offset
-        if self.action == "click":
-            if (digest(win.title) != self.title or not control or not control.enabled
-                    or self.focused != control.focused or digest(control.value or "") != self.value):
-                return "verified", self.offset
-        elif digest(win.title) != self.title:
+        if digest(win.title) != self.title:
             return "window_changed", self.offset
-        elif self.control and not control:
+        if self.control and (not control or not control.visible):
             return "missing", self.offset
+        if self.action == "click":
+            if not control.enabled or self.focused != control.focused or digest(control.value or "") != self.value:
+                return "verified", self.offset
         elif self.action == "type_text":
             if digest(control.value or "") == self.value:
                 return "verified", self.offset
