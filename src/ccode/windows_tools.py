@@ -1289,7 +1289,16 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "        }\n"
         "      } catch {}\n"
         "    }\n"
+        "    $offset = -1\n"
+        "    $sp = $null\n"
+        "    try {\n"
+        "      if ($el.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$sp) -and $sp.Current.VerticallyScrollable) {\n"
+        "        $offset = $sp.Current.VerticalScrollPercent\n"
+        "      }\n"
+        "    } catch {}\n"
         "    [void]$out.Add(@{\n"
+        "      scrollable = ($offset -ge 0)\n"
+        "      scroll_y = [Math]::Max(0.0, [double]$offset)\n"
         "      control_id = ('uia-' + $i)\n"
         "      role = $role\n"
         "      class_name = $className\n"
@@ -1324,8 +1333,10 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
                 style = ctypes.windll.user32.GetWindowLongW(wt.HWND(handle), -16) if handle else 0
                 if not style or style & 0x20:  # ES_PASSWORD
                     row.update(sensitive=True, name="", value="")
-                elif row["role"] == "ControlType.Pane":
-                    row.update(role="ControlType.Edit", value=row["name"][:120], name="")
+                else:
+                    row.update(edit_hwnd=handle, multiline=bool(style & 4))
+                    if row["role"] == "ControlType.Pane":
+                        row.update(role="ControlType.Edit", value=row["name"][:120], name="")
             if row["sensitive"]:
                 row.update(name="", value="")
             elif row["value"] and row["name"].startswith(row["value"]):
@@ -1333,6 +1344,40 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         return rows
     except Exception:
         return []
+
+
+def append_edit_text(hwnd, edit, text):
+    """Only insert at a collapsed end selection of the focused native EDIT."""
+    _require_windows()
+    ui = ctypes.windll.user32
+    field = wt.HWND(edit)
+    ui.GetForegroundWindow.restype = wt.HWND
+    style = ui.GetWindowLongW(field, -16)
+    name = ctypes.create_unicode_buffer(32)
+    if (not ui.GetClassNameW(field, name, 32) or name.value.lower() != "edit"
+            or not ui.IsChild(wt.HWND(hwnd), field) or not style or style & (0x20 | 0x800)
+            or ("\n" in text and not style & 4) or "\r" in text):
+        return False
+
+    class GuiInfo(ctypes.Structure):
+        _fields_ = [("size", wt.DWORD), ("flags", wt.DWORD), ("active", wt.HWND),
+                    ("focus", wt.HWND), ("other", wt.HWND * 4), ("caret", wt.RECT)]
+
+    info = GuiInfo()
+    info.size = ctypes.sizeof(info)
+    start, end = wt.DWORD(), wt.DWORD()
+    reply = ctypes.c_size_t()
+    # EM_GETSEL / EM_REPLACESEL. Never synthesize Enter or touch the clipboard.
+    if not ui.SendMessageTimeoutW(field, 0xB0, ctypes.byref(start), ctypes.byref(end),
+                                  2, 300, ctypes.byref(reply)):
+        return False
+    if not ui.SendMessageTimeoutW(field, 0x0E, 0, 0, 2, 300, ctypes.byref(reply)):
+        return False
+    if (start.value != end.value or end.value != reply.value or ui.GetForegroundWindow() != hwnd
+            or not ui.GetGUIThreadInfo(0, ctypes.byref(info)) or info.focus != edit):
+        return False
+    literal = wt.LPCWSTR(text.replace("\n", "\r\n"))
+    return bool(ui.SendMessageTimeoutW(field, 0xC2, 1, literal, 2, 500, ctypes.byref(reply)))
 
 
 def ocr_image_winrt(image_path: Path) -> list[dict[str, Any]]:

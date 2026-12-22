@@ -7,7 +7,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-ApprovalDecisionKind = Literal["deny", "allow_once", "allow_session"]
+ApprovalDecisionKind = Literal["deny", "allow_once", "allow_session", "allow_task"]
 
 # Roadmap-mandated high-risk actions requiring extra confirmation (NEVER session-remembered)
 HIGH_RISK_ACTION_TYPES = frozenset({
@@ -81,6 +81,9 @@ class ComputerApprovalCard:
     requires_extra_confirm: bool
     allow_session_scope: bool
     automatic: bool = False
+    window_title: str = ""
+    allow_task_scope: bool = False
+    task_granted: bool = False
     visual_target: dict[str, Any] | None = None
     target: str = ""
     status: Literal["pending", "allowed_once", "allowed_session", "denied", "timed_out", "cancelled"] = "pending"
@@ -136,6 +139,7 @@ class ApprovalGate:
             risk_level=risk["risk_level"],
             requires_extra_confirm=bool(risk["requires_extra_confirm"]),
             automatic=automatic,
+            allow_task_scope=automatic and action in {"click", "type_text", "scroll"} and risk["risk_level"] == "standard",
             visual_target=visual_target,
             allow_session_scope=not automatic and bool(risk["allow_session_scope"]),
             target=target,
@@ -213,6 +217,10 @@ class ApprovalGate:
         if card.requires_extra_confirm and not extra_confirmed:
             raise PermissionError("高风险操作必须勾选额外二次确认后才能批准。")
 
+        if decision == "allow_task":
+            if not card.allow_task_scope:
+                raise PermissionError("此操作不支持本任务授权。")
+            card.task_granted = True
         if decision == "allow_session":
             if not card.allow_session_scope:
                 raise PermissionError("该操作不可设置「本次会话允许」，仅支持单次确认。")

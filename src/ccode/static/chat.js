@@ -581,7 +581,11 @@ async function submitMessage(msg, options = {}) {
   updateComposerStatus();
   $('sendBtn').disabled = true;
   globalThis.CcodeHistoryPages?.returnLatest();
-  const bubbleText = options.displayText !== undefined ? options.displayText : msg;
+  const recovery = /^@computer (继续任务|重新查看结果) [0-9a-f]{24}$/.exec(msg);
+  const localSecret = /^(?:@computer|@电脑操控)|(?:填写|输入|键入|type\s)/i.test(msg)
+    && /密码|口令|验证码|密钥|令牌|password|passcode|secret|bearer\s|api[_ -]?key|sk-[\w-]{10,}/i.test(msg);
+  const bubbleText = localSecret ? '已隐藏敏感桌面指令'
+    : recovery ? recovery[1] : options.displayText !== undefined ? options.displayText : msg;
   addChat('user', bubbleText, null, turnMedia.length ? { media: turnMedia } : undefined);
   beginTurn();
   try {
@@ -1562,7 +1566,9 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   if (pendingLabel) {
     let phase = 'thinking';
     const zhWait = lang === 'zh';
-    const baseLabel = effectiveMode === 'plan'
+    const computerTask = effectiveMode === 'agent' && useTools && /^@(?:computer\b|电脑操控)|^(?:请|帮我)?打开.{1,24}截(?:图|屏|个图)/i.test(msg);
+    const baseLabel = computerTask ? (zhWait ? '正在检查目标窗口…' : 'Checking the target window…')
+      : effectiveMode === 'plan'
       ? (zhWait ? '正在规划方案…' : 'Planning…')
       : (zhWait ? '正在思考…' : 'Thinking…');
     const tick = () => {

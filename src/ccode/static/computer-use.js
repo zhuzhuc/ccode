@@ -211,7 +211,11 @@
       }
     }
     if (cursorEl) {
-      const cur = hudState.cursor;
+      const marker = hudState.pendingApprovals?.find(card => card.visual_target)?.visual_target;
+      const planned = marker && hudState.previewUrl?.endsWith('/' + marker.shot_id);
+      const cur = planned ? {rel_x: marker.x / 1000, rel_y: marker.y / 1000} : hudState.cursor;
+      cursorEl.classList?.toggle?.('is-planned', Boolean(planned));
+      cursorEl.title = planned ? '计划落点，尚未点击' : '当前操作位置';
       if (cur && typeof cur.rel_x === 'number' && typeof cur.rel_y === 'number') {
         const leftPct = Math.max(2, Math.min(98, cur.rel_x * 100));
         const topPct = Math.max(2, Math.min(98, cur.rel_y * 100));
@@ -251,7 +255,7 @@
   function startHudPolling() {
     if (hudPollTimer || typeof setInterval !== 'function') return;
     hudPollTimer = setInterval(() => {
-      if (!hudState.active && !hudState.visible) {
+      if (!hudState.active) {
         stopHudPolling();
         return;
       }
@@ -324,14 +328,14 @@
       }
     });
     handle.addEventListener('dblclick', ev => {
-      if (ev.target?.closest?.('button')) return;
+      if (pinned || ev.target?.closest?.('button')) return;
       for (const prop of ['left','top','right','bottom']) hud.style[prop] = '';
       clampHud(hud);
     });
     let dragging = false;
     let startX = 0, startY = 0, origLeft = 0, origTop = 0;
     handle.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || ev.target?.closest?.('button')) return;
+      if (pinned || ev.button !== 0 || ev.target?.closest?.('button')) return;
       const rect = hud.getBoundingClientRect();
       dragging = true;
       startX = ev.clientX;
@@ -366,6 +370,97 @@
     handle.addEventListener('pointercancel', endDrag);
   }
 
+  let generation = -1;
+  let checkpoint = null;
+  let pinned = false;
+  let lastDock = '';
+  let diagnostic = {};
+
+  function acceptWindow(next) {
+    if (typeof next !== 'number') return true;
+    if (next < generation) return false;
+    if (next !== generation) {
+      generation = next;
+      lastHudImgSrc = '';
+      Object.assign(hudState, {previewUrl: '', previewTs: 0, previewW: 0, previewH: 0,
+        cursor: null, pendingApprovals: [], app: '', windowTitle: ''});
+      const image = document.getElementById('cuHudImg');
+      image?.removeAttribute?.('src');
+      if (image) image.hidden = true;
+      document.getElementById('cuPreviewWrap')?.replaceChildren?.();
+    }
+    return true;
+  }
+
+  function recoverTask(cp) {
+    const input = document.getElementById('userInput');
+    if ((typeof chatMode !== 'undefined' && chatMode !== 'agent')
+        || (typeof selectedFileId !== 'undefined' && selectedFileId)
+        || (typeof getSandboxMode === 'function' && getSandboxMode() !== 'computer_use')
+        || globalThis.ccodeGetComposerMediaItems?.()?.length) {
+      if (typeof toast === 'function') toast('请在原 Computer Use 会话中移除附件后继续。');
+      return;
+    }
+    if (!input || input.value.trim() || typeof sendMessage !== 'function') {
+      if (typeof toast === 'function') toast('请先处理输入框中的草稿。');
+      return;
+    }
+    input.value = '@computer ' + (cp.recheck ? '重新查看结果 ' : '继续任务 ') + cp.id;
+    void sendMessage();
+  }
+
+  function renderDock(cards, cp, active) {
+    checkpoint = cp || null;
+    const dock = document.getElementById('cuConversationControls');
+    if (!dock) return;
+    const cid = activeCid();
+    const card = cards?.find(c => c.automatic && c.status === 'pending' && c.conversation_id === cid);
+    const sig = JSON.stringify([cid, card?.token, cp, active, generation]);
+    if (lastDock === sig) return;
+    lastDock = sig;
+    dock.replaceChildren();
+    dock.hidden = !(card || cp || active);
+    if (dock.hidden) return;
+    const label = document.createElement('span');
+    dock.append(label);
+    function button(text, fn) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cu-hud-act';
+      b.textContent = text;
+      b.onclick = async () => {
+        if (cid !== activeCid() || sig !== lastDock) return;
+        b.disabled = true;
+        try { await fn(); } finally { b.disabled = false; }
+      };
+      dock.append(b);
+    }
+    const control = async action => {
+      await fetch('/api/computer/' + action, {method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({conversation_id: cid})});
+      if (cid === activeCid()) await refreshComputerPanel(false);
+    };
+    if (card) {
+      const expiry = new Date(card.expires_at * 1000).toLocaleTimeString();
+      label.textContent = [card.scope, card.window_title, card.purpose, card.data_destination, expiry + ' 前确认'].filter(Boolean).join(' · ');
+      button('拒绝', () => submitComputerApproval(card.token, 'deny'));
+      if (card.requires_extra_confirm || card.visual_target) {
+        button('查看并确认', () => globalThis.ccodeShowComputer?.());
+      } else {
+        button('允许一次', () => submitComputerApproval(card.token, 'allow_once'));
+        if (card.allow_task_scope) button('本任务允许同类操作', () => submitComputerApproval(card.token, 'allow_task'));
+      }
+    } else if (cp) {
+      label.textContent = '已核对 ' + cp.verified + ' 步' + (cp.pending ? ' · 上一步结果待确认' : ' · 将重新观察窗口');
+      if (!cp.pending || cp.recheck) button(cp.recheck ? '重新查看结果' : '继续任务', () => recoverTask(cp));
+    } else {
+      label.textContent = hudState.app || 'Computer Use';
+      button('暂停', () => control('pause'));
+    }
+    button('我来处理', () => control('takeover'));
+    button('停止', () => control('stop'));
+  }
+
   function renderComputerPanel(status, windowsList) {
     const stateBadge = document.getElementById('cuStateBadge');
     const appLabel = document.getElementById('cuCurrentApp');
@@ -382,6 +477,9 @@
 
     const zh = isZh();
     const sess = status?.session || {};
+    if (!acceptWindow(sess.generation)) return;
+    diagnostic = status?.diagnostic || {};
+    renderDock(status?.pending_approvals, sess.checkpoint, sess.task_active);
     const stKey = status?.emergency_stopped ? 'emergency_stopped' : (sess.state || 'idle');
     const meta = STATE_META[stKey] || STATE_META.idle;
     stateBadge.className = 'cu-state-badge' + (meta.cls ? ' ' + meta.cls : '');
@@ -463,17 +561,19 @@
     }
     const prev = status?.latest_preview;
     if (prev && prev.url) {
+      if (prev.created_at && prev.created_at < hudState.previewTs) return;
       hudState.previewUrl = prev.url;
       hudState.previewTs = prev.created_at || Date.now();
       hudState.previewW = prev.width || 0;
       hudState.previewH = prev.height || 0;
-    } else if (stKey === 'idle' && !hudState.active) {
+    } else {
+      hudState.previewTs = 0;
       hudState.previewUrl = '';
       hudState.previewW = 0;
       hudState.previewH = 0;
     }
     if (cur) hudState.cursor = cur;
-    else if (stKey === 'idle' && !hudState.active) hudState.cursor = null;
+    else hudState.cursor = null;
     if (Array.isArray(status?.pending_approvals)) {
       hudState.pendingApprovals = status.pending_approvals;
     }
@@ -705,6 +805,7 @@
       };
       const togglePause = async (btnEl) => {
         const act = btnEl?.dataset?.action === 'resume' ? 'resume' : 'pause';
+        if (act === 'resume' && checkpoint) return recoverTask(checkpoint);
         try {
           const r = await fetch('/api/computer/' + act, {
             method: 'POST',
@@ -775,6 +876,23 @@
         document.getElementById('sendBtn')?.click();
       });
       // Floating HUD hover/focus minimal controls (Pause / Takeover / Stop)
+      document.getElementById('cuHudPin')?.addEventListener('click', ev => {
+        pinned = !pinned;
+        ev.currentTarget.setAttribute('aria-pressed', String(pinned));
+      });
+      document.getElementById('cuHudChat')?.addEventListener('click', () => {
+        hideFloatingHud(true);
+        document.getElementById('userInput')?.focus();
+      });
+      document.getElementById('cuCopyReport')?.addEventListener('click', async () => {
+        const cid = activeCid();
+        await refreshComputerPanel(false);
+        if (cid !== activeCid()) return;
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(diagnostic, null, 2));
+          if (typeof toast === 'function') toast('已复制脱敏诊断');
+        } catch { if (typeof toast === 'function') toast('剪贴板不可用', 'err'); }
+      });
       document.getElementById('cuHudPauseBtn')?.addEventListener('click', (ev) => void togglePause(ev.currentTarget));
       document.getElementById('cuHudTakeoverBtn')?.addEventListener('click', () => void triggerTakeover());
       document.getElementById('cuHudEmergencyBtn')?.addEventListener('click', async (ev) => {
@@ -797,6 +915,10 @@
     } else activateRightbarTab('computer');
   };
   globalThis.ccodeResetComputerPanel = () => {
+    generation = -1;
+    diagnostic = {};
+    renderDock([], null, false);
+    document.getElementById('cuHudImg')?.removeAttribute?.('src');
     ++refreshSeq;
     stopHudPolling();
     hudState.active = false;
@@ -829,7 +951,9 @@
     if (bar?.classList.contains('open') && bar.dataset.activeTab === 'computer') void refreshComputerPanel(true);
   };
   globalThis.ccodeComputerProgress = (event, cid) => {
-    if (activeCid() !== cid) return;
+    if (activeCid() !== cid || !acceptWindow(event.generation)) return;
+    ++refreshSeq;
+    renderDock(event.pending_approvals, event.checkpoint, event.phase !== 'end');
     const label = document.getElementById('cuTaskStatus');
     const share = document.getElementById('cuShareImage');
     if (label && event.summary) label.textContent = event.summary;
@@ -844,13 +968,14 @@
     if (event.app) hudState.app = event.app;
     if (typeof event.window_title === 'string') hudState.windowTitle = event.window_title;
     if (event.state) hudState.state = event.state;
-    if (event.preview_url) {
+    if (event.preview_ts && event.preview_ts < hudState.previewTs && phase !== "end") return;
+    if (event.preview_url && (!event.preview_ts || event.preview_ts >= hudState.previewTs)) {
       hudState.previewUrl = event.preview_url;
       hudState.previewTs = event.preview_ts || Date.now();
       if (event.preview_width) hudState.previewW = event.preview_width;
       if (event.preview_height) hudState.previewH = event.preview_height;
     }
-    if (event.cursor) hudState.cursor = event.cursor;
+    if ('cursor' in event) hudState.cursor = event.cursor || null;
     if (Array.isArray(event.pending_approvals)) {
       hudState.pendingApprovals = event.pending_approvals;
     }
@@ -871,7 +996,7 @@
       void refreshComputerPanel(false);
     } else {
       hudState.active = true;
-      if (phase === 'approval' || (Array.isArray(event.pending_approvals) && event.pending_approvals.length)) {
+      if (!document.getElementById('cuConversationControls') && (phase === 'approval' || (Array.isArray(event.pending_approvals) && event.pending_approvals.length))) {
         globalThis.ccodeShowComputer?.();
       }
       if (!hudState.dismissed) {
