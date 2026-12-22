@@ -852,19 +852,22 @@ class DesktopRun:
                 raise Halt("目标区域被遮挡或已失焦，未发送输入。")
             guard_action()
 
-        self.report("execute", f"执行并验证第 {len(self.completed)+1} 步 · {action}")
+        label = {"click": "点击控件", "visual_click": "点击画面", "type_text": "输入文本", "scroll": "滚动页面"}[action]
+        self.report("execute", f"第 {len(self.completed)+1} 步 · {label}")
         guard_action()
         if visual:
             result = await asyncio.to_thread(self.ctrl.visual_click, self.cid, target=visual,
                                              purpose=purpose, token=token, guard=guard_action)
         else:
+            loop = asyncio.get_running_loop()
             result = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action=action,
-                params=params, purpose=purpose, approval_token=token, before_input=validate)
+                params=params, purpose=purpose, approval_token=token, before_input=validate,
+                cancel_event=self.cancelled, on_wait=lambda msg: loop.call_soon_threadsafe(self.report, "wait", msg))
         if self.pending and self.pending.status == "allowed_once":
             self.pending.status = "cancelled"
         self.check()
         if not result.get("verified"):
             raise Halt(result.get("reason") or "未验证到操作结果，请检查窗口。不会重复执行。")
         self.completed.append({"action": action, "target": target[:100]})
-        self.report("verified", f"第 {len(self.completed)} 步已验证 · {action}")
+        self.report("verified", f"第 {len(self.completed)} 步已验证 · {label}")
 

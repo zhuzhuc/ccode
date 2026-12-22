@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from ccode.computer_use.adapter import (
     DesktopAdapter,
@@ -696,6 +697,49 @@ class ComputerUseController:
         )
         return False, {"ok": False, "approval_required": True, "approval_card": card.to_dict(), "timeline_entry": entry.to_dict()}
 
+    def _verify_input_feedback(
+        self, sess: ComputerSession, generation: int, sent: bool, label: str,
+        changed: Callable[[list[UIControl], WindowInfo], bool], *,
+        on_wait: Callable[[str], None] | None, cancel_event: threading.Event | None,
+    ) -> tuple[bool, str]:
+        """Poll only local observations; never dispatch input from verification."""
+        if not sent:
+            return False, f"系统未确认{label}，请检查窗口焦点和辅助功能权限。"
+
+        def interrupted():
+            return (sess.generation != generation or self._emergency_stopped_global
+                    or sess.state != "running" or (cancel_event is not None and cancel_event.is_set()))
+
+        # AX/UIA updates can lag input. Keep the synchronous fast path and
+        # bound both the number of reads and time spent scheduling new ones.
+        deadline = time.monotonic() + 1.0
+        stopped = f"任务或窗口状态已改变，已停止核对{label}结果。"
+        for attempt, delay in enumerate((0, .06, .12, .22, .35)):
+            if interrupted():
+                return False, stopped
+            if delay:
+                if time.monotonic() + delay > deadline:
+                    break
+                if attempt == 1 and on_wait:
+                    on_wait(f"已发送{label}操作，等待界面更新，不会重复操作。")
+                if cancel_event is None:
+                    time.sleep(delay)
+                elif cancel_event.wait(delay):
+                    return False, stopped
+                if interrupted():
+                    return False, stopped
+                if time.monotonic() >= deadline:
+                    break
+            current, error = self._verify_authorized_window(sess, require_focused=True, allow_refocus=False)
+            if error or not current or current.minimized or interrupted():
+                return False, error or stopped
+            controls = self.adapter.inspect_controls(current.hwnd)
+            if interrupted():
+                return False, stopped
+            if controls and changed(controls, current):
+                return True, ""
+        return False, f"已发送{label}操作，但尚未确认界面变化。请先核对窗口，系统不会重复操作。"
+
     def execute_action(
         self,
         conversation_id: str,
@@ -706,6 +750,8 @@ class ComputerUseController:
         data_destination: str = "",
         approval_token: str | None = None,
         before_input=None,
+        on_wait: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         self._check_sandbox_ready(conversation_id, action)
@@ -763,6 +809,7 @@ class ComputerUseController:
         target_label = str(p.get("control_name") or p.get("control_id") or p.get("destination") or p.get("target") or sess.authorized_app)
         scope = f"{sess.authorized_app}#{sess.authorized_hwnd}" if sess.authorized_hwnd else "desktop"
 
+        generation = sess.generation
         win, err = self._verify_authorized_window(sess, require_focused=True)
         if err or win is None:
             entry = self._record_step(sess, action=act, target=target_label, status="paused", started=started, failure_reason=err or "窗口状态异常")
@@ -806,18 +853,13 @@ class ComputerUseController:
             self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
             clicked = self.adapter.click(cx, cy, button=str(p.get("button") or "left"), double=bool(p.get("double")))
 
-            # C16 post-click verification: compare control/window state before vs after
-            controls_after = self.adapter.inspect_controls(win.hwnd)
-            after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-            after_win = next((w for w in self.adapter.list_windows() if w.hwnd == win.hwnd), None)
-            state_changed = (
-                after_ctrl is None
-                or after_ctrl.focused != ctrl.focused
-                or after_ctrl.value != ctrl.value
-                or len(controls_after) != len(controls_before)
-                or (after_win is not None and after_win.title != win.title)
-            )
-            verified = bool(clicked and state_changed and (not before_input or (controls_after and after_win)))
+            def click_changed(controls, current):
+                after = self._locate_control(controls, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
+                return (after is None or after.focused != ctrl.focused or after.value != ctrl.value
+                        or len(controls) != len(controls_before) or current.title != win.title)
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, clicked, "点击", click_changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -826,9 +868,9 @@ class ComputerUseController:
                 started=started,
                 verified=verified,
                 verification_detail=f"点击 ({cx:.0f},{cy:.0f}) [物理 {px},{py}] 并验证界面状态变化" if verified else "",
-                failure_reason="" if verified else "点击后未观察到控件或窗口状态变化（C16 验证未通过）",
+                failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "coords": {"logical": [cx, cy], "physical": [px, py]}, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified, "reason": reason, "coords": {"logical": [cx, cy], "physical": [px, py]}, "timeline_entry": entry.to_dict()}
 
         # C09: Type text with pre-input focus & target field verification + sensitive handoff
         if act == "type_text":
@@ -870,17 +912,14 @@ class ComputerUseController:
             self._record_cursor(sess, win, tcx, tcy, action="type_text", label=ctrl.name or ctrl.control_id)
             insert = getattr(self.adapter, "type_into_control", None)
             typed = insert(win, ctrl, text) if insert else self.adapter.type_text(text)
-            controls_after = self.adapter.inspect_controls(win.hwnd)
-            after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-            verified = bool(typed and after_ctrl is not None and after_ctrl.value != ctrl.value
-                            and (not before_input or text in after_ctrl.value))
-            if typed and not verified and before_input is not None:
-                # Some WinUI3 / Electron / AX editors flush UIA text asynchronously after SendInput.
-                time.sleep(0.08)
-                controls_after = self.adapter.inspect_controls(win.hwnd)
-                after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-                verified = bool(after_ctrl is not None and after_ctrl.value != ctrl.value and text in after_ctrl.value)
-            reason = "" if verified else ("未能核对输入结果，不会重复输入。" if typed else "系统未确认输入，请检查窗口焦点和辅助功能权限。")
+
+            def text_changed(controls, current):
+                after = self._locate_control(controls, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
+                return (after is not None and after.value != ctrl.value
+                        and (not before_input or text in after.value))
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, typed, "输入", text_changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -917,21 +956,24 @@ class ComputerUseController:
                 before_input(None)
             self._record_cursor(sess, win, sx, sy, action="scroll", label="向下滚动" if delta_y < 0 else "向上滚动")
             scrolled = self.adapter.scroll(sx, sy, delta_y)
-            after_ctrls = self.adapter.inspect_controls(win.hwnd)
-            after_scroll = next((c for c in after_ctrls if c.scrollable), None)
-            after_y = after_scroll.scroll_y if after_scroll else before_y
-            visible_changed = (
-                (after_y != before_y)
-                or ([c.control_id for c in after_ctrls if c.visible] != [c.control_id for c in before_ctrls if c.visible])
-            )
-            at_boundary = bool(after_scroll and after_scroll.scroll_max_y > 0 and
-                               (after_y <= 0.0 or after_y >= after_scroll.scroll_max_y))
-            if before_input:
-                visible_changed = bool(after_ctrls) and (visible_changed or
-                    [(c.name, c.x, c.y) for c in before_ctrls if c.visible] !=
-                    [(c.name, c.x, c.y) for c in after_ctrls if c.visible])
-                at_boundary = False
-            verified = bool(scrolled and (visible_changed or at_boundary))
+            after_y = before_y
+
+            def scroll_changed(controls, current):
+                nonlocal after_y
+                after = next((c for c in controls if c.scrollable), None)
+                after_y = after.scroll_y if after else before_y
+                if after_y != before_y:
+                    return True
+                if [c.control_id for c in controls if c.visible] != [c.control_id for c in before_ctrls if c.visible]:
+                    return True
+                if before_input:
+                    return ([(c.name, c.x, c.y) for c in before_ctrls if c.visible] !=
+                            [(c.name, c.x, c.y) for c in controls if c.visible])
+                return bool(after and after.scroll_max_y > 0 and
+                            (after_y >= after.scroll_max_y if delta_y < 0 else after_y <= 0.0))
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, scrolled, "滚动", scroll_changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -940,9 +982,9 @@ class ComputerUseController:
                 started=started,
                 verified=verified,
                 verification_detail=f"滚动完成（scroll_y: {before_y:.0f} → {after_y:.0f}）" if verified else "",
-                failure_reason="" if verified else "滚动后可见区域未变化且未到达边界",
+                failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified, "reason": reason, "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
 
         # C11: File drag-and-drop (explicitly listing sources and destination)
         if act == "drag_drop":

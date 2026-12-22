@@ -182,6 +182,114 @@ def test_local_preview_and_multimodal_payloads(desktop):
     assert messages_for("openai", "task", image)[1]["content"][1]["image_url"]["url"].endswith(data)
 
 
+@pytest.mark.parametrize("goal,decision", [
+    ("点击保存按钮", {"action": "click", "target": 1}),
+    ("输入世界", {"action": "type_text", "target": 2, "text": "世界"}),
+    ("向下滚动", {"action": "scroll", "direction": "down"}),
+])
+@pytest.mark.parametrize("stale_reads", [0, 2], ids=["instant", "delayed"])
+def test_input_feedback_rechecks_without_replaying(desktop, goal, decision, stale_reads):
+    adapter = desktop.adapter
+    read = adapter.inspect_controls
+    initial = read(101)
+    pending = [initial] * stale_reads
+    phases = []
+
+    def delayed(hwnd):
+        if pending and (adapter.click_calls or adapter.type_calls or adapter.scroll_calls):
+            return pending.pop()
+        return read(hwnd)
+
+    adapter.inspect_controls = delayed
+    reply, seen = drive(desktop, request(goal), [decision, {"action": "done", "summary": "已确认"}],
+                        on_step=phases.append)
+    assert reply == "已确认" and not pending
+    assert len(adapter.click_calls + adapter.type_calls + adapter.scroll_calls) == 1
+    assert len(seen) == 2 and phases.count("approval") == 2
+    assert phases.count("wait") == int(stale_reads > 0)
+    assert phases.count("verified") == 1 and desktop.timeline(CID)[-1]["verified"]
+    assert not desktop.screenshots.latest(CID)
+
+
+@pytest.mark.parametrize("mode", ["rejected", "unchanged", "empty", "takeover", "stop", "pause", "focus", "replaced"])
+def test_input_feedback_stops_without_replaying(desktop, mode):
+    adapter = desktop.adapter
+    read = adapter.inspect_controls
+    phases, reads = [], []
+
+    def click(x, y, **kwargs):
+        adapter.click_calls.append((x, y))
+        return mode != "rejected"
+
+    def inspect(hwnd):
+        if adapter.click_calls:
+            reads.append(hwnd)
+            if mode == "empty":
+                return []
+        return read(hwnd)
+
+    def report(phase):
+        phases.append(phase)
+        if phase != "wait":
+            return
+        if mode in {"takeover", "stop", "pause"}:
+            getattr(desktop, mode)(CID)
+        elif mode == "focus":
+            adapter.focus_window(202)
+        elif mode == "replaced":
+            adapter.windows[0].pid += 1
+
+    adapter.click = click
+    adapter.inspect_controls = inspect
+    reply, seen = drive(desktop, request(), [{"action": "click", "target": 1}], on_step=report)
+    assert len(adapter.click_calls) == len(seen) == 1
+    assert "verified" not in phases and not desktop.timeline(CID)[-1]["verified"]
+    assert phases.count("wait") == int(mode != "rejected")
+    if mode == "rejected":
+        assert not reads and "系统未确认点击" in reply
+    elif mode in {"unchanged", "empty"}:
+        assert 1 < len(reads) <= 5 and "不会重复" in reply and "点击" in reply
+    else:
+        assert len(reads) == 1 and desktop._session(CID).state != "running"
+
+
+def test_input_feedback_timeline_shows_one_wait(desktop, monkeypatch):
+    from ccode import web
+
+    adapter = desktop.adapter
+    adapter.launch_app = lambda name: adapter.windows[0]
+    read = adapter.inspect_controls
+    stale = [read(101)]
+    adapter.inspect_controls = lambda hwnd: stale.pop() if stale and adapter.click_calls else read(hwnd)
+    decisions = iter([{"action": "click", "target": 1}, {"action": "done", "summary": "已确认"}])
+
+    async def plan(self, observation, image):
+        return DECISION.validate_python(next(decisions))
+
+    events = []
+    monkeypatch.setattr(DesktopPlanner, "__call__", plan)
+    monkeypatch.setattr(web, "computer_use", desktop)
+    monkeypatch.setitem(web.conversations, CID, [])
+    monkeypatch.setattr(web, "_progress_add", lambda cid, step: events.append(dict(step)))
+    result = asyncio.run(web._desktop_turn(request("打开 TextEdit 并点击保存按钮"), "act"))
+    assert result["status"] == "completed" and result["tool_calls"] == 1
+    wait, = [step for step in result["steps"] if step["phase"] == "wait"]
+    assert "等待界面更新" in wait["summary"] and wait["status"] == "completed"
+    assert [s["status"] for s in events if s["call_id"] == wait["call_id"]] == ["running", "completed"]
+
+
+@pytest.mark.parametrize("delta,verified", [(-3, False), (3, True)])
+def test_input_feedback_scroll_at_top(desktop, delta, verified):
+    # At the top edge only scrolling up can be considered already at the boundary.
+    calls = []
+    desktop.adapter.scroll = lambda x, y, dy: calls.append(dy) is None
+    params = {"delta_y": delta}
+    card = desktop.execute_action(CID, action="scroll", params=params)["approval_card"]
+    desktop.resolve_approval(card["token"], "allow_once")
+    result = desktop.execute_action(CID, action="scroll", params=params, approval_token=card["token"])
+    assert result["verified"] is verified and calls == [delta]
+
+
 def test_click_verify_reobserve(desktop):
     reply, seen = drive(desktop, request(), [{"action": "click", "target": 1},
                                           {"action": "done", "summary": "已确认"}])

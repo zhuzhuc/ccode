@@ -2865,7 +2865,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
         elif label.startswith(("已打开", "已截取", "已锁定", "已授权")):
             status = "completed"
         step_status = status or (
-            "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "switch", "focus"}
+            "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "wait", "switch", "focus"}
             else ("completed" if ok else "failed")
         )
         step: dict[str, object] = {
