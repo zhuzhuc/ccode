@@ -1424,20 +1424,136 @@ pub fn upload_file_to_local(
 }
 
 fn decode_chunked(body: &str) -> String {
-    let mut out = String::new();
+    String::from_utf8_lossy(&decode_chunked_bytes(body.as_bytes())).into_owned()
+}
+
+pub fn decode_chunked_bytes(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut rest = body;
-    while let Some((len_line, after)) = rest.split_once("\r\n") {
+    while let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") {
+        let len_line = std::str::from_utf8(&rest[..pos]).unwrap_or("");
         let hex_part = len_line.split(';').next().unwrap_or("").trim();
         let Ok(len) = usize::from_str_radix(hex_part, 16) else {
             break;
         };
+        let after = &rest[pos + 2..];
         if len == 0 || after.len() < len {
             break;
         }
-        out.push_str(&after[..len]);
-        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+        out.extend_from_slice(&after[..len]);
+        let next = &after[len..];
+        rest = next.strip_prefix(b"\r\n").unwrap_or(next);
     }
     out
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+/// Fetch binary bytes (e.g. a Computer Use PNG screenshot) from the local loopback backend.
+pub fn fetch_local_bytes(
+    port: u16,
+    auth_token: Option<&str>,
+    path: &str,
+) -> Result<(String, Vec<u8>), String> {
+    const MAX_LOCAL_BYTES: usize = 16 * 1024 * 1024;
+    if !path.starts_with('/') || path.contains(['\r', '\n']) {
+        return Err("invalid local path".to_string());
+    }
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let auth_hdr = match auth_token.filter(|t| !t.is_empty()) {
+        Some(tok) => format!("X-CCode-Token: {tok}\r\n"),
+        None => String::new(),
+    };
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Connection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("write failed: {e}"))?;
+
+    let mut raw = Vec::new();
+    let mut limited = stream.take((MAX_LOCAL_BYTES + 64 * 1024) as u64);
+    limited
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read failed: {e}"))?;
+    let header_end = find_header_end(&raw).ok_or_else(|| "malformed HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        return Err(format!("HTTP error: {status_line}"));
+    }
+    let mut content_type = "image/png".to_string();
+    let mut is_chunked = false;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-type") {
+                let clean = v.split(';').next().unwrap_or("").trim();
+                if !clean.is_empty() {
+                    content_type = clean.to_string();
+                }
+            } else if k.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+    let body_slice = &raw[header_end + 4..];
+    let body = if is_chunked {
+        decode_chunked_bytes(body_slice)
+    } else {
+        body_slice.to_vec()
+    };
+    if body.is_empty() || body.len() > MAX_LOCAL_BYTES {
+        return Err("empty or oversized response body".to_string());
+    }
+    Ok((content_type, body))
+}
+
+/// Send a small JSON POST request to a local `/api/computer/*` endpoint on 127.0.0.1.
+pub fn post_local_json(
+    port: u16,
+    auth_token: Option<&str>,
+    path: &str,
+    body_json: &str,
+) -> Result<(), String> {
+    if !path.starts_with("/api/computer/") || path.contains(['\r', '\n']) {
+        return Err("invalid local endpoint".to_string());
+    }
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let auth_hdr = match auth_token.filter(|t| !t.is_empty()) {
+        Some(tok) => format!("X-CCode-Token: {tok}\r\n"),
+        None => String::new(),
+    };
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_json}",
+        body_json.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("write failed: {e}"))?;
+
+    let mut raw = Vec::new();
+    let _ = stream.take(64 * 1024).read_to_end(&mut raw);
+    let head = String::from_utf8_lossy(&raw);
+    let status = head.lines().next().unwrap_or("");
+    if status.contains(" 200 ") || status.contains(" 204 ") {
+        Ok(())
+    } else {
+        Err(format!("HTTP error: {status}"))
+    }
 }
 
 pub fn resolve_data_dir() -> PathBuf {
@@ -1562,6 +1678,13 @@ mod tests {
     fn decodes_chunked_http_body() {
         let raw = "d\r\n{\"ok\": true}\n\r\n0\r\n\r\n";
         assert_eq!(decode_chunked(raw), "{\"ok\": true}\n");
+    }
+
+    #[test]
+    fn decodes_chunked_binary_bytes() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"4\r\n\x89PNG\r\n2\r\n\r\n\r\n0\r\n\r\n");
+        assert_eq!(decode_chunked_bytes(&raw), b"\x89PNG\r\n");
     }
 
     #[test]

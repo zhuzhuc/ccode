@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod computer_hud;
 mod server;
 mod shell_ext;
 mod startup;
@@ -26,6 +27,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
+use crate::computer_hud::{ComputerHudController, HudEvent};
 use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot, UploadedFile};
 use crate::shell_ext::{
     begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor, force_redraw_window,
@@ -52,6 +54,7 @@ enum AppEvent {
     PageLoadFailed(String),
     UploadFinished(Result<UploadedFile, String>),
     Shell(ShellAction),
+    Hud(HudEvent),
     SyncWebViewSurface { generation: u64, pulse: bool },
     RevealInitialWindow,
     CheckStartupExit,
@@ -233,6 +236,8 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     toggleFollowSystemTheme: () => post({{ type: 'toggleFollowSystemTheme' }}),
     toggleAutostart: () => post({{ type: 'toggleAutostart' }}),
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
+    hasNativeComputerHud: true,
+    updateComputerHud: (state) => post({{ type: 'computerHud', state: state || {{}} }}),
     quit: () => post({{ type: 'quitApp' }}),
   }};
 
@@ -771,14 +776,25 @@ fn main() {
         });
     }
 
-    event_loop.run(move |event, _, control_flow| {
+    let main_window_id = window.id();
+    let mut hud_controller = ComputerHudController::new();
+
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if hud_controller.matches_window(window_id) {
+                    hud_controller.hide();
+                    return;
+                }
+                if window_id != main_window_id {
+                    return;
+                }
                 if !check_startup_window && !smoke_test {
                     match effective_close_behavior(&prefs) {
                         "tray" => {
@@ -791,6 +807,7 @@ fn main() {
                         }
                         _ => {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            hud_controller.shutdown();
                             shell_guard.cleanup();
                             server.stop();
                             *control_flow = ControlFlow::Exit;
@@ -798,6 +815,7 @@ fn main() {
                     }
                 } else {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    hud_controller.shutdown();
                     shell_guard.cleanup();
                     server.stop();
                     *control_flow = ControlFlow::Exit;
@@ -805,16 +823,22 @@ fn main() {
             }
 
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::Destroyed,
                 ..
             } => {
+                if window_id != main_window_id {
+                    return;
+                }
                 save_window_prefs(&window, server.data_dir(), &mut prefs);
+                hud_controller.shutdown();
                 shell_guard.cleanup();
                 server.stop();
                 *control_flow = ControlFlow::Exit;
             }
 
             Event::LoopDestroyed => {
+                hud_controller.shutdown();
                 shell_guard.cleanup();
                 server.stop();
             }
@@ -899,6 +923,7 @@ fn main() {
                     let _ = webview.evaluate_script(&js);
                 }
                 ShellAction::RestartServer => {
+                    hud_controller.hide();
                     showing_workspace = false;
                     navigating_url = None;
                     page_error = None;
@@ -907,6 +932,7 @@ fn main() {
                 }
                 ShellAction::QuitApp => {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    hud_controller.shutdown();
                     shell_guard.cleanup();
                     server.stop();
                     *control_flow = ControlFlow::Exit;
@@ -968,6 +994,53 @@ fn main() {
                 }
             },
 
+            Event::UserEvent(AppEvent::Hud(hud_ev)) => match hud_ev {
+                HudEvent::Ready => {
+                    hud_controller.on_ready();
+                }
+                HudEvent::PreviewLoaded {
+                    generation,
+                    data_url,
+                } => {
+                    hud_controller.on_preview_loaded(generation, data_url);
+                }
+                HudEvent::DragRequested => {
+                    hud_controller.start_drag();
+                }
+                HudEvent::ResetPositionRequested => {
+                    hud_controller.reset_position(hwnd);
+                }
+                HudEvent::ActionRequested {
+                    action,
+                    conversation_id,
+                } => {
+                    let port = latest_snapshot
+                        .active_url
+                        .as_deref()
+                        .and_then(extract_port_from_url);
+                    let auth_token = latest_snapshot.auth_token.clone();
+                    hud_controller.trigger_action(
+                        &action,
+                        &conversation_id,
+                        port,
+                        auth_token,
+                        &proxy,
+                        AppEvent::Hud,
+                    );
+                }
+                HudEvent::ActionFinished { stopped } => {
+                    if stopped {
+                        let _ = webview.evaluate_script(
+                            "window.ccodeComputerHudHide && window.ccodeComputerHudHide(); window.ccodeRefreshComputerPanel && window.ccodeRefreshComputerPanel(false);",
+                        );
+                    } else {
+                        let _ = webview.evaluate_script(
+                            "window.ccodeRefreshComputerPanel && window.ccodeRefreshComputerPanel(false);",
+                        );
+                    }
+                }
+            },
+
             Event::UserEvent(AppEvent::SyncWebViewSurface { generation, pulse }) => {
                 if generation == surface_sync_gen.load(Ordering::Acquire)
                     && window.is_visible()
@@ -978,10 +1051,16 @@ fn main() {
             }
 
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
-                if window.is_visible() && !window.is_minimized() {
+                if hud_controller.matches_window(window_id) {
+                    hud_controller.sync_surface();
+                } else if window_id == main_window_id
+                    && window.is_visible()
+                    && !window.is_minimized()
+                {
                     schedule_surface_sync(
                         hwnd,
                         &webview,
@@ -994,10 +1073,13 @@ fn main() {
             }
 
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::Focused(true),
                 ..
             } => {
-                let _ = webview.focus();
+                if window_id == main_window_id {
+                    let _ = webview.focus();
+                }
             }
 
             Event::UserEvent(AppEvent::RevealInitialWindow) => {
@@ -1009,6 +1091,7 @@ fn main() {
                 }
             }
             Event::UserEvent(AppEvent::CheckStartupExit) => {
+                hud_controller.shutdown();
                 shell_guard.cleanup();
                 server.stop();
                 *control_flow = ControlFlow::Exit;
@@ -1060,6 +1143,7 @@ fn main() {
                     }
                 } else {
                     if showing_workspace {
+                        hud_controller.hide();
                         showing_workspace = false;
                         navigating_url = None;
                         let _ = webview.load_html(&startup::render_html(prefs.is_dark));
@@ -1138,11 +1222,13 @@ fn main() {
                             .and_then(|v| v.as_str())
                             .unwrap_or("工作区页面载入失败。")
                             .to_string();
+                        hud_controller.hide();
                         showing_workspace = false;
                         page_error = Some(detail);
                         let _ = webview.load_html(&startup::render_html(prefs.is_dark));
                     }
                     "retryServer" => {
+                        hud_controller.hide();
                         showing_workspace = false;
                         navigating_url = None;
                         page_error = None;
@@ -1277,6 +1363,7 @@ fn main() {
                         });
                     }
                     "restartServer" => {
+                        hud_controller.hide();
                         showing_workspace = false;
                         navigating_url = None;
                         page_error = None;
@@ -1287,6 +1374,7 @@ fn main() {
                         prefs.disable_gpu = !prefs.disable_gpu;
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
                         let exe = std::env::current_exe().ok();
+                        hud_controller.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         drop(single_instance.take());
@@ -1298,6 +1386,7 @@ fn main() {
                     "clearCacheAndRestart" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
                         let exe = std::env::current_exe().ok();
+                        hud_controller.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         drop(single_instance.take());
@@ -1340,6 +1429,7 @@ fn main() {
                                 }
                                 _ => {
                                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                                    hud_controller.shutdown();
                                     shell_guard.cleanup();
                                     server.stop();
                                     *control_flow = ControlFlow::Exit;
@@ -1347,6 +1437,7 @@ fn main() {
                             }
                         } else {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            hud_controller.shutdown();
                             shell_guard.cleanup();
                             server.stop();
                             *control_flow = ControlFlow::Exit;
@@ -1455,8 +1546,36 @@ fn main() {
                         );
                         let _ = webview.evaluate_script(&js);
                     }
+                    "computerHud" => {
+                        if let Some(state_val) = msg.get("state") {
+                            let port = latest_snapshot
+                                .active_url
+                                .as_deref()
+                                .and_then(extract_port_from_url);
+                            let auth_token = latest_snapshot.auth_token.clone();
+                            if hud_controller
+                                .update(
+                                    state_val,
+                                    target,
+                                    &mut web_context,
+                                    &browser_args,
+                                    hwnd,
+                                    port,
+                                    auth_token,
+                                    &proxy,
+                                    AppEvent::Hud,
+                                )
+                                .is_err()
+                            {
+                                let _ = webview.evaluate_script(
+                                    "if (window.ccodeNative) { window.ccodeNative.hasNativeComputerHud = false; } window.ccodeComputerHudShow && window.ccodeComputerHudShow();",
+                                );
+                            }
+                        }
+                    }
                     "quitApp" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
+                        hud_controller.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         *control_flow = ControlFlow::Exit;

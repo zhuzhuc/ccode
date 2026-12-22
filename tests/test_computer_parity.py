@@ -158,3 +158,38 @@ def test_cursor_telemetry_recorded_on_actions_and_preview(tmp_path):
     # Verify macOS smooth glide JXA snippet contains CGEventMouseMoved
     jxa = SystemDesktopAdapter._mac_smooth_glide_jxa(420.0, 310.0, steps=6)
     assert "kCGEventMouseMoved" in jxa and "420.0" in jxa and "310.0" in jxa
+
+
+def test_windows_and_macos_native_floating_hud_parity():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    mac_wv = (root / "mac" / "CCode" / "WebView.swift").read_text(encoding="utf-8")
+    mac_hud = (root / "mac" / "CCode" / "DesktopControlView.swift").read_text(encoding="utf-8")
+    win_main = (root / "win" / "src" / "main.rs").read_text(encoding="utf-8")
+    win_hud = (root / "win" / "src" / "computer_hud.rs").read_text(encoding="utf-8")
+
+    for src in (mac_wv, win_main):
+        assert "hasNativeComputerHud: true" in src
+        assert "updateComputerHud:" in src
+        assert '"computerHud"' in src
+
+    # Both native shells use the same 312x196 minimalist Codex-style HUD + hover-only 3 actions
+    assert "width: 312, height: 196" in mac_hud
+    assert "HUD_LOGICAL_WIDTH: f64 = 312.0" in win_hud
+    assert "HUD_LOGICAL_HEIGHT: f64 = 196.0" in win_hud
+    for label in ("暂停", "接管", "停止"):
+        assert label in mac_hud
+        assert label in win_hud
+
+    # Windows native HUD is always-on-top, non-activating, off-taskbar, with click-through cursor ring
+    for token in (
+        "WS_EX_TOPMOST",
+        "WS_EX_NOACTIVATE",
+        "WS_EX_TOOLWINDOW",
+        "MA_NOACTIVATE",
+        "SW_SHOWNOACTIVATE",
+        "WS_EX_TRANSPARENT",
+        "UpdateLayeredWindow",
+    ):
+        assert token in win_hud

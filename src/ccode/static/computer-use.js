@@ -122,6 +122,8 @@
         previewWidth: hudState.previewW || 0,
         previewHeight: hudState.previewH || 0,
         cursor: hudState.cursor ? {
+          x: hudState.cursor.x,
+          y: hudState.cursor.y,
           rel_x: hudState.cursor.rel_x,
           rel_y: hudState.cursor.rel_y,
           action: hudState.cursor.action,

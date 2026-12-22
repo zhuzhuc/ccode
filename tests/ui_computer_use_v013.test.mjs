@@ -296,6 +296,10 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   assert.equal(els.cuFloatingHud.dataset.controls, 'hidden');
   assert.equal(nativeUpdates.at(-1).visible, true);
   assert.equal(nativeUpdates.at(-1).minimal, true);
+  assert.equal(nativeUpdates.at(-1).cursor.x, 640);
+  assert.equal(nativeUpdates.at(-1).cursor.y, 420);
+  assert.equal(nativeUpdates.at(-1).cursor.rel_x, 0.42);
+  assert.equal(nativeUpdates.at(-1).cursor.rel_y, 0.35);
 
   // 2. Hover shows only minimal controls (Pause / Takeover / Stop); mouseleave hides them
   els.cuFloatingHud.dispatch('mouseenter');
