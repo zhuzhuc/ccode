@@ -34,12 +34,13 @@ class SwitchWindow(Decision):
 class TypeText(Decision):
     action: Literal["type_text"]
     target: int = Field(ge=1, le=100)
-    text: str = Field(min_length=1, max_length=500, pattern=r"^[^\x00-\x1f\x7f]+$")
+    text: str = Field(min_length=1, max_length=500, pattern=r"^[^\x00-\x1f\x7f]+(?:\n[^\x00-\x1f\x7f]+)*$")
 
 
 class Scroll(Decision):
     action: Literal["scroll"]
     direction: Literal["up", "down"]
+    target: int | None = Field(default=None, ge=1, le=100)
 
 
 class Wait(Decision):
@@ -82,10 +83,12 @@ def planner_prompt(observation: dict) -> str:
                                'current screenshot. Set x and y to integers 1-999 normalized to the whole image '
                                '(top left 0,0 and bottom right 1000,1000). Never click masks.')
             if any(c.get("scrollable") for c in controls):
-                actions.append('{"action":"scroll","direction":"down"} or "up".')
+                actions.append('{"action":"scroll","direction":"down","target":1} or "up". Specify a scrollable control.')
         if observation.get("switch_window"):
             actions.append('{"action":"switch_window","app":"name"} only when the goal explicitly requests '
                            'a different window. Copy its name verbatim. The user authorizes it.')
+    if observation.get("public_transfer"):
+        actions.append('Use type_text with text "{{public_text}}" to insert the approved public excerpt in the focused draft.')
     return PROMPT.replace("<actions>", "\n".join(actions))
 
 

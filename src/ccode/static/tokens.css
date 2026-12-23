@@ -6001,3 +6001,26 @@ body .app .sa-plan .sa-options :is(input, textarea) {
   border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
   background: var(--canvas); color: var(--ink); font-size: inherit;
 }
+
+#cuHudPin[aria-pressed="true"] { color: var(--accent, #4887f5); }
+#cuConversationControls:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  color: var(--ink);
+  background: var(--surface);
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  font-size: 13px;
+}
+#cuConversationControls span { flex: 1 1 240px; overflow-wrap: anywhere; }
+#cuConversationControls button { min-height: 30px; padding-inline: 10px; }
+#cuHudControls { flex-wrap: wrap; }
+#cuHudCursor.is-planned {
+  outline: 2px dashed #e59b19;
+  outline-offset: 3px;
+  border-radius: 50%;
+  opacity: .8;
+}

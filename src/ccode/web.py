@@ -127,7 +127,7 @@ from ccode.sandbox import ResourceLimits, SandboxManager, normalize_sandbox_mode
 sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
 from ccode.computer_use import ComputerUseController
-from ccode.computer_use.agent_loop import DesktopRun, intent as desktop_intent, planner_problem
+from ccode.computer_use.agent_loop import DesktopRun, private_message, intent as desktop_intent, planner_problem
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
 from contextvars import ContextVar
 from ccode.browser import BrowserAgentRun, BuiltinBrowserManager, browser_intent
@@ -369,6 +369,7 @@ def _revoke_slot_sessions(provider: str, slot: str) -> None:
         if sess.get("provider") == prov and sess.get("account_slot") == norm_slot:
             cid = str(sess["conversation_id"])
             runtime.sessions.revoke_grants(cid)
+            computer_use.stop(cid, reason="账号已退出")
             st = runtime.sessions.get(cid)
             st.generation += 1
             _read_session_grants.pop(cid, None)
@@ -1208,6 +1209,16 @@ async def office_ocr(file_id: str, page: int = 0):
     return await office_call(office.ocr_page, office_file(file_id), page)
 
 
+@app.post("/api/files/{file_id}/table-copies")
+async def office_table_copies(file_id: str):
+    from io import BytesIO
+    info = office_file(file_id)
+    copies = await office_call(office.pdf_tables, info)
+    stem = Path(info.filename).stem[:150]
+    return [await upload_file(UploadFile(file=BytesIO(data), filename=stem + suffix))
+            for data, suffix in zip(copies, ("-表格.xlsx", "-表格摘要.docx"))]
+
+
 class ChartChange(BaseModel):
     sheet: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=120)
@@ -1868,6 +1879,9 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         request = request.model_copy(update={"sandbox_mode": "computer_use"})
         auto_switched_computer_use = True
     key = policy.target_id(request)
+    desktop_session = getattr(computer_use, "_sessions", {}).get(cid)
+    if desktop_session and desktop_session.owner and desktop_session.owner != key and not desktop_session.task_active:
+        computer_use.stop(cid, reason="对话账号或模型已切换")
     if cid not in conversations:
         conversations[cid] = conversation_store.open_history(cid)
     last_origin = conversations[cid][-1].get("_origin") if conversations[cid] else None
@@ -2822,6 +2836,8 @@ async def _browser_turn(request: ChatRequest, kind: str) -> dict[str, object]:
 async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool = False) -> dict[str, object]:
     cid = request.conversation_id
     steps = []
+    entered = time.monotonic()
+    first_status = []
 
     def _hud_snapshot() -> dict[str, object]:
         try:
@@ -2831,6 +2847,8 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
                 "state": "emergency_stopped" if computer_use._emergency_stopped_global else sess.state,
                 "app": sess.authorized_app,
                 "window_title": sess.authorized_title,
+                "generation": sess.generation,
+                "checkpoint": sess.to_dict()["checkpoint"],
                 "task_active": bool(sess.task_active),
                 "cursor": dict(sess.last_cursor) if sess.last_cursor else None,
                 "pending_approvals": computer_use.approvals.pending_for(cid),
@@ -2849,6 +2867,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     def settle(success):
         if steps and steps[-1].get("status") == "running":
             prev = steps[-1]
+            prev.pop("pending_approvals", None)
             prev.update(status="completed" if success else "failed", ok=success,
                         duration_ms=round((time.monotonic() - started) * 1000))
             if request.stream:
@@ -2865,7 +2884,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
         elif label.startswith(("已打开", "已截取", "已锁定", "已授权")):
             status = "completed"
         step_status = status or (
-            "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "switch", "focus"}
+            "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "wait", "switch", "focus"}
             else ("completed" if ok else "failed")
         )
         step: dict[str, object] = {
@@ -2878,6 +2897,8 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
             "status": step_status,
             "sandbox_mode": request.sandbox_mode,
         }
+        if not first_status:
+            first_status.append(round((time.monotonic() - entered) * 1000))
         step.update(_hud_snapshot())
         if extra:
             step.update(extra)
@@ -2894,6 +2915,13 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     else:
         reply = await run.run(kind)
     succeeded = run.status == "completed"
+    metrics = computer_use._session(cid).metrics
+    metrics["first_status_ms"] = first_status[0] if first_status else round((time.monotonic() - entered) * 1000)
+    metrics["phase"] = steps[-1]["phase"] if steps else "preflight"
+    reasons = (("待确认", "pending"), ("核对结果", "pending"), ("额度", "quota"), ("关闭", "closed"),
+               ("权限", "permission"), ("授权", "permission"), ("连接", "offline"), ("模型", "model"),
+               ("手动接管", "handoff"), ("停止", "stopped"), ("暂停", "paused"))
+    metrics["category"] = "none" if succeeded else next((key for text, key in reasons if text in reply), "unknown")
     detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
     fail_label = "桌面任务已停止" if run.status == "cancelled" else "桌面任务未完成"
     if succeeded:
@@ -2910,7 +2938,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     else:
         report("end", fail_label, ok=False, status=run.status, extra={"outcome": run.status})
     conversations[cid].extend([
-        {"role": "user", "content": request.message, "local_only": True},
+        {"role": "user", "content": "已隐藏敏感桌面指令" if private_message(request.message) else request.message, "local_only": True},
         {"role": "assistant", "content": reply, "local_only": True},
     ])
     payload: dict[str, object] = {
@@ -4271,7 +4299,7 @@ class ComputerActionRequest(BaseModel):
 
 class ComputerApprovalRequest(BaseModel):
     token: str = Field(..., min_length=1, max_length=128)
-    decision: Literal["deny", "allow_once", "allow_session"]
+    decision: Literal["deny", "allow_once", "allow_session", "allow_task"]
     extra_confirmed: bool = False
 
 
@@ -4282,7 +4310,15 @@ class ComputerSessionControlRequest(BaseModel):
 
 @app.get("/api/computer/status")
 async def computer_status(conversation_id: str = "default") -> dict[str, object]:
-    return await asyncio.to_thread(computer_use.status, conversation_id)
+    status = await asyncio.to_thread(computer_use.status, conversation_id)
+    metrics = status["session"]["metrics"]
+    status["diagnostic"] = {
+        "version": CCODE_VERSION, "platform": sys.platform,
+        "phase": metrics.get("phase", "idle"), "category": metrics.get("category", "none"),
+        "duration_ms": {k: metrics[k] for k in ("queue_ms", "window_ms", "first_frame_ms", "first_status_ms",
+                                                 "model_ms", "verification_ms") if isinstance(metrics.get(k), int)},
+    }
+    return status
 
 
 @app.get("/api/computer/apps")

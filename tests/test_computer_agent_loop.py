@@ -41,6 +41,35 @@ def test_route(message, expected):
     assert not intent(request(message, use_tools=False))
 
 
+@pytest.mark.parametrize("message", [
+    "OpenAI SDK 报错", "用 openpyxl 读取 Excel", "launchctl list", "检查 OpenSSL 版本",
+    "open Chrome/notes.txt", "打开 src/ccode/app.py", "打开 Chrome/README.md",
+    r"打开 C:\docs\a.pdf", r"open docs\notes.txt", "打开 https://docs.python.org",
+])
+def test_launch_intent_ignores_identifiers_and_paths(message):
+    from ccode.computer_use.agent_loop import extract_launch_app
+
+    assert extract_launch_app(message) == ""
+    for mode in ("workspace", "office", "read_only", "computer_use"):
+        assert not intent(ChatRequest(message=message, sandbox_mode=mode)), mode
+
+
+@pytest.mark.parametrize("message,app,kind", [
+    ("open Chrome and screenshot", "Chrome", "preview"),
+    ("Please LAUNCH Notepad", "Notepad", "preview"),
+    ("打开Chrome截图", "Chrome", "preview"),
+    ("请打开 Chrome 然后点击保存", "Chrome", "act"),
+    ("打开记事本并输入 docs/notes.txt", "记事本", "act"),
+    ("@computer open TextEdit and type https://docs.python.org", "TextEdit", "act"),
+])
+def test_launch_intent_keeps_explicit_commands(message, app, kind):
+    from ccode.computer_use.agent_loop import extract_launch_app
+
+    assert extract_launch_app(message) == app
+    assert intent(ChatRequest(message=message, sandbox_mode="workspace")) == kind
+    assert intent(ChatRequest(message=message, sandbox_mode="read_only")) == "enable"
+
+
 def test_codex_style_auto_computer_use_mode():
     # Workspace & office auto-route clear desktop intents without manually switching sandbox mode
     assert intent(ChatRequest(message="点击保存按钮", sandbox_mode="workspace")) == "act"
@@ -113,6 +142,7 @@ def test_launch_waits_for_stable_window_and_executes_once(tmp_path):
 
 @pytest.mark.parametrize("change,reason", [
     ({"pid": 42}, "窗口已更换"), ({"hwnd": 90}, "已关闭"), ({"active": False}, "未稳定"),
+    ({"width": 0}, "未稳定"), ({"pid": 42, "width": 0}, "窗口已更换"),
     ({"title": "Different document"}, "标题已改变"),
 ])
 def test_unstable_or_replaced_window_never_authorized(tmp_path, change, reason):
@@ -152,6 +182,114 @@ def test_local_preview_and_multimodal_payloads(desktop):
     assert messages_for("openai", "task", image)[1]["content"][1]["image_url"]["url"].endswith(data)
 
 
+@pytest.mark.parametrize("goal,decision", [
+    ("点击保存按钮", {"action": "click", "target": 1}),
+    ("输入世界", {"action": "type_text", "target": 2, "text": "世界"}),
+    ("向下滚动", {"action": "scroll", "direction": "down"}),
+])
+@pytest.mark.parametrize("stale_reads", [0, 2], ids=["instant", "delayed"])
+def test_input_feedback_rechecks_without_replaying(desktop, goal, decision, stale_reads):
+    adapter = desktop.adapter
+    read = adapter.inspect_controls
+    initial = read(101)
+    pending = [initial] * stale_reads
+    phases = []
+
+    def delayed(hwnd):
+        if pending and (adapter.click_calls or adapter.type_calls or adapter.scroll_calls):
+            return pending.pop()
+        return read(hwnd)
+
+    adapter.inspect_controls = delayed
+    reply, seen = drive(desktop, request(goal), [decision, {"action": "done", "summary": "已确认"}],
+                        on_step=phases.append)
+    assert reply == "已确认" and not pending
+    assert len(adapter.click_calls + adapter.type_calls + adapter.scroll_calls) == 1
+    assert len(seen) == 2 and phases.count("approval") == 2
+    assert phases.count("wait") == int(stale_reads > 0)
+    assert phases.count("verified") == 1 and desktop.timeline(CID)[-1]["verified"]
+    assert not desktop.screenshots.latest(CID)
+
+
+@pytest.mark.parametrize("mode", ["rejected", "unchanged", "empty", "takeover", "stop", "pause", "focus", "replaced"])
+def test_input_feedback_stops_without_replaying(desktop, mode):
+    adapter = desktop.adapter
+    read = adapter.inspect_controls
+    phases, reads = [], []
+
+    def click(x, y, **kwargs):
+        adapter.click_calls.append((x, y))
+        return mode != "rejected"
+
+    def inspect(hwnd):
+        if adapter.click_calls:
+            reads.append(hwnd)
+            if mode == "empty":
+                return []
+        return read(hwnd)
+
+    def report(phase):
+        phases.append(phase)
+        if phase != "wait":
+            return
+        if mode in {"takeover", "stop", "pause"}:
+            getattr(desktop, mode)(CID)
+        elif mode == "focus":
+            adapter.focus_window(202)
+        elif mode == "replaced":
+            adapter.windows[0].pid += 1
+
+    adapter.click = click
+    adapter.inspect_controls = inspect
+    reply, seen = drive(desktop, request(), [{"action": "click", "target": 1}], on_step=report)
+    assert len(adapter.click_calls) == len(seen) == 1
+    assert "verified" not in phases and not desktop.timeline(CID)[-1]["verified"]
+    assert phases.count("wait") == int(mode != "rejected")
+    if mode == "rejected":
+        assert not reads and "系统未确认点击" in reply
+    elif mode in {"unchanged", "empty"}:
+        assert 1 < len(reads) <= 5 and "不会重复" in reply and "点击" in reply
+    else:
+        assert len(reads) == 1 and desktop._session(CID).state != "running"
+
+
+def test_input_feedback_timeline_shows_one_wait(desktop, monkeypatch):
+    from ccode import web
+
+    adapter = desktop.adapter
+    adapter.launch_app = lambda name: adapter.windows[0]
+    read = adapter.inspect_controls
+    stale = [read(101)]
+    adapter.inspect_controls = lambda hwnd: stale.pop() if stale and adapter.click_calls else read(hwnd)
+    decisions = iter([{"action": "click", "target": 1}, {"action": "done", "summary": "已确认"}])
+
+    async def plan(self, observation, image):
+        return DECISION.validate_python(next(decisions))
+
+    events = []
+    monkeypatch.setattr(DesktopPlanner, "__call__", plan)
+    monkeypatch.setattr(web, "computer_use", desktop)
+    monkeypatch.setitem(web.conversations, CID, [])
+    monkeypatch.setattr(web, "_progress_add", lambda cid, step: events.append(dict(step)))
+    result = asyncio.run(web._desktop_turn(request("打开 TextEdit 并点击保存按钮"), "act"))
+    assert result["status"] == "completed" and result["tool_calls"] == 1
+    wait, = [step for step in result["steps"] if step["phase"] == "wait"]
+    assert "等待界面更新" in wait["summary"] and wait["status"] == "completed"
+    assert [s["status"] for s in events if s["call_id"] == wait["call_id"]] == ["running", "completed"]
+
+
+@pytest.mark.parametrize("delta,verified", [(-3, False), (3, True)])
+def test_input_feedback_scroll_at_top(desktop, delta, verified):
+    # At the top edge only scrolling up can be considered already at the boundary.
+    calls = []
+    desktop.adapter.scroll = lambda x, y, dy: calls.append(dy) is None
+    params = {"delta_y": delta}
+    card = desktop.execute_action(CID, action="scroll", params=params)["approval_card"]
+    desktop.resolve_approval(card["token"], "allow_once")
+    result = desktop.execute_action(CID, action="scroll", params=params, approval_token=card["token"])
+    assert result["verified"] is verified and calls == [delta]
+
+
 def test_click_verify_reobserve(desktop):
     reply, seen = drive(desktop, request(), [{"action": "click", "target": 1},
                                           {"action": "done", "summary": "已确认"}])
@@ -159,6 +297,49 @@ def test_click_verify_reobserve(desktop):
     assert len(seen) == 2 and seen[1][0]["verified_actions"][0]["action"] == "click"
     assert not desktop.screenshots.latest(CID)
     assert not desktop.status(CID)["session"]["task_active"]
+
+
+@pytest.mark.parametrize("initial", [True, False], ids=["immediate", "deferred"])
+@pytest.mark.parametrize("change", [
+    {"hwnd": 202, "app": "Safari", "pid": 1002},
+    {"hwnd": 202},
+    {"pid": 42},
+], ids=["other-app", "same-app", "reused-handle"])
+def test_preview_cursor_follows_window_identity(desktop, initial, change):
+    from unittest.mock import Mock
+
+    adapter = desktop.adapter
+    desktop.authorize_window("other", hwnd=101)
+    other = desktop.status("other")["cursor"]
+    reply, _ = drive(desktop, request(), [{"action": "click", "target": 1},
+                                         {"action": "done", "summary": "已确认"}])
+    assert reply == "已确认"
+    old = desktop.status(CID)["cursor"]
+    assert old["action"] == "click" and old["label"] == "Save"
+    assert desktop.authorize_window(CID, hwnd=101)["session"]["cursor"] == old
+    history = desktop.timeline(CID)
+
+    target = replace(adapter.windows[0], x=300, y=250, **change)
+    adapter.windows = [target]
+    adapter.capture_window = Mock(wraps=adapter.capture_window)
+    auth = desktop.authorize_window(CID, hwnd=target.hwnd, capture_initial_preview=initial)
+    if not initial:
+        assert auth["session"]["cursor"] is None
+        assert desktop.status(CID)["cursor"] is None
+        adapter.capture_window.assert_not_called()
+        desktop.capture_preview(CID)
+
+    status = desktop.status(CID)
+    cur = status["cursor"]
+    assert status["latest_preview"]["hwnd"] == target.hwnd
+    assert cur == status["session"]["cursor"]
+    assert cur["action"] == "preview" and cur["label"] == target.app
+    assert cur["seq"] == old["seq"] + 1
+    assert (cur["rel_x"], cur["rel_y"]) == (0.5, 0.5)
+    assert (cur["x"], cur["y"]) == (target.x + target.width / 2, target.y + target.height / 2)
+    assert desktop.status("other")["cursor"] == other
+    assert desktop.timeline(CID) == history and len(adapter.click_calls) == 1
+    adapter.capture_window.assert_called_once()
 
 
 def test_denial_and_read_only(desktop):
@@ -554,6 +735,53 @@ def test_auto_launch_app_with_typo_and_inline_screenshot(tmp_path, monkeypatch, 
     assert "![Google Chrome 窗口截图](/api/computer/screenshots/" in reply
     assert any(p == "launch" for p, _ in phases)
     assert ctrl.screenshots.latest(CID) is not None
+
+
+def test_chrome_preview_waits_for_same_window_to_regain_bounds(tmp_path):
+    from unittest.mock import Mock
+
+    adapter = FakeDesktopAdapter()
+    adapter.capture_window = Mock(wraps=adapter.capture_window)
+    win = adapter.windows[0]
+    win.app = "Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    frames = iter([[replace(win, width=0, height=0)], [win]])
+    adapter.list_windows = lambda: next(frames, [win])
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert not seen and "![Google Chrome 窗口截图]" in reply
+    adapter.capture_window.assert_called_once()
+    assert ctrl.screenshots.latest(CID).hwnd == win.hwnd
+
+
+@pytest.mark.parametrize("owner", ["Google Chrome Helper", "Safari"])
+def test_chrome_caption_cannot_authorize_another_application(tmp_path, owner):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = owner, "New Tab - Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    adapter.capture_window = lambda *args: pytest.fail("unexpected capture")
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert "无法确认" in reply and "Google Chrome" in reply
+    assert not seen and not ctrl._session(CID).authorized_hwnd
+    assert not ctrl.screenshots.latest(CID)
+
+
+@pytest.mark.parametrize("change,reason", [({"pid": 42}, "窗口已更换"), ({"hwnd": 90}, "已关闭")])
+def test_chrome_replacement_during_restore_never_authorized(tmp_path, change, reason):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app = "Google Chrome"
+    adapter.launch_app = lambda name: replace(win)
+    frames = [[replace(win, height=0)], [replace(win, **change)]]
+    adapter.list_windows = lambda: frames.pop(0)
+    adapter.capture_window = lambda *args: pytest.fail("unexpected capture")
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request("打开Chrome截图"), [])
+    assert not frames and reason in reply
+    assert not seen and not ctrl._session(CID).authorized_hwnd
+    assert not ctrl.screenshots.latest(CID)
 
 
 def test_planner_fenced_json_extraction_and_natural_phrases():

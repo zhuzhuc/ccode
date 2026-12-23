@@ -9,13 +9,17 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ccode.context_policy import target_id
+
+from .feedback import Receipt, geometry
 from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
 from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
 from .safety import classify_action_risk
-from .visual import locate
+from .visual import VisualTarget, difference, geometry as visual_geometry, locate
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
@@ -41,7 +45,7 @@ def expected_digits(goal: str) -> int | None:
 _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已授权|目标|窗口|屏幕|桌面|应用|进行|拍个|来个|截个图|截张图|截个屏|截图|截屏|截一张图|截一张|预览|我看看|给我看看|给我看|看看|看下|[，。！\s])+|(?:please )?(?:take |capture )?(?:a )?screenshot(?: of (?:the )?(?:current )?(?:window|screen))?[.!]?)$", re.I)
 _DESKTOP_PREFIX = re.compile(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", re.I)
 _LAUNCH_APP = re.compile(
-    r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|open|launch)\s*(?:一下)?\s*"
+    r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|(?:open|launch)(?=\s))\s*(?:一下)?\s*"
     r"(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,28})",
     re.I,
 )
@@ -73,6 +77,10 @@ def extract_launch_app(message: str) -> str:
     # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
     raw = re.split(r"(?:并|然后|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
     raw = re.split(r"搜一下|搜索|播放|暂停|下一首|上一首|切歌|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
+    # Don't turn a path or URL prefix into an app. Check the target only:
+    # a later typing instruction may itself contain a path.
+    if re.match(r":?[\\/]", text[m.start("app") + len(raw):]):
+        return ""
     # "运行" is also used for shell commands and project tasks.
     if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
         return ""
@@ -103,6 +111,10 @@ def intent(request, *, has_authorized_window=False) -> str:
     explicit = _DESKTOP_PREFIX.match(text)
     if explicit:
         text = text[explicit.end():].strip()
+    if explicit and request.sandbox_mode == "computer_use" and RECOVER.fullmatch(text):
+        return "recover"
+    if not explicit and re.search(r"\b(?:sdk|api|openai|openpyxl|traceback|exception|debug|npm|pytest)\b|报错|堆栈|源代码|单元测试|修复.{0,6}bug|(?:打开|open\s+)\s*(?:[a-z]:|[./\\~]|\w+[/\\])", text, re.I):
+        return ""
     if not text or _QUESTION.search(text):
         return ""
     locked = request.sandbox_mode == "computer_use" and has_authorized_window
@@ -199,6 +211,35 @@ class _TaskGrant:
     allow_images: bool = False
 
 
+RECOVER = re.compile(r"(继续任务|重新查看结果) ([0-9a-f]{24})")
+SECRET = re.compile(r"密码|口令|验证码|密钥|令牌|password|passcode|secret|bearer\s|api[_ -]?key|sk-[\w-]{10,}", re.I)
+
+
+def private_message(text):
+    return bool(SECRET.search(text) or is_sensitive_ocr_text(text))
+
+
+@dataclass(repr=False)
+class Checkpoint:
+    key: str
+    owner: str
+    goal: str
+    kind: str
+    identity: str
+    title: str
+    completed: list
+    performed: set
+    receipt: Receipt | VisualTarget | None
+    pending_action: dict | None
+    expires: float
+
+    def public(self):
+        if time.monotonic() >= self.expires:
+            return None
+        return {"id": self.key, "verified": len(self.completed),
+                "recheck": self.receipt is not None, "pending": bool(self.pending_action)}
+
+
 class Halt(Exception):
     """User-facing reason to finish without trying another tool."""
 
@@ -213,7 +254,7 @@ def public_controls(controls):
 
 def signature(c):
     return (c.control_id, c.role, c.name, c.x, c.y, c.width, c.height,
-            c.enabled, c.visible, c.focused, c.sensitive)
+            c.enabled, c.visible, c.focused, c.sensitive, c.value, c.scroll_y, c.native_handle)
 
 
 class DesktopRun:
@@ -226,6 +267,14 @@ class DesktopRun:
         self.cancelled = threading.Event()
         self.pending = None
         self.completed = []
+        self.performed = set()
+        self.receipt = self.pending_action = None
+        self.grants = set()
+        self.public_text = None
+        self.resuming = False
+        self.kind = ""
+        self.title = ""
+        self.owner = target_id(request)
         self.model_called = False
         self.status = "failed"
         self._task_grant: _TaskGrant | None = None
@@ -327,8 +376,14 @@ class DesktopRun:
             def validate_launch(current):
                 nonlocal title
                 self.check(authorizing=True)
-                if current.identity_fingerprint() != identity or not window_matches_app(current, spec):
+                if current.identity_fingerprint() != identity:
                     raise Halt("启动后目标窗口已更换，请重新选择窗口。")
+                # Restoring windows can briefly report empty bounds. Wait for
+                # the same window before checking ownership and granting access.
+                if current.width <= 0 or current.height <= 0:
+                    raise LaunchPending
+                if not window_matches_app(current, spec):
+                    raise Halt(f"无法确认目标窗口属于「{label}」，请重新选择窗口。")
                 if not current.active or current.minimized:
                     raise LaunchPending
                 if current.title != title:
@@ -384,7 +439,12 @@ class DesktopRun:
             scope=scope, purpose=purpose, data_destination=destination, target=target, automatic=True,
             visual_target=marker)
         self.pending = card
-        self.report("approval", "请在 Computer 面板核对本次操作与数据去向。")
+        grant = (self.generation, self.session.identity_fingerprint, self.title, action, scope, destination)
+        card.window_title = self.title
+        if card.allow_task_scope and grant in self.grants:
+            self.ctrl.resolve_approval(card.token, "allow_once")
+        else:
+            self.report("approval", "请核对本次操作与数据去向。")
         while card.status == "pending":
             self.check()
             if card.is_expired():
@@ -396,6 +456,8 @@ class DesktopRun:
             if card.status in {"denied", "cancelled"}:
                 self.status = "cancelled"
             raise Halt("审批超时，已停止。" if card.status == "timed_out" else "操作未获允许，已停止。")
+        if card.task_granted:
+            self.grants.add(grant)
         return card.token
 
     async def _refocus_after_approval(self):
@@ -419,7 +481,9 @@ class DesktopRun:
 
     def capture(self):
         win = self.window()
+        started = time.monotonic()
         preview = self.ctrl.capture_preview(self.cid, hwnd=win.hwnd)
+        self.session.metrics.setdefault("first_frame_ms", round((time.monotonic() - started) * 1000))
         self.window()
         rec = self.ctrl.screenshots.get(preview["shot_id"])
         if not rec or rec.hwnd != win.hwnd or rec.conversation_id != self.cid:
@@ -439,6 +503,9 @@ class DesktopRun:
         others = [w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
                   if w.hwnd != source.hwnd]
         candidates = [w for w in others if window_matches_app(w, spec)]
+        named = [w for w in candidates if w.title and w.title.casefold() in self.req.message.casefold()]
+        if named:
+            candidates = named
         # A named document in the same application can be a switch target.
         # This path still requires a separate approval of its exact window.
         if not candidates and spec.get("uncatalogued"):
@@ -473,6 +540,9 @@ class DesktopRun:
             raise Halt("未取得新的窗口授权，已停止。")
         self.generation = self.session.generation
         self.check()
+        if candidates and not any(w.identity_fingerprint() == self.session.identity_fingerprint
+                                  and w.title == self.session.authorized_title for w in candidates):
+            raise Halt("所选文档与目标不符，请重新选择。")
         self.report("switch", f"正在切换到 {self.session.authorized_app}")
         switched = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action="switch_app", before_input=self.check)
         if not switched.get("verified"):
@@ -481,6 +551,34 @@ class DesktopRun:
         self.completed.append({"action": "switch_window", "target": decision.app, "app": win.app})
         self.report("verified", f"已确认新的前台窗口 · {win.app}")
         return win
+
+    async def read_public_excerpt(self, controls, win):
+        # The user names a public static field. Its value stays local and is
+        # inserted only through a separately approved, empty draft field.
+        self.public_text = None
+        match = re.search(r"复制公开文本[「“](.{1,80})[」”]", self.req.message)
+        if not match:
+            return
+        fields = [c for c in controls if c.name == match[1] and re.search("statictext|text$|label", c.role, re.I)
+                  and not re.search("edit|field|input|document", c.role, re.I)]
+        if len(fields) != 1:
+            raise Halt("未定位到唯一的公开文本区域。")
+        field = fields[0]
+        text = field.value or ""
+        if (not text or len(text) > 500 or private_message(text)
+                or re.search(r"[\x00-\x09\x0b-\x1f\x7f]", text)):
+            raise Halt("公开文本为空、过长或可能含敏感信息，请手动接管。")
+        await self.approve("read_excerpt", f"{win.app}#{win.hwnd}", f"读取「{field.name}」的 {len(text)} 字公开文本",
+                           "仅本机暂存至本次写入，不共享字段值")
+        self.pending.status = "cancelled"
+        self.pending = None
+        current = await asyncio.to_thread(self.window)
+        fresh = public_controls(await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd))
+        self.check()
+        if (geometry(current) != geometry(win) or current.title != win.title
+                or not any(c.control_id == field.control_id and c.name == field.name and c.value == text for c in fresh)):
+            raise Halt("原文已变化，未读取。")
+        self.public_text = text
 
     async def share(self, win, dest, remaining, *, include_images: bool | None = None, reason_prefix: str = ""):
         scope = f"{win.app}#{win.hwnd}"
@@ -494,21 +592,102 @@ class DesktopRun:
         self.pending = None
         return scope
 
+    def save_checkpoint(self):
+        s = self.session
+        if (self.kind not in {"act", "observe"} or not s.authorized_hwnd or not getattr(self, "identity", "")
+                or s.state in {"idle", "emergency_stopped", "paused_window_closed", "paused_identity_change"}
+                or (self.generation != s.generation and s.state not in {"paused", "paused_user_takeover"})
+                or s.owner != self.owner or private_message(self.req.message)
+                or s.identity_fingerprint != getattr(self, "identity", None)):
+            return
+        s.checkpoint = Checkpoint(secrets.token_hex(12), self.owner, self.req.message, self.kind,
+                                  s.identity_fingerprint, self.title, list(self.completed), set(self.performed),
+                                  self.receipt, self.pending_action, time.monotonic() + 600)
+
+    async def recover(self):
+        s = self.session
+        self.check(authorizing=True)
+        match = RECOVER.fullmatch(_DESKTOP_PREFIX.sub("", self.req.message.strip()))
+        cp = s.checkpoint
+        if (not match or not cp or not cp.public() or cp.key != match[2] or cp.owner != self.owner
+                or cp.identity != s.identity_fingerprint):
+            raise Halt("断点已失效或账号、模型、窗口已变化，请重新选择目标。")
+        win = next((w for w in await asyncio.to_thread(self.ctrl.adapter.list_windows)
+                    if w.identity_fingerprint() == cp.identity), None)
+        self.check(authorizing=True)
+        if (s.checkpoint is not cp or not cp.public() or s.state in {"paused_window_closed", "paused_identity_change"}
+                or not win or win.title != cp.title or win.minimized):
+            raise Halt("目标窗口或标题已改变，请确认后重新授权。")
+        if match[1] == "重新查看结果":
+            if not cp.receipt:
+                raise Halt("没有可核对的动作。")
+            self.report("observe", "仅重新查看结果，不发送输入")
+            if isinstance(cp.receipt, VisualTarget):
+                marker = cp.receipt
+                before = self.ctrl.screenshots.get(marker.shot.shot_id)
+                if before is None or visual_geometry(win) != marker.window:
+                    raise Halt("原画面已失效，请手动核对。")
+                preview = await asyncio.to_thread(self.ctrl.capture_preview, self.cid, hwnd=win.hwnd, recheck=cp)
+                self.check(authorizing=True)
+                after = self.ctrl.screenshots.get(preview["shot_id"])
+                if not after:
+                    raise Halt("预览已失效，请手动核对。")
+                marker.check_frame(after)
+                total, local = await asyncio.to_thread(difference, before, after, marker)
+                status = "verified" if local >= 8 or total >= 80 else "unchanged"
+            else:
+                status, _ = await asyncio.to_thread(cp.receipt.wait, self.ctrl.adapter,
+                    lambda: s.checkpoint is cp and self.generation == s.generation and not self.cancelled.is_set())
+            self.check(authorizing=True)
+            if cp is not s.checkpoint or not cp.public():
+                raise Halt("核对请求已失效。")
+            if status != "verified":
+                raise Halt("仍无法确认结果，可切回原窗口后重新查看或手动接管。未重复操作。")
+            cp.completed.append(cp.pending_action)
+            cp.receipt = cp.pending_action = None
+            self.completed = list(cp.completed)
+            return "已核对结果，未重复操作。可继续任务。"
+        if cp.pending_action:
+            raise Halt("上一步结果待确认，请先重新查看结果或手动接管。")
+        self.completed, self.performed = list(cp.completed), set(cp.performed)
+        self.resuming, self.kind = True, cp.kind
+        self.req = self.req.model_copy(update={"message": cp.goal})
+        self.identity, self.title = cp.identity, cp.title
+        self.ctrl.resume(self.cid)
+        s.checkpoint = None
+        return await self.loop(cp.kind)
+
     async def run(self, kind):
+        queued = time.monotonic()
         if not _DESKTOP.acquire(blocking=False):
             return "已有桌面任务正在执行，请稍后重试。"
         self.session.task_active = True
         try:
-            reply = await asyncio.wait_for(self.loop(kind), timeout=300)
+            s = self.session
+            if s.owner and s.owner != self.owner:
+                self.ctrl.stop(self.cid, reason="模型或账号已更换")
+                raise Halt(planner_problem(self.req, kind) or "模型或账号已更换，请重新授权窗口。")
+            s.metrics = {"queue_ms": round((time.monotonic() - queued) * 1000)}
+            if kind != "recover":
+                s.checkpoint = None
+                self.kind = kind
+            s.owner = self.owner
+            reply = await asyncio.wait_for(self.recover() if kind == "recover" else self.loop(kind), timeout=300)
             self.status = "completed"
             return reply
         except Halt as exc:
+            if (self.pending_action or self.session.state.startswith("paused") or "手动接管" in str(exc)):
+                self.save_checkpoint()
             if self.generation != self.session.generation:
                 self.status = "cancelled"
             return str(exc)
         except asyncio.TimeoutError:
+            self.save_checkpoint()
             return "桌面任务超时，已停止。请检查当前界面。"
         except Exception as exc:
+            if self.pending_action:
+                self.save_checkpoint()
+                return "操作结果待确认，请重新查看结果。未重复执行。"
             # Provider errors can contain screenshots, control names or request payloads.
             if getattr(exc, "status_code", None) in {401, 403}:
                 return "当前模型未登录或没有调用权限，请检查账号和模型授权后重试。"
@@ -527,6 +706,7 @@ class DesktopRun:
             return "无法完成窗口观察或模型规划。请检查系统权限、模型图像支持与返回格式，未重放桌面操作。"
         finally:
             self._revoke_task_grant()
+            self.public_text = None
             self.session.task_active = False
             self.cancelled.set()
             if self.pending and self.pending.status in {"pending", "allowed_once"}:
@@ -536,6 +716,7 @@ class DesktopRun:
     async def plan(self, observation, image, *, probe=False):
         self.check(probe=probe)
         self.model_called = True
+        started = time.monotonic()
         task = asyncio.create_task(self.planner(observation, image))
         try:
             while not task.done():
@@ -543,6 +724,7 @@ class DesktopRun:
                 self.check(probe=probe)
             return task.result()
         finally:
+            self.session.metrics["model_ms"] = self.session.metrics.get("model_ms", 0) + round((time.monotonic() - started) * 1000)
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -572,7 +754,7 @@ class DesktopRun:
 
     async def loop(self, kind):
         req = self.req
-        if _HANDOFF.search(req.message):
+        if _HANDOFF.search(req.message) or SECRET.search(req.message):
             app = self.session.authorized_app or "目标应用"
             raise Halt(f"涉及登录、发送或支付等敏感操作，请手动接管，在「{app}」中完成后再继续。")
         problem = planner_problem(req, kind)
@@ -583,7 +765,10 @@ class DesktopRun:
         if kind != "preview" and (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
                                   or is_sensitive_ocr_text(req.message)):
             raise Halt("任务涉及敏感或高影响操作，请手动接管。")
-        win = await self.authorize()
+        started = time.monotonic()
+        win = await asyncio.to_thread(self.window) if self.resuming else await self.authorize()
+        self.session.metrics["window_ms"] = round((time.monotonic() - started) * 1000)
+        self.title, self.identity = win.title, win.identity_fingerprint()
         if kind == "preview":
             rec = await asyncio.to_thread(self.capture)
             self.report("preview", f"已截取窗口 · {win.app}（{rec.width}×{rec.height}）")
@@ -605,7 +790,7 @@ class DesktopRun:
             dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
         scope = f"{win.app}#{win.hwnd}"
         explicit_app = getattr(self, "_auto_launched_label", "") or explicit_target_app(req.message, win)
-        if req.mode == "agent" and explicit_app:
+        if req.mode == "agent" and explicit_app and not self.resuming:
             self._task_grant = _TaskGrant(
                 scope=scope,
                 identity=win.identity_fingerprint(),
@@ -615,7 +800,7 @@ class DesktopRun:
             )
         shared_controls_win: str | None = win.identity_fingerprint() if self._task_grant_valid(win) else None
         shared_images_win: str | None = win.identity_fingerprint() if self._task_grant_valid(win, needs_image=True) else None
-        if kind == "act" and self._task_grant_valid(win):
+        if kind == "act" and (self.resuming or self._task_grant_valid(win)):
             await self._refocus_after_approval()
         can_switch = kind == "act" and bool(_SWITCH.search(req.message))
         goal = _DESKTOP_PREFIX.sub("", req.message.strip())
@@ -630,6 +815,8 @@ class DesktopRun:
             win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
             scope = f"{win.app}#{win.hwnd}"
             win_id = win.identity_fingerprint()
+            layout = await asyncio.to_thread(self.ctrl.adapter.list_displays)
+            self.layout = repr(layout)
             raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
             if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                 raise Halt("敏感字段拥有焦点，请手动接管。")
@@ -703,10 +890,11 @@ class DesktopRun:
             frame = await asyncio.to_thread(self.capture) if want_images else None
             image = frame.path if frame else None
             current = await asyncio.to_thread(self.window, kind == "act")
-            if current.title != win.title:
+            if current.title != win.title or geometry(current) != geometry(win):
                 raise Halt("观察期间窗口内容已切换，请检查后重新发起任务。")
             title_in_goal = win.title if win.title and win.title.casefold() in req.message.casefold() else ""
             observation = {"goal": req.message, "mode": "observe" if reread else kind, "verified_actions": list(self.completed),
+                           "public_transfer": self.public_text is not None,
                            "current_app": win.app, "requested_window": title_in_goal,
                            "can_act": can_act and index < MAX_ACTIONS,
                            "switch_window": can_switch and not isinstance(previous, SwitchWindow) and index < MAX_ACTIONS,
@@ -722,7 +910,7 @@ class DesktopRun:
             decision = await self.plan(observation, image)
             self.check()
             current = await asyncio.to_thread(self.window, kind == "act")
-            if current.title != win.title:
+            if current.title != win.title or geometry(current) != geometry(win):
                 raise Halt("模型分析期间窗口已切换，已丢弃旧计划。")
             if isinstance(decision, Finish):
                 if decision.action == "handoff":
@@ -752,9 +940,11 @@ class DesktopRun:
             if isinstance(decision, SwitchWindow):
                 if not can_switch or isinstance(previous, SwitchWindow):
                     raise Halt("未获跨窗口操作指令或连续切换目标不明确。")
+                await self.read_public_excerpt(controls, win)
                 win = await self.switch(decision, win)
                 shared_controls_win = None
                 shared_images_win = None
+                self.title, self.identity = win.title, win.identity_fingerprint()
                 previous = decision
                 continue
             if not can_act:
@@ -765,7 +955,6 @@ class DesktopRun:
                 raise Halt("检测到重复操作，已停止以避免重复输入。")
             previous = decision
             await self.act(decision, controls, win, scope, frame)
-            await asyncio.sleep(.25)
 
     async def act(self, decision, controls, win, scope, frame):
         action = decision.action
@@ -790,6 +979,11 @@ class DesktopRun:
             purpose = f"核对图中标记后点击「{target}」· 横向 {decision.x/10:g}% 纵向 {decision.y/10:g}%"
         elif isinstance(decision, Scroll):
             params = {"delta_y": -3 if decision.direction == "down" else 3}
+            regions = [c for i, c in enumerate(controls, 1) if c.scrollable and decision.target in (None, i)]
+            if len(regions) != 1:
+                raise Halt("请指定可滚动的唯一列表区域。")
+            expected = signature(regions[0])
+            params["control_id"] = regions[0].control_id
             purpose = "向下滚动" if decision.direction == "down" else "向上滚动"
             target = win.app
         else:
@@ -803,12 +997,21 @@ class DesktopRun:
             if isinstance(decision, TypeText):
                 if not control.focused or not re.search(r"edit|textfield|textarea|input|document|combobox", control.role, re.I):
                     raise Halt("未确认可编辑字段拥有焦点。")
-                if decision.text not in self.req.message or is_sensitive_ocr_text(decision.text):
+                transfer = decision.text == "{{public_text}}" and self.public_text is not None
+                if transfer and control.value:
+                    raise Halt("目标草稿非空，未覆盖原文。")
+                if not transfer and (decision.text not in self.req.message or private_message(decision.text)):
                     raise Halt("只允许输入用户在本次指令中明确提供的非敏感原文。")
-                params["text"] = decision.text
-                purpose = f"在「{target}」输入：{decision.text}"
+                text = self.public_text if transfer else decision.text
+                if "\n" in text and not (control.multiline or re.search("textarea", control.role, re.I)):
+                    raise Halt("未确认多行草稿区，不发送回车。")
+                params["text"] = text
+                purpose = f"在「{target}」输入用户指定的 {len(text)} 个字符"
         if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
             raise Halt("目标涉及敏感或高影响操作，已交还用户。")
+        key = sha256(repr((self.identity, action, target, getattr(decision, "text", ""))).encode()).digest()
+        if action != "scroll" and key in self.performed:
+            raise Halt("已确认过该步骤，不会重复操作。")
         if self._task_grant_valid(win, needs_image=bool(visual)):
             token = self._mint_task_token(
                 win, action, scope, purpose, "仅操作本机授权窗口", target,
@@ -822,6 +1025,8 @@ class DesktopRun:
 
         def guard_action():
             self.check()
+            if visual and repr(self.ctrl.adapter.list_displays()) != self.layout:
+                raise Halt("屏幕或缩放已变化，请重新观察。")
             if self._task_grant is not None and not self._task_grant_valid(win, needs_image=bool(visual)):
                 raise Halt("目标窗口身份已变化，本次授权已终止。")
 
@@ -834,6 +1039,8 @@ class DesktopRun:
                 x, y = ctrl.center()
                 if not (win.x <= x < win.x + win.width and win.y <= y < win.y + win.height):
                     raise Halt("控件不在窗口内。")
+            if repr(self.ctrl.adapter.list_displays()) != self.layout:
+                raise Halt("屏幕或缩放已变化，请重新观察。")
             now = self.window(True)
             if (now.title, now.x, now.y, now.width, now.height) != (win.title, win.x, win.y, win.width, win.height):
                 raise Halt("窗口标题或位置已变化，未发送输入。")
@@ -842,19 +1049,35 @@ class DesktopRun:
                 raise Halt("目标区域被遮挡或已失焦，未发送输入。")
             guard_action()
 
-        self.report("execute", f"执行并验证第 {len(self.completed)+1} 步 · {action}")
+        label = {"click": "点击控件", "visual_click": "点击画面", "type_text": "输入文本", "scroll": "滚动页面"}[action]
+        self.report("execute", f"第 {len(self.completed)+1} 步 · {label}")
         guard_action()
+
+        def dispatched(receipt):
+            self.check()
+            self.receipt = receipt
+            self.performed.add(key)
+            self.pending_action = {"action": action, "target": target[:100]}
+
+        verify_start = time.monotonic()
         if visual:
             result = await asyncio.to_thread(self.ctrl.visual_click, self.cid, target=visual,
-                                             purpose=purpose, token=token, guard=guard_action)
+                                             purpose=purpose, token=token, guard=guard_action, on_dispatch=dispatched)
         else:
+            loop = asyncio.get_running_loop()
             result = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action=action,
-                params=params, purpose=purpose, approval_token=token, before_input=validate)
+                params=params, purpose=purpose, approval_token=token, before_input=validate, on_dispatch=dispatched,
+                cancel_event=self.cancelled, on_wait=lambda msg: loop.call_soon_threadsafe(self.report, "wait", msg))
+        self.session.metrics["verification_ms"] = self.session.metrics.get("verification_ms", 0) + round((time.monotonic() - verify_start) * 1000)
         if self.pending and self.pending.status == "allowed_once":
             self.pending.status = "cancelled"
         self.check()
         if not result.get("verified"):
             raise Halt(result.get("reason") or "未验证到操作结果，请检查窗口。不会重复执行。")
+        self.receipt = self.pending_action = None
+        if action == "type_text":
+            self.public_text = None
+        self.performed.add(key)
         self.completed.append({"action": action, "target": target[:100]})
-        self.report("verified", f"第 {len(self.completed)} 步已验证 · {action}")
+        self.report("verified", f"第 {len(self.completed)} 步已验证 · {label}")
 

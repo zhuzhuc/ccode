@@ -274,6 +274,7 @@
           <div class="tp-recent" id="tpRecent"></div>
           <button class="tp-more" id="tpMore" type="button" data-i18n="tp_more">扫描参数与代理设置 →</button>
         </div>
+        <section id="cuConversationControls" aria-live="polite" hidden></section>
         <div class="composer-approval-dock" id="composerApprovalDock" hidden></div>
         <div class="composer-main" id="composerMain" data-mode="agent">
           <div id="codexLimitNotice" role="status" hidden></div>
@@ -534,6 +535,7 @@
           </div>
           <div class="cu-controls-row">
             <button type="button" class="cu-btn" id="cuPreviewBtn">刷新预览</button>
+            <button type="button" class="cu-btn" id="cuCopyReport">复制脱敏诊断</button>
             <button type="button" class="cu-btn" id="cuHudToggleBtn" title="打开/隐藏实时悬浮小窗">悬浮小窗</button>
             <button type="button" class="cu-btn" id="cuPauseBtn" data-action="pause">暂停</button>
             <button type="button" class="cu-btn" id="cuTakeoverBtn">接管</button>
@@ -618,6 +620,8 @@
         </svg>
       </div>
       <div class="cu-hud-controls" id="cuHudControls" role="toolbar" aria-label="悬浮窗控制" hidden>
+        <button type="button" class="cu-hud-act" id="cuHudPin" aria-pressed="false">固定</button>
+        <button type="button" class="cu-hud-act" id="cuHudChat">回对话</button>
         <button type="button" class="cu-hud-act" id="cuHudPauseBtn" data-action="pause">暂停</button>
         <button type="button" class="cu-hud-act" id="cuHudTakeoverBtn">接管</button>
         <button type="button" class="cu-hud-act is-danger" id="cuHudEmergencyBtn" title="急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">停止</button>

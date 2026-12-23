@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
+from ccode.computer_use.feedback import Receipt
 from ccode.computer_use.adapter import (
     DesktopAdapter,
     DisplayInfo,
@@ -69,6 +71,10 @@ class TimelineEntry:
 class ComputerSession:
     conversation_id: str
     generation: int = 0
+    checkpoint: Any = field(default=None, repr=False)
+    owner: str = ""
+    metrics: dict = field(default_factory=dict)
+    frame_seq: int = 0
     task_active: bool = False
     state: SessionExecutionState = "idle"
     authorized_app: str = ""
@@ -85,10 +91,15 @@ class ComputerSession:
     updated_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
+        if self.checkpoint and self.checkpoint.expires <= time.monotonic():
+            self.checkpoint = None
         return {
             "conversation_id": self.conversation_id,
             "state": self.state,
             "task_active": self.task_active,
+            "generation": self.generation,
+            "metrics": dict(self.metrics),
+            "checkpoint": self.checkpoint.public() if self.checkpoint and not self.task_active else None,
             "authorized_app": self.authorized_app,
             "authorized_hwnd": self.authorized_hwnd,
             "authorized_pid": self.authorized_pid,
@@ -267,7 +278,8 @@ class ComputerUseController:
 
     # ─── C03 + C19 Privacy-Redacted Window Capture ───────────────────────────
 
-    def capture_preview(self, conversation_id: str, *, hwnd: int | None = None) -> dict[str, Any]:
+    def capture_preview(self, conversation_id: str, *, hwnd: int | None = None,
+                        recheck=None) -> dict[str, Any]:
         self._check_sandbox_ready(conversation_id, "capture_preview")
         sess = self._session(conversation_id)
         target_hwnd = int(hwnd or sess.authorized_hwnd)
@@ -275,10 +287,12 @@ class ComputerUseController:
             raise ValueError("尚未指定授权窗口。")
         if target_hwnd != sess.authorized_hwnd:
             raise PermissionError("只能截取已授权的窗口。")
-        win, error = self._verify_authorized_window(sess, require_focused=False)
+        win, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
         if error or win is None or win.minimized:
             raise RuntimeError(error or "请先恢复最小化的窗口。")
         generation = sess.generation
+        sess.frame_seq += 1
+        sequence = sess.frame_seq
 
         raw_png = self.adapter.capture_window(target_hwnd, self.screenshots.store_dir / "_raw")
         try:
@@ -302,8 +316,8 @@ class ComputerUseController:
                 if block.sensitive:
                     privacy_boxes.append((block.x, block.y, block.width, block.height))
 
-            current, error = self._verify_authorized_window(sess, require_focused=False)
-            if (error or not current or generation != sess.generation or current.title != win.title
+            current, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
+            if (error or not current or generation != sess.generation or sequence != sess.frame_seq or current.title != win.title
                     or (current.x, current.y, current.width, current.height) != (win.x, win.y, win.width, win.height)):
                 raise RuntimeError(error or "截图期间窗口已改变。")
             rec = self.screenshots.register(
@@ -313,6 +327,9 @@ class ComputerUseController:
                 png_path=raw_png,
                 privacy_boxes=privacy_boxes,
             )
+            if sequence != sess.frame_seq or generation != sess.generation:
+                self.screenshots.discard(rec.shot_id)
+                raise RuntimeError("窗口已切换，丢弃过期预览。")
             if sess.last_cursor is None:
                 self._record_cursor(
                     sess,
@@ -358,9 +375,13 @@ class ComputerUseController:
         sess = self._session(conversation_id)
         if before_authorize:
             before_authorize(target)
-        if sess.authorized_hwnd and sess.identity_fingerprint != target.identity_fingerprint():
+        sess.checkpoint = None
+        if sess.authorized_hwnd and (sess.identity_fingerprint != target.identity_fingerprint()
+                                     or sess.authorized_title != target.title):
             self.approvals.cancel_conversation(conversation_id)
             self.screenshots.wipe_conversation(conversation_id)
+            # Cursor coordinates belong to the old window; keep the HUD sequence monotonic.
+            sess.last_cursor = None
         sess.authorized_app = target.app
         sess.generation += 1
         sess.authorized_hwnd = target.hwnd
@@ -395,13 +416,21 @@ class ComputerUseController:
         *,
         require_focused: bool = True,
         allow_refocus: bool = False,
+        recheck=None,
     ) -> tuple[WindowInfo | None, str | None]:
         """C07 + C17 + C18: Guard against emergency stop, user takeover, window close, identity change, focus loss, and preemption."""
         if self._emergency_stopped_global or sess.state == "emergency_stopped":
             return None, "全局紧急停止已生效，所有桌面自动化操作已中止。"
-        if sess.state == "paused_user_takeover":
+        # Only the matching live receipt may request a local redacted frame
+        # while paused. Do not unpause the session or permit focus/input.
+        if recheck is not None and (require_focused or allow_refocus or recheck is not sess.checkpoint
+                                    or not recheck.public() or not recheck.receipt
+                                    or recheck.identity != sess.identity_fingerprint):
+            return None, "核对请求已过期。"
+        if recheck is None and sess.state == "paused_user_takeover":
             return None, "用户已接管控制权，自动输入已暂停，需用户手动恢复。"
-        if sess.state in {"paused", "paused_identity_change", "paused_focus_lost", "paused_window_closed", "awaiting_user_auth"}:
+        if (sess.state in {"paused_identity_change", "paused_window_closed", "awaiting_user_auth"}
+                or (recheck is None and sess.state in {"paused", "paused_focus_lost"})):
             return None, sess.pause_reason or f"当前会话处于暂停状态（{sess.state}），请确认后再恢复。"
         if not sess.authorized_hwnd:
             return None, "尚未授权任何目标窗口，请先在右侧 Computer 面板选择并授权窗口。"
@@ -432,6 +461,9 @@ class ComputerUseController:
             sess.pause_reason = f"窗口身份发生变化（原 {sess.identity_fingerprint} → 现 {win.identity_fingerprint()}），已自动暂停。"
             return None, sess.pause_reason
 
+        if recheck is not None and (recheck is not sess.checkpoint or win.title != recheck.title):
+            return None, "窗口或核对请求已变化。"
+
         # C18: Detect unexpected foreground preemption by user (another app became active)
         fg = next((w for w in windows if w.active), None)
         if require_focused and not win.active:
@@ -461,6 +493,7 @@ class ComputerUseController:
         sess = self._session(conversation_id)
         sess.generation += 1
         if sess.state != "emergency_stopped":
+            self.approvals.cancel_conversation(conversation_id)
             sess.state = "paused"
             sess.pause_reason = reason
             sess.updated_at = time.time()
@@ -468,6 +501,8 @@ class ComputerUseController:
 
     def takeover(self, conversation_id: str, reason: str = "用户接管控制权，暂停自动输入") -> dict[str, Any]:
         sess = self._session(conversation_id)
+        if self._emergency_stopped_global:
+            return {"ok": False, "session": sess.to_dict()}
         sess.state = "paused_user_takeover"
         sess.generation += 1
         sess.pause_reason = reason
@@ -490,7 +525,9 @@ class ComputerUseController:
     def stop(self, conversation_id: str, reason: str = "用户停止 Computer Use 任务") -> dict[str, Any]:
         sess = self._session(conversation_id)
         sess.generation += 1
-        sess.state = "idle"
+        sess.checkpoint = None
+        sess.owner = ""
+        sess.state = "emergency_stopped" if self._emergency_stopped_global else "idle"
         sess.pause_reason = reason
         sess.authorized_hwnd = 0
         sess.authorized_app = ""
@@ -512,6 +549,10 @@ class ComputerUseController:
         for sess in self._sessions.values():
             sess.generation += 1
             sess.state = "emergency_stopped"
+            sess.checkpoint = sess.last_cursor = None
+            sess.owner = ""
+            sess.authorized_title = sess.authorized_app = ""
+            sess.authorized_pid = 0
             sess.pause_reason = reason
             sess.updated_at = self._emergency_stopped_at
             affected += 1
@@ -554,13 +595,13 @@ class ComputerUseController:
             decision=card.status,
             target=card.target or card.scope,
             reason=card.purpose,
-            details={"token": token, "risk_level": card.risk_level, "extra_confirmed": extra_confirmed},
+            details={"risk_level": card.risk_level, "extra_confirmed": extra_confirmed},
         )
         return {"ok": True, "card": card.to_dict()}
 
     # ─── Core Action Dispatcher (C07-C16 + C20) ──────────────────────────────
 
-    def visual_click(self, cid, *, target, token, purpose, guard):
+    def visual_click(self, cid, *, target, token, purpose, guard, on_dispatch=None):
         """Internal-only. The marker is bound to the exact frame the user approved."""
         from .visual import difference, geometry
         started = time.monotonic()
@@ -606,17 +647,27 @@ class ComputerUseController:
             win_now = WindowInfo(target.shot.hwnd, sess.authorized_pid, sess.authorized_app, sess.authorized_title,
                                  float(target.window[2]), float(target.window[3]), float(target.window[4]), float(target.window[5]), True)
             self._record_cursor(sess, win_now, x, y, action="visual_click", label=card.target or "点击")
+            if on_dispatch:
+                on_dispatch(target)
             sent = True
             if not self.adapter.click(x, y):
                 raise ValueError("系统未确认点击。")
-            time.sleep(.25)
-            guard()
-            after = snapshot()
-            guard()
-            total, local = difference(fresh, after, target)
-            if local < 8 and total < 80:
-                raise ValueError("点击后未观察到足够的界面变化。")
-            verified = True
+            deadline = time.monotonic() + 2.5
+            for delay in (0, .1, .35, .65, 1):
+                if time.monotonic() + delay > deadline:
+                    break
+                if delay:
+                    time.sleep(delay)
+                verify_window()
+                after = snapshot()
+                guard()
+                target.check_frame(after)
+                total, local = difference(fresh, after, target)
+                if local >= 8 or total >= 80:
+                    verified = True
+                    break
+            if not verified:
+                raise ValueError("点击结果待确认，请重新查看结果。不会重复操作。")
             reason = ""
         except ValueError as exc:
             reason = str(exc)
@@ -625,7 +676,8 @@ class ComputerUseController:
                 status="ok" if verified else "failed" if sent else "blocked", started=started,
                 verified=verified, verification_detail="已对比点击前后窗口画面" if verified else "",
                 failure_reason=reason, screenshot_id=target.shot.shot_id)
-        return {"verified": verified, "reason": reason}
+        return {"verified": verified, "reason": reason,
+                "delivery": "verified" if verified else "pending" if sent else "not_sent"}
 
     def _gate_approval(
         self,
@@ -662,7 +714,7 @@ class ComputerUseController:
             if card is None or card.conversation_id != sess.conversation_id:
                 entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="审批令牌无效或不属于当前会话。")
                 return False, {"ok": False, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
-            if card.status == "timed_out":
+            if card.is_expired() or card.status == "timed_out":
                 entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="审批已超时，已取消执行。", approval_token=approval_token)
                 return False, {"ok": False, "timed_out": True, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
             if card.status in {"denied", "cancelled"}:
@@ -694,6 +746,52 @@ class ComputerUseController:
         )
         return False, {"ok": False, "approval_required": True, "approval_card": card.to_dict(), "timeline_entry": entry.to_dict()}
 
+    def _verify_input_feedback(
+        self, sess: ComputerSession, generation: int, sent: bool, label: str,
+        changed: Callable[[list[UIControl], WindowInfo], bool], *,
+        on_wait: Callable[[str], None] | None, cancel_event: threading.Event | None,
+    ) -> tuple[bool, str]:
+        """Poll only local observations; never dispatch input from verification."""
+        if not sent:
+            return False, f"系统未确认{label}，请检查窗口焦点和辅助功能权限。"
+
+        def interrupted():
+            return (sess.generation != generation or self._emergency_stopped_global
+                    or sess.state != "running" or (cancel_event is not None and cancel_event.is_set()))
+
+        # AX/UIA updates can lag input. Keep the synchronous fast path and
+        # bound both the number of reads and time spent scheduling new ones.
+        deadline = time.monotonic() + 2.5
+        stopped = f"任务或窗口状态已改变，已停止核对{label}结果。"
+        for attempt, delay in enumerate((0, .06, .22, .65, 1.12)):
+            if interrupted():
+                return False, stopped
+            if delay:
+                if time.monotonic() + delay > deadline:
+                    break
+                if attempt == 1 and on_wait:
+                    on_wait(f"已发送{label}操作，等待界面更新，不会重复操作。")
+                if cancel_event is None:
+                    time.sleep(delay)
+                elif cancel_event.wait(delay):
+                    return False, stopped
+                if interrupted():
+                    return False, stopped
+                if time.monotonic() >= deadline:
+                    break
+            current, error = self._verify_authorized_window(sess, require_focused=True, allow_refocus=False)
+            if error or not current or current.minimized or interrupted():
+                return False, error or stopped
+            try:
+                controls = self.adapter.inspect_controls(current.hwnd)
+            except Exception:
+                return False, "读取控件失败，请重新查看结果。不会重复操作。"
+            if interrupted():
+                return False, stopped
+            if controls and changed(controls, current):
+                return True, ""
+        return False, f"已发送{label}操作，结果待确认。请重新查看结果，系统不会重复操作。"
+
     def execute_action(
         self,
         conversation_id: str,
@@ -704,6 +802,9 @@ class ComputerUseController:
         data_destination: str = "",
         approval_token: str | None = None,
         before_input=None,
+        on_wait: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_dispatch=None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         self._check_sandbox_ready(conversation_id, action)
@@ -761,6 +862,7 @@ class ComputerUseController:
         target_label = str(p.get("control_name") or p.get("control_id") or p.get("destination") or p.get("target") or sess.authorized_app)
         scope = f"{sess.authorized_app}#{sess.authorized_hwnd}" if sess.authorized_hwnd else "desktop"
 
+        generation = sess.generation
         win, err = self._verify_authorized_window(sess, require_focused=True)
         if err or win is None:
             entry = self._record_step(sess, action=act, target=target_label, status="paused", started=started, failure_reason=err or "窗口状态异常")
@@ -802,20 +904,17 @@ class ComputerUseController:
             if before_input:
                 before_input(ctrl)
             self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
+            receipt = Receipt.before(act, win, controls_before, ctrl)
+            if on_dispatch:
+                on_dispatch(receipt)
             clicked = self.adapter.click(cx, cy, button=str(p.get("button") or "left"), double=bool(p.get("double")))
 
-            # C16 post-click verification: compare control/window state before vs after
-            controls_after = self.adapter.inspect_controls(win.hwnd)
-            after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-            after_win = next((w for w in self.adapter.list_windows() if w.hwnd == win.hwnd), None)
-            state_changed = (
-                after_ctrl is None
-                or after_ctrl.focused != ctrl.focused
-                or after_ctrl.value != ctrl.value
-                or len(controls_after) != len(controls_before)
-                or (after_win is not None and after_win.title != win.title)
-            )
-            verified = bool(clicked and state_changed and (not before_input or (controls_after and after_win)))
+            def changed(controls, current):
+                status, _ = receipt.compare(controls, current)
+                return status == "verified"
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, clicked, "点击", changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -824,9 +923,10 @@ class ComputerUseController:
                 started=started,
                 verified=verified,
                 verification_detail=f"点击 ({cx:.0f},{cy:.0f}) [物理 {px},{py}] 并验证界面状态变化" if verified else "",
-                failure_reason="" if verified else "点击后未观察到控件或窗口状态变化（C16 验证未通过）",
+                failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "coords": {"logical": [cx, cy], "physical": [px, py]}, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified, "reason": reason,
+                    "delivery": "verified" if verified else "pending", "coords": {"logical": [cx, cy], "physical": [px, py]}, "timeline_entry": entry.to_dict()}
 
         # C09: Type text with pre-input focus & target field verification + sensitive handoff
         if act == "type_text":
@@ -867,18 +967,17 @@ class ComputerUseController:
             tcx, tcy = ctrl.center()
             self._record_cursor(sess, win, tcx, tcy, action="type_text", label=ctrl.name or ctrl.control_id)
             insert = getattr(self.adapter, "type_into_control", None)
+            receipt = Receipt.before(act, win, controls_before, ctrl, text=text)
+            if on_dispatch:
+                on_dispatch(receipt)
             typed = insert(win, ctrl, text) if insert else self.adapter.type_text(text)
-            controls_after = self.adapter.inspect_controls(win.hwnd)
-            after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-            verified = bool(typed and after_ctrl is not None and after_ctrl.value != ctrl.value
-                            and (not before_input or text in after_ctrl.value))
-            if typed and not verified and before_input is not None:
-                # Some WinUI3 / Electron / AX editors flush UIA text asynchronously after SendInput.
-                time.sleep(0.08)
-                controls_after = self.adapter.inspect_controls(win.hwnd)
-                after_ctrl = self._locate_control(controls_after, control_id=ctrl.control_id, name=ctrl.name, role=ctrl.role)
-                verified = bool(after_ctrl is not None and after_ctrl.value != ctrl.value and text in after_ctrl.value)
-            reason = "" if verified else ("未能核对输入结果，不会重复输入。" if typed else "系统未确认输入，请检查窗口焦点和辅助功能权限。")
+
+            def changed(controls, current):
+                status, _ = receipt.compare(controls, current)
+                return status == "verified"
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, typed, "输入", changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -889,7 +988,9 @@ class ComputerUseController:
                 verification_detail=f"焦点核对通过，已输入 {len(text)} 字符并确认字段值更新" if verified else "",
                 failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "reason": reason, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified,
+                    "delivery": "verified" if verified else "pending",
+                    "reason": reason, "timeline_entry": entry.to_dict()}
 
         # C10: Page scroll & visible region check
         if act == "scroll":
@@ -908,28 +1009,34 @@ class ComputerUseController:
                 return gate_resp  # type: ignore[return-value]
 
             before_ctrls = self.adapter.inspect_controls(win.hwnd)
-            scroll_ctrl = next((c for c in before_ctrls if c.scrollable), None)
+            candidates = [c for c in before_ctrls if c.scrollable and c.visible and c.enabled
+                          and (not p.get("control_id") or p["control_id"] == c.control_id)]
+            if len(candidates) > 1 or (not candidates and p.get("control_id")):
+                return {"verified": False, "delivery": "not_sent", "reason": "请指定唯一的滚动区域。"}
+            scroll_ctrl = next(iter(candidates), None)
             before_y = scroll_ctrl.scroll_y if scroll_ctrl else 0.0
-            sx, sy = window_relative_to_screen(win.width / 2.0, win.height / 2.0, win)
+            if before_input and scroll_ctrl and scroll_ctrl.scroll_max_y > 0 and (
+                    (delta_y > 0 and before_y <= 0) or (delta_y < 0 and before_y >= scroll_ctrl.scroll_max_y)):
+                return {"verified": False, "delivery": "not_sent", "reason": "已到达滚动边界。"}
+            sx, sy = scroll_ctrl.center() if scroll_ctrl else window_relative_to_screen(win.width / 2.0, win.height / 2.0, win)
             if before_input:
-                before_input(None)
+                before_input(scroll_ctrl)
             self._record_cursor(sess, win, sx, sy, action="scroll", label="向下滚动" if delta_y < 0 else "向上滚动")
+            receipt = Receipt.before(act, win, before_ctrls, scroll_ctrl, delta=delta_y)
+            if on_dispatch:
+                on_dispatch(receipt)
             scrolled = self.adapter.scroll(sx, sy, delta_y)
-            after_ctrls = self.adapter.inspect_controls(win.hwnd)
-            after_scroll = next((c for c in after_ctrls if c.scrollable), None)
-            after_y = after_scroll.scroll_y if after_scroll else before_y
-            visible_changed = (
-                (after_y != before_y)
-                or ([c.control_id for c in after_ctrls if c.visible] != [c.control_id for c in before_ctrls if c.visible])
-            )
-            at_boundary = bool(after_scroll and after_scroll.scroll_max_y > 0 and
-                               (after_y <= 0.0 or after_y >= after_scroll.scroll_max_y))
-            if before_input:
-                visible_changed = bool(after_ctrls) and (visible_changed or
-                    [(c.name, c.x, c.y) for c in before_ctrls if c.visible] !=
-                    [(c.name, c.x, c.y) for c in after_ctrls if c.visible])
-                at_boundary = False
-            verified = bool(scrolled and (visible_changed or at_boundary))
+            after_y = before_y
+
+            def changed(controls, current):
+                nonlocal after_y
+                status, after_y = receipt.compare(controls, current)
+                if not before_input and scroll_ctrl and scroll_ctrl.scroll_max_y > 0 and after_y == before_y:
+                    return after_y >= scroll_ctrl.scroll_max_y if delta_y < 0 else after_y <= 0
+                return status == "verified"
+
+            verified, reason = self._verify_input_feedback(
+                sess, generation, scrolled, "滚动", changed, on_wait=on_wait, cancel_event=cancel_event)
             entry = self._record_step(
                 sess,
                 action=act,
@@ -938,9 +1045,10 @@ class ComputerUseController:
                 started=started,
                 verified=verified,
                 verification_detail=f"滚动完成（scroll_y: {before_y:.0f} → {after_y:.0f}）" if verified else "",
-                failure_reason="" if verified else "滚动后可见区域未变化且未到达边界",
+                failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
+            return {"ok": verified, "verified": verified, "reason": reason,
+                    "delivery": "verified" if verified else "pending", "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
 
         # C11: File drag-and-drop (explicitly listing sources and destination)
         if act == "drag_drop":

@@ -408,3 +408,53 @@ def chart_copy(info, change):
         return output.getvalue()
     finally:
         book.close()
+
+
+def pdf_tables(info):
+    """Return derived office files without changing or executing source content."""
+    from docx import Document
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    if validate(info) != ".pdf":
+        raise HTTPException(415, "仅支持 PDF 表格。")
+    book = Workbook()
+    book.remove(book.active)
+    summary = Document()
+    summary.add_heading("表格摘要", 0)
+    summary.add_paragraph("来源文件 " + Path(info.filename).name)
+    count = cells_used = 0
+    with pdf(info) as doc:
+        if len(doc) > 100:
+            raise HTTPException(413, "请将 PDF 拆分到 100 页以内。")
+        for page in doc:
+            for index, table in enumerate(page.find_tables().tables, 1):
+                rows = table.extract()
+                if not rows or not any(any(row) for row in rows):
+                    continue
+                count += 1
+                cells_used += sum(map(len, rows))
+                if cells_used > 100000 or count > 100:
+                    raise HTTPException(413, "表格过多，请拆分 PDF。")
+                name = f"第{page.number + 1}页-表{index}"
+                sheet = book.create_sheet(name)
+                for row in rows:
+                    values = []
+                    for value in row:
+                        cell = WriteOnlyCell(sheet, value=str(value or ""))
+                        cell.data_type = "s"
+                        values.append(cell)
+                    sheet.append(values)
+                summary.add_heading(name, 1)
+                summary.add_paragraph(f"共 {len(rows)} 行，{max(map(len, rows))} 列。首行内容为")
+                summary.add_paragraph(" ｜ ".join(str(v or "") for v in rows[0])[:500])
+                if len(rows) > 1:
+                    summary.add_paragraph("示例行 " + " ｜ ".join(str(v or "") for v in rows[1])[:500])
+    if not count:
+        raise HTTPException(422, "未检测到结构化表格。扫描件请先使用 OCR。")
+    out = []
+    for doc in (book, summary):
+        stream = io.BytesIO()
+        doc.save(stream)
+        out.append(stream.getvalue())
+    return out

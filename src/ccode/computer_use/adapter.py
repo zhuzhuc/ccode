@@ -81,6 +81,8 @@ class UIControl:
     scrollable: bool = False
     scroll_y: float = 0.0
     scroll_max_y: float = 0.0
+    native_handle: int = 0
+    multiline: bool = False
 
     def center(self) -> tuple[float, float]:
         return (self.x + self.width / 2.0, self.y + self.height / 2.0)
@@ -308,6 +310,12 @@ class PrivacyScreenshotManager:
         self.prune()
         with self._lock:
             return self._records.get(shot_id)
+
+    def discard(self, shot_id: str) -> None:
+        with self._lock:
+            record = self._records.get(shot_id)
+            if record:
+                self._remove_locked(record)
 
     def latest(self, conversation_id: str) -> ScreenshotRecord | None:
         self.prune()
@@ -725,7 +733,11 @@ class SystemDesktopAdapter:
                                 focused=bool(row.get("focused")),
                                 enabled=bool(row.get("enabled", True)),
                                 sensitive=sens,
-                                scrollable="scroll" in str(row.get("role") or "").lower(),
+                                native_handle=int(row.get("edit_hwnd") or 0),
+                            multiline=bool(row.get("multiline")),
+                            scrollable=bool(row.get("scrollable")) or "scroll" in str(row.get("role") or "").lower(),
+                            scroll_y=float(row.get("scroll_y") or 0),
+                            scroll_max_y=100.0 if row.get("scrollable") else 0.0,
                             )
                         )
                     return controls
@@ -936,8 +948,11 @@ class SystemDesktopAdapter:
         """Insert literal text at the selection, not via the user's active IME."""
         if not ctrl.focused or ctrl.sensitive or not ctrl.enabled or not ctrl.visible:
             return False
+        if os.name == "nt" and ctrl.native_handle:
+            from ccode.windows_tools import append_edit_text
+            return append_edit_text(win.hwnd, ctrl.native_handle, text)
         if sys.platform != "darwin":
-            return self.type_text(text)
+            return "\n" not in text and "\r" not in text and self.type_text(text)
         data = dict(pid=win.pid, rect=[win.x, win.y, win.width, win.height],
                     field=[ctrl.x, ctrl.y, ctrl.width, ctrl.height], role=ctrl.role, text=text)
         script = "const target = " + json.dumps(data) + ";\n" + """
@@ -955,8 +970,10 @@ class SystemDesktopAdapter:
         const selection = field.attributes.byName('AXSelectedText');
         if (!proc.frontmost() || !field.focused()) throw Error('focus lost');
         if (selection.exists() && selection.settable()) {
+            if (String(selection.value() || '').length) throw Error('selection not empty');
             selection.value = target.text;
         } else {
+            if (/[\\r\\n]/.test(target.text)) throw Error('multiline unavailable');
             se.keystroke(target.text);
         }
         """

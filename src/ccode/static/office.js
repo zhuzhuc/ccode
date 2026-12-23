@@ -8,7 +8,7 @@
       <input type="search" data-filter placeholder="筛选本页内容" aria-label="筛选本页内容，仅影响预览" hidden>
       <output data-count hidden></output>
       <select data-zoom aria-label="PDF 缩放" hidden><option value="fit">适应宽度</option><option>100%</option><option>125%</option><option>150%</option><option>200%</option></select>
-      <button data-ocr hidden>本页 OCR</button><button data-text hidden>查看文字</button></nav>
+      <button data-tables hidden>表格转 Excel 和 Word 摘要</button><button data-ocr hidden>本页 OCR</button><button data-text hidden>查看文字</button></nav>
     <details data-related><summary>联合分析 · 可再选 4 份附件</summary><div></div><small>发送时将所选文件文本交给当前模型，合计最多 24,000 字符，按文件均分。页码或工作表范围只作用于主文件。</small></details>
     <details data-chart hidden><summary>工作表图表 · 另存 XLSX</summary>
       <select aria-label="图表类型"><option value="bar">新建柱状图</option><option value="line">新建折线图</option><option value="rename">修改图表标题</option></select>
@@ -235,6 +235,7 @@
   }
   function open(file, index=0) {
     current = file;
+    find('[data-tables]').hidden = !/\.pdf$/i.test(file.filename);
     for (const field of find('[data-replace]').querySelectorAll('input')) field.value = '';
     zoom.value = 'fit';
     input.value = '';
@@ -281,6 +282,18 @@
     related.parentElement.open = !!saved.office_files?.length;
     load(saved.office_page ?? index, saved.office_sheet);
   }
+  find('[data-tables]').onclick = async event => {
+    const button = event.currentTarget, token = version;
+    button.disabled = true;
+    status.textContent = '正在本地提取表格…';
+    try {
+      const copies = await apiJson(endpoint() + '/table-copies', {method:'POST'});
+      copies.forEach(copy => addFileToList(copy));
+      if (token === version) status.textContent = '已生成表格和摘要，可在附件列表中打开。';
+    } catch (error) {
+      if (token === version) status.textContent = error.message;
+    } finally { button.disabled = false; }
+  };
   const chartKind = find('[data-chart] select');
   chartKind.onchange = () => {
     find('[data-range]').hidden = chartKind.value === 'rename';

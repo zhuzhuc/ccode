@@ -349,6 +349,9 @@ class BrowserAgentRun:
             self.report("open", "正在启动内建浏览器…", extra={"open_browser": True})
             await self.browser.ensure_running()
 
+            research = bool(re.search(r"对比|对照|查找公开|整理来源|跨标签|compare|cite sources", goal, re.I))
+            original = next((t.get("id") for t in self.browser._tabs if t.get("active")), None)
+            sources = {}
             init_url = extract_initial_url(goal)
             if init_url and not self.browser.ai_paused and not self.browser._abort_requested:
                 self.report("navigate", f"正在打开 {init_url}", extra={"open_browser": True, "url": init_url})
@@ -406,8 +409,16 @@ class BrowserAgentRun:
                     continue
 
                 tabs = self.browser._tabs[:12]
+                if research and not (snap.get("has_password_field") or snap.get("looks_like_login_page")):
+                    from urllib.parse import urlsplit
+                    url = str(snap.get("url") or "")
+                    parsed = urlsplit(url)
+                    if (parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username
+                            and not parsed.password and not re.search(r"token|auth|secret|password|session|api.key", url, re.I)):
+                        sources[url] = str(snap.get("text") or "")[:900]
                 observation = {
                     "goal": goal,
+                    "sources": [{"url": url, "excerpt": value} for url, value in sources.items()],
                     "step": step_idx + 1,
                     "max_steps": MAX_BROWSER_STEPS,
                     "url": snap.get("url", ""),
@@ -451,6 +462,15 @@ class BrowserAgentRun:
                             reply += f"\n\n![{shot.get('title') or '网页截图'}]({shot['url']})"
                         except Exception:
                             pass
+                    if research:
+                        if sources:
+                            from urllib.parse import quote
+                            links = [quote(url, safe=":/?&=.%+#~-_") for url in sources]
+                            reply += "\n\n已查阅页面\n" + "\n".join(f"- <{url}>" for url in links)
+                        if (original and not self.browser.human_takeover and not self.browser.ai_paused
+                                and not self.browser._abort_requested and revision == self.browser.page_revision
+                                and any(t.get("id") == original for t in self.browser._tabs)):
+                            await self.browser.activate_tab(original)
                     return reply
 
                 if isinstance(decision, PauseForLoginAction):
@@ -485,6 +505,8 @@ class BrowserAgentRun:
                     risk_text = f"{getattr(decision, 'label', '')} {el_info.get('name', '')} {getattr(decision, 'value', '')}"
                     submit = (getattr(decision, "submit", False) or el_info.get("submits")
                               or getattr(decision, "key", "") in {"Enter", "Return", " ", "Delete"})
+                    if submit and research:
+                        return "资料查阅已停在表单提交前，请手动确认。"
                     if submit or _HIGH_RISK_ACTION_RE.search(risk_text):
                         target_lbl = el_info.get("name") or getattr(decision, "key", "") or "网页控件"
                         if submit:
