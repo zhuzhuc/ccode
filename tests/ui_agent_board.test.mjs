@@ -130,6 +130,17 @@ test('Agent & Multi-Cursor Cluster Board markup, nav wiring, live cards, process
       ],
       summary: { total: 3, healthy: 2, cooling: 1, failovers: 2 },
     },
+    remote_nodes: [
+      {
+        node_id: 'xvfb-1',
+        name: 'Docker-Xvfb-01',
+        platform: 'docker-xvfb',
+        base_url: 'http://127.0.0.1:9333',
+        token_masked: 'no••••xyz',
+        healthy: true,
+        last_rtt_ms: 8.4,
+      },
+    ],
     cursors: [
       {
         worker_id: 'cursor-1',
@@ -180,15 +191,24 @@ test('Agent & Multi-Cursor Cluster Board markup, nav wiring, live cards, process
   assert.match(els.agentBoardView.innerHTML, /代码研究子代理/);
   assert.match(els.agentBoardView.innerHTML, /src\/ccode\/web\.py/);
 
-  // Open Key Pool drawer -> shows masked keys, cooldown reset button, and dual-channel form
+  // Open Key Pool drawer -> shows masked keys, cooldown reset button, dual-channel form & SoM toggle
   sandbox.ccodeAgentBoard.openDrawer('keys');
   assert.match(els.agentBoardView.innerHTML, /boardKeyPoolDrawer/);
   assert.match(els.agentBoardView.innerHTML, /AI••••1111/);
   assert.match(els.agentBoardView.innerHTML, /data-ab-key-reset="k2"/);
   assert.match(els.agentBoardView.innerHTML, /abDualConfigForm/);
+  assert.match(els.agentBoardView.innerHTML, /name="enable_som"/);
 
-  // Open Spawn Worker drawer -> shows parallel worker form
+  // Open Spawn Worker drawer -> shows MC-12 natural-language cluster dispatch + MC-18 node selector
   sandbox.ccodeAgentBoard.openDrawer('spawn');
   assert.match(els.agentBoardView.innerHTML, /boardSpawnDrawer/);
+  assert.match(els.agentBoardView.innerHTML, /abClusterPromptForm/);
   assert.match(els.agentBoardView.innerHTML, /abSpawnForm/);
+  assert.match(els.agentBoardView.innerHTML, /Docker-Xvfb-01/);
+
+  // Open Remote Nodes drawer -> shows registered node, probe & delete actions, and registration form
+  sandbox.ccodeAgentBoard.openDrawer('nodes');
+  assert.match(els.agentBoardView.innerHTML, /boardRemoteNodesDrawer/);
+  assert.match(els.agentBoardView.innerHTML, /data-ab-node-probe="xvfb-1"/);
+  assert.match(els.agentBoardView.innerHTML, /abAddNodeForm/);
 });

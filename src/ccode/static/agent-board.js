@@ -300,22 +300,41 @@
     </div>`;
   }
 
-  function renderSpawnDrawer() {
+  function renderSpawnDrawer(snap) {
     const winOpts = (state.windows || []).slice(0, 40).map((w) => {
       const label = `${w.app || 'App'}${w.title ? ' — ' + String(w.title).slice(0, 40) : ''} (#${w.hwnd})`;
       return `<option value="${escHtml(w.hwnd)}">${escHtml(label)}</option>`;
     }).join('');
+    const nodes = Array.isArray(snap?.remote_nodes) ? snap.remote_nodes : [];
+    const nodeOpts = nodes.map((n) => `<option value="${escHtml(n.node_id)}">${escHtml(`${n.name} (${n.platform})${n.healthy ? '' : ' · 未探活'}`)}</option>`).join('');
     const curProv = (typeof selectedProvider === 'string' && selectedProvider) ? selectedProvider : 'openai';
     const curModel = (typeof selectedModel === 'string' && selectedModel) ? selectedModel : 'gpt-4o';
     return `<section class="ab-drawer" id="boardSpawnDrawer">
       <div class="ab-drawer-hdr">
-        <strong>${t('启动并行桌面鼠标 Worker', 'Spawn Parallel Desktop Cursor Worker')}</strong>
+        <strong>${t('启动并行桌面鼠标 Worker / 一句话多窗口拆解', 'Spawn Parallel Cursor Worker / Multi-Window Cluster Dispatch')}</strong>
         <button type="button" class="ab-mini-btn" data-ab-drawer="">${t('收起', 'Close')}</button>
       </div>
+      <form class="ab-form" id="abClusterPromptForm">
+        <h4>${t('一句话自动拆解多窗口并行执行（MC-12）', 'Natural-Language Multi-Window Parallel Dispatch (MC-12)')}</h4>
+        <div class="ab-form-row">
+          <label><span>${t('并行指令', 'Multi-Window Prompt')}</span><input type="text" name="prompt" required placeholder="${t('例如：同时在 Chrome 中查季度报表，在 TextEdit 中写摘要', 'e.g. In parallel, search Q4 in Chrome and write notes in TextEdit')}"></label>
+          <input type="hidden" name="provider" value="${escHtml(curProv)}">
+          <input type="hidden" name="model" value="${escHtml(curModel)}">
+        </div>
+        <div class="ab-form-foot">
+          <button type="submit" class="ab-btn is-primary">${t('自动拆解并并行启动', 'Decompose & Launch Cluster')}</button>
+        </div>
+      </form>
       <form class="ab-form" id="abSpawnForm">
-        <label><span>${t('选择目标窗口（每个 Worker 绑定独立窗口并行跑）', 'Target Window (each worker locks its own window)')}</span>
-          <select name="hwnd"><option value="0">${t('按下方应用名自动打开 / 定位…', 'Auto-launch or match by app name below…')}</option>${winOpts}</select>
-        </label>
+        <h4>${t('单路精细指定窗口 / 远程容器节点', 'Single Parallel Worker (Local Window or Remote Node)')}</h4>
+        <div class="ab-form-row">
+          <label><span>${t('选择目标窗口（每个 Worker 绑定独立窗口并行跑）', 'Target Window (each worker locks its own window)')}</span>
+            <select name="hwnd"><option value="0">${t('按下方应用名自动打开 / 定位…', 'Auto-launch or match by app name below…')}</option>${winOpts}</select>
+          </label>
+          <label><span>${t('执行节点（本机 / 远程 Docker·VM）', 'Execution Node (Local / Remote)')}</span>
+            <select name="node_id"><option value="">${t('本机桌面（默认）', 'Local Desktop (Default)')}</option>${nodeOpts}</select>
+          </label>
+        </div>
         <div class="ab-form-row">
           <label><span>${t('或输入应用名（可选）', 'Or App Name (optional)')}</span><input type="text" name="app" placeholder="Chrome / Notepad / TextEdit / Excel"></label>
           <label><span>${t('光标名称（可选）', 'Cursor Label')}</span><input type="text" name="label" placeholder="Cursor #1 · 查资料"></label>
@@ -329,6 +348,54 @@
         <div class="ab-form-foot">
           <button type="submit" class="ab-btn is-primary">${t('立即启动并行 Worker', 'Launch Parallel Worker')}</button>
         </div>
+      </form>
+    </section>`;
+  }
+
+  function renderRemoteNodesDrawer(snap) {
+    const nodes = Array.isArray(snap?.remote_nodes) ? snap.remote_nodes : [];
+    const rowsHtml = nodes.length
+      ? nodes.map((n) => `<div class="ab-key-row">
+          <div class="ab-key-main">
+            <span class="ab-status ${n.healthy ? 'is-ok' : 'is-warn'}">${n.healthy ? t('在线', 'Online') : t('未验证', 'Unchecked')}</span>
+            <strong>${escHtml(n.name || n.node_id)}</strong>
+            <code>${escHtml(n.platform || 'docker-xvfb')}</code>
+            <code>${escHtml(n.base_url || '')}</code>
+            ${n.token_masked ? `<span class="ab-chip">${escHtml(n.token_masked)}</span>` : ''}
+          </div>
+          <div class="ab-key-stats">
+            ${n.last_rtt_ms ? `<span>RTT ${Math.round(n.last_rtt_ms)}ms</span>` : ''}
+            ${n.last_error ? `<span class="is-warn">${escHtml(String(n.last_error).slice(0, 40))}</span>` : ''}
+            <button type="button" class="ab-mini-btn" data-ab-node-probe="${escHtml(n.node_id)}">${t('探活', 'Probe')}</button>
+            <button type="button" class="ab-mini-btn is-danger" data-ab-node-del="${escHtml(n.node_id)}">${t('删除', 'Delete')}</button>
+          </div>
+        </div>`).join('')
+      : `<div class="ab-empty-sub">${t('尚未注册远程桌面节点。在 Docker+Xvfb、Windows Sandbox 或 macOS VM 中运行 scripts/ccode_remote_node.py 并添加到此处，即可实现 10+ 路真并行零焦点冲突。', 'No remote nodes registered yet. Run scripts/ccode_remote_node.py inside Docker+Xvfb / VM / Windows Sandbox and register it here for 10+ conflict-free parallel desktops.')}</div>`;
+
+    return `<section class="ab-drawer" id="boardRemoteNodesDrawer">
+      <div class="ab-drawer-hdr">
+        <strong>${t('远程真并行桌面节点（Docker+Xvfb / VM / Sandbox · MC-18）', 'Remote Parallel Desktop Nodes (Docker+Xvfb / VM / Sandbox · MC-18)')}</strong>
+        <button type="button" class="ab-mini-btn" data-ab-drawer="">${t('收起', 'Close')}</button>
+      </div>
+      <div class="ab-key-list">${rowsHtml}</div>
+      <form class="ab-form" id="abAddNodeForm">
+        <h4>${t('注册远程桌面节点', 'Register Remote Desktop Node')}</h4>
+        <div class="ab-form-row">
+          <label><span>${t('节点名称', 'Node Name')}</span><input type="text" name="name" required placeholder="Docker-Xvfb-01"></label>
+          <label><span>${t('平台类型', 'Platform')}</span>
+            <select name="platform">
+              <option value="docker-xvfb">docker-xvfb</option>
+              <option value="windows-sandbox">windows-sandbox</option>
+              <option value="macos-vm">macos-vm</option>
+              <option value="linux-x11">linux-x11</option>
+            </select>
+          </label>
+        </div>
+        <div class="ab-form-row">
+          <label><span>${t('节点 URL', 'Node Base URL')}</span><input type="url" name="base_url" required placeholder="http://127.0.0.1:9333"></label>
+          <label><span>${t('Bearer Token（可选）', 'Bearer Token (optional)')}</span><input type="password" name="token" placeholder="node-secret"></label>
+        </div>
+        <div class="ab-form-foot"><button type="submit" class="ab-btn is-primary">${t('注册远程节点', 'Register Node')}</button></div>
       </form>
     </section>`;
   }
@@ -397,6 +464,7 @@
         <div class="ab-form-row">
           <label class="ab-check"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''}><span>${t('启用快慢双模与多 Key 路由', 'Enable Dual-Channel & Key Pool Routing')}</span></label>
           <label class="ab-check"><input type="checkbox" name="enable_action_chunking" ${cfg.enable_action_chunking !== false ? 'checked' : ''}><span>${t('启用 Action Chunking 批量动作', 'Enable Action Chunking')}</span></label>
+          <label class="ab-check"><input type="checkbox" name="enable_som" ${cfg.enable_som ? 'checked' : ''}><span>${t('启用本地 SoM 预标框', 'Enable Local SoM Grounding')}</span></label>
           <label><span>${t('最大并行鼠标数', 'Max Parallel Workers')}</span><input type="number" name="max_parallel_workers" value="${Number(cfg.max_parallel_workers || 3)}" min="1" max="12"></label>
         </div>
         <div class="ab-form-row">
@@ -430,9 +498,12 @@
       ['attention', t('待审批 / 异常', 'Attention')],
     ];
 
+    const remoteNodes = Array.isArray(snap.remote_nodes) ? snap.remote_nodes : [];
     const drawerHtml = state.drawer === 'spawn'
-      ? renderSpawnDrawer()
-      : (state.drawer === 'keys' ? renderKeyPoolDrawer(snap) : '');
+      ? renderSpawnDrawer(snap)
+      : (state.drawer === 'keys'
+        ? renderKeyPoolDrawer(snap)
+        : (state.drawer === 'nodes' ? renderRemoteNodesDrawer(snap) : ''));
 
     root.innerHTML = `<div class="ab-shell">
       <header class="ab-header">
@@ -443,6 +514,7 @@
         <div class="ab-hdr-actions">
           <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">+ ${t('新建并行鼠标', 'New Cursor Worker')}</button>
           <button type="button" class="ab-btn" data-ab-drawer="keys">${t('多 Key 池与快慢通道', 'Key Pool & Routing')} (${Number(sum.healthy_keys || 0)}/${Number(sum.total_keys || 0)})</button>
+          <button type="button" class="ab-btn" data-ab-drawer="nodes">${t('远程节点', 'Remote Nodes')} (${remoteNodes.length})</button>
           <button type="button" class="ab-btn" data-ab-refresh="1">${t('刷新', 'Refresh')}</button>
           <button type="button" class="ab-btn is-danger" data-ab-estop="${snap.emergency_stopped ? 'reset' : 'stop'}">${snap.emergency_stopped ? t('解除急停', 'Reset E-Stop') : t('全局急停', 'E-Stop All')}</button>
         </div>
@@ -618,6 +690,18 @@
             await refresh(false);
             return;
           }
+          if (btn.dataset.abNodeProbe) {
+            const res = await postJson(`/api/computer/remote-nodes/${encodeURIComponent(btn.dataset.abNodeProbe)}/probe`, {});
+            notify(res?.ok ? t('远程节点在线，探活成功', 'Remote node online') : t('远程节点暂不可达', 'Remote node unreachable'), res?.ok ? 'ok' : 'err');
+            await refresh(false);
+            return;
+          }
+          if (btn.dataset.abNodeDel) {
+            await postJson(`/api/computer/remote-nodes/${encodeURIComponent(btn.dataset.abNodeDel)}`, undefined, 'DELETE');
+            notify(t('已移除远程桌面节点', 'Remote node removed'), 'ok');
+            await refresh(false);
+            return;
+          }
         } catch (err) {
           notify(err?.message || t('操作失败', 'Action failed'), 'err');
         }
@@ -636,10 +720,23 @@
       if (!form || !form.id) return;
       ev.preventDefault();
       try {
-        if (form.id === 'abSpawnForm') {
+        if (form.id === 'abClusterPromptForm') {
+          const fd = new FormData(form);
+          const res = await postJson('/api/computer/cluster/dispatch', {
+            prompt: String(fd.get('prompt') || '').trim(),
+            provider: String(fd.get('provider') || 'openai').trim(),
+            model: String(fd.get('model') || 'gpt-4o').trim(),
+            wait: false,
+          });
+          state.drawer = '';
+          if (res?.workers?.[0]?.id) state.selectedId = res.workers[0].id;
+          notify(t(`已并行启动 ${Number(res?.spawned || 0)} 路鼠标 Worker`, `Launched ${Number(res?.spawned || 0)} parallel workers`), 'ok');
+          await refresh(false);
+        } else if (form.id === 'abSpawnForm') {
           const fd = new FormData(form);
           const payload = {
             hwnd: Number(fd.get('hwnd') || 0),
+            node_id: String(fd.get('node_id') || '').trim(),
             app: String(fd.get('app') || '').trim(),
             label: String(fd.get('label') || '').trim(),
             goal: String(fd.get('goal') || '').trim(),
@@ -651,6 +748,16 @@
           state.drawer = '';
           if (res?.worker?.id) state.selectedId = res.worker.id;
           notify(t(`已启动 ${res?.worker?.label || '并行鼠标 Worker'}`, 'Parallel worker started'), 'ok');
+          await refresh(false);
+        } else if (form.id === 'abAddNodeForm') {
+          const fd = new FormData(form);
+          await postJson('/api/computer/remote-nodes', {
+            name: String(fd.get('name') || '').trim(),
+            platform: String(fd.get('platform') || 'docker-xvfb').trim(),
+            base_url: String(fd.get('base_url') || '').trim(),
+            token: String(fd.get('token') || '').trim(),
+          });
+          notify(t('远程桌面节点已注册', 'Remote node registered'), 'ok');
           await refresh(false);
         } else if (form.id === 'abAddKeyForm') {
           const fd = new FormData(form);
@@ -669,6 +776,7 @@
           await postJson('/api/computer/key-pool/config', {
             enabled: fd.get('enabled') === 'on',
             enable_action_chunking: fd.get('enable_action_chunking') === 'on',
+            enable_som: fd.get('enable_som') === 'on',
             max_parallel_workers: Number(fd.get('max_parallel_workers') || 3),
             fast_provider: String(fd.get('fast_provider') || '').trim(),
             fast_model: String(fd.get('fast_model') || '').trim(),

@@ -717,12 +717,12 @@ class ComputerUseController:
             if card is None or card.conversation_id != sess.conversation_id:
                 entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="审批令牌无效或不属于当前会话。")
                 return False, {"ok": False, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
-            if card.is_expired() or card.status == "timed_out":
-                entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="审批已超时，已取消执行。", approval_token=approval_token)
-                return False, {"ok": False, "timed_out": True, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
             if card.status in {"denied", "cancelled"}:
                 entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="用户已拒绝该操作，未执行。", approval_token=approval_token)
                 return False, {"ok": False, "denied": True, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            if card.is_expired() or card.status == "timed_out":
+                entry = self._record_step(sess, action=action, target=target, status="blocked", started=started, failure_reason="审批已超时，已取消执行。", approval_token=approval_token)
+                return False, {"ok": False, "timed_out": True, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
             if card.status in {"allowed_once", "allowed_session"}:
                 if card.action == action:
                     if card.status == "allowed_once":

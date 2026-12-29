@@ -423,22 +423,26 @@ def test_all_six_acceptance_safety_scenarios_and_http_api(tmp_path, monkeypatch)
     sb = SandboxManager(tmp_path / "sb")
     sb.initialize()
     adapter = FakeDesktopAdapter()
-    ctrl = ComputerUseController(base_dir=tmp_path / "cu", sandbox=sb, adapter=adapter, approval_timeout_s=0.05)
+    ctrl = ComputerUseController(base_dir=tmp_path / "cu", sandbox=sb, adapter=adapter, approval_timeout_s=0.25)
     cid = "c-safety"
     ctrl.authorize_window(cid, hwnd=101, purpose="安全验收")
 
-    # 1. 拒绝 (Deny) -> NEVER executes
+    # 1. 拒绝 (Deny) -> NEVER executes (remains denied even after expiry window passes)
     r_deny_req = ctrl.execute_action(cid, action="click", params={"control_id": "btn-save"})
     tok_deny = r_deny_req["approval_card"]["token"]
     ctrl.resolve_approval(tok_deny, "deny")
     r_deny = ctrl.execute_action(cid, action="click", params={"control_id": "btn-save"}, approval_token=tok_deny)
     assert r_deny["ok"] is False and r_deny["denied"] is True
+    # Even if the card's original deadline later passes, an already-denied card must STILL report denied=True
+    ctrl.approvals.get(tok_deny).expires_at = time.time() - 1.0
+    r_deny_late = ctrl.execute_action(cid, action="click", params={"control_id": "btn-save"}, approval_token=tok_deny)
+    assert r_deny_late["ok"] is False and r_deny_late["denied"] is True
     assert adapter.click_calls == []
 
     # 2. 超时 (Timeout) -> expired approval NEVER executes
     r_to_req = ctrl.execute_action(cid, action="click", params={"control_id": "btn-save"})
     tok_to = r_to_req["approval_card"]["token"]
-    time.sleep(0.08)
+    time.sleep(0.30)
     r_to = ctrl.execute_action(cid, action="click", params={"control_id": "btn-save"}, approval_token=tok_to)
     assert r_to["ok"] is False and r_to["timed_out"] is True
     assert adapter.click_calls == []
