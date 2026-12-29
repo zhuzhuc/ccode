@@ -85,13 +85,14 @@
   }
 
   function show(view = 'chat') {
-    if (!['chat', 'plugins', 'skills'].includes(view)) return;
+    if (!['chat', 'plugins', 'skills', 'board'].includes(view)) return;
     state.view = view;
     state.query = '';
     state.filter = 'all';
     document.body.dataset.workspaceView = view;
-    $('extensionView').hidden = view === 'chat';
-    // The extension page replaces the chat column entirely — hiding only the
+    $('extensionView').hidden = !['plugins', 'skills'].includes(view);
+    if ($('agentBoardView')) $('agentBoardView').hidden = view !== 'board';
+    // The extension/board page replaces the chat column entirely — hiding only the
     // view itself would stack the page on top of the transcript + composer.
     const wantTrace = view === 'chat' && document.body.dataset.chatSubview === 'trace';
     $('chatScroll').hidden = view !== 'chat' || wantTrace;
@@ -105,10 +106,11 @@
     $('irHome').classList.toggle('on', view === 'chat');
     closeSettings();
     closeSidebar();
-    if (view !== 'chat') {
+    window.ccodeAgentBoard?.setActive(view === 'board');
+    if (view === 'plugins' || view === 'skills') {
       renderPage();
       refresh();
-    } else {
+    } else if (view === 'chat') {
       updateTitle();
       requestAnimationFrame(() => { positionChatRail(); $('userInput').focus(); });
     }

@@ -139,6 +139,9 @@ class ComputerUseController:
         self._emergency_stopped_global: bool = False
         self._emergency_stopped_at: float | None = None
 
+    def is_emergency_stopped(self) -> bool:
+        return bool(self._emergency_stopped_global)
+
     def _session(self, conversation_id: str) -> ComputerSession:
         cid = conversation_id or "default"
         sess = self._sessions.get(cid)
@@ -653,7 +656,7 @@ class ComputerUseController:
             if not self.adapter.click(x, y):
                 raise ValueError("系统未确认点击。")
             deadline = time.monotonic() + 2.5
-            for delay in (0, .1, .35, .65, 1):
+            for delay in (0, .04, .22, .68, 1.10):
                 if time.monotonic() + delay > deadline:
                     break
                 if delay:
@@ -763,7 +766,7 @@ class ComputerUseController:
         # bound both the number of reads and time spent scheduling new ones.
         deadline = time.monotonic() + 2.5
         stopped = f"任务或窗口状态已改变，已停止核对{label}结果。"
-        for attempt, delay in enumerate((0, .06, .22, .65, 1.12)):
+        for attempt, delay in enumerate((0, .03, .14, .68, 1.20)):
             if interrupted():
                 return False, stopped
             if delay:
@@ -907,7 +910,16 @@ class ComputerUseController:
             receipt = Receipt.before(act, win, controls_before, ctrl)
             if on_dispatch:
                 on_dispatch(receipt)
-            clicked = self.adapter.click(cx, cy, button=str(p.get("button") or "left"), double=bool(p.get("double")))
+            button = str(p.get("button") or "left")
+            double = bool(p.get("double"))
+            invoke = getattr(self.adapter, "invoke_control", None)
+            bg_used = False
+            if invoke is not None and button == "left" and not double and not p.get("force_physical"):
+                try:
+                    bg_used = bool(invoke(win, ctrl))
+                except Exception:
+                    bg_used = False
+            clicked = True if bg_used else self.adapter.click(cx, cy, button=button, double=double)
 
             def changed(controls, current):
                 status, _ = receipt.compare(controls, current)
@@ -915,6 +927,7 @@ class ComputerUseController:
 
             verified, reason = self._verify_input_feedback(
                 sess, generation, clicked, "点击", changed, on_wait=on_wait, cancel_event=cancel_event)
+            mode_note = "（后台无焦点直控）" if bg_used else ""
             entry = self._record_step(
                 sess,
                 action=act,
@@ -922,10 +935,10 @@ class ComputerUseController:
                 status="ok" if verified else "failed",
                 started=started,
                 verified=verified,
-                verification_detail=f"点击 ({cx:.0f},{cy:.0f}) [物理 {px},{py}] 并验证界面状态变化" if verified else "",
+                verification_detail=f"点击 ({cx:.0f},{cy:.0f}) [物理 {px},{py}]{mode_note} 并验证界面状态变化" if verified else "",
                 failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "reason": reason,
+            return {"ok": verified, "verified": verified, "reason": reason, "background_control": bg_used,
                     "delivery": "verified" if verified else "pending", "coords": {"logical": [cx, cy], "physical": [px, py]}, "timeline_entry": entry.to_dict()}
 
         # C09: Type text with pre-input focus & target field verification + sensitive handoff
@@ -1025,7 +1038,14 @@ class ComputerUseController:
             receipt = Receipt.before(act, win, before_ctrls, scroll_ctrl, delta=delta_y)
             if on_dispatch:
                 on_dispatch(receipt)
-            scrolled = self.adapter.scroll(sx, sy, delta_y)
+            bg_scroll = getattr(self.adapter, "scroll_control", None)
+            bg_used = False
+            if bg_scroll is not None and not p.get("force_physical"):
+                try:
+                    bg_used = bool(bg_scroll(win, scroll_ctrl, delta_y))
+                except Exception:
+                    bg_used = False
+            scrolled = True if bg_used else self.adapter.scroll(sx, sy, delta_y)
             after_y = before_y
 
             def changed(controls, current):
@@ -1037,6 +1057,7 @@ class ComputerUseController:
 
             verified, reason = self._verify_input_feedback(
                 sess, generation, scrolled, "滚动", changed, on_wait=on_wait, cancel_event=cancel_event)
+            mode_note = "（后台无焦点直控）" if bg_used else ""
             entry = self._record_step(
                 sess,
                 action=act,
@@ -1044,10 +1065,10 @@ class ComputerUseController:
                 status="ok" if verified else "failed",
                 started=started,
                 verified=verified,
-                verification_detail=f"滚动完成（scroll_y: {before_y:.0f} → {after_y:.0f}）" if verified else "",
+                verification_detail=f"滚动完成{mode_note}（scroll_y: {before_y:.0f} → {after_y:.0f}）" if verified else "",
                 failure_reason=reason,
             )
-            return {"ok": verified, "verified": verified, "reason": reason,
+            return {"ok": verified, "verified": verified, "reason": reason, "background_control": bg_used,
                     "delivery": "verified" if verified else "pending", "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
 
         # C11: File drag-and-drop (explicitly listing sources and destination)

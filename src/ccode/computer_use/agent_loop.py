@@ -17,9 +17,11 @@ from ccode.context_policy import target_id
 
 from .feedback import Receipt, geometry
 from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
-from .planner import DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
+from .fast_path import StageTimer
+from .planner import ActionBatch, DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
 from .safety import classify_action_risk
 from .visual import VisualTarget, difference, geometry as visual_geometry, locate
+from .worker_pool import get_cursor_lease, get_window_locks
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
@@ -258,11 +260,13 @@ def signature(c):
 
 
 class DesktopRun:
-    def __init__(self, controller, request, report, planner=None):
+    def __init__(self, controller, request, report, planner=None, *, parallel_worker: bool = False, worker_id: str = ""):
         self.ctrl, self.req, self.report = controller, request, report
         self.cid = request.conversation_id
+        self.parallel_worker = bool(parallel_worker)
+        self.worker_id = worker_id or self.cid
         self.session = controller._session(self.cid)
-        self.planner = planner or DesktopPlanner(request)
+        self.planner = planner or DesktopPlanner(request, worker_id=self.worker_id)
         self.generation = self.session.generation
         self.cancelled = threading.Event()
         self.pending = None
@@ -659,8 +663,18 @@ class DesktopRun:
 
     async def run(self, kind):
         queued = time.monotonic()
-        if not _DESKTOP.acquire(blocking=False):
+        win_locks = get_window_locks()
+        if not win_locks.acquire_cid(self.cid):
             return "已有桌面任务正在执行，请稍后重试。"
+        desktop_locked = False
+        if not self.parallel_worker:
+            if not _DESKTOP.acquire(blocking=False):
+                win_locks.release(self.cid)
+                return "已有桌面任务正在执行，请稍后重试。"
+            desktop_locked = True
+        elif self.session.authorized_hwnd and not win_locks.bind_hwnd(self.cid, self.session.authorized_hwnd):
+            win_locks.release(self.cid)
+            return "目标窗口正由另一并行 Worker 控制中，请稍后重试。"
         self.session.task_active = True
         try:
             s = self.session
@@ -711,7 +725,9 @@ class DesktopRun:
             self.cancelled.set()
             if self.pending and self.pending.status in {"pending", "allowed_once"}:
                 self.pending.status = "cancelled"
-            _DESKTOP.release()
+            if desktop_locked:
+                _DESKTOP.release()
+            win_locks.release(self.cid)
 
     async def plan(self, observation, image, *, probe=False):
         self.check(probe=probe)
@@ -745,6 +761,7 @@ class DesktopRun:
                 page.get_pixmap().save(str(path))
             result = await self.plan({
                 "mode": "observe", "controls": [], "visual_click": False, "switch_window": False,
+                "vision_probe": True,
                 "goal": "Read the number below IMAGE TEST. Return only its six digits as summary.",
             }, path, probe=True)
         self.check(probe=True)
@@ -767,6 +784,8 @@ class DesktopRun:
             raise Halt("任务涉及敏感或高影响操作，请手动接管。")
         started = time.monotonic()
         win = await asyncio.to_thread(self.window) if self.resuming else await self.authorize()
+        if not get_window_locks().bind_hwnd(self.cid, win.hwnd):
+            raise Halt("目标窗口正由另一并行 Worker 控制中，请等待完成或选择其他窗口。")
         self.session.metrics["window_ms"] = round((time.monotonic() - started) * 1000)
         self.title, self.identity = win.title, win.identity_fingerprint()
         if kind == "preview":
@@ -809,15 +828,23 @@ class DesktopRun:
         waits = 0
         digits = expected_digits(req.message)
         reread = False
+        timer = StageTimer()
+        from ccode.key_pool import get_key_pool_router
+        pool_cfg = get_key_pool_router().get_config()
+        allow_batch = bool(pool_cfg.enabled and pool_cfg.enable_action_chunking)
         for index in range(MAX_ACTIONS + 1):
             self.check()
             self.report("observe", f"第 {index+1} 次观察 · {win.app}")
+            t_win = time.monotonic()
             win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+            timer.record("window_ms", (time.monotonic() - t_win) * 1000.0)
             scope = f"{win.app}#{win.hwnd}"
             win_id = win.identity_fingerprint()
             layout = await asyncio.to_thread(self.ctrl.adapter.list_displays)
             self.layout = repr(layout)
+            t_ctrl = time.monotonic()
             raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+            timer.record("controls_ms", (time.monotonic() - t_ctrl) * 1000.0)
             if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                 raise Halt("敏感字段拥有焦点，请手动接管。")
             controls = public_controls(raw_controls)
@@ -887,7 +914,10 @@ class DesktopRun:
                         if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                             raise Halt("敏感字段拥有焦点，请手动接管。")
                         controls = public_controls(raw_controls)
+            t_cap = time.monotonic()
             frame = await asyncio.to_thread(self.capture) if want_images else None
+            if frame is not None:
+                timer.record("capture_ms", (time.monotonic() - t_cap) * 1000.0)
             image = frame.path if frame else None
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title or geometry(current) != geometry(win):
@@ -902,12 +932,21 @@ class DesktopRun:
                            "controls": [{"id": i, "role": c.role[:60], "name": c.name[:100],
                                          "focused": c.focused, "scrollable": c.scrollable,
                                          "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)]}
+            if allow_batch and can_act and not reread and index < MAX_ACTIONS - 1:
+                observation["allow_batch"] = True
+                observation["max_batch_steps"] = min(pool_cfg.max_chunk_actions, MAX_ACTIONS - index)
             if reread:
                 observation.update(can_act=False, visual_click=False, switch_window=False,
                     verification=f"Read again from left to right, counting repeated digits. Return exactly {digits} digits.")
             self.check()
             self.report("planning", f"正在分析第 {index+1} 次观察 · {dest}")
+            t_plan = time.monotonic()
             decision = await self.plan(observation, image)
+            timer.record("plan_ms", (time.monotonic() - t_plan) * 1000.0)
+            self.session.metrics["stages"] = timer.summary()
+            route_info = getattr(self.plan, "last_route", None)
+            if isinstance(route_info, dict) and route_info:
+                self.session.metrics["last_route"] = dict(route_info)
             self.check()
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title or geometry(current) != geometry(win):
@@ -949,12 +988,43 @@ class DesktopRun:
                 continue
             if not can_act:
                 raise Halt("仅允许切换窗口和观察。")
+            if isinstance(decision, ActionBatch):
+                remaining = max(1, MAX_ACTIONS - len(self.completed))
+                batch_controls = controls
+                batch_win = win
+                for step_i, sub in enumerate(decision.steps[:remaining]):
+                    self.check()
+                    if isinstance(sub, Wait):
+                        for _ in range(sub.seconds * 5):
+                            await asyncio.sleep(.2)
+                            self.check()
+                        continue
+                    if step_i > 0:
+                        if isinstance(sub, VisualClick):
+                            break  # Never click stale coordinates without a fresh observation
+                        cur_win = await asyncio.to_thread(self.window, True)
+                        if cur_win.title != batch_win.title or geometry(cur_win) != geometry(batch_win):
+                            break
+                        raw_sub = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, cur_win.hwnd)
+                        if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_sub):
+                            raise Halt("敏感字段拥有焦点，请手动接管。")
+                        batch_controls = public_controls(raw_sub)
+                        batch_win = cur_win
+                    t_act = time.monotonic()
+                    await self.act(sub, batch_controls, batch_win, scope, frame if step_i == 0 else None)
+                    timer.record("exec_ms", (time.monotonic() - t_act) * 1000.0)
+                    previous = sub
+                self.session.metrics["stages"] = timer.summary()
+                continue
             same_point = (isinstance(decision, VisualClick) and isinstance(previous, VisualClick)
                           and abs(decision.x - previous.x) <= 8 and abs(decision.y - previous.y) <= 8)
             if same_point or (decision == previous and not isinstance(decision, Scroll)):
                 raise Halt("检测到重复操作，已停止以避免重复输入。")
             previous = decision
+            t_act = time.monotonic()
             await self.act(decision, controls, win, scope, frame)
+            timer.record("exec_ms", (time.monotonic() - t_act) * 1000.0)
+            self.session.metrics["stages"] = timer.summary()
 
     async def act(self, decision, controls, win, scope, frame):
         action = decision.action
@@ -1060,14 +1130,26 @@ class DesktopRun:
             self.pending_action = {"action": action, "target": target[:100]}
 
         verify_start = time.monotonic()
+        lease = get_cursor_lease()
         if visual:
-            result = await asyncio.to_thread(self.ctrl.visual_click, self.cid, target=visual,
-                                             purpose=purpose, token=token, guard=guard_action, on_dispatch=dispatched)
+            def _do_visual():
+                with lease.hold(self.worker_id):
+                    return self.ctrl.visual_click(
+                        self.cid, target=visual, purpose=purpose, token=token,
+                        guard=guard_action, on_dispatch=dispatched,
+                    )
+            result = await asyncio.to_thread(_do_visual)
         else:
             loop = asyncio.get_running_loop()
-            result = await asyncio.to_thread(self.ctrl.execute_action, self.cid, action=action,
-                params=params, purpose=purpose, approval_token=token, before_input=validate, on_dispatch=dispatched,
-                cancel_event=self.cancelled, on_wait=lambda msg: loop.call_soon_threadsafe(self.report, "wait", msg))
+            def _do_action():
+                with lease.hold(self.worker_id):
+                    return self.ctrl.execute_action(
+                        self.cid, action=action, params=params, purpose=purpose,
+                        approval_token=token, before_input=validate, on_dispatch=dispatched,
+                        cancel_event=self.cancelled,
+                        on_wait=lambda msg: loop.call_soon_threadsafe(self.report, "wait", msg),
+                    )
+            result = await asyncio.to_thread(_do_action)
         self.session.metrics["verification_ms"] = self.session.metrics.get("verification_ms", 0) + round((time.monotonic() - verify_start) * 1000)
         if self.pending and self.pending.status == "allowed_once":
             self.pending.status = "cancelled"

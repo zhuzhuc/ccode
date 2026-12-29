@@ -34,6 +34,7 @@ struct NativeShellBridge {
     var openNativeSettings: () -> Void = {}
     var openNativeDesktopControl: () -> Void = {}
     var updateComputerHud: ([String: Any]) -> Void = { _ in }
+    var updateClusterCursors: ([[String: Any]]) -> Void = { _ in }
 }
 
 /// Hide the main window without destroying its WebView, while forwarding the
@@ -388,7 +389,9 @@ struct WebView: NSViewRepresentable {
             openNativeSettings: () => post({ type: 'openNativeSettings' }),
             openNativeDesktopControl: () => post({ type: 'openNativeDesktopControl' }),
             hasNativeComputerHud: true,
+            hasNativeClusterCursors: true,
             updateComputerHud: (state) => post({ type: 'computerHud', state: state || {} }),
+            updateClusterCursors: (cursors) => post({ type: 'clusterCursors', cursors: Array.isArray(cursors) ? cursors : [] }),
             quit: () => post({ type: 'quitApp' }),
           };
         })();
@@ -677,6 +680,9 @@ struct WebView: NSViewRepresentable {
                 if let state = body["state"] as? [String: Any] {
                     bridge.updateComputerHud(state)
                 }
+            case "clusterCursors":
+                let cursors = body["cursors"] as? [[String: Any]] ?? []
+                bridge.updateClusterCursors(cursors)
             case "quitApp":
                 NSApp.terminate(nil)
             default:

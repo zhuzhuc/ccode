@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cursor_overlay;
 mod server;
 mod shell_ext;
 mod startup;
@@ -26,6 +27,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
+use crate::cursor_overlay::{ClusterCursorItem, ClusterCursorOverlayManager};
 use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot, UploadedFile};
 use crate::shell_ext::{
     begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor, force_redraw_window,
@@ -233,6 +235,8 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     toggleFollowSystemTheme: () => post({{ type: 'toggleFollowSystemTheme' }}),
     toggleAutostart: () => post({{ type: 'toggleAutostart' }}),
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
+    hasNativeClusterCursors: true,
+    updateClusterCursors: (cursors) => post({{ type: 'clusterCursors', cursors: Array.isArray(cursors) ? cursors : [] }}),
     quit: () => post({{ type: 'quitApp' }}),
   }};
 
@@ -656,6 +660,7 @@ fn main() {
     let mut navigating_url: Option<String> = None;
     let mut page_attempt: u64 = 0;
     let mut page_error: Option<String> = None;
+    let mut cluster_cursors = ClusterCursorOverlayManager::new();
     let surface_sync_gen = Arc::new(AtomicU64::new(0));
     let surface_sync_armed = Arc::new(AtomicBool::new(false));
     let mut latest_snapshot = server.snapshot();
@@ -791,6 +796,7 @@ fn main() {
                         }
                         _ => {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            cluster_cursors.shutdown();
                             shell_guard.cleanup();
                             server.stop();
                             *control_flow = ControlFlow::Exit;
@@ -798,6 +804,7 @@ fn main() {
                     }
                 } else {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    cluster_cursors.shutdown();
                     shell_guard.cleanup();
                     server.stop();
                     *control_flow = ControlFlow::Exit;
@@ -809,12 +816,14 @@ fn main() {
                 ..
             } => {
                 save_window_prefs(&window, server.data_dir(), &mut prefs);
+                cluster_cursors.shutdown();
                 shell_guard.cleanup();
                 server.stop();
                 *control_flow = ControlFlow::Exit;
             }
 
             Event::LoopDestroyed => {
+                cluster_cursors.shutdown();
                 shell_guard.cleanup();
                 server.stop();
             }
@@ -907,6 +916,7 @@ fn main() {
                 }
                 ShellAction::QuitApp => {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    cluster_cursors.shutdown();
                     shell_guard.cleanup();
                     server.stop();
                     *control_flow = ControlFlow::Exit;
@@ -1009,6 +1019,7 @@ fn main() {
                 }
             }
             Event::UserEvent(AppEvent::CheckStartupExit) => {
+                cluster_cursors.shutdown();
                 shell_guard.cleanup();
                 server.stop();
                 *control_flow = ControlFlow::Exit;
@@ -1287,6 +1298,7 @@ fn main() {
                         prefs.disable_gpu = !prefs.disable_gpu;
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
                         let exe = std::env::current_exe().ok();
+                        cluster_cursors.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         drop(single_instance.take());
@@ -1298,6 +1310,7 @@ fn main() {
                     "clearCacheAndRestart" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
                         let exe = std::env::current_exe().ok();
+                        cluster_cursors.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         drop(single_instance.take());
@@ -1340,6 +1353,7 @@ fn main() {
                                 }
                                 _ => {
                                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                                    cluster_cursors.shutdown();
                                     shell_guard.cleanup();
                                     server.stop();
                                     *control_flow = ControlFlow::Exit;
@@ -1347,6 +1361,7 @@ fn main() {
                             }
                         } else {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            cluster_cursors.shutdown();
                             shell_guard.cleanup();
                             server.stop();
                             *control_flow = ControlFlow::Exit;
@@ -1455,8 +1470,17 @@ fn main() {
                         );
                         let _ = webview.evaluate_script(&js);
                     }
+                    "clusterCursors" => {
+                        let items: Vec<ClusterCursorItem> = msg
+                            .get("cursors")
+                            .cloned()
+                            .and_then(|v| serde_json::from_value(v).ok())
+                            .unwrap_or_default();
+                        cluster_cursors.update(&items);
+                    }
                     "quitApp" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
+                        cluster_cursors.shutdown();
                         shell_guard.cleanup();
                         server.stop();
                         *control_flow = ControlFlow::Exit;

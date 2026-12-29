@@ -89,6 +89,10 @@
     </button>
     <button class="ir-btn" id="navPlugins" type="button" data-workspace-view="plugins" title="插件" aria-label="插件"><span data-workspace-icon="puzzle"></span></button>
     <button class="ir-btn" id="navSkills" type="button" data-workspace-view="skills" title="Skills" aria-label="Skills"><span data-workspace-icon="sparkles"></span></button>
+    <button class="ir-btn ir-board-btn" id="navBoard" type="button" data-workspace-view="board" title="Agent 与多鼠标集群看板" aria-label="Agent 与多鼠标集群看板">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+      <span class="ir-badge" id="navBoardBadge" hidden></span>
+    </button>
     <button class="ir-btn" id="irBrowser" type="button" title="内建浏览器 (⌘⇧B)" aria-label="内建浏览器" aria-pressed="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
     </button>
@@ -166,6 +170,7 @@
       </div>
     </div>
     <section class="extension-view" id="extensionView" aria-label="扩展管理" hidden></section>
+    <section class="agent-board-view" id="agentBoardView" aria-label="Agent 与多鼠标集群看板" hidden></section>
     <!-- Chat messages -->
     <div class="chat" id="chatScroll">
       <div class="chat-rail" id="chatRail" aria-label="当前会话消息导航"></div>
@@ -543,6 +548,7 @@
             <button type="button" class="cu-btn is-danger" id="cuEmergencyBtn" title="全局急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">紧急停止</button>
           </div>
           <div class="cu-perm-line" id="cuPermLine">系统权限（OS 确认）：待检测</div>
+          <button type="button" class="cu-btn" id="cuScreenSettings" hidden>打开屏幕录制设置</button>
           <div class="cu-ap-list" id="cuApprovalList" hidden></div>
           <div class="cu-tl-title">操作时间线（动作 · 目标 · 耗时 · 校验）</div>
           <div class="cu-timeline" id="cuTimeline">
@@ -973,6 +979,7 @@
 <script src="/static/code-viewer.js?v=20261218-fix138"></script>
 <script src="/static/chat.js?v=20261220-cu13"></script>
 <script src="/static/computer-use.js?v=20261220-cu13"></script>
+<script src="/static/agent-board.js?v=20261229-b1"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
 <script src="/static/subagents-pane.js?v=20261218-a23"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>

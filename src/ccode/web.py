@@ -128,7 +128,9 @@ sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
 from ccode.computer_use import ComputerUseController
 from ccode.computer_use.agent_loop import DesktopRun, private_message, intent as desktop_intent, planner_problem
+from ccode.computer_use.worker_pool import ComputerWorkerPool
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
+computer_workers = ComputerWorkerPool(computer_use)
 from contextvars import ContextVar
 from ccode.browser import BrowserAgentRun, BuiltinBrowserManager, browser_intent
 builtin_browser = BuiltinBrowserManager(base_dir=DATA_DIR)
@@ -2909,6 +2911,56 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     if auto_switched:
         report("auto_mode", "已自动启用 Computer Use 操控桌面", ok=True, status="completed", extra={"auto_switched": True})
 
+    # MC-12: Auto-decompose explicit multi-window parallel desktop instructions into ComputerWorkerPool
+    if kind == "act" and not private_message(request.message):
+        from ccode.computer_use.cluster_orchestrator import (
+            detect_parallel_desktop_tasks,
+            run_parallel_cluster_task,
+        )
+        try:
+            avail_wins = computer_use.adapter.list_windows()
+        except Exception:
+            avail_wins = []
+        parallel_tasks = detect_parallel_desktop_tasks(request.message, avail_wins)
+        if len(parallel_tasks) >= 2:
+            cluster_res = await run_parallel_cluster_task(
+                computer_workers,
+                parallel_tasks,
+                provider=request.provider,
+                model=request.model,
+                api_key=request.api_key or "",
+                base_url=request.base_url or "",
+                ollama_url=request.ollama_url or "",
+                computer_images=bool(request.computer_images),
+                on_event=lambda ph, sm, ex: report(
+                    ph, sm, ok=True, status="completed" if ph == "cluster_done" else "running", extra=ex
+                ),
+                wait=True,
+            )
+            reply = str(cluster_res.get("summary") or "多鼠标集群任务已结束。")
+            report(
+                "end",
+                f"多鼠标集群任务结束（{cluster_res['completed']}/{len(parallel_tasks)} 完成）",
+                ok=bool(cluster_res["ok"]),
+                status="completed" if cluster_res["ok"] else "failed",
+                extra={"outcome": "completed" if cluster_res["ok"] else "failed", "cluster": True},
+            )
+            conversations[cid].extend([
+                {"role": "user", "content": request.message, "local_only": True},
+                {"role": "assistant", "content": reply, "local_only": True},
+            ])
+            return {
+                "conversation_id": cid,
+                "response": reply,
+                "mode": request.mode,
+                "sandbox_mode": request.sandbox_mode,
+                "usage": {},
+                "steps": steps,
+                "tool_calls": len(parallel_tasks),
+                "status": "completed" if cluster_res["ok"] else "failed",
+                "cluster": cluster_res,
+            }
+
     run = DesktopRun(computer_use, request, report)
     if kind == "enable":
         reply = "当前处于受限沙箱模式，请先在输入框左下角的沙箱菜单切换至 **Computer Use** 或 **工作区**，再发送桌面指令（例如「打开 Chrome 截个图我看看」）。尚未读取或操作窗口。"
@@ -4436,7 +4488,7 @@ async def computer_stop(body: ComputerSessionControlRequest) -> dict[str, object
 
 @app.post("/api/computer/emergency-stop")
 async def computer_emergency_stop(body: ComputerSessionControlRequest | None = None) -> dict[str, object]:
-    return computer_use.emergency_stop(reason=(body.reason if body and body.reason else "全局紧急停止快捷键触发"))
+    return computer_workers.emergency_stop_all(reason=(body.reason if body and body.reason else "全局紧急停止快捷键触发"))
 
 
 @app.post("/api/computer/emergency-stop/reset")
@@ -4447,6 +4499,197 @@ async def computer_emergency_stop_reset() -> dict[str, object]:
 @app.get("/api/computer/timeline")
 async def computer_timeline(conversation_id: str = "default", limit: int = 50) -> dict[str, object]:
     return {"conversation_id": conversation_id, "timeline": computer_use.timeline(conversation_id, limit=limit)}
+
+
+@app.get("/api/computer/key-pool")
+async def computer_key_pool_status() -> dict[str, object]:
+    from ccode.key_pool import get_key_pool_router
+    return get_key_pool_router().status()
+
+
+@app.post("/api/computer/key-pool/keys")
+async def computer_key_pool_upsert(body: dict[str, Any]) -> dict[str, object]:
+    from ccode.key_pool import get_key_pool_router
+    try:
+        slot = get_key_pool_router().upsert_key(
+            provider=str(body.get("provider") or ""),
+            api_key=str(body.get("api_key") or ""),
+            key_id=str(body.get("key_id") or ""),
+            label=str(body.get("label") or ""),
+            role=str(body.get("role") or "both"),  # type: ignore[arg-type]
+            model=str(body.get("model") or ""),
+            base_url=str(body.get("base_url") or ""),
+            weight=int(body.get("weight", 1) or 1),
+            rpm_limit=int(body.get("rpm_limit", 60) or 60),
+            tpm_limit=int(body.get("tpm_limit", 120_000) or 120_000),
+            enabled=bool(body.get("enabled", True)),
+        )
+        return {"ok": True, "key": slot, "pool": get_key_pool_router().status()}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/computer/key-pool/keys/{key_id}")
+async def computer_key_pool_delete(key_id: str) -> dict[str, object]:
+    from ccode.key_pool import get_key_pool_router
+    removed = get_key_pool_router().remove_key(key_id)
+    if not removed:
+        raise HTTPException(404, "未找到对应的 API Key 槽位。")
+    return {"ok": True, "pool": get_key_pool_router().status()}
+
+
+@app.post("/api/computer/key-pool/keys/{key_id}/reset")
+async def computer_key_pool_reset(key_id: str) -> dict[str, object]:
+    from ccode.key_pool import get_key_pool_router
+    if not get_key_pool_router().reset_key_cooldown(key_id):
+        raise HTTPException(404, "未找到对应的 API Key 槽位。")
+    return {"ok": True, "pool": get_key_pool_router().status()}
+
+
+@app.post("/api/computer/key-pool/config")
+async def computer_key_pool_config(body: dict[str, Any]) -> dict[str, object]:
+    from ccode.key_pool import get_key_pool_router
+    try:
+        cfg = get_key_pool_router().update_config(body if isinstance(body, dict) else {})
+        return {"ok": True, "config": cfg, "pool": get_key_pool_router().status()}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/agent-board")
+async def api_agent_board() -> dict[str, object]:
+    """Unified live snapshot of multi-cursor desktop workers, chat desktop runs, subagents & multi-key pool."""
+    return computer_workers.board_snapshot(subagent_manager=subagents)
+
+
+@app.get("/api/computer/workers")
+async def api_computer_workers_list() -> dict[str, object]:
+    snap = computer_workers.board_snapshot(subagent_manager=None)
+    return {"workers": snap["workers"], "cursors": snap["cursors"], "summary": snap["summary"]}
+
+
+@app.get("/api/computer/workers/{worker_id}")
+async def api_computer_worker_detail(worker_id: str) -> dict[str, object]:
+    worker = computer_workers.get(worker_id)
+    if worker is None:
+        raise HTTPException(404, "未找到对应的并行鼠标 Worker。")
+    return {"worker": worker.to_dict(computer_use, include_steps=True)}
+
+
+@app.post("/api/computer/workers/spawn")
+async def api_computer_worker_spawn(body: dict[str, Any]) -> dict[str, object]:
+    try:
+        worker = computer_workers.spawn(
+            goal=str(body.get("goal") or ""),
+            hwnd=int(body.get("hwnd") or 0),
+            app=str(body.get("app") or ""),
+            provider=str(body.get("provider") or "openai"),
+            model=str(body.get("model") or "gpt-4o"),
+            api_key=str(body.get("api_key") or ""),
+            base_url=str(body.get("base_url") or ""),
+            ollama_url=str(body.get("ollama_url") or ""),
+            computer_images=bool(body.get("computer_images", False)),
+            label=str(body.get("label") or ""),
+            node_id=str(body.get("node_id") or ""),
+        )
+        return {"ok": True, "worker": worker.to_dict(computer_use)}
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/computer/cluster/dispatch")
+async def api_computer_cluster_dispatch(body: dict[str, Any]) -> dict[str, object]:
+    """MC-12: Decompose natural-language multi-window instructions or explicit task arrays into parallel CursorWorkers."""
+    from ccode.computer_use.cluster_orchestrator import (
+        detect_parallel_desktop_tasks,
+        run_parallel_cluster_task,
+    )
+    raw_tasks = body.get("tasks")
+    tasks: list[dict[str, Any]] = []
+    if isinstance(raw_tasks, list) and raw_tasks:
+        tasks = [dict(t) for t in raw_tasks if isinstance(t, dict) and str(t.get("goal") or "").strip()]
+    else:
+        prompt = str(body.get("prompt") or "").strip()
+        try:
+            avail = computer_use.adapter.list_windows()
+        except Exception:
+            avail = []
+        tasks = detect_parallel_desktop_tasks(prompt, avail)
+    if not tasks:
+        raise HTTPException(400, "未识别到 2 个及以上可并行的桌面应用/窗口任务，请明确说明每个窗口的目标或传入 tasks 列表。")
+    try:
+        return await run_parallel_cluster_task(
+            computer_workers,
+            tasks,
+            provider=str(body.get("provider") or "openai"),
+            model=str(body.get("model") or "gpt-4o"),
+            api_key=str(body.get("api_key") or ""),
+            base_url=str(body.get("base_url") or ""),
+            ollama_url=str(body.get("ollama_url") or ""),
+            computer_images=bool(body.get("computer_images", False)),
+            wait=bool(body.get("wait", False)),
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/computer/remote-nodes")
+async def api_computer_remote_nodes_list() -> dict[str, object]:
+    """MC-18: List registered isolated remote desktop nodes (Docker+Xvfb / Windows Sandbox / VM)."""
+    from ccode.computer_use.remote_adapter import get_remote_node_registry
+    return {"nodes": get_remote_node_registry().list_nodes()}
+
+
+@app.post("/api/computer/remote-nodes")
+async def api_computer_remote_nodes_register(body: dict[str, Any]) -> dict[str, object]:
+    from ccode.computer_use.remote_adapter import get_remote_node_registry
+    try:
+        node = get_remote_node_registry().register(
+            name=str(body.get("name") or ""),
+            base_url=str(body.get("base_url") or ""),
+            token=str(body.get("token") or ""),
+            platform=str(body.get("platform") or "docker-xvfb"),
+            node_id=str(body.get("node_id") or ""),
+        )
+        return {"ok": True, "node": node}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/computer/remote-nodes/{node_id}/probe")
+async def api_computer_remote_nodes_probe(node_id: str) -> dict[str, object]:
+    from ccode.computer_use.remote_adapter import get_remote_node_registry
+    try:
+        node = await asyncio.to_thread(get_remote_node_registry().probe, node_id)
+        return {"ok": bool(node.get("healthy")), "node": node}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.delete("/api/computer/remote-nodes/{node_id}")
+async def api_computer_remote_nodes_delete(node_id: str) -> dict[str, object]:
+    from ccode.computer_use.remote_adapter import get_remote_node_registry
+    if not get_remote_node_registry().remove(node_id):
+        raise HTTPException(404, "未找到对应的远程桌面节点。")
+    return {"ok": True}
+
+
+@app.post("/api/computer/workers/{worker_id}/control")
+async def api_computer_worker_control(worker_id: str, body: dict[str, Any]) -> dict[str, object]:
+    action = str(body.get("action") or "")
+    try:
+        worker = computer_workers.control(worker_id, action)
+        return {"ok": True, "worker": worker}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/chat/{conversation_id}/memory")

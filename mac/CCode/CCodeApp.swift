@@ -300,6 +300,11 @@ struct CCodeApp: App {
                         authToken: WebViewHub.shared.authToken
                     )
                 }
+            },
+            updateClusterCursors: { cursors in
+                Task { @MainActor in
+                    ComputerHudPanelController.shared.updateClusterCursors(cursors)
+                }
             }
         )
     }

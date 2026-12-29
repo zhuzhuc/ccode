@@ -1016,11 +1016,25 @@ def launch_external_terminal(cwd: str, shell: str = "powershell") -> dict[str, A
 def capture_screenshot(dest_dir: Path, hwnd: int | None = None) -> dict[str, Any]:
     """Capture the full Windows desktop (or a specific window) to a PNG file.
 
-    For specific windows (`hwnd`), queries DPI-aware bounds inside the helper and
-    uses PrintWindow only. Copying a desktop rectangle could include other apps.
+    MC-07: Uses in-process Win32 PrintWindow(PW_RENDERFULLCONTENT) or DXGI `dxcam`
+    first (<15ms, zero PowerShell/csc.exe cold start), falling back to the
+    PowerShell helper only if the in-process fast path cannot capture the target.
     """
     _require_windows()
     dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        from ccode.computer_use import native_bridge
+        if hwnd is not None:
+            fast = native_bridge.win_capture_window_fast(int(hwnd), dest_dir)
+            if fast and fast.get("ok"):
+                return fast
+        else:
+            fast_dxgi = native_bridge.win_capture_desktop_dxgi(dest_dir)
+            if fast_dxgi and fast_dxgi.get("ok"):
+                return fast_dxgi
+    except Exception:
+        pass
+
     name = f"screenshot_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.png"
     out_path = (dest_dir / name).resolve()
     safe_out = str(out_path).replace("'", "''")
@@ -1430,7 +1444,10 @@ def ocr_image_winrt(image_path: Path) -> list[dict[str, Any]]:
 
 
 def _smooth_move_cursor(u32: Any, dst_x: int, dst_y: int, *, steps: int = 12, duration_s: float = 0.14) -> None:
-    """Visibly glide the Windows mouse cursor with cubic ease-out before clicking/scrolling."""
+    """Move the Windows cursor; instant by default (MC-07 low-latency), smooth glide when CCODE_SMOOTH_CURSOR=1."""
+    if os.environ.get("CCODE_SMOOTH_CURSOR") != "1":
+        u32.SetCursorPos(int(dst_x), int(dst_y))
+        return
     pt = wt.POINT()
     if not u32.GetCursorPos(ctypes.byref(pt)):
         u32.SetCursorPos(int(dst_x), int(dst_y))
@@ -1498,16 +1515,18 @@ def send_input_action(
         MOUSEEVENTF_LEFTDOWN = 0x0002
         MOUSEEVENTF_LEFTUP = 0x0004
         _smooth_move_cursor(u32, int(x), int(y), steps=10, duration_s=0.11)
-        time.sleep(0.02)
+        smooth = os.environ.get("CCODE_SMOOTH_CURSOR") == "1"
+        time.sleep(0.02 if smooth else 0.008)
         u32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        steps = 14
+        steps = 14 if smooth else 5
+        step_sleep = 0.012 if smooth else 0.004
         for i in range(1, steps + 1):
             t = i / steps
             eased = 1.0 - (1.0 - t) ** 3
             ix = int(round(x + (dst_x - x) * eased))
             iy = int(round(y + (dst_y - y) * eased))
             u32.SetCursorPos(ix, iy)
-            time.sleep(0.012)
+            time.sleep(step_sleep)
         u32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         return {"ok": True, "action": "drag", "x": int(x), "y": int(y), "dst_x": int(dst_x), "dst_y": int(dst_y)}
 

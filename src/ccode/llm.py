@@ -67,6 +67,14 @@ _POOLED_CLIENTS: dict[tuple[bool, int], httpx.AsyncClient] = {}
 _OLLAMA_MODELS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
+def _http2_supported() -> bool:
+    try:
+        import h2  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def _get_pooled_client(trust_env: bool) -> httpx.AsyncClient:
     try:
         loop_id = id(asyncio.get_running_loop())
@@ -75,17 +83,21 @@ def _get_pooled_client(trust_env: bool) -> httpx.AsyncClient:
     key = (trust_env, loop_id)
     client = _POOLED_CLIENTS.get(key)
     if client is None or client.is_closed:
+        use_http2 = _http2_supported()
+        limits = httpx.Limits(max_keepalive_connections=40, max_connections=128)
         try:
             client = httpx.AsyncClient(
                 trust_env=trust_env,
-                limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
+                http2=use_http2,
+                limits=limits,
             )
         except ImportError:
             if not trust_env:
                 raise
             client = httpx.AsyncClient(
                 trust_env=False,
-                limits=httpx.Limits(max_keepalive_connections=20, max_connections=64),
+                http2=use_http2,
+                limits=limits,
             )
         _POOLED_CLIENTS[key] = client
     return client

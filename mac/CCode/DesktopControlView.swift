@@ -409,6 +409,8 @@ final class ComputerHudPanelController {
 
     private var ringPanel: NSPanel?
     private var ringHideWork: DispatchWorkItem?
+    private var clusterCursorPanels: [String: NSPanel] = [:]
+    private var clusterCursorMeta: [String: String] = [:]
 
     private init() {}
 
@@ -499,11 +501,94 @@ final class ComputerHudPanelController {
             model.previewImage = nil
         }
 
+        if model.emergencyStopped {
+            clearClusterCursors()
+        } else if let cursors = payload["cursors"] as? [[String: Any]] {
+            updateClusterCursors(cursors)
+        }
+
         if visible {
             showPanel()
         } else {
             panel?.orderOut(nil)
         }
+    }
+
+    /// MC-13: Render colored click-through virtual cursor overlays on the desktop for parallel cursor workers.
+    func updateClusterCursors(_ items: [[String: Any]]) {
+        if model.emergencyStopped || items.isEmpty {
+            clearClusterCursors()
+            return
+        }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 900
+        let panelW: CGFloat = 176
+        let panelH: CGFloat = 34
+        var alive = Set<String>()
+
+        for item in items.prefix(12) {
+            guard let workerId = item["workerId"] as? String, !workerId.isEmpty,
+                  let cgX = (item["x"] as? NSNumber)?.doubleValue,
+                  let cgY = (item["y"] as? NSNumber)?.doubleValue else {
+                continue
+            }
+            alive.insert(workerId)
+            let label = String((item["label"] as? String ?? workerId).prefix(22))
+            let colorHex = item["color"] as? String ?? "#3b82f6"
+            let action = item["action"] as? String ?? "move"
+            let metaKey = "\(label)|\(colorHex)|\(action)"
+
+            // Place the cursor arrow tip (top-left of overlay) at CG screen point (cgX, cgY)
+            let frame = NSRect(
+                x: CGFloat(cgX) - 4,
+                y: primaryHeight - CGFloat(cgY) - panelH + 4,
+                width: panelW,
+                height: panelH
+            )
+            let p: NSPanel
+            if let existing = clusterCursorPanels[workerId] {
+                p = existing
+            } else {
+                let created = NSPanel(
+                    contentRect: frame,
+                    styleMask: [.nonactivatingPanel, .borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                created.level = .screenSaver
+                created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+                created.isOpaque = false
+                created.backgroundColor = .clear
+                created.hasShadow = false
+                created.ignoresMouseEvents = true
+                created.hidesOnDeactivate = false
+                clusterCursorPanels[workerId] = created
+                p = created
+            }
+            if clusterCursorMeta[workerId] != metaKey {
+                clusterCursorMeta[workerId] = metaKey
+                let view = ClusterCursorOverlayView(label: label, colorHex: colorHex, action: action)
+                let host = NSHostingView(rootView: view)
+                host.wantsLayer = true
+                host.layer?.backgroundColor = NSColor.clear.cgColor
+                p.contentView = host
+            }
+            p.setFrameOrigin(frame.origin)
+            p.orderFrontRegardless()
+        }
+
+        for (workerId, p) in clusterCursorPanels where !alive.contains(workerId) {
+            p.orderOut(nil)
+            clusterCursorPanels.removeValue(forKey: workerId)
+            clusterCursorMeta.removeValue(forKey: workerId)
+        }
+    }
+
+    func clearClusterCursors() {
+        for (_, p) in clusterCursorPanels {
+            p.orderOut(nil)
+        }
+        clusterCursorPanels.removeAll()
+        clusterCursorMeta.removeAll()
     }
 
     private func showPanel() {
@@ -780,5 +865,54 @@ private struct HudStageRipple: View {
                     pulse = true
                 }
             }
+    }
+}
+
+private func clusterHexColor(_ hex: String) -> Color {
+    let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+    guard cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) else {
+        return Color(red: 0.23, green: 0.51, blue: 0.96)
+    }
+    let r = Double((rgb >> 16) & 0xFF) / 255.0
+    let g = Double((rgb >> 8) & 0xFF) / 255.0
+    let b = Double(rgb & 0xFF) / 255.0
+    return Color(red: r, green: g, blue: b)
+}
+
+private struct ClusterCursorOverlayView: View {
+    let label: String
+    let colorHex: String
+    let action: String
+
+    var body: some View {
+        let tint = clusterHexColor(colorHex)
+        HStack(spacing: 4) {
+            ZStack {
+                if action == "click" || action == "visual_click" {
+                    Circle()
+                        .stroke(tint.opacity(0.85), lineWidth: 2)
+                        .frame(width: 20, height: 20)
+                }
+                Image(systemName: "cursorarrow")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: tint.opacity(0.95), radius: 2)
+            }
+            .frame(width: 20, height: 20)
+
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(tint.opacity(0.92), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.75))
+                .shadow(color: Color.black.opacity(0.38), radius: 3, y: 1)
+
+            Spacer(minLength: 0)
+        }
+        .frame(width: 176, height: 34, alignment: .topLeading)
+        .background(Color.clear)
     }
 }

@@ -388,19 +388,38 @@ class SystemDesktopAdapter:
                 "c01_apps": "NSWorkspace (AppKit JXA)",
                 "c02_windows": "CoreGraphics CGWindowList / System Events",
                 "c03_capture": "ScreenCaptureKit / screencapture -l",
-                "c04_controls": "macOS Accessibility (AXUIElement / System Events)",
+                "c04_controls": "macOS Accessibility (AXUIElement / AXPress focus-free)",
                 "c05_ocr": "Apple Vision (VNRecognizeTextRequest)",
-                "c06_displays": "AppKit NSScreen backingScaleFactor",
+                "c06_displays": "CoreGraphics In-Process DisplayBounds / NSScreen",
+                "mc07_fast_input": "CoreGraphics In-Process CGEvent (ctypes)",
+                "mc10_background_control": "AXUIElementPerformAction(AXPress)",
             }
         if os.name == "nt":
             return {
                 "platform": "windows",
                 "c01_apps": "Win32 Process & Window Enumeration",
                 "c02_windows": "Win32 EnumWindows / GetWindowRect",
-                "c03_capture": "Windows Graphics Capture / PrintWindow",
+                "c03_capture": "In-Process Win32 PrintWindow / DXGI dxcam",
                 "c04_controls": "Windows UI Automation (System.Windows.Automation)",
                 "c05_ocr": "Windows.Media.Ocr",
                 "c06_displays": "Win32 EnumDisplayMonitors / GetDpiForMonitor",
+                "mc07_fast_input": "Win32 User32 Instant SetCursorPos / SendInput",
+                "mc10_background_control": "Win32 PostMessageW (BM_CLICK / WM_MOUSEWHEEL)",
+            }
+        if sys.platform.startswith("linux"):
+            from . import native_bridge
+            caps = native_bridge.linux_detect_capabilities()
+            return {
+                "platform": "linux",
+                "session_type": caps["session_type"],
+                "c01_apps": "Linux /proc + wmctrl" if caps["wmctrl"] else "unavailable",
+                "c02_windows": "wmctrl -lpG" if caps["wmctrl"] else "unavailable",
+                "c03_capture": "import / grim" if (caps["import"] or caps["grim"]) else "unavailable",
+                "c04_controls": "xdotool --window" if caps["xdotool"] else "unavailable",
+                "c05_ocr": "unavailable",
+                "c06_displays": caps["session_type"],
+                "mc10_background_control": "xdotool --window" if caps["xdotool"] else "unavailable",
+                "mpx_supported": caps["mpx_supported"],
             }
         return {
             "platform": sys.platform,
@@ -452,10 +471,30 @@ class SystemDesktopAdapter:
                     else "受 Windows UAC/UIPI 权限边界保护（普通权限下无法向管理员窗口注入输入）"
                 ),
             }
+        if sys.platform.startswith("linux"):
+            from . import native_bridge
+            caps = native_bridge.linux_detect_capabilities()
+            ready = bool(caps["display_available"] and (caps["xdotool"] or caps["wmctrl"]))
+            return {
+                "platform": "linux",
+                "supported": bool(caps["display_available"]),
+                "accessibility": bool(caps["xdotool"] or caps["wmctrl"]),
+                "screen_recording": bool(caps["import"] or caps["grim"]),
+                "all_granted": ready,
+                "mpx_supported": bool(caps["mpx_supported"]),
+                "capabilities": caps,
+            }
         return {"platform": sys.platform, "accessibility": False, "screen_recording": False, "all_granted": False}
 
     def list_displays(self) -> list[DisplayInfo]:
         if sys.platform == "darwin":
+            try:
+                from . import native_bridge
+                fast_rows = native_bridge.mac_list_displays_fast()
+                if fast_rows:
+                    return [DisplayInfo(**row) for row in fast_rows]
+            except Exception:
+                pass
             jxa = (
                 'ObjC.import("AppKit");'
                 'const screens = $.NSScreen.screens;'
@@ -482,6 +521,12 @@ class SystemDesktopAdapter:
                 rows = windows_tools.list_displays()
                 if rows:
                     return [DisplayInfo(**row) for row in rows]
+            except Exception:
+                pass
+        if sys.platform.startswith("linux"):
+            try:
+                from .linux_adapter import LinuxDesktopAdapter
+                return LinuxDesktopAdapter().list_displays()
             except Exception:
                 pass
         return [DisplayInfo("primary", "Primary Display", 0.0, 0.0, 1440.0, 900.0, 2.0 if sys.platform == "darwin" else 1.0, True)]
@@ -526,6 +571,9 @@ class SystemDesktopAdapter:
             elif os.name == "nt":
                 from ccode import windows_tools
                 raw = windows_tools.list_windows(query)
+            elif sys.platform.startswith("linux"):
+                from . import native_bridge
+                raw = native_bridge.linux_list_windows(query)
         except Exception:
             raw = []
         out: list[WindowInfo] = []
@@ -648,6 +696,9 @@ class SystemDesktopAdapter:
                 from ccode import windows_tools
                 res = windows_tools.control_window(hwnd=hwnd, action="focus")
                 return bool(res.get("ok"))
+            if sys.platform.startswith("linux"):
+                from . import native_bridge
+                return native_bridge.linux_focus_window(hwnd)
         except Exception:
             return False
         return False
@@ -666,6 +717,12 @@ class SystemDesktopAdapter:
             if not res.get("ok") or not res.get("path"):
                 raise RuntimeError(res.get("error") or "Windows 窗口截图失败。")
             return Path(res["path"])
+        if sys.platform.startswith("linux"):
+            from . import native_bridge
+            captured = native_bridge.linux_capture_window(hwnd, dest_dir)
+            if captured is not None:
+                return captured
+            raise RuntimeError("Linux 窗口截图失败（请安装 ImageMagick `import` 或 Wayland `grim`）。")
         raise RuntimeError("当前平台不支持原生窗口截图。")
 
     def inspect_controls(self, hwnd: int) -> list[UIControl]:
@@ -767,6 +824,12 @@ class SystemDesktopAdapter:
                         )
                     )
                 return controls
+            except Exception:
+                pass
+        if sys.platform.startswith("linux"):
+            try:
+                from .linux_adapter import LinuxDesktopAdapter
+                return LinuxDesktopAdapter().inspect_controls(hwnd)
             except Exception:
                 pass
         return []
@@ -904,6 +967,45 @@ class SystemDesktopAdapter:
             'const pt = $.CGPointMake(__tx, __ty);'
         )
 
+    def invoke_control(self, win: WindowInfo, ctrl: UIControl) -> bool:
+        """MC-10: Focus-free background control activation without stealing physical pointer or foreground focus.
+
+        Returns False cleanly when unsupported so the caller falls back to physical click().
+        """
+        if ctrl.sensitive or not ctrl.enabled or not ctrl.visible:
+            return False
+        if os.environ.get("CCODE_DISABLE_BG_CONTROL") == "1":
+            return False
+        cx, cy = ctrl.center()
+        try:
+            from . import native_bridge
+            if sys.platform == "darwin":
+                return native_bridge.mac_invoke_control_ax(win.pid, cx, cy)
+            if os.name == "nt":
+                return native_bridge.win_invoke_control_background(
+                    win.hwnd, ctrl.native_handle, cx, cy, ctrl.role
+                )
+            if sys.platform.startswith("linux"):
+                return native_bridge.linux_click_window(win.hwnd, cx, cy)
+        except Exception:
+            return False
+        return False
+
+    def scroll_control(self, win: WindowInfo, ctrl: UIControl | None, delta_y: int) -> bool:
+        """MC-10: Focus-free background window scroll without moving the physical mouse when supported."""
+        if os.environ.get("CCODE_DISABLE_BG_CONTROL") == "1":
+            return False
+        sx, sy = ctrl.center() if ctrl is not None else window_relative_to_screen(win.width / 2.0, win.height / 2.0, win)
+        try:
+            from . import native_bridge
+            if os.name == "nt":
+                return native_bridge.win_scroll_background(win.hwnd, sx, sy, delta_y)
+            if sys.platform.startswith("linux"):
+                return native_bridge.linux_scroll_window(win.hwnd, sx, sy, delta_y)
+        except Exception:
+            return False
+        return False
+
     def click(self, x: float, y: float, *, button: str = "left", double: bool = False) -> bool:
         if os.name == "nt":
             try:
@@ -919,6 +1021,13 @@ class SystemDesktopAdapter:
             except Exception:
                 return False
         if sys.platform == "darwin":
+            if os.environ.get("CCODE_SMOOTH_CURSOR") != "1":
+                try:
+                    from . import native_bridge
+                    if native_bridge.mac_click_fast(x, y, button=button, double=double):
+                        return True
+                except Exception:
+                    pass
             is_right = (button or "left").lower() == "right"
             ev_down = "$.kCGEventRightMouseDown" if is_right else "$.kCGEventLeftMouseDown"
             ev_up = "$.kCGEventRightMouseUp" if is_right else "$.kCGEventLeftMouseUp"
@@ -942,6 +1051,9 @@ class SystemDesktopAdapter:
                 return r.returncode == 0
             except Exception:
                 return False
+        if sys.platform.startswith("linux"):
+            from . import native_bridge
+            return native_bridge.linux_click_window(0, x, y, button=button, double=double)
         return False
 
     def type_into_control(self, win: WindowInfo, ctrl: UIControl, text: str) -> bool:
@@ -998,10 +1110,20 @@ class SystemDesktopAdapter:
                 return r.returncode == 0
             except Exception:
                 return False
+        if sys.platform.startswith("linux"):
+            from .linux_adapter import LinuxDesktopAdapter
+            return LinuxDesktopAdapter().type_text(text)
         return False
 
     def scroll(self, x: float, y: float, delta_y: int) -> bool:
         if sys.platform == "darwin":
+            if os.environ.get("CCODE_SMOOTH_CURSOR") != "1":
+                try:
+                    from . import native_bridge
+                    if native_bridge.mac_scroll_fast(x, y, delta_y):
+                        return True
+                except Exception:
+                    pass
             jxa = (
                 self._mac_smooth_glide_jxa(x, y, steps=8)
                 + f'const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {int(delta_y)});'
@@ -1025,10 +1147,20 @@ class SystemDesktopAdapter:
                 )
             except Exception:
                 return False
+        if sys.platform.startswith("linux"):
+            from . import native_bridge
+            return native_bridge.linux_scroll_window(0, x, y, delta_y)
         return False
 
     def drag_drop(self, src_x: float, src_y: float, dst_x: float, dst_y: float) -> bool:
         if sys.platform == "darwin":
+            if os.environ.get("CCODE_SMOOTH_CURSOR") != "1":
+                try:
+                    from . import native_bridge
+                    if native_bridge.mac_drag_fast(src_x, src_y, dst_x, dst_y):
+                        return True
+                except Exception:
+                    pass
             jxa = (
                 self._mac_smooth_glide_jxa(src_x, src_y, steps=10)
                 + f'const __sx = {float(src_x)}, __sy = {float(src_y)}, __ex = {float(dst_x)}, __ey = {float(dst_y)};'
@@ -1061,6 +1193,9 @@ class SystemDesktopAdapter:
                 )
             except Exception:
                 return False
+        if sys.platform.startswith("linux"):
+            from .linux_adapter import LinuxDesktopAdapter
+            return LinuxDesktopAdapter().drag_drop(src_x, src_y, dst_x, dst_y)
         return False
 
     def launch_app(self, app_query: str, *, wait_seconds: float = 8.0) -> WindowInfo | None:
