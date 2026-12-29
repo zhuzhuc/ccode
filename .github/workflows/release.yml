@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.3.13)'
+        description: 'Release tag (e.g. v0.1.3.14)'
         required: true
-        default: 'v0.1.3.13'
+        default: 'v0.1.3.14'
 
 permissions:
   contents: write
@@ -178,7 +178,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## ${RELEASE_TITLE}
 
-          本版修复了应用启动、窗口恢复、点击标记残留和延迟反馈问题，并新增接管后继续任务、只读核对结果和 PDF 表格导出。
+          本版正式推出 **多鼠标并行集群（Multi-Cursor Cluster）**、**多 API Key 毫秒熔断路由与快慢双模**、**实时 Agent 与集群看板** 以及 **三平台进程内低延迟控制引擎**，显著提升桌面操控速度与并行任务可见性。
 
           ### 下载说明
 
@@ -195,16 +195,16 @@ jobs:
 
           ### 本次核心更新（${TAG}）
 
-          - **桌面操作**　恢复窗口时等待有效尺寸，避免将开发问题和文件路径误判为启动命令，切换窗口时清除旧预览和落点。修复 #14、#15、#16。
-          - **延迟反馈**　点击、输入和滚动后等待界面变化。结果不确定时可选择「重新查看结果」，只读取当前状态，不重放操作。修复 #17。
-          - **手动接管**　保留十分钟的内存断点。继续前重新核对账号、模型和目标窗口。暂停时核对结果不会恢复自动输入。
-          - **交互与隐私**　支持对话内审批、预览固定和复制脱敏诊断。改进多行草稿、嵌套滚动和指定公开文本的跨窗转写。
-          - **浏览器与文档**　跨标签对照资料时保留来源。结构化 PDF 表格可导出为 Excel 副本和 Word 摘要。
-
-          ### 已知限制
-
-          - 断点不会跨进程保留。扫描件识别需另配 OCR。冷启动首提示仍有优化空间。
-          - macOS 实机安装、真实多显示器和双平台升级回退尚未完成验收。
+          - **多 API Key 池与快慢双模路由**：支持按 Provider 配置多把本地加密保存的 API Key（支持快通道/慢通道角色、RPM/TPM 独立令牌桶、Worker 粘性路由与 HTTP/2 连接池）；遇 \`429 / 503 / 超时\` 毫秒级熔断切 Key 并支持跨厂商降级。
+          - **实时 Agent 与多鼠标集群看板**：左侧导航栏新增「Agent 看板」，统一展示全部并行桌面鼠标 Worker、对话桌面任务与子代理，提供完整执行过程时间线、阶段耗时（P50/P95）、路由与 Key 命中信息、目标窗口实时预览落点、内联审批及单路暂停/恢复/接管/停止控制。
+          - **多鼠标并行调度与自然语言多窗口拆解**：全局单锁拆分为按窗口隔离锁（\`WindowLockTable\`）与毫秒级 \`CursorLease\`；支持直接下达多应用并行指令（自动拆解并汇总结果），以及通过 \`/api/computer/cluster/dispatch\` 一键并发派发。
+          - **进程内低延迟引擎与无焦点后台直控**：
+            - **macOS**：CoreGraphics 进程内事件派发与显示枚举替代每步冷起 \`osascript\`，优先 \`AXUIElementPerformAction(AXPress)\` 后台直控；
+            - **Windows**：进程内 Win32 \`PrintWindow(PW_RENDERFULLCONTENT)\` / 可选 DXGI \`dxcam\` 替代每帧 PowerShell 截屏，优先 \`PostMessageW\` 后台点击与滚动；
+            - **动作批处理与图像压缩**：支持确定性 \`ActionBatch\` 批量动作、≤1280px JPEG 快速编码（体积降幅 ~57%）与 64-bit \`dHash\` 热点感知缓存。
+          - **原生多光标透明点击穿透叠加层**：macOS（\`NSPanel\`）与 Windows（\`UpdateLayeredWindow\`）均新增彩色虚拟光标 + 编号胶囊穿透层，不抢焦点、不拦截点击，全局急停即时清空。
+          - **Linux 适配、本地 SoM 预标框与远程真并行节点**：新增 Linux X11/Wayland/AT-SPI2/MPX 适配器、本地 PyMuPDF Set-of-Mark（SoM）标框管线，以及 \`RemoteDesktopAdapter\` 与独立节点脚本 \`scripts/ccode_remote_node.py\`（支持 Docker+Xvfb / VM / Windows Sandbox 10+ 路真并行）。
+          - **macOS 签名打包与安全边界加固**：防止 Python 字节码缓存污染签名包；严格保持跨 Worker 审批隔离、跨窗口隐私遮挡与急停零残余。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
