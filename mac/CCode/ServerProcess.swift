@@ -540,6 +540,9 @@ final class ServerProcess: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["PYTHONPATH"] = serverDir.path
         env["PYTHONUNBUFFERED"] = "1"
+        // The bundled Python sources are sealed by codesign. Neither this
+        // process nor its Python children may cache bytecode inside the app.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["CCODE_UI_HOST"] = "127.0.0.1"
         env["CYBERFOX_UI_HOST"] = "127.0.0.1"
         env["CCODE_DATA_DIR"] = appSupportDir.path

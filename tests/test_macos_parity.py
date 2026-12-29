@@ -147,3 +147,31 @@ def test_macos_control_routes_window_identity_to_native_action(monkeypatch) -> N
     script_args, payload = actions[0]
     assert chosen["title"] not in script_args[-2]
     assert payload["window"] == chosen
+
+
+def test_macos_signed_bundle_stays_free_of_python_caches(tmp_path):
+    """Incremental builds and backend imports must not change sealed resources."""
+    import os
+    import shutil
+    import subprocess
+    import pytest
+
+    swift = (ROOT / 'mac/CCode/ServerProcess.swift').read_text(encoding='utf-8')
+    spawn = swift.split('private func spawn(python:', 1)[1].split('proc.environment = env', 1)[0]
+    assert 'env["PYTHONDONTWRITEBYTECODE"] = "1"' in spawn
+    if not shutil.which("rsync") or not shutil.which("bash"):
+        pytest.skip("macOS packaging tools unavailable")
+    resources = tmp_path / "Resources"
+    server = resources / "server"
+    stale = server / "ccode/__pycache__/stale.pyc"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    env = dict(os.environ, SRCROOT=str(ROOT / "mac"), TARGET_BUILD_DIR=str(tmp_path),
+               UNLOCALIZED_RESOURCES_FOLDER_PATH="Resources", CCODE_PYTHON=sys.executable)
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    subprocess.run(["bash", str(ROOT / "mac/scripts/bundle-python.sh")], cwd=tmp_path,
+                   check=True, env=env)
+    assert (server / "build-id.txt").read_text().strip()
+    assert not list(server.rglob("*.pyc"))
+    assert not list(server.rglob("__pycache__"))

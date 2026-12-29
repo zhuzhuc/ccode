@@ -1452,14 +1452,14 @@ def get_permissions_status() -> dict[str, Any]:
     global _TCC_AS_LIB, _TCC_CG_LIB
     if not IS_MACOS:
         return {"supported": False, "items": []}
-    ax_trusted = False
-    screen_trusted = False
+    probe_errors: list[str] = []
     try:
         if _TCC_AS_LIB is None:
             _TCC_AS_LIB = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
             _TCC_AS_LIB.AXIsProcessTrusted.restype = ctypes.c_bool
         ax_trusted = bool(_TCC_AS_LIB.AXIsProcessTrusted())
     except Exception:
+        probe_errors.append("accessibility")
         ax_trusted = False
     try:
         if _TCC_CG_LIB is None:
@@ -1467,6 +1467,7 @@ def get_permissions_status() -> dict[str, Any]:
             _TCC_CG_LIB.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
         screen_trusted = bool(_TCC_CG_LIB.CGPreflightScreenCaptureAccess())
     except Exception:
+        probe_errors.append("screen_recording")
         screen_trusted = False
     items = [
         {
@@ -1491,6 +1492,7 @@ def get_permissions_status() -> dict[str, Any]:
     return {
         "supported": True,
         "all_granted": ax_trusted and screen_trusted,
+        "probe_errors": probe_errors,
         "items": items,
         "signing": _read_bundle_signing_status(),
     }

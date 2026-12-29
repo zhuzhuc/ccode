@@ -593,9 +593,16 @@
     if (permLine) {
       const perms = status?.system_permissions || {};
       const items = Array.isArray(perms.items) ? perms.items : [];
-      const itemGranted = (id) => {
-        const hit = items.find(it => it && it.id === id);
-        return hit ? !!hit.granted : false;
+      const settings = document.getElementById('cuScreenSettings');
+      if (settings) settings.hidden = true;
+      const permission = id => {
+        if (perms.error || perms.probe_errors?.includes(id)) return 'error';
+        return perms[id] ?? items.find(it => it?.id === id)?.granted;
+      };
+      const label = value => {
+        if (value === 'error') return zh ? '检测失败' : 'Check failed';
+        if (typeof value !== 'boolean') return zh ? '待检测' : 'Not checked';
+        return value ? (zh ? '已允许' : 'OK') : (zh ? '未授权' : 'Off');
       };
       if (perms.platform === 'windows') {
         const elevated = !!perms.elevated;
@@ -607,11 +614,19 @@
             ? 'OS Permissions (Windows): Elevated · Desktop & admin window control ready'
             : 'OS Permissions (Windows): Ready · Protected by UAC/UIPI boundary');
       } else {
-        const axOk = (typeof perms.accessibility === 'boolean') ? perms.accessibility : itemGranted('accessibility');
-        const scOk = (typeof perms.screen_recording === 'boolean') ? perms.screen_recording : itemGranted('screen_recording');
+        const ax = label(permission('accessibility'));
+        const screen = permission('screen_recording');
         permLine.textContent = zh
-          ? `系统权限（OS 确认）：辅助功能 ${axOk ? '已允许' : '未授权'} · 屏幕录制 ${scOk ? '已允许' : '未授权'}`
-          : `OS Permissions: Accessibility ${axOk ? 'OK' : 'Off'} · Screen ${scOk ? 'OK' : 'Off'}`;
+          ? `系统权限（OS 确认）：辅助功能 ${ax} · 屏幕录制 ${label(screen)}`
+          : `OS Permissions: Accessibility ${ax} · Screen ${label(screen)}`;
+        if (perms.platform === 'macos' && screen === false) {
+          if (perms.signing?.adhoc) permLine.textContent += zh
+            ? ' · 临时签名，更新后可能需重新授权' : ' · Ad-hoc build: updates may require new consent';
+          if (settings) {
+            settings.textContent = zh ? '打开屏幕录制设置' : 'Open Screen Recording settings';
+            settings.hidden = false;
+          }
+        }
       }
     }
 
@@ -789,6 +804,25 @@
     document.addEventListener('DOMContentLoaded', () => {
       bindHudInteractions();
       syncShareImageAvailability();
+      const recheckPermissions = () => void refreshComputerPanel(false);
+      document.getElementById('cuScreenSettings')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        if (button.hidden || button.disabled) return;
+        button.disabled = true;
+        try {
+          const response = await fetch('/api/windows/open-privacy', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pane: 'screen_recording' }),
+          });
+          if (!response.ok) throw new Error();
+          window.addEventListener('focus', recheckPermissions, { once: true });
+        } catch {
+          if (typeof toast === 'function') toast(isZh() ? '请从系统设置 → 隐私与安全性打开屏幕录制' :
+            'Open Screen Recording under System Settings → Privacy & Security', 'err');
+        } finally {
+          button.disabled = false;
+        }
+      });
       const requestPreview = async () => {
         try {
           const r = await fetch('/api/computer/preview', {

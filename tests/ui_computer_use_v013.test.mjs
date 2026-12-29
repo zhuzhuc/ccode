@@ -468,3 +468,44 @@ test('Failed Computer Use chat turn collapses steps, shows failure once, and off
   assert.equal(modelPickerClicks, 1);
   assert.equal(takeoverCalls, 1);
 });
+
+test('macOS: only a confirmed missing grant offers settings, with no automatic prompt', async () => {
+  assert.match(htmlSrc, /id="cuScreenSettings" hidden/);
+  const calls = [];
+  let ready, click, focus;
+  const btn = { hidden: true, addEventListener(type, cb) { if (type === 'click') click = cb; } };
+  const els = { cuStateBadge: {}, cuPermLine: {}, cuScreenSettings: btn };
+  const app = {
+    lang: 'zh',
+    document: {
+      getElementById: id => els[id],
+      addEventListener(type, cb) { if (type === 'DOMContentLoaded') ready = cb; },
+    },
+    window: { addEventListener(type, cb) { if (type === 'focus') focus = cb; } },
+    fetch: async (url, opts) => {
+      calls.push([url, opts]);
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  vm.runInNewContext(cuSrc, app);
+  ready();
+  const render = data => app.ccodeRenderComputerPanel({ system_permissions: { platform: 'macos', ...data } });
+  app.ccodeResetComputerPanel();
+  assert.match(els.cuPermLine.textContent, /屏幕录制 待检测/);
+  render({ screen_recording: false, probe_errors: ['screen_recording'] });
+  assert.match(els.cuPermLine.textContent, /屏幕录制 检测失败/);
+  assert.equal(btn.hidden, true);
+  render({ screen_recording: false, signing: { adhoc: true } });
+  assert.match(els.cuPermLine.textContent, /临时签名/);
+  assert.equal(btn.hidden, false);
+  assert.equal(calls.length, 0);
+  await click({ currentTarget: btn });
+  assert.equal(calls[0][0], '/api/windows/open-privacy');
+  assert.equal(calls[0][1].method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0][1].body), { pane: 'screen_recording' });
+  focus();
+  assert.match(calls[1][0], /^\/api\/computer\/status\?/);
+  render({ screen_recording: true });
+  assert.equal(btn.hidden, true);
+  assert.match(els.cuPermLine.textContent, /屏幕录制 已允许/);
+});

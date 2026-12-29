@@ -1,0 +1,5 @@
+// Keep unsigned-team checkouts and CI on the original local signing defaults.
+// Override on this Mac only; do not commit a personal development team.
+CODE_SIGN_IDENTITY = -
+CODE_SIGNING_REQUIRED = NO
+#include? "xcuserdata/Signing.local.xcconfig"

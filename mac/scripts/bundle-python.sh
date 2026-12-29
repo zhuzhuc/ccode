@@ -19,7 +19,8 @@ mkdir -p "${DST_DIR}"
 if [[ -d "${DST_DIR}/cyberfox" ]]; then
     rm -rf "${DST_DIR}/cyberfox"
 fi
-rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
+# Remove stale bytecode from incremental Xcode outputs before signing.
+rsync -a --delete --delete-excluded --exclude '__pycache__' --exclude '*.pyc' \
     "${SRC_DIR}/" "${DST_DIR}/ccode/"
 
 if [[ -f "${REQ_SRC}" ]]; then
@@ -30,4 +31,4 @@ echo "CCode backend bundled: $(find "${DST_DIR}" -name '*.py' | wc -l | tr -d ' 
 
 CF_PYTHON="${CCODE_PYTHON:-${CYBERFOX_PYTHON:-$SRCROOT/../.venv/bin/python}}"
 if [[ ! -x "$CF_PYTHON" ]]; then CF_PYTHON="$(command -v python3)"; fi
-PYTHONPATH="$DST_DIR" "$CF_PYTHON" -c 'from ccode.build_info import BUILD_ID; print(BUILD_ID)' > "$DST_DIR/build-id.txt"
+PYTHONPATH="$DST_DIR" "$CF_PYTHON" -B -c 'from ccode.build_info import BUILD_ID; print(BUILD_ID)' > "$DST_DIR/build-id.txt"

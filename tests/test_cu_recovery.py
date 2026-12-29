@@ -36,7 +36,8 @@ def test_no_launch(text):
 @pytest.mark.parametrize("replace_process", [False, True])
 def test_restore(ctrl, replace_process):
     a = ctrl.adapter
-    w = replace(a.windows[0], app="Chrome")
+    # Use the actual macOS owner, not the shortcut used in the user prompt.
+    w = replace(a.windows[0], app="Google Chrome")
     a.launch_app = lambda _: w
     count = []
     orig = a.capture_window
