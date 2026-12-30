@@ -100,8 +100,11 @@ _HOST_CORE_TOOLS = {
     "mac_screenshot", "mac_notify", "mac_network_services",
     "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
-    "office_word_create", "office_word_edit", "office_excel_create", "office_ppt_create",
+    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_analyze",
+    "office_excel_edit", "office_ppt_create", "office_ppt_edit",
     "office_pdf_create", "office_pdf_edit", "office_read",
+    "office_batch_compare", "office_batch_ocr", "office_text_export",
+    "office_image_edit", "office_preview_diff",
     "invoke_subagent", "subagent_status", "send_subagent_message", "kill_subagent",
     "browser_open", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_screenshot", "browser_delegate",
@@ -298,9 +301,8 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if host_machine_query:
         selected.update({sys_tool, "host_info", "terminal_run"})
     if wants_office:
-        selected.update({
-            "office_word_create", "office_word_edit", "office_excel_create",
-            "office_ppt_create", "office_pdf_create", "office_pdf_edit", "office_read",
+        from ccode.office_suite import OFFICE_TOOL_NAMES
+        selected.update(set(OFFICE_TOOL_NAMES) | {
             "host_folder_read", "host_file_read", "host_file_list", "terminal_run",
         })
     if wants_process and os_prefix:
@@ -1578,9 +1580,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 )
                 meta = getattr(result, "metadata", {}) or {}
                 generated_files: list[dict[str, object]] = []
-                if ok and action.tool in {
-                    "office_word_create", "office_word_edit", "office_excel_create",
-                    "office_ppt_create", "office_pdf_create", "office_pdf_edit",
+                if ok and not meta.get("dry_run") and action.tool in {
+                    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_edit",
+                    "office_ppt_create", "office_ppt_edit", "office_pdf_create", "office_pdf_edit",
+                    "office_batch_ocr", "office_text_export", "office_image_edit",
                     "win_screenshot", "mac_screenshot",
                 }:
                     for p_key, sz_key in (("path", "size_human"), ("pdf_path", "pdf_size_human")):

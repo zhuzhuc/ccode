@@ -1225,7 +1225,7 @@ class ChartChange(BaseModel):
     sheet: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=120)
     region: str = Field(default="A1:B2", pattern=r"^[a-zA-Z]{1,3}[1-9][0-9]{0,6}:[a-zA-Z]{1,3}[1-9][0-9]{0,6}$")
-    kind: str = Field(default="bar", pattern="^(bar|line)$")
+    kind: str = Field(default="bar", pattern="^(bar|line|pie|scatter|area)$")
     index: int | None = Field(default=None, ge=0)
 
 
@@ -1253,18 +1253,55 @@ async def replace_copy(file_id: str, change: DocumentReplacement):
 
 
 class PDFChange(BaseModel):
-    page: int = Field(ge=0)
+    page: int = Field(default=0, ge=0)
     action: str
     text: str = Field(default="", max_length=1500)
+    pages: str | None = None
+    ranges: list[str] | None = None
+    chunk_size: int | None = Field(default=None, ge=1)
+    merge_file_ids: list[str] | None = None
+    color: str = "#64748B"
+    font_size: float = 36.0
 
 
 @app.post("/api/files/{file_id}/pdf-copy")
 async def pdf_copy(file_id: str, change: PDFChange):
     from io import BytesIO
     info = office_file(file_id)
-    data = await office_call(office.edit_pdf, info, change.page, change.action, change.text)
-    suffix = f"-第{change.page + 1}页.pdf" if change.action == 'extract' else "-修改版.pdf"
-    name = Path(info.filename).stem[:155] + suffix
+    stem = Path(info.filename).stem[:145]
+    if change.action == 'split' and (change.ranges or change.chunk_size):
+        parts = await office_call(
+            lambda i: office.split_pdf_copies(i, ranges=change.ranges, chunk_size=change.chunk_size),
+            info,
+        )
+        uploaded = []
+        for idx, (label, blob) in enumerate(parts, 1):
+            safe_lbl = re.sub(r"[^\w-]+", "_", label)
+            saved = await upload_file(UploadFile(file=BytesIO(blob), filename=f"{stem}-拆分{idx}-p{safe_lbl}.pdf"))
+            uploaded.append({**saved, "page_range": label})
+        return {**uploaded[0], "copies": uploaded, "split_count": len(uploaded)}
+    merge_infos = [office_file(fid) for fid in (change.merge_file_ids or [])] if change.action == 'merge' else None
+    data = await office_call(
+        lambda i: office.edit_pdf(
+            i,
+            change.page,
+            change.action,
+            change.text,
+            pages=change.pages,
+            merge_infos=merge_infos,
+            color=change.color,
+            font_size=change.font_size,
+        ),
+        info,
+    )
+    suffix_map = {
+        'extract': f"-第{change.page + 1}页.pdf",
+        'merge': "-合并版.pdf",
+        'split': "-拆分版.pdf",
+        'watermark': "-水印版.pdf",
+        'compress': "-压缩版.pdf",
+    }
+    name = stem + suffix_map.get(change.action, "-修改版.pdf")
     return await upload_file(UploadFile(file=BytesIO(data), filename=name))
 
 
@@ -5286,6 +5323,9 @@ async def task_recovery_preview(task_id: str):
 from ccode.studio_api import router as studio_router
 _studio_router = studio_router(studio, chat, resolve_project=resolve_project)
 app.include_router(_studio_router)
+
+from ccode.office_api import router as office_v27_router
+app.include_router(office_v27_router(resolve_path=_resolve_local_artifact_path, office_file=office_file))
 
 
 @app.get("/api/terminal")
