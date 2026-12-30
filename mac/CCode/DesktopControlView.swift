@@ -591,6 +591,19 @@ final class ComputerHudPanelController {
         clusterCursorMeta.removeAll()
     }
 
+    /// CU-06: Global emergency stop callable from Carbon system hotkey even when ccode is unfocused.
+    func triggerGlobalEmergencyStop(serverOrigin: URL?, authToken: String?, reason: String) {
+        if let serverOrigin { self.serverOrigin = serverOrigin }
+        if let authToken { self.authToken = authToken }
+        model.emergencyStopped = true
+        model.active = false
+        model.state = "emergency_stopped"
+        model.stateLabel = "全局紧急停止"
+        clearClusterCursors()
+        postComputerAction("emergency-stop", extra: ["reason": reason])
+        WebViewHub.shared.evaluate("if (typeof toast === 'function') toast('已触发全局紧急停止 (⌃⌥⇧Esc)', 'err');")
+    }
+
     private func showPanel() {
         if panel == nil {
             let view = ComputerHudView(

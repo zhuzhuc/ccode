@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, ReleaseCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
@@ -61,6 +61,7 @@ pub enum ShellAction {
     MaxButtonState { hovered: bool, pressed: bool },
     DpiChanged,
     SurfaceSync { force_recommit: bool },
+    EmergencyStop,
 }
 
 const WM_APP_TRAY: u32 = WM_APP + 101;
@@ -70,7 +71,18 @@ const WVR_REDRAW: LRESULT = 0x0300;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const HOTKEY_SUMMON_ID: i32 = 0xCC01;
 const WEBVIEW_HITTEST_SUBCLASS_ID: usize = 0xCC02;
+pub const HOTKEY_EMERGENCY_STOP_ID: i32 = 0xCC03;
 const VK_C: u32 = 0x43;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_BACK: u32 = 0x08;
+
+/// CU-06: Global OS-level emergency stop hotkey candidates (safe, non-conflicting with Task Manager).
+pub fn emergency_stop_hotkey_candidates() -> [(u32, u32, &'static str); 2] {
+    [
+        (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_ESCAPE, "Ctrl+Alt+Shift+Esc"),
+        (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_BACK, "Ctrl+Alt+Backspace"),
+    ]
+}
 
 const CMD_SHOW: usize = 1001;
 const CMD_CONTROL_CENTER: usize = 1002;
@@ -723,6 +735,10 @@ unsafe extern "system" fn subclass_wndproc(
             emit(ShellAction::ToggleVisible);
             return 0;
         }
+        WM_HOTKEY if wparam as i32 == HOTKEY_EMERGENCY_STOP_ID => {
+            emit(ShellAction::EmergencyStop);
+            return 0;
+        }
         WM_SETTINGCHANGE => {
             let dark = read_os_dark_theme();
             if LAST_OS_DARK.swap(dark, Ordering::Relaxed) != dark {
@@ -780,6 +796,7 @@ pub struct NativeShellGuard {
     hwnd: HWND,
     tray_added: bool,
     hotkey_registered: bool,
+    emergency_hotkey_registered: bool,
 }
 
 impl NativeShellGuard {
@@ -809,6 +826,7 @@ impl NativeShellGuard {
 
         let mut tray_added = false;
         let mut hotkey_registered = false;
+        let mut emergency_hotkey_registered = false;
 
         if enable_tray_and_hotkey {
             unsafe {
@@ -843,6 +861,13 @@ impl NativeShellGuard {
                 {
                     hotkey_registered = true;
                 }
+
+                for (mods, vk, _label) in emergency_stop_hotkey_candidates() {
+                    if RegisterHotKey(h, HOTKEY_EMERGENCY_STOP_ID, mods, vk) != 0 {
+                        emergency_hotkey_registered = true;
+                        break;
+                    }
+                }
             }
         }
 
@@ -850,6 +875,7 @@ impl NativeShellGuard {
             hwnd: h,
             tray_added,
             hotkey_registered,
+            emergency_hotkey_registered,
         }
     }
 
@@ -858,6 +884,10 @@ impl NativeShellGuard {
             if self.hotkey_registered {
                 let _ = UnregisterHotKey(self.hwnd, HOTKEY_SUMMON_ID);
                 self.hotkey_registered = false;
+            }
+            if self.emergency_hotkey_registered {
+                let _ = UnregisterHotKey(self.hwnd, HOTKEY_EMERGENCY_STOP_ID);
+                self.emergency_hotkey_registered = false;
             }
             if self.tray_added {
                 let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
@@ -1173,6 +1203,16 @@ mod tests {
         assert_eq!(clamp_pos_to_rect(-1600, -300, 1360, 880, work), (0, 0));
         // Window taller/wider than work area pins top-left cleanly
         assert_eq!(clamp_pos_to_rect(100, 100, 2200, 1200, work), (0, 0));
+    }
+
+    #[test]
+    fn defines_non_conflicting_global_emergency_stop_hotkey_candidates() {
+        let cands = emergency_stop_hotkey_candidates();
+        assert_eq!(cands.len(), 2);
+        // Primary Ctrl+Alt+Shift+Esc avoids Task Manager (Ctrl+Shift+Esc)
+        assert_eq!(cands[0].0, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT);
+        assert_eq!(cands[0].1, VK_ESCAPE);
+        assert_ne!(HOTKEY_EMERGENCY_STOP_ID, HOTKEY_SUMMON_ID);
     }
 }
 

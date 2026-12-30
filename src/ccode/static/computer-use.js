@@ -14,13 +14,36 @@
 
   const CURSOR_ACTION_LABELS = {
     click: { zh: '点击', en: 'Click' },
+    click_point: { zh: '点击', en: 'Click' },
     visual_click: { zh: '点击', en: 'Click' },
     type_text: { zh: '输入', en: 'Type' },
+    type_point: { zh: '输入', en: 'Type' },
     scroll: { zh: '滚动', en: 'Scroll' },
+    hotkey: { zh: '快捷键', en: 'Hotkey' },
     drag_drop: { zh: '拖放', en: 'Drag' },
     preview: { zh: '观察', en: 'Inspect' },
     move: { zh: '移动', en: 'Move' },
   };
+
+  const ERROR_CATEGORY_LABELS = {
+    permission_missing: { zh: '权限缺失', en: 'Permission Missing' },
+    target_closed: { zh: '目标已关闭', en: 'Target Closed' },
+    model_offline: { zh: '模型不可用', en: 'Model Offline' },
+    quota_limit: { zh: '额度受限', en: 'Quota Limit' },
+    action_unconfirmed: { zh: '结果待确认', en: 'Action Unconfirmed' },
+  };
+
+  const STAGE_TIMING_LABELS = [
+    ['queue_ms', '队列', 'Queue'],
+    ['window_ms', '窗口', 'Win'],
+    ['controls_ms', '控件', 'Ctrl'],
+    ['capture_ms', '截图', 'Cap'],
+    ['first_frame_ms', '首帧', '1stFrame'],
+    ['plan_ms', '规划', 'Plan'],
+    ['model_ms', '模型', 'Model'],
+    ['exec_ms', '执行', 'Exec'],
+    ['verification_ms', '校验', 'Verify'],
+  ];
 
   const IMAGE_PROVIDERS = new Set(['ollama', 'custom', 'openai', 'codex', 'gemini', 'claude']);
 
@@ -116,22 +139,28 @@
   function syncNativeHud() {
     if (typeof window === 'undefined' || typeof window.ccodeNative?.updateComputerHud !== 'function') return;
     const stKey = hudState.emergencyStopped ? 'emergency_stopped' : (hudState.state || 'idle');
+    const stMeta = STATE_META[stKey] || STATE_META.idle;
     try {
       window.ccodeNative.updateComputerHud({
         visible: !!hudState.visible,
         active: !!hudState.active,
         minimal: true,
         state: stKey,
+        stateLabel: isZh() ? stMeta.zh : stMeta.en,
         app: hudState.app || 'Computer Use',
         windowTitle: hudState.windowTitle || '',
+        step: hudState.step || '',
         previewUrl: hudState.previewUrl || '',
         previewTs: hudState.previewTs || 0,
         previewWidth: hudState.previewW || 0,
         previewHeight: hudState.previewH || 0,
         cursor: hudState.cursor ? {
+          x: hudState.cursor.x,
+          y: hudState.cursor.y,
           rel_x: hudState.cursor.rel_x,
           rel_y: hudState.cursor.rel_y,
           action: hudState.cursor.action,
+          label: hudState.cursor.label,
           seq: hudState.cursor.seq,
         } : null,
         conversationId: activeCid(),
@@ -266,6 +295,7 @@
         stopHudPolling();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) return;
       if (!pendingStatus) void refreshComputerPanel(false);
     }, 900);
   }
@@ -489,6 +519,8 @@
     }
     diagnostic = status?.diagnostic || {};
     renderDock(status?.pending_approvals, sess.checkpoint, sess.task_active);
+    renderRecoveryBar(status?.error || null);
+    renderStageTimings(diagnostic?.duration_ms || null);
     const stKey = status?.emergency_stopped ? 'emergency_stopped' : (sess.state || 'idle');
     const meta = STATE_META[stKey] || STATE_META.idle;
     stateBadge.className = 'cu-state-badge' + (meta.cls ? ' ' + meta.cls : '');
@@ -528,14 +560,21 @@
       emergBtn.dataset.stopped = String(!!status?.emergency_stopped);
     }
 
-    // Preview image (C03 + C19 privacy-redacted) + live AI cursor overlay
+    // Preview image (C03 + C19 + CU-07 privacy-redacted & share-scope badge) + live AI cursor overlay
     const cur = status?.cursor || sess.cursor || null;
     if (previewWrap) {
       const prev = status?.latest_preview;
       if (prev && prev.url) {
-        const maskNote = prev.redacted_regions > 0
-          ? (zh ? `已遮挡 ${prev.redacted_regions} 处隐私区` : `${prev.redacted_regions} privacy masks`)
+        const redactedCount = Number(prev.redacted_regions || 0);
+        const maskNote = redactedCount > 0
+          ? (zh ? `已遮挡 ${redactedCount} 处隐私区` : `${redactedCount} privacy masks`)
           : (zh ? '未检测到遮挡区域，请核对预览' : 'No masks applied. Check the preview.');
+        const sharedBadge = prev.shared_with_model
+          ? `<span class="cu-preview-badge is-shared">${escapeHtml(zh ? `已脱敏共享给模型（遮挡 ${redactedCount} 处）` : `Shared with Model (Redacted ${redactedCount})`)}</span>`
+          : `<span class="cu-preview-badge is-local">${escapeHtml(zh ? '仅本地预览' : 'Local Preview Only')}</span>`;
+        const ocrWarnHtml = prev.ocr_redaction_warning
+          ? `<div class="cu-preview-warn">${escapeHtml(zh ? 'OCR 脱敏不可用，当前仅按控件遮挡，请核对画面' : 'OCR redaction unavailable (controls-only masking). Check preview.')}</div>`
+          : '';
         let curHtml = '';
         if (cur && typeof cur.rel_x === 'number' && typeof cur.rel_y === 'number') {
           const lx = Math.max(2, Math.min(98, cur.rel_x * 100)).toFixed(1);
@@ -549,6 +588,8 @@
           `<img class="cu-preview-img" src="${escapeHtml(prev.url)}?t=${Math.floor(prev.created_at || Date.now())}" alt="授权窗口预览">` +
           curHtml +
           `</div>` +
+          `<div class="cu-preview-badge-row">${sharedBadge}</div>` +
+          ocrWarnHtml +
           `<div class="cu-preview-meta"><span>${escapeHtml(prev.app || '')} · ${prev.width}×${prev.height}</span><span>${escapeHtml(maskNote)}</span></div>`;
       } else {
         previewWrap.innerHTML = `<div class="cu-preview-empty">${escapeHtml(zh ? '授权指定窗口后，此处显示隐私脱敏预览' : 'Authorize a window to inspect a privacy-redacted preview')}</div>`;
@@ -714,6 +755,98 @@
     }
   }
 
+  function renderRecoveryBar(errorInfo) {
+    if (typeof document === 'undefined') return;
+    const bar = document.getElementById('cuRecoveryBar');
+    if (!bar) return;
+    const catEl = document.getElementById('cuRecoveryCategory');
+    const msgEl = document.getElementById('cuRecoveryMessage');
+    const btnEl = document.getElementById('cuRecoveryActionBtn');
+    const next = errorInfo && typeof errorInfo === 'object' ? errorInfo.next_step : null;
+    if (!errorInfo || !errorInfo.category || !next || !next.action) {
+      bar.hidden = true;
+      if (bar.dataset) bar.dataset.category = '';
+      if (btnEl && btnEl.dataset) btnEl.dataset.action = '';
+      return;
+    }
+    const zh = isZh();
+    const catMeta = ERROR_CATEGORY_LABELS[errorInfo.category] || { zh: errorInfo.category, en: errorInfo.category };
+    bar.hidden = false;
+    if (bar.dataset) bar.dataset.category = String(errorInfo.category);
+    if (catEl) catEl.textContent = zh ? catMeta.zh : catMeta.en;
+    if (msgEl) msgEl.textContent = String(errorInfo.message || next.detail || '');
+    if (btnEl) {
+      btnEl.textContent = String(next.label || (zh ? '检查状态' : 'Recheck'));
+      btnEl.title = String(next.detail || '');
+      if (btnEl.dataset) btnEl.dataset.action = String(next.action);
+    }
+  }
+
+  function renderStageTimings(durationMs) {
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('cuStageTimings');
+    if (!el) return;
+    if (!durationMs || typeof durationMs !== 'object') {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    const zh = isZh();
+    const parts = [];
+    for (const [key, zhLabel, enLabel] of STAGE_TIMING_LABELS) {
+      if (typeof durationMs[key] === 'number' && Number.isFinite(durationMs[key])) {
+        parts.push(`${zh ? zhLabel : enLabel} ${Math.round(durationMs[key])}ms`);
+      }
+    }
+    if (!parts.length) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = (zh ? '阶段耗时：' : 'Stages: ') + parts.join(' · ');
+  }
+
+  async function executeRecoveryAction(action) {
+    if (!action) return;
+    if (action === 'open_permissions') {
+      const settingsBtn = document.getElementById('cuScreenSettings');
+      if (settingsBtn && !settingsBtn.hidden) {
+        settingsBtn.click();
+        return;
+      }
+      try {
+        await fetch('/api/windows/open-privacy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pane: 'screen_recording' }),
+        });
+      } catch {}
+      await recheckComputerState();
+      return;
+    }
+    if (action === 'reselect_window') {
+      await refreshComputerPanel(true);
+      document.getElementById('cuWindowPicker')?.focus?.();
+      return;
+    }
+    if (action === 'switch_model') {
+      document.getElementById('composerModel')?.click?.();
+      return;
+    }
+    if (action === 'switch_account') {
+      if (typeof window !== 'undefined' && typeof window.CCodeWorkspace?.show === 'function') {
+        window.CCodeWorkspace.show('accounts');
+      } else {
+        document.getElementById('composerModel')?.click?.();
+      }
+      return;
+    }
+    if (action === 'recheck_state') {
+      await recheckComputerState();
+    }
+  }
+
   function renderWindows(windowsList, authorizedHwnd) {
     const picker = document.getElementById('cuWindowPicker');
     const zh = isZh();
@@ -752,6 +885,26 @@
   }
 
   let lastAuthorizedWindow = 0;
+  let wasDisconnected = false;
+
+  async function recheckComputerState() {
+    const seq = ++refreshSeq;
+    const cid = activeCid();
+    pendingStatus = seq;
+    try {
+      const r = await fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid) + '&recheck=1', { signal: requestSignal() });
+      const st = r.ok ? await r.json() : null;
+      wasDisconnected = false;
+      if (st?.session && seq === refreshSeq && cid === activeCid()) renderComputerPanel(st);
+      return st;
+    } catch {
+      wasDisconnected = true;
+      return null;
+    } finally {
+      if (pendingStatus === seq) pendingStatus = null;
+    }
+  }
+
   async function refreshComputerPanel(loadWindows = false) {
     const seq = ++refreshSeq;
     const cid = activeCid();
@@ -759,11 +912,14 @@
     // Enumeration is independent: a slow window list must never delay a stop/approval.
     if (loadWindows) void refreshWindows(cid);
     try {
-      const r = await fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid), {signal: requestSignal()});
+      const query = wasDisconnected ? '&recheck=1' : '';
+      const r = await fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid) + query, {signal: requestSignal()});
       const st = r.ok ? await r.json() : null;
+      if (r.ok) wasDisconnected = false;
       if (st?.session && seq === refreshSeq && cid === activeCid()) renderComputerPanel(st);
       return st;
     } catch {
+      wasDisconnected = true;
       return null;
     } finally {
       if (pendingStatus === seq) pendingStatus = null;
@@ -826,6 +982,22 @@
   const stopComputerSession = () => sendControl('stop');
 
   if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && hudState.active && !pendingStatus) {
+        void refreshComputerPanel(false);
+      }
+    });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('offline', () => {
+        wasDisconnected = true;
+      });
+      window.addEventListener('online', () => {
+        // CU-16: Read-only reconnect state recheck (permissions + target window), never replays actions.
+        void recheckComputerState();
+      });
+    }
+
     document.addEventListener('keydown', (ev) => {
       if (isEmergencyStopKey(ev)) {
         ev.preventDefault();
@@ -939,14 +1111,25 @@
         hideFloatingHud(true);
         document.getElementById('userInput')?.focus();
       });
+      document.getElementById('cuRecoveryActionBtn')?.addEventListener('click', (ev) => {
+        const act = ev.currentTarget?.dataset?.action || '';
+        void executeRecoveryAction(act);
+      });
       document.getElementById('cuCopyReport')?.addEventListener('click', async () => {
         const cid = activeCid();
-        await refreshComputerPanel(false);
+        let report = diagnostic;
+        try {
+          const r = await fetch('/api/computer/diagnostic?conversation_id=' + encodeURIComponent(cid), { signal: requestSignal() });
+          if (r.ok) {
+            const fresh = await r.json().catch(() => null);
+            if (fresh && typeof fresh === 'object') report = fresh;
+          }
+        } catch {}
         if (cid !== activeCid()) return;
         try {
-          await navigator.clipboard.writeText(JSON.stringify(diagnostic, null, 2));
-          if (typeof toast === 'function') toast('已复制脱敏诊断');
-        } catch { if (typeof toast === 'function') toast('剪贴板不可用', 'err'); }
+          await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+          if (typeof toast === 'function') toast(isZh() ? '已复制脱敏诊断' : 'Sanitized diagnostic copied');
+        } catch { if (typeof toast === 'function') toast(isZh() ? '剪贴板不可用' : 'Clipboard unavailable', 'err'); }
       });
       document.getElementById('cuHudPauseBtn')?.addEventListener('click', (ev) => void togglePause(ev.currentTarget));
       document.getElementById('cuHudTakeoverBtn')?.addEventListener('click', () => void triggerTakeover());
@@ -1082,5 +1265,6 @@
   globalThis.ccodeComputerSyncShareCapability = syncShareImageAvailability;
   globalThis.ccodeComputerEmergencyStop = triggerEmergencyStop;
   globalThis.ccodeComputerResetStop = () => sendControl('emergency-stop/reset');
+  globalThis.ccodeComputerRecheckState = recheckComputerState;
   globalThis.ccodeIsEmergencyStopKey = isEmergencyStopKey;
 })();

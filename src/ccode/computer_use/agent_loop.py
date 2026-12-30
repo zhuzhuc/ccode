@@ -18,8 +18,21 @@ from ccode.context_policy import target_id
 from .feedback import Receipt, geometry
 from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
 from .fast_path import StageTimer
-from .planner import ActionBatch, DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
-from .safety import classify_action_risk
+from .planner import (
+    ActionBatch,
+    Click,
+    ClickPoint,
+    DesktopPlanner,
+    Finish,
+    Hotkey,
+    Scroll,
+    SwitchWindow,
+    TypeText,
+    VisualClick,
+    Wait,
+)
+from .safety import classify_action_risk, normalize_hotkey_keys
+from .som_grounding import extract_ocr_grounding
 from .visual import VisualTarget, difference, geometry as visual_geometry, locate
 from .worker_pool import get_cursor_lease, get_window_locks
 
@@ -63,7 +76,7 @@ _QUESTION = re.compile(
     r"怎么|如何|为什么|原理|实现|写代码|示例|不要|不用|别(?:再|操作|点击|输入|截图|截屏|滚动|打开|启动|播放|暂停|搜索|选择|关闭)|禁止|解释|教程|代码中|"
     r"(?:编写|开发|优化|修复|重构|设计|写个|写一个).*(?:代码|功能|组件|脚本|界面|按钮|事件|截图|滚动)|"
     r"\b(?:how (?:to|do|can)|do not|don't|never|explain|implement|example|write (?:a |the )?(?:script|code))\b", re.I)
-_ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|double[- ]?click|scroll|type\s|fill)\b", re.I)
+_ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|快捷键|热键|滚动(?!条)|向[上下]滚|输入(?!框|法|参数|输出)|填写|键入|\b(?:click|double[- ]?click|scroll|type\s|fill|hotkey|shortcut)\b", re.I)
 _LOOK = re.compile(r"截图|截屏|截个图|截张图|截个屏|截一张图|(?:查看|看看|看下|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
 _HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|支付|付款|转账|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
 _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
@@ -246,6 +259,10 @@ class Halt(Exception):
     """User-facing reason to finish without trying another tool."""
 
 
+class _ImageShareDenied(Halt):
+    """Internal signal when user declines screenshot sharing so loop can fall back to local OCR."""
+
+
 def public_controls(controls):
     counts = Counter(c.control_id for c in controls)
     return [c for c in controls if c.visible and c.enabled and not c.sensitive
@@ -307,9 +324,10 @@ class DesktopRun:
             return False
         return True
 
-    def _mint_task_token(self, win, action, scope, purpose, destination, target="", marker=None) -> str:
+    def _mint_task_token(self, win, action, scope, purpose, destination, target="", marker=None, *, needs_image: bool | None = None) -> str:
         self.check()
-        if not self._task_grant_valid(win, needs_image=bool(marker)):
+        req_image = bool(marker) if needs_image is None else bool(needs_image)
+        if not self._task_grant_valid(win, needs_image=req_image):
             raise Halt("窗口授权已变更或终止，请重新发起任务。")
         if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
             raise Halt("目标涉及敏感或高影响操作，已交还用户。")
@@ -435,7 +453,7 @@ class DesktopRun:
         self.check()
         return await asyncio.to_thread(self.window)
 
-    async def approve(self, action, scope, purpose, destination, target="", marker=None):
+    async def approve(self, action, scope, purpose, destination, target="", marker=None, *, allow_deny_fallback: bool = False):
         self.check()
         if not self.req.stream:
             raise Halt("请在交互式聊天中审批本次操作。")
@@ -457,6 +475,8 @@ class DesktopRun:
             await asyncio.sleep(.15)
         self.check()
         if card.status != "allowed_once":
+            if allow_deny_fallback and card.status == "denied":
+                raise _ImageShareDenied("用户拒绝共享截图")
             if card.status in {"denied", "cancelled"}:
                 self.status = "cancelled"
             raise Halt("审批超时，已停止。" if card.status == "timed_out" else "操作未获允许，已停止。")
@@ -584,14 +604,20 @@ class DesktopRun:
             raise Halt("原文已变化，未读取。")
         self.public_text = text
 
-    async def share(self, win, dest, remaining, *, include_images: bool | None = None, reason_prefix: str = ""):
+    async def share(self, win, dest, remaining, *, include_images: bool | None = None, reason_prefix: str = "", allow_deny_fallback: bool = False):
         scope = f"{win.app}#{win.hwnd}"
         use_images = self.req.computer_images if include_images is None else bool(include_images)
         if use_images:
             sharing = "该目标窗口的隐私遮挡后截图（仅限此窗口，不含其他窗口或整个桌面）"
         else:
-            sharing = "可见控件名称与状态（不含截图）"
-        await self.approve("observe", scope, f"{reason_prefix}仅本次任务，向模型发送任务描述和{sharing}，最多 {remaining} 次。", dest)
+            sharing = "可见控件或脱敏 OCR 文本与状态（不含截图）"
+        await self.approve(
+            "observe",
+            scope,
+            f"{reason_prefix}仅本次任务，向模型发送任务描述和{sharing}，最多 {remaining} 次。",
+            dest,
+            allow_deny_fallback=allow_deny_fallback,
+        )
         self.pending.status = "cancelled"
         self.pending = None
         return scope
@@ -832,6 +858,21 @@ class DesktopRun:
         from ccode.key_pool import get_key_pool_router
         pool_cfg = get_key_pool_router().get_config()
         allow_batch = bool(pool_cfg.enabled and pool_cfg.enable_action_chunking)
+        def _sync_stage_metrics() -> None:
+            summary = timer.summary()
+            self.session.metrics["stages"] = summary
+            for stage_key in ("window_ms", "controls_ms", "capture_ms", "plan_ms", "exec_ms"):
+                if stage_key in summary:
+                    self.session.metrics[stage_key] = int(round(summary[stage_key]["total_ms"]))
+
+        async def _try_local_ocr(cur_win):
+            t_cap_local = time.monotonic()
+            rec = await asyncio.to_thread(self.capture)
+            timer.record("capture_ms", (time.monotonic() - t_cap_local) * 1000.0)
+            raw_ocr = await asyncio.to_thread(self.ctrl.adapter.ocr_image, rec.path)
+            targets = extract_ocr_grounding(cur_win, rec, raw_ocr)
+            return rec, targets
+
         for index in range(MAX_ACTIONS + 1):
             self.check()
             self.report("observe", f"第 {index+1} 次观察 · {win.app}")
@@ -848,52 +889,114 @@ class DesktopRun:
             if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                 raise Halt("敏感字段拥有焦点，请手动接管。")
             controls = public_controls(raw_controls)
+            ocr_targets: list[dict] = []
+            local_ocr_frame = None
             want_images = bool(req.computer_images) or (shared_images_win == win_id)
             need_visual_fallback = not controls and not want_images and (not can_switch or isinstance(previous, SwitchWindow))
             if need_visual_fallback:
                 if not supports_desktop_images(req):
-                    self.recovery = {
-                        "kind": "switch_vision_model",
-                        "provider": req.provider,
-                        "model": req.model,
-                        "app": win.app,
-                    }
-                    raise Halt(
-                        f"当前窗口「{win.app}」没有可读取的控件（悬浮窗画面仅为本地预览，未发送给模型）。"
-                        f"当前通道 {req.provider} / {req.model} 不支持图片输入，无法使用视觉定位。"
-                        "请切换至支持图片的模型后重试，或手动接管完成操作。"
-                    )
-                if not req.stream:
-                    self.recovery = {
-                        "kind": "enable_screenshot_share",
-                        "provider": req.provider,
-                        "model": req.model,
-                        "app": win.app,
-                    }
-                    raise Halt(
-                        f"当前窗口「{win.app}」没有可读取的控件（本地预览未发送给模型）。"
-                        "请在交互式对话中确认额外向模型发送该目标窗口的脱敏截图，或手动接管完成操作。"
-                    )
-                scope = await self.share(
-                    win,
-                    dest,
-                    MAX_ACTIONS + 1 - index,
-                    include_images=True,
-                    reason_prefix=f"当前窗口「{win.app}」没有可读取的控件。",
-                )
-                if kind == "act":
-                    await self._refocus_after_approval()
-                win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
-                win_id = win.identity_fingerprint()
-                shared_controls_win = win_id
-                shared_images_win = win_id
-                if self._task_grant_valid(win):
-                    self._task_grant.allow_images = True
-                want_images = True
-                raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
-                if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
-                    raise Halt("敏感字段拥有焦点，请手动接管。")
-                controls = public_controls(raw_controls)
+                    # CU-13: Automatically attempt sanitized local OCR fallback before failing on non-vision models
+                    rec, ocr_targets = await _try_local_ocr(win)
+                    if ocr_targets:
+                        local_ocr_frame = rec
+                        if shared_controls_win != win_id:
+                            if self._task_grant_valid(win):
+                                shared_controls_win = win_id
+                            else:
+                                scope = await self.share(
+                                    win,
+                                    dest,
+                                    MAX_ACTIONS + 1 - index,
+                                    include_images=False,
+                                    reason_prefix=f"当前窗口「{win.app}」无可读控件，已改用本机脱敏 OCR 文本与坐标（不发送截图）。",
+                                )
+                                if kind == "act":
+                                    await self._refocus_after_approval()
+                                win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+                                win_id = win.identity_fingerprint()
+                                shared_controls_win = win_id
+                    else:
+                        self.recovery = {
+                            "kind": "switch_vision_model",
+                            "provider": req.provider,
+                            "model": req.model,
+                            "app": win.app,
+                        }
+                        raise Halt(
+                            f"当前窗口「{win.app}」没有可读取的控件，且本机 OCR 未识别到可用文本（悬浮窗画面仅为本地预览，未发送给模型）。"
+                            f"当前通道 {req.provider} / {req.model} 不支持图片输入，无法使用视觉定位。"
+                            "请切换至支持图片的模型后重试，或手动接管完成操作。"
+                        )
+                elif not req.stream:
+                    rec, ocr_targets = await _try_local_ocr(win)
+                    if ocr_targets and (shared_controls_win == win_id or self._task_grant_valid(win)):
+                        local_ocr_frame = rec
+                        shared_controls_win = win_id
+                    else:
+                        self.recovery = {
+                            "kind": "enable_screenshot_share",
+                            "provider": req.provider,
+                            "model": req.model,
+                            "app": win.app,
+                        }
+                        raise Halt(
+                            f"当前窗口「{win.app}」没有可读取的控件（本地预览未发送给模型）。"
+                            "请在交互式对话中确认额外向模型发送该目标窗口的脱敏截图，或手动接管完成操作。"
+                        )
+                else:
+                    try:
+                        scope = await self.share(
+                            win,
+                            dest,
+                            MAX_ACTIONS + 1 - index,
+                            include_images=True,
+                            reason_prefix=f"当前窗口「{win.app}」没有可读取的控件。",
+                            allow_deny_fallback=True,
+                        )
+                        if kind == "act":
+                            await self._refocus_after_approval()
+                        win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+                        win_id = win.identity_fingerprint()
+                        shared_controls_win = win_id
+                        shared_images_win = win_id
+                        if self._task_grant_valid(win):
+                            self._task_grant.allow_images = True
+                        want_images = True
+                        raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+                        if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+                            raise Halt("敏感字段拥有焦点，请手动接管。")
+                        controls = public_controls(raw_controls)
+                    except _ImageShareDenied:
+                        # CU-13: User declined screenshot sharing -> seamlessly fall back to local sanitized OCR (no image sent!)
+                        rec, ocr_targets = await _try_local_ocr(win)
+                        if ocr_targets:
+                            local_ocr_frame = rec
+                            if shared_controls_win != win_id:
+                                if self._task_grant_valid(win):
+                                    shared_controls_win = win_id
+                                else:
+                                    scope = await self.share(
+                                        win,
+                                        dest,
+                                        MAX_ACTIONS + 1 - index,
+                                        include_images=False,
+                                        reason_prefix="未共享截图，已自动切换为本机脱敏 OCR 文本与坐标（不含截图）。",
+                                    )
+                                    if kind == "act":
+                                        await self._refocus_after_approval()
+                                    win = await self.foreground() if kind == "act" else await asyncio.to_thread(self.window)
+                                    win_id = win.identity_fingerprint()
+                                    shared_controls_win = win_id
+                        else:
+                            self.recovery = {
+                                "kind": "takeover",
+                                "provider": req.provider,
+                                "model": req.model,
+                                "app": win.app,
+                            }
+                            raise Halt(
+                                f"已拒绝向模型共享「{win.app}」截图，且本机 OCR 未识别到可用文本或目标，请手动接管完成操作。"
+                            )
             else:
                 already_shared = (shared_images_win == win_id) if want_images else (shared_controls_win == win_id)
                 if not already_shared:
@@ -918,6 +1021,7 @@ class DesktopRun:
             frame = await asyncio.to_thread(self.capture) if want_images else None
             if frame is not None:
                 timer.record("capture_ms", (time.monotonic() - t_cap) * 1000.0)
+                frame.shared_with_model = True
             image = frame.path if frame else None
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title or geometry(current) != geometry(win):
@@ -932,6 +1036,21 @@ class DesktopRun:
                            "controls": [{"id": i, "role": c.role[:60], "name": c.name[:100],
                                          "focused": c.focused, "scrollable": c.scrollable,
                                          "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)]}
+            if ocr_targets:
+                observation["ocr_blocks"] = [
+                    {
+                        "id": b["id"],
+                        "text": b["text"],
+                        "x": b["x"],
+                        "y": b["y"],
+                        "width": b["width"],
+                        "height": b["height"],
+                        "norm_x": b["norm_x"],
+                        "norm_y": b["norm_y"],
+                    }
+                    for b in ocr_targets
+                ]
+                observation["recognition_mode"] = "ocr"
             if allow_batch and can_act and not reread and index < MAX_ACTIONS - 1:
                 observation["allow_batch"] = True
                 observation["max_batch_steps"] = min(pool_cfg.max_chunk_actions, MAX_ACTIONS - index)
@@ -943,7 +1062,7 @@ class DesktopRun:
             t_plan = time.monotonic()
             decision = await self.plan(observation, image)
             timer.record("plan_ms", (time.monotonic() - t_plan) * 1000.0)
-            self.session.metrics["stages"] = timer.summary()
+            _sync_stage_metrics()
             route_info = getattr(self.plan, "last_route", None)
             if isinstance(route_info, dict) and route_info:
                 self.session.metrics["last_route"] = dict(route_info)
@@ -1000,7 +1119,7 @@ class DesktopRun:
                             self.check()
                         continue
                     if step_i > 0:
-                        if isinstance(sub, VisualClick):
+                        if isinstance(sub, (VisualClick, ClickPoint)):
                             break  # Never click stale coordinates without a fresh observation
                         cur_win = await asyncio.to_thread(self.window, True)
                         if cur_win.title != batch_win.title or geometry(cur_win) != geometry(batch_win):
@@ -1011,25 +1130,44 @@ class DesktopRun:
                         batch_controls = public_controls(raw_sub)
                         batch_win = cur_win
                     t_act = time.monotonic()
-                    await self.act(sub, batch_controls, batch_win, scope, frame if step_i == 0 else None)
+                    await self.act(
+                        sub,
+                        batch_controls,
+                        batch_win,
+                        scope,
+                        frame if step_i == 0 else None,
+                        ocr_targets=ocr_targets if step_i == 0 else None,
+                        local_ocr_frame=local_ocr_frame if step_i == 0 else None,
+                    )
                     timer.record("exec_ms", (time.monotonic() - t_act) * 1000.0)
                     previous = sub
-                self.session.metrics["stages"] = timer.summary()
+                _sync_stage_metrics()
                 continue
-            same_point = (isinstance(decision, VisualClick) and isinstance(previous, VisualClick)
+            same_point = (isinstance(decision, (VisualClick, ClickPoint)) and isinstance(previous, (VisualClick, ClickPoint))
                           and abs(decision.x - previous.x) <= 8 and abs(decision.y - previous.y) <= 8)
             if same_point or (decision == previous and not isinstance(decision, Scroll)):
                 raise Halt("检测到重复操作，已停止以避免重复输入。")
             previous = decision
             t_act = time.monotonic()
-            await self.act(decision, controls, win, scope, frame)
+            await self.act(
+                decision,
+                controls,
+                win,
+                scope,
+                frame,
+                ocr_targets=ocr_targets,
+                local_ocr_frame=local_ocr_frame,
+            )
             timer.record("exec_ms", (time.monotonic() - t_act) * 1000.0)
-            self.session.metrics["stages"] = timer.summary()
+            _sync_stage_metrics()
 
-    async def act(self, decision, controls, win, scope, frame):
+    async def act(self, decision, controls, win, scope, frame, *, ocr_targets=None, local_ocr_frame=None):
         action = decision.action
         expected = None
         visual = None
+        visual_needs_shared_image = False
+        ocr_list = list(ocr_targets or [])
+        params: dict = {}
         if isinstance(decision, VisualClick):
             if frame is None:
                 raise Halt("视觉点击需要先授权本次截图分享。")
@@ -1037,6 +1175,7 @@ class DesktopRun:
                 visual = locate(win, frame, decision)
             except ValueError as exc:
                 raise Halt(str(exc)) from exc
+            visual_needs_shared_image = True
             target = decision.label.strip()
             if not target or is_sensitive_control("", target) or is_sensitive_ocr_text(target):
                 raise Halt("目标不明确或涉及敏感信息。")
@@ -1047,6 +1186,32 @@ class DesktopRun:
                     if re.search(r"button|link|checkbox|menuitem", c.role, re.I):
                         raise Halt("此位置已有可识别的控件，未执行坐标点击。")
             purpose = f"核对图中标记后点击「{target}」· 横向 {decision.x/10:g}% 纵向 {decision.y/10:g}%"
+        elif isinstance(decision, ClickPoint):
+            effective_frame = frame or local_ocr_frame
+            if effective_frame is None:
+                raise Halt("坐标点击需要先获取窗口画面。")
+            vx, vy = decision.x, decision.y
+            target = decision.label.strip()
+            if decision.ocr_id is not None and 1 <= decision.ocr_id <= len(ocr_list):
+                blk = ocr_list[decision.ocr_id - 1]
+                vx, vy = int(blk["norm_x"]), int(blk["norm_y"])
+                target = target or str(blk["text"]).strip()
+            if not target or is_sensitive_control("", target) or is_sensitive_ocr_text(target):
+                raise Halt("目标不明确或涉及敏感信息。")
+            try:
+                visual = locate(win, effective_frame, VisualClick(action="visual_click", x=vx, y=vy, label=target))
+            except ValueError as exc:
+                raise Halt(str(exc)) from exc
+            visual_needs_shared_image = frame is not None
+            purpose = f"点击 OCR 定位目标「{target}」· 横向 {vx/10:g}% 纵向 {vy/10:g}%"
+        elif isinstance(decision, Hotkey):
+            keys = normalize_hotkey_keys(decision.keys)
+            if not keys:
+                raise Halt("快捷键不能为空。")
+            combo = "+".join(keys)
+            target = combo
+            params = {"keys": keys}
+            purpose = f"发送快捷键 {combo}"
         elif isinstance(decision, Scroll):
             params = {"delta_y": -3 if decision.direction == "down" else 3}
             regions = [c for i, c in enumerate(controls, 1) if c.scrollable and decision.target in (None, i)]
@@ -1056,6 +1221,38 @@ class DesktopRun:
             params["control_id"] = regions[0].control_id
             purpose = "向下滚动" if decision.direction == "down" else "向上滚动"
             target = win.app
+        elif isinstance(decision, Click) and not controls and ocr_list:
+            if decision.target > len(ocr_list):
+                raise Halt("OCR 目标已失效。")
+            effective_frame = frame or local_ocr_frame
+            if effective_frame is None:
+                raise Halt("OCR 点击需要先获取本地窗口画面。")
+            blk = ocr_list[decision.target - 1]
+            target = str(blk["text"]).strip()
+            if not target or is_sensitive_control("", target) or is_sensitive_ocr_text(target):
+                raise Halt("目标不明确或涉及敏感信息。")
+            vx, vy = int(blk["norm_x"]), int(blk["norm_y"])
+            try:
+                visual = locate(win, effective_frame, VisualClick(action="visual_click", x=vx, y=vy, label=target))
+            except ValueError as exc:
+                raise Halt(str(exc)) from exc
+            action = "click_point"
+            visual_needs_shared_image = frame is not None
+            purpose = f"点击 OCR 文本「{target}」· 横向 {vx/10:g}% 纵向 {vy/10:g}%"
+        elif isinstance(decision, TypeText) and not controls and ocr_list:
+            if decision.target > len(ocr_list):
+                raise Halt("OCR 目标已失效。")
+            blk = ocr_list[decision.target - 1]
+            target = str(blk["text"]).strip()
+            if not target or is_sensitive_control("", target) or is_sensitive_ocr_text(target):
+                raise Halt("目标不明确或涉及敏感信息。")
+            transfer = decision.text == "{{public_text}}" and self.public_text is not None
+            if not transfer and (decision.text not in self.req.message or private_message(decision.text)):
+                raise Halt("只允许输入用户在本次指令中明确提供的非敏感原文。")
+            text = self.public_text if transfer else decision.text
+            action = "type_point"
+            params = {"x": float(blk["screen_x"]), "y": float(blk["screen_y"]), "text": text, "target": target}
+            purpose = f"在 OCR 区域「{target}」输入用户指定的 {len(text)} 个字符"
         else:
             if decision.target > len(controls):
                 raise Halt("目标控件已失效。")
@@ -1079,13 +1276,14 @@ class DesktopRun:
                 purpose = f"在「{target}」输入用户指定的 {len(text)} 个字符"
         if classify_action_risk(action, target, purpose)["risk_level"] != "standard" or _HANDOFF.search(target):
             raise Halt("目标涉及敏感或高影响操作，已交还用户。")
-        key = sha256(repr((self.identity, action, target, getattr(decision, "text", ""))).encode()).digest()
+        key = sha256(repr((self.identity, action, target, getattr(decision, "text", ""), tuple(params.get("keys") or ()))).encode()).digest()
         if action != "scroll" and key in self.performed:
             raise Halt("已确认过该步骤，不会重复操作。")
-        if self._task_grant_valid(win, needs_image=bool(visual)):
+        if self._task_grant_valid(win, needs_image=visual_needs_shared_image):
             token = self._mint_task_token(
                 win, action, scope, purpose, "仅操作本机授权窗口", target,
                 visual.marker() if visual else None,
+                needs_image=visual_needs_shared_image,
             )
         else:
             token = await self.approve(action, scope, purpose, "仅操作本机授权窗口", target,
@@ -1097,7 +1295,7 @@ class DesktopRun:
             self.check()
             if visual and repr(self.ctrl.adapter.list_displays()) != self.layout:
                 raise Halt("屏幕或缩放已变化，请重新观察。")
-            if self._task_grant is not None and not self._task_grant_valid(win, needs_image=bool(visual)):
+            if self._task_grant is not None and not self._task_grant_valid(win, needs_image=visual_needs_shared_image):
                 raise Halt("目标窗口身份已变化，本次授权已终止。")
 
         def validate(ctrl):
@@ -1119,7 +1317,15 @@ class DesktopRun:
                 raise Halt("目标区域被遮挡或已失焦，未发送输入。")
             guard_action()
 
-        label = {"click": "点击控件", "visual_click": "点击画面", "type_text": "输入文本", "scroll": "滚动页面"}[action]
+        label = {
+            "click": "点击控件",
+            "click_point": "点击 OCR 目标",
+            "visual_click": "点击画面",
+            "type_text": "输入文本",
+            "type_point": "OCR 区域输入",
+            "scroll": "滚动页面",
+            "hotkey": "发送快捷键",
+        }[action]
         self.report("execute", f"第 {len(self.completed)+1} 步 · {label}")
         guard_action()
 
@@ -1157,7 +1363,7 @@ class DesktopRun:
         if not result.get("verified"):
             raise Halt(result.get("reason") or "未验证到操作结果，请检查窗口。不会重复执行。")
         self.receipt = self.pending_action = None
-        if action == "type_text":
+        if action in {"type_text", "type_point"}:
             self.public_text = None
         self.performed.add(key)
         self.completed.append({"action": action, "target": target[:100]})

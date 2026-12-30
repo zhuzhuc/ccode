@@ -129,6 +129,7 @@ def test_wrong_scroll_and_boundary(ctrl):
 
 def test_empty_controls_no_card(ctrl):
     ctrl.adapter.controls[101] = []
+    ctrl.adapter.ocr_image = lambda _: []
     phases = []
     reply, seen = drive(ctrl, request(provider="deepseek"), [], on_step=phases.append)
     assert "不支持图片" in reply and not seen and "approval" not in phases

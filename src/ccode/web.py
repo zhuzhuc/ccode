@@ -128,6 +128,8 @@ sandbox = SandboxManager(RUN_DIR)
 sandbox.initialize()
 from ccode.computer_use import ComputerUseController
 from ccode.computer_use.agent_loop import DesktopRun, private_message, intent as desktop_intent, planner_problem
+from ccode.computer_use.diagnostics import build_sanitized_diagnostic, build_status_diagnostic
+from ccode.computer_use.feedback import classify_computer_error
 from ccode.computer_use.worker_pool import ComputerWorkerPool
 computer_use = ComputerUseController(base_dir=RUN_DIR, sandbox=sandbox)
 computer_workers = ComputerWorkerPool(computer_use)
@@ -2980,13 +2982,18 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     else:
         reply = await run.run(kind)
     succeeded = run.status == "completed"
-    metrics = computer_use._session(cid).metrics
+    sess_obj = computer_use._session(cid)
+    metrics = sess_obj.metrics
     metrics["first_status_ms"] = first_status[0] if first_status else round((time.monotonic() - entered) * 1000)
     metrics["phase"] = steps[-1]["phase"] if steps else "preflight"
-    reasons = (("待确认", "pending"), ("核对结果", "pending"), ("额度", "quota"), ("关闭", "closed"),
-               ("权限", "permission"), ("授权", "permission"), ("连接", "offline"), ("模型", "model"),
-               ("手动接管", "handoff"), ("停止", "stopped"), ("暂停", "paused"))
-    metrics["category"] = "none" if succeeded else next((key for text, key in reasons if text in reply), "unknown")
+    cu_err = None if succeeded else _cu_error_payload(
+        reply,
+        state=sess_obj.state,
+        pending_action=bool(run.pending_action),
+        recovery_kind=str((run.recovery or {}).get("kind") or ""),
+    )
+    sess_obj.last_error = cu_err
+    metrics["category"] = "none" if succeeded else (cu_err["category"] if cu_err else "action_unconfirmed")
     detail_suffix = f" · 已验证 {len(run.completed)} 步" if run.completed else ""
     fail_label = "桌面任务已停止" if run.status == "cancelled" else "桌面任务未完成"
     if succeeded:
@@ -3014,6 +3021,8 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
     }
     if run.recovery:
         payload["computer_recovery"] = dict(run.recovery)
+    if cu_err:
+        payload["computer_error"] = cu_err
     return payload
 
 
@@ -4376,17 +4385,57 @@ class ComputerSessionControlRequest(BaseModel):
     reason: str = Field(default="", max_length=512)
 
 
+def _cu_error_payload(
+    message: str = "",
+    *,
+    state: str = "",
+    status_code: int | None = None,
+    permissions: dict[str, object] | None = None,
+    pending_action: bool = False,
+    recovery_kind: str = "",
+) -> dict[str, object] | None:
+    """CU-16: Canonical 5-category error classifier with single primary next_step recommendation."""
+    return classify_computer_error(
+        message,
+        state=state,
+        status_code=status_code,
+        permissions=permissions,
+        pending_action=pending_action,
+        recovery_kind=recovery_kind,
+    )
+
+
 @app.get("/api/computer/status")
-async def computer_status(conversation_id: str = "default") -> dict[str, object]:
-    status = await asyncio.to_thread(computer_use.status, conversation_id)
+async def computer_status(conversation_id: str = "default", recheck: int = 0) -> dict[str, object]:
+    status = await asyncio.to_thread(computer_use.status, conversation_id, force_recheck=bool(recheck))
     metrics = status["session"]["metrics"]
-    status["diagnostic"] = {
-        "version": CCODE_VERSION, "platform": sys.platform,
-        "phase": metrics.get("phase", "idle"), "category": metrics.get("category", "none"),
-        "duration_ms": {k: metrics[k] for k in ("queue_ms", "window_ms", "first_frame_ms", "first_status_ms",
-                                                 "model_ms", "verification_ms") if isinstance(metrics.get(k), int)},
-    }
+    if status.get("error") is None and metrics.get("category") not in {None, "", "none"}:
+        status["error"] = _cu_error_payload(
+            str(status["session"].get("pause_reason") or ""),
+            state=str(status["session"].get("state") or ""),
+            permissions=status.get("system_permissions"),
+        )
+    status["diagnostic"] = build_status_diagnostic(
+        version=CCODE_VERSION,
+        metrics=metrics,
+        platform_name=sys.platform,
+    )
     return status
+
+
+@app.get("/api/computer/diagnostic")
+async def computer_diagnostic(conversation_id: str = "default") -> dict[str, object]:
+    """CU-23: Strict-allowlist sanitized diagnostic report with zero secrets, screenshots, paths, or user text."""
+    status = await asyncio.to_thread(computer_use.status, conversation_id)
+    return build_sanitized_diagnostic(
+        version=CCODE_VERSION,
+        platform_name=sys.platform,
+        session=status.get("session"),
+        metrics=status.get("session", {}).get("metrics"),
+        permissions=status.get("system_permissions"),
+        timeline=status.get("timeline"),
+        error=status.get("error"),
+    )
 
 
 @app.get("/api/computer/apps")
@@ -5512,6 +5561,7 @@ async def windows_open_privacy(body: WinOpenPrivacyRequest) -> dict[str, object]
     if mod is None or not hasattr(mod, "open_privacy_settings"):
         raise HTTPException(400, "当前平台不支持系统隐私设置跳转")
     res = await asyncio.to_thread(mod.open_privacy_settings, body.pane)
+    computer_use.invalidate_permissions_cache()
     if not res.get("ok"):
         raise HTTPException(500, str(res.get("error") or "无法打开系统设置"))
     return res

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cursor_overlay;
+mod hud_overlay;
 mod server;
 mod shell_ext;
 mod startup;
@@ -28,7 +29,11 @@ use wry::{
 };
 
 use crate::cursor_overlay::{ClusterCursorItem, ClusterCursorOverlayManager};
-use crate::server::{upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot, UploadedFile};
+use crate::hud_overlay::{ComputerHudManager, ComputerHudPayload, HudAction};
+use crate::server::{
+    post_local_computer_action, upload_file_to_local, ServerManager, ServerPhase, ServerSnapshot,
+    UploadedFile,
+};
 use crate::shell_ext::{
     begin_window_drag, begin_window_resize, clamp_window_pos_to_monitor, force_redraw_window,
     get_client_physical_size, install_webview_hit_test_hook, is_autostart_enabled,
@@ -54,6 +59,7 @@ enum AppEvent {
     PageLoadFailed(String),
     UploadFinished(Result<UploadedFile, String>),
     Shell(ShellAction),
+    Hud(HudAction),
     SyncWebViewSurface { generation: u64, pulse: bool },
     RevealInitialWindow,
     CheckStartupExit,
@@ -235,6 +241,8 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     toggleFollowSystemTheme: () => post({{ type: 'toggleFollowSystemTheme' }}),
     toggleAutostart: () => post({{ type: 'toggleAutostart' }}),
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
+    hasNativeComputerHud: true,
+    updateComputerHud: (state) => post({{ type: 'computerHud', state: state || {{}} }}),
     hasNativeClusterCursors: true,
     updateClusterCursors: (cursors) => post({{ type: 'clusterCursors', cursors: Array.isArray(cursors) ? cursors : [] }}),
     quit: () => post({{ type: 'quitApp' }}),
@@ -661,6 +669,10 @@ fn main() {
     let mut page_attempt: u64 = 0;
     let mut page_error: Option<String> = None;
     let mut cluster_cursors = ClusterCursorOverlayManager::new();
+    let hud_proxy = proxy.clone();
+    let mut computer_hud = ComputerHudManager::new(move |action| {
+        let _ = hud_proxy.send_event(AppEvent::Hud(action));
+    });
     let surface_sync_gen = Arc::new(AtomicU64::new(0));
     let surface_sync_armed = Arc::new(AtomicBool::new(false));
     let mut latest_snapshot = server.snapshot();
@@ -796,6 +808,7 @@ fn main() {
                         }
                         _ => {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            computer_hud.shutdown();
                             cluster_cursors.shutdown();
                             shell_guard.cleanup();
                             server.stop();
@@ -804,6 +817,7 @@ fn main() {
                     }
                 } else {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    computer_hud.shutdown();
                     cluster_cursors.shutdown();
                     shell_guard.cleanup();
                     server.stop();
@@ -816,6 +830,7 @@ fn main() {
                 ..
             } => {
                 save_window_prefs(&window, server.data_dir(), &mut prefs);
+                computer_hud.shutdown();
                 cluster_cursors.shutdown();
                 shell_guard.cleanup();
                 server.stop();
@@ -823,6 +838,7 @@ fn main() {
             }
 
             Event::LoopDestroyed => {
+                computer_hud.shutdown();
                 cluster_cursors.shutdown();
                 shell_guard.cleanup();
                 server.stop();
@@ -916,6 +932,7 @@ fn main() {
                 }
                 ShellAction::QuitApp => {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    computer_hud.shutdown();
                     cluster_cursors.shutdown();
                     shell_guard.cleanup();
                     server.stop();
@@ -974,6 +991,124 @@ fn main() {
                             &surface_sync_armed,
                             force_recommit,
                         );
+                    }
+                }
+                ShellAction::EmergencyStop => {
+                    // CU-06: Fire backend emergency stop immediately even when another app has focus.
+                    cluster_cursors.shutdown();
+                    computer_hud.mark_emergency_stopped();
+                    if let Some(port) = latest_snapshot
+                        .active_url
+                        .as_deref()
+                        .and_then(extract_port_from_url)
+                    {
+                        let tok = latest_snapshot.auth_token.clone();
+                        thread::spawn(move || {
+                            let _ = post_local_computer_action(
+                                port,
+                                tok.as_deref(),
+                                "emergency-stop",
+                                "default",
+                                "Windows 系统级全局紧急停止热键触发",
+                            );
+                        });
+                    }
+                    if showing_workspace {
+                        let _ = webview.evaluate_script(
+                            "(function(){ window.ccodeRefreshComputerPanel?.(false); if (typeof toast === 'function') toast('已触发系统级全局紧急停止', 'err'); })();",
+                        );
+                    }
+                }
+            },
+
+            Event::UserEvent(AppEvent::Hud(action)) => match action {
+                HudAction::ReturnToChat => {
+                    window.set_visible(true);
+                    restore_and_focus_window(hwnd);
+                    let _ = webview.focus();
+                    if showing_workspace {
+                        let _ = webview.evaluate_script(
+                            "document.getElementById('userInput')?.focus();",
+                        );
+                    }
+                }
+                HudAction::TogglePause {
+                    conversation_id,
+                    resume,
+                } => {
+                    if let Some(port) = latest_snapshot
+                        .active_url
+                        .as_deref()
+                        .and_then(extract_port_from_url)
+                    {
+                        let tok = latest_snapshot.auth_token.clone();
+                        let ep = if resume { "resume" } else { "pause" };
+                        thread::spawn(move || {
+                            let _ = post_local_computer_action(
+                                port,
+                                tok.as_deref(),
+                                ep,
+                                &conversation_id,
+                                "悬浮 HUD 按钮操作",
+                            );
+                        });
+                    }
+                    if showing_workspace {
+                        let _ = webview.evaluate_script("window.ccodeRefreshComputerPanel?.(false);");
+                    }
+                }
+                HudAction::Takeover { conversation_id } => {
+                    if let Some(port) = latest_snapshot
+                        .active_url
+                        .as_deref()
+                        .and_then(extract_port_from_url)
+                    {
+                        let tok = latest_snapshot.auth_token.clone();
+                        thread::spawn(move || {
+                            let _ = post_local_computer_action(
+                                port,
+                                tok.as_deref(),
+                                "takeover",
+                                &conversation_id,
+                                "悬浮 HUD 手动接管",
+                            );
+                        });
+                    }
+                    if showing_workspace {
+                        let _ = webview.evaluate_script("window.ccodeRefreshComputerPanel?.(false);");
+                    }
+                }
+                HudAction::Stop {
+                    conversation_id,
+                    reset_emergency,
+                } => {
+                    if !reset_emergency {
+                        cluster_cursors.shutdown();
+                        computer_hud.shutdown();
+                    }
+                    if let Some(port) = latest_snapshot
+                        .active_url
+                        .as_deref()
+                        .and_then(extract_port_from_url)
+                    {
+                        let tok = latest_snapshot.auth_token.clone();
+                        let ep = if reset_emergency {
+                            "emergency-stop/reset"
+                        } else {
+                            "stop"
+                        };
+                        thread::spawn(move || {
+                            let _ = post_local_computer_action(
+                                port,
+                                tok.as_deref(),
+                                ep,
+                                &conversation_id,
+                                "悬浮 HUD 停止任务",
+                            );
+                        });
+                    }
+                    if showing_workspace {
+                        let _ = webview.evaluate_script("window.ccodeRefreshComputerPanel?.(false);");
                     }
                 }
             },
@@ -1470,6 +1605,15 @@ fn main() {
                         );
                         let _ = webview.evaluate_script(&js);
                     }
+                    "computerHud" => {
+                        if let Some(payload) = msg
+                            .get("state")
+                            .cloned()
+                            .and_then(|v| serde_json::from_value::<ComputerHudPayload>(v).ok())
+                        {
+                            computer_hud.update(&payload);
+                        }
+                    }
                     "clusterCursors" => {
                         let items: Vec<ClusterCursorItem> = msg
                             .get("cursors")
@@ -1480,6 +1624,7 @@ fn main() {
                     }
                     "quitApp" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
+                        computer_hud.shutdown();
                         cluster_cursors.shutdown();
                         shell_guard.cleanup();
                         server.stop();

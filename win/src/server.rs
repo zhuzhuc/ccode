@@ -1423,6 +1423,53 @@ pub fn upload_file_to_local(
     })
 }
 
+pub fn post_local_computer_action(
+    port: u16,
+    auth_token: Option<&str>,
+    endpoint: &str,
+    conversation_id: &str,
+    reason: &str,
+) -> Result<String, String> {
+    let payload = serde_json::json!({
+        "conversation_id": if conversation_id.is_empty() { "default" } else { conversation_id },
+        "reason": reason,
+    })
+    .to_string();
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|e| format!("无法连接本地服务: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let auth_hdr = match auth_token.filter(|t| !t.is_empty()) {
+        Some(tok) => format!("X-CCode-Token: {tok}\r\n"),
+        None => String::new(),
+    };
+    let clean_ep = endpoint.trim_start_matches('/');
+    let req = format!(
+        "POST /api/computer/{clean_ep} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("发送请求失败: {e}"))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("读取响应失败: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "响应格式无效".to_string())?;
+    if !head.lines().next().unwrap_or("").contains(" 200 ") {
+        return Err(format!("后端返回错误: {}", head.lines().next().unwrap_or("")));
+    }
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        Ok(decode_chunked(body))
+    } else {
+        Ok(body.to_string())
+    }
+}
+
 fn decode_chunked(body: &str) -> String {
     let mut out = String::new();
     let mut rest = body;

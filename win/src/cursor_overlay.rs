@@ -11,10 +11,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::Once;
 
 use serde::Deserialize;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_SEMIBOLD,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -109,7 +112,10 @@ impl ClusterCursorOverlayManager {
             };
 
             if needs_redraw {
-                let bgra = render_cursor_badge_bgra(OVERLAY_W, OVERLAY_H, rgb, &badge_text, clicking);
+                let mut bgra = render_cursor_badge_bgra(OVERLAY_W, OVERLAY_H, rgb, &badge_text, clicking);
+                if !badge_text.is_ascii() {
+                    composite_unicode_label_into_bgra(&mut bgra, OVERLAY_W, OVERLAY_H, &badge_text);
+                }
                 apply_layered_surface(hwnd, pos_x, pos_y, OVERLAY_W, OVERLAY_H, &bgra);
             } else {
                 unsafe {
@@ -306,16 +312,120 @@ pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
     (0x3B, 0x82, 0xF6)
 }
 
-fn compact_badge_text(label: &str, ordinal: usize) -> String {
-    let ascii: String = label
+pub fn compact_badge_text(label: &str, ordinal: usize) -> String {
+    let cleaned: String = label
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '#' | '-' | '_' | ' ' | '.'))
+        .filter(|c| !c.is_control())
         .collect();
-    let trimmed = ascii.trim();
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         format!("C#{ordinal}")
     } else {
-        trimmed.chars().take(16).collect()
+        // Respect visual column width so CJK characters fit cleanly inside the capsule pill
+        let mut out = String::new();
+        let mut units = 0usize;
+        for ch in trimmed.chars() {
+            let w = if ch.is_ascii() { 1 } else { 2 };
+            if units + w > 16 {
+                break;
+            }
+            out.push(ch);
+            units += w;
+        }
+        if out.trim().is_empty() {
+            format!("C#{ordinal}")
+        } else {
+            out
+        }
+    }
+}
+
+fn composite_unicode_label_into_bgra(bgra: &mut [u8], w: i32, h: i32, text: &str) {
+    if bgra.len() < (w * h * 4) as usize || text.is_empty() {
+        return;
+    }
+    unsafe {
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [std::mem::zeroed(); 1],
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if !dib.is_null() && !bits.is_null() {
+            std::ptr::write_bytes(bits as *mut u8, 0, (w * h * 4) as usize);
+            let old_bmp = SelectObject(mem_dc, dib as _);
+            let face = to_wide("Microsoft YaHei UI");
+            let font = CreateFontW(
+                -12,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                4, // ANTIALIASED_QUALITY
+                (DEFAULT_PITCH | FF_SWISS) as u32,
+                face.as_ptr(),
+            );
+            let old_font = SelectObject(mem_dc, font as _);
+            SetBkMode(mem_dc, TRANSPARENT as i32);
+            SetTextColor(mem_dc, 0x00FF_FFFF);
+            let mut wide = to_wide(text);
+            let mut rc = RECT {
+                left: 30,
+                top: 7,
+                right: w - 8,
+                bottom: 27,
+            };
+            DrawTextW(
+                mem_dc,
+                wide.as_mut_ptr(),
+                (wide.len().saturating_sub(1)) as i32,
+                &mut rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let mask_slice = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            for py in 7..27.min(h) {
+                for px in 28..(w - 6) {
+                    let idx = ((py * w + px) * 4) as usize;
+                    let luma = mask_slice[idx].max(mask_slice[idx + 1]).max(mask_slice[idx + 2]);
+                    if luma > 0 {
+                        blend_pixel(bgra, w, h, px, py, 255, 255, 255, luma);
+                    }
+                }
+            }
+            SelectObject(mem_dc, old_font);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(font as _);
+            DeleteObject(dib as _);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
     }
 }
 
@@ -379,8 +489,12 @@ pub fn render_cursor_badge_bgra(
     let pill_x0 = 22;
     let pill_y0 = 7;
     let pill_h = 20;
-    let char_count = text.chars().count().clamp(2, 16) as i32;
-    let pill_w = (char_count * 6 + 16).min(w - pill_x0 - 4);
+    let visual_units: i32 = text
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum::<i32>()
+        .clamp(2, 16);
+    let pill_w = (visual_units * 6 + 18).min(w - pill_x0 - 4);
     let radius = pill_h as f32 / 2.0;
 
     for py in pill_y0..(pill_y0 + pill_h) {
@@ -400,15 +514,17 @@ pub fn render_cursor_badge_bgra(
         }
     }
 
-    // 4. Compact crisp white 5x7 ASCII glyph text inside the pill
-    let mut cx = pill_x0 + 8;
-    let cy = pill_y0 + 7;
-    for ch in text.chars().take(16) {
-        if cx + 5 >= pill_x0 + pill_w - 4 {
-            break;
+    // 4. Compact crisp white 5x7 ASCII glyph text inside the pill (non-ASCII labels are composited via GDI DrawTextW)
+    if text.is_ascii() {
+        let mut cx = pill_x0 + 8;
+        let cy = pill_y0 + 7;
+        for ch in text.chars().take(16) {
+            if cx + 5 >= pill_x0 + pill_w - 4 {
+                break;
+            }
+            draw_glyph_5x7(&mut buf, w, h, cx, cy, ch);
+            cx += 6;
         }
-        draw_glyph_5x7(&mut buf, w, h, cx, cy, ch);
-        cx += 6;
     }
 
     buf
@@ -490,5 +606,17 @@ mod tests {
         // Arrow tip at (4, 4) is opaque white
         let tip = (4 * OVERLAY_W + 4) as usize * 4;
         assert_eq!(buf[tip + 3], 255);
+    }
+
+    #[test]
+    fn preserves_cjk_unicode_labels_with_safe_fallback() {
+        assert_eq!(compact_badge_text("记事本", 1), "记事本");
+        assert_eq!(compact_badge_text("微信 #2", 2), "微信 #2");
+        assert_eq!(compact_badge_text("   \n\t  ", 3), "C#3");
+        // Long Chinese title truncates safely by visual width without stripping CJK
+        let long = compact_badge_text("企业微信会议日程窗口标题很长", 4);
+        assert!(!long.is_empty() && long.starts_with("企业微信"));
+        let buf = render_cursor_badge_bgra(OVERLAY_W, OVERLAY_H, (0x10, 0xB9, 0x81), "记事本", false);
+        assert_eq!(buf.len(), (OVERLAY_W * OVERLAY_H * 4) as usize);
     }
 }

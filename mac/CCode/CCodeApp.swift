@@ -32,6 +32,26 @@ struct CCodeApp: App {
                 .onAppear {
                     let open = openWindow
                     desktopServices.showMainWindow = { open(id: "main") }
+                    let srv = server
+                    desktopServices.onEmergencyStop = {
+                        Task { @MainActor in
+                            let baseURL: URL?
+                            if case .running(let url) = srv.phase {
+                                var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                                comps?.path = ""
+                                comps?.query = nil
+                                comps?.fragment = nil
+                                baseURL = comps?.url
+                            } else {
+                                baseURL = nil
+                            }
+                            ComputerHudPanelController.shared.triggerGlobalEmergencyStop(
+                                serverOrigin: baseURL,
+                                authToken: WebViewHub.shared.authToken,
+                                reason: "macOS 系统级全局紧急停止热键 (⌃⌥⇧Esc) 触发"
+                            )
+                        }
+                    }
                     wireNativeBridge(open: open)
                     if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
                        let icon = NSImage(contentsOf: url) { NSApp.applicationIconImage = icon }
@@ -408,13 +428,16 @@ struct CCodeApp: App {
 @MainActor
 final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     var showMainWindow: (() -> Void)?
+    var onEmergencyStop: (() -> Void)?
     weak var backgroundWindow: NSWindow?
     @Published private(set) var hotKeyEnabled = false
     @Published private(set) var hotKeyError: String?
     private var hotKey: EventHotKeyRef?
+    private var emergencyStopHotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private let hotKeyPreference = "ccode_global_hotkey"
     private static let hotKeyID = EventHotKeyID(signature: 0x43434F44, id: 1)
+    private static let emergencyStopHotKeyID = EventHotKeyID(signature: 0x43434F44, id: 2)
 
     private var themeObserver: NSObjectProtocol?
 
@@ -424,6 +447,7 @@ final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotification
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        installEmergencyStopHotKey()
         if UserDefaults.standard.bool(forKey: hotKeyPreference) { setHotKeyEnabled(true) }
         themeObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
@@ -441,7 +465,7 @@ final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotification
             DistributedNotificationCenter.default().removeObserver(themeObserver)
             self.themeObserver = nil
         }
-        removeHotKey()
+        removeAllHotKeys()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -505,14 +529,8 @@ final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotification
         [.banner, .list]
     }
 
-    func setHotKeyEnabled(_ enabled: Bool) {
-        hotKeyError = nil
-        guard enabled else {
-            removeHotKey()
-            UserDefaults.standard.removeObject(forKey: hotKeyPreference)
-            return
-        }
-        guard hotKey == nil else { return }
+    private func ensureHotKeyEventHandlerInstalled() -> Bool {
+        if hotKeyHandler != nil { return true }
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let target = GetApplicationEventTarget()
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -521,15 +539,51 @@ final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotification
             var pressedID = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
                 EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &pressedID)
-            guard status == noErr, pressedID.signature == DesktopServices.hotKeyID.signature,
-                  pressedID.id == DesktopServices.hotKeyID.id else { return OSStatus(eventNotHandledErr) }
-            let services = Unmanaged<DesktopServices>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async {
-                services.presentMainWindow()
+            guard status == noErr, pressedID.signature == DesktopServices.hotKeyID.signature else {
+                return OSStatus(eventNotHandledErr)
             }
-            return noErr
+            let services = Unmanaged<DesktopServices>.fromOpaque(context).takeUnretainedValue()
+            if pressedID.id == DesktopServices.hotKeyID.id {
+                DispatchQueue.main.async {
+                    services.presentMainWindow()
+                }
+                return noErr
+            }
+            if pressedID.id == DesktopServices.emergencyStopHotKeyID.id {
+                DispatchQueue.main.async {
+                    services.onEmergencyStop?()
+                }
+                return noErr
+            }
+            return OSStatus(eventNotHandledErr)
         }, 1, &pressed, context, &hotKeyHandler)
-        if installed == noErr,
+        return installed == noErr
+    }
+
+    /// CU-06: Always-active global emergency stop hotkey (⌃⌥⇧Esc) usable even when ccode is unfocused.
+    private func installEmergencyStopHotKey() {
+        guard emergencyStopHotKey == nil, ensureHotKeyEventHandlerInstalled() else { return }
+        let target = GetApplicationEventTarget()
+        _ = RegisterEventHotKey(
+            UInt32(kVK_Escape),
+            UInt32(controlKey | optionKey | shiftKey),
+            Self.emergencyStopHotKeyID,
+            target,
+            0,
+            &emergencyStopHotKey
+        )
+    }
+
+    func setHotKeyEnabled(_ enabled: Bool) {
+        hotKeyError = nil
+        guard enabled else {
+            removeHotKey()
+            UserDefaults.standard.removeObject(forKey: hotKeyPreference)
+            return
+        }
+        guard hotKey == nil else { return }
+        let target = GetApplicationEventTarget()
+        if ensureHotKeyEventHandlerInstalled(),
            RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey | optionKey), Self.hotKeyID,
                                target, 0, &hotKey) == noErr {
             hotKeyEnabled = true
@@ -542,8 +596,20 @@ final class DesktopServices: NSObject, NSApplicationDelegate, UNUserNotification
 
     private func removeHotKey() {
         if let hotKey { UnregisterEventHotKey(hotKey) }
+        hotKey = nil
+        hotKeyEnabled = false
+        if emergencyStopHotKey == nil, let hotKeyHandler {
+            RemoveEventHandler(hotKeyHandler)
+            self.hotKeyHandler = nil
+        }
+    }
+
+    private func removeAllHotKeys() {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let emergencyStopHotKey { UnregisterEventHotKey(emergencyStopHotKey) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         hotKey = nil
+        emergencyStopHotKey = nil
         hotKeyHandler = nil
         hotKeyEnabled = false
     }
