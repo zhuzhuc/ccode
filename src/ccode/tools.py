@@ -325,6 +325,21 @@ class Action(BaseModel):
     page_size: str | None = None
     append_to_existing: bool = False
     metadata: dict[str, str] | None = None
+    paths: list[str] | None = None
+    mode: str | None = None
+    focus: str | None = None
+    max_chars_per_doc: int | None = None
+    expected_rows: dict[str, int] | None = None
+    overwrite: bool = False
+    dry_run: bool = False
+    ranges: list[str] | None = None
+    chunk_size: int | None = None
+    lang: str | None = None
+    output_format: str | None = None
+    encoding: str | None = None
+    line_ending: str | None = None
+    delimiter: str | None = None
+    format: str | None = None
     # Background terminal, Subagents & Built-in Browser arguments
     daemon: bool = False
     subagent_type: str | None = None
@@ -369,13 +384,21 @@ PROJECT_TOOL_ARGS = {
     'host_info': (set(), set()),
     'mac_system_info': (set(), set()),
     'win_system_info': (set(), set()),
-    'office_word_create': ({'path', 'title', 'subtitle', 'content', 'sections', 'header', 'footer', 'also_pdf'}, {'path'}),
-    'office_word_edit': ({'path', 'output_path', 'operations'}, {'path', 'operations'}),
-    'office_excel_create': ({'path', 'title', 'headers', 'rows', 'sheets', 'append_to_existing'}, {'path'}),
-    'office_ppt_create': ({'path', 'title', 'subtitle', 'slides', 'theme'}, {'path', 'slides'}),
-    'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size'}, {'path'}),
-    'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata'}, {'operation'}),
+    'office_word_create': ({'path', 'title', 'subtitle', 'content', 'sections', 'header', 'footer', 'also_pdf', 'overwrite'}, {'path'}),
+    'office_word_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run'}, {'path', 'operations'}),
+    'office_excel_create': ({'path', 'title', 'headers', 'rows', 'sheets', 'append_to_existing', 'overwrite', 'expected_rows'}, {'path'}),
+    'office_excel_analyze': ({'path', 'sheet', 'expected_rows'}, {'path'}),
+    'office_excel_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run', 'expected_rows'}, {'path', 'operations'}),
+    'office_ppt_create': ({'path', 'title', 'subtitle', 'slides', 'theme', 'overwrite'}, {'path', 'slides'}),
+    'office_ppt_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run'}, {'path', 'operations'}),
+    'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size', 'overwrite'}, {'path'}),
+    'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'ranges', 'chunk_size', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata', 'overwrite', 'dry_run'}, {'operation'}),
     'office_read': ({'path', 'page', 'sheet'}, {'path'}),
+    'office_batch_compare': ({'paths', 'mode', 'focus', 'max_chars_per_doc'}, {'paths'}),
+    'office_batch_ocr': ({'paths', 'pages', 'lang', 'output_format', 'output_path', 'overwrite'}, {'paths'}),
+    'office_text_export': ({'path', 'content', 'output_path', 'encoding', 'line_ending', 'delimiter', 'overwrite', 'dry_run'}, set()),
+    'office_image_edit': ({'path', 'output_path', 'output_format', 'operations', 'overwrite', 'dry_run'}, {'operations'}),
+    'office_preview_diff': ({'path', 'format', 'operation', 'operations', 'output_path', 'overwrite', 'input_paths', 'pages', 'ranges', 'chunk_size', 'text', 'new_text', 'angle', 'page', 'metadata', 'content', 'encoding', 'line_ending', 'delimiter', 'output_format'}, set()),
     # Subagents (isolated child agents)
     'invoke_subagent': ({'subagent_type', 'role', 'prompt', 'workspace', 'wait', 'timeout'}, {'subagent_type', 'prompt'}),
     'subagent_status': ({'subagent_id'}, set()),
@@ -1105,6 +1128,30 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def _office_read(self, action: Action) -> ToolResult:
         return self._office_tool(action)
 
+    def _office_excel_analyze(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_excel_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_ppt_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_compare(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_ocr(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_text_export(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_image_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_preview_diff(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
     async def execute(self, action: Action) -> ToolResult:
         from ccode.subagents.control import checkpoint
         await checkpoint(before_action=True)
@@ -1198,10 +1245,18 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "office_word_create": self._office_tool,
             "office_word_edit": self._office_tool,
             "office_excel_create": self._office_tool,
+            "office_excel_analyze": self._office_tool,
+            "office_excel_edit": self._office_tool,
             "office_ppt_create": self._office_tool,
+            "office_ppt_edit": self._office_tool,
             "office_pdf_create": self._office_tool,
             "office_pdf_edit": self._office_tool,
             "office_read": self._office_tool,
+            "office_batch_compare": self._office_tool,
+            "office_batch_ocr": self._office_tool,
+            "office_text_export": self._office_tool,
+            "office_image_edit": self._office_tool,
+            "office_preview_diff": self._office_tool,
             "invoke_subagent": self._invoke_subagent,
             "subagent_status": self._subagent_status,
             "send_subagent_message": self._send_subagent_message,
