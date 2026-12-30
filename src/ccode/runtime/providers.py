@@ -554,7 +554,21 @@ class UsageManager:
                     cached_tokens=cached_tokens,
                     duration_ms=duration_ms,
                     conversation_id=conversation_id,
+                    estimated=bool(estimated),
                 )
+            except TypeError:
+                try:
+                    self._tracker.record(
+                        provider=provider,
+                        model=model,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=cached_tokens,
+                        duration_ms=duration_ms,
+                        conversation_id=conversation_id,
+                    )
+                except Exception:
+                    pass
             except Exception:
                 pass
         sample = {

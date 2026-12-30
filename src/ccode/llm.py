@@ -770,7 +770,7 @@ class OllamaProvider(LLMProvider):
                 return list(cached[1])
         installed: list[dict[str, Any]] = []
         running: set[str] = set()
-        from ccode.context_policy import record_limit
+        from ccode.context_policy import record_capabilities, record_limit, routing_capabilities
         vision_map: dict[str, bool] = {}
         limits = {}
         async with client_session(self.base_url, timeout=8) as client:
@@ -790,18 +790,23 @@ class OllamaProvider(LLMProvider):
                 running = {m.get("name") for m in ps_res.json().get("models", []) if m.get("name")}
                 for row in ps_res.json().get("models", []):
                     name = row.get("name")
-                    limits[name] = record_limit("ollama", name, row, "ollama/ps", self.base_url)
+                    if name:
+                        limits[name] = record_limit("ollama", name, row, "ollama/ps", self.base_url)
 
-            # Probe Ollama /api/show capabilities (cached) so UI & backend know true vision support
+            # Probe Ollama /api/show capabilities (prioritizing active/running models; never skip just because /api/ps set limits)
+            all_names = [str(item.get("name") or "") for item in installed if item.get("name")]
+            cached_caps = routing_capabilities("ollama", all_names, self.base_url)
+            prioritized = sorted(
+                all_names,
+                key=lambda n: (n != self.model, n not in running, n),
+            )
             to_probe: list[str] = []
-            for item in installed:
-                mname = str(item.get("name") or "")
-                if not mname:
-                    continue
+            for mname in prioritized:
                 known = get_ollama_vision_capability(mname)
                 if known is not None:
                     vision_map[mname] = known
-                if len(to_probe) < 12 and (known is None or not limits.get(mname)):
+                missing_caps = mname not in cached_caps
+                if len(to_probe) < 32 and (known is None or not limits.get(mname) or missing_caps):
                     to_probe.append(mname)
 
             async def _probe_one(model_name: str) -> tuple[str, bool | None]:
@@ -811,12 +816,16 @@ class OllamaProvider(LLMProvider):
                         body = resp.json() or {}
                         if not limits.get(model_name):
                             limits[model_name] = record_limit("ollama", model_name, body, "ollama/show", self.base_url)
+                        else:
+                            # Keep runtime /api/ps context_length while still caching /api/show capabilities.
+                            record_capabilities("ollama", model_name, body, self.base_url)
                         caps = body.get("capabilities")
                         if isinstance(caps, list):
                             return model_name, any(str(c).lower() == "vision" for c in caps)
                         details = body.get("details") or {}
                         fams = [str(f).lower() for f in (details.get("families") or [])]
                         if any("clip" in f or "mllama" in f or "vl" in f or "vision" in f for f in fams):
+                            record_capabilities("ollama", model_name, {"supports_vision": True}, self.base_url)
                             return model_name, True
                 except Exception:
                     pass

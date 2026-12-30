@@ -264,16 +264,19 @@ def _progress_add(cid: str, step: dict) -> None:
     entry["steps"].append(step)
     entry["ts"] = time.time()
     sink = _runtime_stream_sink
-    if sink is not None and cid and sink.active_state(cid) is not None:
+    if sink is not None and cid:
         try:
-            if step.get("type") in {"think", "reasoning"}:
-                sink.emit_reasoning(
-                    cid,
-                    str(step.get("output") or step.get("summary") or ""),
-                    key=str(step.get("id") or "thought"),
-                )
-            else:
-                sink.emit_step(cid, step)
+            if step.get("type") == "context" and hasattr(sink, "emit_context"):
+                sink.emit_context(cid, step)
+            elif sink.active_state(cid) is not None:
+                if step.get("type") in {"think", "reasoning"}:
+                    sink.emit_reasoning(
+                        cid,
+                        str(step.get("output") or step.get("summary") or ""),
+                        key=str(step.get("id") or "thought"),
+                    )
+                else:
+                    sink.emit_step(cid, step)
         except Exception:
             pass
     _notify_progress(cid)

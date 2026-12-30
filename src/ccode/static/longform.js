@@ -400,10 +400,25 @@
     return allowed ? 'text' : 'private';
   }
 
+  function contextRequest(url, method = 'POST', fields = {}) {
+    const headers = { ...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {}) };
+    const opts = { method, headers };
+    if (method !== 'GET' && method !== 'DELETE') {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify({ ...target(), ...fields });
+    }
+    return apiJson(url, opts);
+  }
+
   function postContext(url, fields = {}) {
-    return apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json',
-      ...(typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {}) },
-      body: JSON.stringify({ ...target(), ...fields }) });
+    return contextRequest(url, 'POST', fields);
+  }
+
+  function contextQuery() {
+    const t = target();
+    const params = new URLSearchParams({ provider: t.provider || '', model: t.model || '' });
+    if (t.ollama_url) params.set('ollama_url', t.ollama_url);
+    return params.toString();
   }
 
   function renderMemoryPop(pop, data) {
@@ -429,6 +444,9 @@
         ' Full records stay local. The model receives an excerpt.';
     }
     const stats = zh ? '共 ' + data.total + ' 条 · 已压缩 ' + data.covers + ' 条' : data.total + ' messages · ' + data.covers + ' compacted';
+    const noteItems = Array.isArray(data.preferences?.note_items)
+      ? data.preferences.note_items
+      : (Array.isArray(data.preferences?.notes) ? data.preferences.notes.map((text, idx) => ({ id: 'legacy-' + idx, text })) : []);
     pop.innerHTML =
       '<div class="mem-head">' + ICON_MEMORY + '<strong>' + (zh ? '上下文与记忆' : 'Context and memory') + '</strong><span class="mem-stats">' + esc(stats) + '</span></div>' +
       '<div class="mem-preview">' + esc(getModel() + ' · ' + capacity) + '<br>' + esc(range) +
@@ -437,11 +455,17 @@
       '<div class="mem-actions">' +
         '<button type="button" class="mem-act-btn is-primary" id="memCompactBtn"' + (canCompact ? '' : ' disabled') + '>' + (zh ? '确认压缩' : 'Confirm compaction') + '</button>' +
         '<button type="button" class="mem-act-btn" id="memCopyBtn"' + (data.summary ? '' : ' disabled') + '>' + (zh ? '复制摘要' : 'Copy summary') + '</button>' +
+        '<button type="button" class="mem-act-btn" id="memClearBtn"' + (data.summary ? '' : ' disabled') + '>' + (zh ? '清除摘要' : 'Clear summary') + '</button>' +
       '</div>' +
       '<div class="mem-options">' +
       '<label><input id="memShare" type="checkbox">' + (zh ? '仅下一条共享本对话其他模型的用户和助手文字' : 'Share user and assistant text from other models on the next turn only') + '</label>' +
       '<small>' + (zh ? '默认隔离其他模型和来源未知的旧记录。历史附件、工具记录及仅本机消息不共享。' : 'Other models and legacy history are private by default. No past attachments, tools or local-only messages.') + '</small>' +
       '<label><input id="memEnabled" type="checkbox">' + (zh ? '允许当前模型和账号跨对话使用以下长期记忆' : 'Use these notes across chats for this model and profile') + '</label>' +
+      '<div class="mem-note-add">' +
+        '<input id="memNoteAddInput" type="text" maxlength="400" placeholder="' + (zh ? '新增一条长期记忆…' : 'Add a long-term memory note…') + '">' +
+        '<button type="button" class="mem-act-btn" id="memNoteAddBtn">' + (zh ? '新增' : 'Add') + '</button>' +
+      '</div>' +
+      '<ul class="mem-note-list" id="memNoteList"></ul>' +
       '<textarea id="memNotes" maxlength="4000" rows="3" aria-label="Memory" placeholder="' + (zh ? '每行一条，删除对应行后保存。关闭后停止发送。' : 'One note per line. Remove a line and save to delete.') + '"></textarea>' +
       '<label>' + (zh ? '未上报时的窗口上限' : 'Fallback window') + '<input id="memTokens" type="number" min="512" max="100000000" placeholder="tokens"></label>' +
       '<button class="mem-act-btn" type="button" id="memSave">' + (zh ? '保存设置' : 'Save settings') + '</button></div>';
@@ -452,9 +476,85 @@
     const enabled = pop.querySelector('#memEnabled');
     const notes = pop.querySelector('#memNotes');
     const tokens = pop.querySelector('#memTokens');
+    const noteList = pop.querySelector('#memNoteList');
+    const noteAddInput = pop.querySelector('#memNoteAddInput');
+    const noteAddBtn = pop.querySelector('#memNoteAddBtn');
     enabled.checked = data.preferences.enabled;
     notes.value = data.preferences.notes.join('\n');
     tokens.value = data.preferences.window_tokens || '';
+
+    const renderNoteItems = items => {
+      if (!noteList) return;
+      noteList.replaceChildren();
+      for (const item of items) {
+        const li = document.createElement('li');
+        li.className = 'mem-note-item';
+        li.dataset.noteId = item.id;
+        const txt = document.createElement('span');
+        txt.className = 'mem-note-text';
+        txt.textContent = item.text;
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'mem-note-edit';
+        editBtn.dataset.noteEdit = item.id;
+        editBtn.textContent = zh ? '编辑' : 'Edit';
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'mem-note-del';
+        delBtn.dataset.noteDel = item.id;
+        delBtn.textContent = zh ? '删除' : 'Delete';
+
+        editBtn.onclick = async () => {
+          if (key !== scopeKey(conversationId)) return togglePop(true);
+          const next = typeof prompt === 'function' ? prompt(zh ? '修改长期记忆条目' : 'Edit memory note', item.text) : null;
+          if (next == null || !next.trim() || next.trim() === item.text) return;
+          try {
+            const updated = await contextRequest('/api/context/memory/notes/' + encodeURIComponent(item.id), 'PATCH', { text: next.trim() });
+            if (key === scopeKey(conversationId)) {
+              data.preferences = { ...data.preferences, ...updated };
+              notes.value = (updated.notes || []).join('\n');
+              renderNoteItems(updated.note_items || []);
+              toast(zh ? '已更新记忆条目' : 'Memory note updated', 'ok');
+            }
+          } catch (e) { toast(e.message, 'err'); }
+        };
+        delBtn.onclick = async () => {
+          if (key !== scopeKey(conversationId)) return togglePop(true);
+          try {
+            const updated = await contextRequest('/api/context/memory/notes/' + encodeURIComponent(item.id) + '?' + contextQuery(), 'DELETE');
+            if (key === scopeKey(conversationId)) {
+              data.preferences = { ...data.preferences, ...updated };
+              notes.value = (updated.notes || []).join('\n');
+              renderNoteItems(updated.note_items || []);
+              toast(zh ? '已删除记忆条目' : 'Memory note deleted', 'ok');
+            }
+          } catch (e) { toast(e.message, 'err'); }
+        };
+        li.append(txt, editBtn, delBtn);
+        noteList.append(li);
+      }
+      noteList.hidden = !items.length;
+    };
+    renderNoteItems(noteItems);
+
+    const addSingleNote = async () => {
+      if (key !== scopeKey(conversationId)) return togglePop(true);
+      const val = (noteAddInput?.value || '').trim();
+      if (!val) return;
+      try {
+        const updated = await postContext('/api/context/memory/notes', { text: val });
+        if (key === scopeKey(conversationId)) {
+          noteAddInput.value = '';
+          data.preferences = { ...data.preferences, ...updated };
+          notes.value = (updated.notes || []).join('\n');
+          renderNoteItems(updated.note_items || []);
+          toast(zh ? '已添加长期记忆' : 'Memory note added', 'ok');
+        }
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    if (noteAddBtn) noteAddBtn.onclick = addSingleNote;
+    noteAddInput?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addSingleNote(); } });
+
     pop.querySelector('#memSave').onclick = async () => {
       if (key !== scopeKey(conversationId)) return togglePop(true);
       if (!tokens.reportValidity()) return;
@@ -483,6 +583,16 @@
         toast(err.message, 'err');
       }
     };
+    pop.querySelector('#memClearBtn')?.addEventListener('click', async () => {
+      if (!data.summary || key !== scopeKey(conversationId)) return;
+      try {
+        await contextRequest('/api/chat/' + encodeURIComponent(conversationId) + '/memory', 'DELETE');
+        if (key === scopeKey(conversationId)) {
+          toast(zh ? '已清除压缩摘要，原文保留' : 'Summary cleared. Originals preserved.', 'ok');
+          if (!pop.hidden) await togglePop(true);
+        }
+      } catch (err) { toast(err.message, 'err'); }
+    });
     pop.querySelector('#memCopyBtn')?.addEventListener('click', async () => {
       if (!data.summary) return;
       try {
@@ -519,7 +629,9 @@
     const cid = typeof conversationId === 'string' ? conversationId : null;
     if (!cid || !(chatHistory || []).length) { setMemory(null); return; }
     try {
-      const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/memory');
+      const qs = contextQuery();
+      const hdrs = typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {};
+      const r = await fetch('/api/chat/' + encodeURIComponent(cid) + '/memory' + (qs ? '?' + qs : ''), { headers: hdrs });
       if (!r.ok || seq !== refreshSeq || cid !== conversationId) return;
       const status = await r.json();
       if (seq === refreshSeq && cid === conversationId) setMemory(status);

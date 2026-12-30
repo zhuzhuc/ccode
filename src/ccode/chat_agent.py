@@ -580,6 +580,9 @@ Only reply in plain text without tools for pure greetings, casual conversation, 
         elif request.file_id and not getattr(request, "_media_note", ""):
             attached = files.get(request.file_id)
             if attached:
+                if getattr(attached, "file_path", None):
+                    from ccode.context_policy import remember_file
+                    remember_file(attached.file_path)
                 base_system_prompt += (
                     f"\nUser selected uploaded file: {attached.filename!r}; file_id={attached.id}; "
                     f"type={attached.file_type}; local_path={str(attached.file_path)!r}. "

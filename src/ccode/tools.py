@@ -326,6 +326,7 @@ class Action(BaseModel):
     subagent_type: str | None = None
     subagent_id: str | None = None
     role: str | None = None
+    model: str | None = None
     prompt: str | None = None
     workspace: str | None = None
     wait: bool = True
@@ -3894,10 +3895,13 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             data = target.read_bytes()
         except Exception as exc:
             return ToolResult(ok=False, output=f"Cannot read {target}: {exc}", metadata={})
+        from ccode.context_policy import remember_file
+        digest = hashlib.sha256(data).hexdigest()
+        remember_file(target, digest)
         if b"\x00" in data[:4096]:
             return ToolResult(ok=True,
                               output=f"[binary file] {target} — {len(data)} bytes, "
-                                     f"sha256={hashlib.sha256(data).hexdigest()}",
+                                     f"sha256={digest}",
                               metadata={"binary": True, "size": len(data)})
         text = data.decode("utf-8", "replace")
         preview = text[:20000]
@@ -3978,11 +3982,18 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             return ToolResult(ok=False, output=str(exc))
 
     def _host_folder_read(self, action: Action) -> ToolResult:
+        from ccode.context_policy import remember_file
         from ccode.folders import read_folder
         from ccode.project_files import project_root, target_path
         try:
             path = str(target_path(action.path or '.')) if project_root.get() else action.path or '.'
             result = read_folder(path, cwd=self.terminal.cwd, offset=action.offset)
+            base_dir = Path(result["path"])
+            page_files = re.findall(r"--- FILE: (.+?) ---", result.get("output") or "")
+            if not page_files:
+                page_files = [e["path"] for e in (result.get("entries") or []) if e.get("kind") == "file"][:64]
+            for rel in page_files[:128]:
+                remember_file(base_dir / rel)
             return ToolResult(ok=True, output=result['output'],
                               metadata={k:v for k,v in result.items() if k not in {'output', 'entries'}})
         except (ValueError, OSError) as exc:
@@ -4103,6 +4114,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         if ctx["chat_mode"] == "plan" and stype not in {"research", "reviewer"}:
             return ToolResult(ok=False, output=f"规划模式（只读）仅允许启动 research / reviewer 子代理，不允许 {stype}。")
         try:
+            pinned_model = (action.model or "").strip()
             rec = await mgr.spawn(
                 parent_conversation_id=ctx["conversation_id"],
                 subagent_type=stype,
@@ -4114,6 +4126,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 parent_folder_path=ctx["folder_path"],
                 wait=bool(action.wait),
                 timeout=float(action.timeout or 180),
+                model=pinned_model,
+                auto_model=not bool(pinned_model),
             )
         except Exception as exc:
             return ToolResult(ok=False, output=f"启动子代理失败：{_err_text(exc)}")
@@ -4121,6 +4135,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "subagent_id": rec.subagent_id,
             "subagent_type": rec.subagent_type,
             "role": rec.role,
+            "model": rec.model,
             "status": rec.status,
             "workspace_mode": rec.workspace_mode,
             "workspace_root": rec.workspace_root,
@@ -4378,6 +4393,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                     parent_folder_path=ctx["folder_path"],
                     wait=True,
                     timeout=float(action.timeout or 240),
+                    auto_model=True,
                 )
             except Exception as exc:
                 return ToolResult(ok=False, output=f"浏览器子代理启动失败：{_err_text(exc)}")

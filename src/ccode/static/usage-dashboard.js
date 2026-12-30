@@ -381,6 +381,13 @@
       { id: 'claude', lbl: 'Claude' },
     ];
 
+    const estTurns = Number(lifetime.estimated_turns ?? u.estimated_turns ?? 0);
+    const totalTurns = Number(lifetime.turns || 0);
+    const hasEstimated = Boolean(lifetime.has_estimated || u.has_estimated || estTurns > 0);
+    const usageSourceBadge = hasEstimated
+      ? `<span class="qd-est-badge is-estimated" data-usage-source="estimated">${zh ? `含估算 (${estTurns}/${totalTurns || estTurns})` : `Est. (${estTurns}/${totalTurns || estTurns})`}</span>`
+      : (totalTurns > 0 ? `<span class="qd-est-badge is-provider" data-usage-source="provider">${zh ? '服务商上报' : 'Provider'}</span>` : '');
+
     root.innerHTML =
       `<div class="qd-shell">` +
         `<section class="qd-panel qd-token-panel" aria-label="${zh ? 'Token 使用统计' : 'Token Usage Statistics'}">` +
@@ -403,6 +410,7 @@
               `<span>${totalWindows > 0
                 ? (zh ? `${totalWindows} 个活跃额度窗口已追踪` : `${totalWindows} quota windows tracked`)
                 : (zh ? `共记录 ${lifetime.turns || 0} 次本地模型调用` : `${lifetime.turns || 0} local turns recorded`)}</span>` +
+              usageSourceBadge +
             `</span>` +
             `<div class="qd-range-pills" role="group" aria-label="${zh ? '时间范围' : 'Time range'}">` +
               rangePills.map(p => `<button type="button" class="qd-pill${state.range === p.id ? ' is-on' : ''}" data-qd-range="${p.id}">${p.lbl}</button>`).join('') +
