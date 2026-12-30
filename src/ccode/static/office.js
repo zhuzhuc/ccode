@@ -5,13 +5,19 @@
   dialog.setAttribute('aria-labelledby','officeTitle');
   dialog.innerHTML = `<header><strong id="officeTitle"></strong><a download>下载</a><button data-close aria-label="关闭">×</button></header>
     <nav><select aria-label="工作表" hidden></select><button data-prev>上一页</button><span data-page></span><input data-jump type="number" min="1" aria-label="跳转页码，按回车确认" hidden><button data-next>下一页</button>
-      <input type="search" data-filter placeholder="筛选本页内容" aria-label="筛选本页内容，仅影响预览" hidden>
+      <input type="search" data-filter placeholder="筛选内容" aria-label="筛选内容" hidden>
+      <select data-filter-cond aria-label="筛选条件" hidden><option value="contains">包含</option><option value="eq">等于</option><option value="gt">大于</option><option value="lt">小于</option></select>
+      <input type="text" data-filter-col placeholder="列(A/列名)" aria-label="筛选列" hidden style="width:74px">
+      <select data-sort-dir aria-label="排序方向" hidden><option value="">不排序</option><option value="asc">升序 ↑</option><option value="desc">降序 ↓</option></select>
+      <button type="button" data-filter-apply hidden>全表筛选</button>
+      <button type="button" data-filter-reset hidden>重置</button>
       <output data-count hidden></output>
+      <span class="office-pdf-search" data-pdf-search hidden><input type="search" data-pdf-q placeholder="全文搜索 PDF…" aria-label="PDF 全文搜索"><button type="button" data-pdf-find>搜索</button><output data-pdf-hits></output><button type="button" data-pdf-prev-hit disabled title="上一个匹配">↑</button><button type="button" data-pdf-next-hit disabled title="下一个匹配">↓</button></span>
       <select data-zoom aria-label="PDF 缩放" hidden><option value="fit">适应宽度</option><option>100%</option><option>125%</option><option>150%</option><option>200%</option></select>
       <button data-tables hidden>表格转 Excel 和 Word 摘要</button><button data-ocr hidden>本页 OCR</button><button data-text hidden>查看文字</button></nav>
     <details data-related><summary>联合分析 · 可再选 4 份附件</summary><div></div><small>发送时将所选文件文本交给当前模型，合计最多 24,000 字符，按文件均分。页码或工作表范围只作用于主文件。</small></details>
     <details data-chart hidden><summary>工作表图表 · 另存 XLSX</summary>
-      <select aria-label="图表类型"><option value="bar">新建柱状图</option><option value="line">新建折线图</option><option value="rename">修改图表标题</option></select>
+      <select aria-label="图表类型"><option value="bar">新建柱状图</option><option value="line">新建折线图</option><option value="pie">新建饼图</option><option value="rename">修改图表标题</option></select>
       <input data-range placeholder="范围 A1:B10" aria-label="数据范围">
       <input data-index type="number" value="1" min="1" aria-label="图表序号，从 1 开始" hidden>
       <input data-title placeholder="图表标题" maxlength="120" aria-label="图表标题"><button type="button">另存副本</button>
@@ -91,16 +97,130 @@
   }
   action.onchange = configure;
   const filter = find('[data-filter]'), count = find('[data-count]');
+  const filterCond = find('[data-filter-cond]'), filterCol = find('[data-filter-col]');
+  const sortDir = find('[data-sort-dir]'), filterApply = find('[data-filter-apply]'), filterReset = find('[data-filter-reset]');
+  const pdfSearchWrap = find('[data-pdf-search]'), pdfSearchInput = find('[data-pdf-q]');
+  const pdfSearchBtn = find('[data-pdf-find]'), pdfHitsOut = find('[data-pdf-hits]');
+  const pdfPrevHit = find('[data-pdf-prev-hit]'), pdfNextHit = find('[data-pdf-next-hit]');
   const zoom = find('[data-zoom]'), textMode = find('[data-text]');
+  let pdfSearchHits = [], pdfSearchIdx = -1, excelFilterActive = false;
+
+  function resetPdfSearch() {
+    pdfSearchHits = [];
+    pdfSearchIdx = -1;
+    if (pdfSearchInput) pdfSearchInput.value = '';
+    if (pdfHitsOut) pdfHitsOut.textContent = '';
+    if (pdfPrevHit) pdfPrevHit.disabled = true;
+    if (pdfNextHit) pdfNextHit.disabled = true;
+  }
+
+  async function runPdfSearch() {
+    if (!current || !pdfSearchInput) return;
+    const q = pdfSearchInput.value.trim();
+    if (!q) { resetPdfSearch(); return; }
+    const token = version;
+    status.textContent = '正在全文搜索 PDF…';
+    try {
+      const data = await apiJson(endpoint() + '/pdf-search?' + new URLSearchParams({ q }));
+      if (token !== version) return;
+      pdfSearchHits = Array.isArray(data.matches) ? data.matches : [];
+      pdfSearchIdx = pdfSearchHits.length ? 0 : -1;
+      if (pdfPrevHit) pdfPrevHit.disabled = pdfSearchHits.length <= 1;
+      if (pdfNextHit) pdfNextHit.disabled = pdfSearchHits.length <= 1;
+      if (pdfHitsOut) {
+        pdfHitsOut.textContent = pdfSearchHits.length
+          ? `${pdfSearchIdx + 1}/${pdfSearchHits.length} (共${data.total_hits || pdfSearchHits.length}处)`
+          : '0/0';
+      }
+      if (pdfSearchHits.length) {
+        const hit = pdfSearchHits[0];
+        status.textContent = `找到 ${data.total_hits} 处匹配 · 第 ${hit.page + 1} 页：${hit.snippet || ''}`;
+        if (hit.page !== page) load(hit.page, null);
+      } else {
+        status.textContent = '全文未找到匹配文字。';
+      }
+    } catch (err) {
+      if (token === version) status.textContent = err.message;
+    }
+  }
+
+  function stepPdfSearch(delta) {
+    if (!pdfSearchHits.length) return;
+    pdfSearchIdx = (pdfSearchIdx + delta + pdfSearchHits.length) % pdfSearchHits.length;
+    const hit = pdfSearchHits[pdfSearchIdx];
+    if (pdfHitsOut) pdfHitsOut.textContent = `${pdfSearchIdx + 1}/${pdfSearchHits.length}`;
+    status.textContent = `第 ${hit.page + 1} 页：${hit.snippet || ''}`;
+    if (hit.page !== page) load(hit.page, null);
+  }
+
+  if (pdfSearchBtn) pdfSearchBtn.onclick = runPdfSearch;
+  if (pdfSearchInput) pdfSearchInput.onkeydown = ev => {
+    if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); runPdfSearch(); }
+  };
+  if (pdfPrevHit) pdfPrevHit.onclick = () => stepPdfSearch(-1);
+  if (pdfNextHit) pdfNextHit.onclick = () => stepPdfSearch(1);
+
+  async function runExcelBackendFilter(targetPage = 0) {
+    if (!current) return;
+    const token = version;
+    const params = new URLSearchParams({
+      page: String(Math.max(0, targetPage)),
+      page_size: '100',
+      q: filter.value.trim(),
+      column: filterCol ? filterCol.value.trim() : '',
+      condition: filterCond ? filterCond.value : 'contains',
+      sort_col: (sortDir?.value && filterCol?.value.trim()) ? filterCol.value.trim() : (sortDir?.value ? 'A' : ''),
+      sort_dir: sortDir?.value || 'asc',
+    });
+    if (!sheet.hidden && sheet.value) params.set('sheet', sheet.value);
+    status.textContent = '正在跨页筛选全表数据…';
+    try {
+      const data = await apiJson(endpoint() + '/excel-filter?' + params.toString());
+      if (token !== version) return;
+      excelFilterActive = true;
+      page = data.page || 0;
+      area.replaceChildren();
+      const displayRows = data.header && data.header.length ? [data.header, ...(data.rows || [])] : (data.rows || []);
+      grid({ ...data, rows: displayRows, offset: data.offset || 0 }, { fromBackend: true });
+      count.hidden = false;
+      count.textContent = `${data.filtered_rows} / ${data.total_rows} 行`;
+      find('[data-page]').textContent = `筛选第 ${page + 1} 页`;
+      find('[data-prev]').disabled = page <= 0;
+      find('[data-next]').disabled = !data.more;
+      status.textContent = `全表共 ${data.total_rows} 行，匹配 ${data.filtered_rows} 行。`;
+    } catch (err) {
+      if (token === version) status.textContent = err.message;
+    }
+  }
+
+  if (filterApply) filterApply.onclick = () => runExcelBackendFilter(0);
+  if (filterReset) filterReset.onclick = () => {
+    excelFilterActive = false;
+    filter.value = '';
+    if (filterCol) filterCol.value = '';
+    if (filterCond) filterCond.value = 'contains';
+    if (sortDir) sortDir.value = '';
+    load(0, sheet.hidden ? null : sheet.value);
+  };
+
   function resetPreview() {
     find('[data-ocr]').hidden = true;
     filter.hidden = count.hidden = zoom.hidden = textMode.hidden = true;
-    filter.value = count.textContent = '';
+    if (filterCond) filterCond.hidden = true;
+    if (filterCol) filterCol.hidden = true;
+    if (sortDir) sortDir.hidden = true;
+    if (filterApply) filterApply.hidden = true;
+    if (filterReset) filterReset.hidden = true;
+    if (pdfSearchWrap) pdfSearchWrap.hidden = true;
+    if (!excelFilterActive) {
+      filter.value = count.textContent = '';
+    }
     filter.oninput = zoom.onchange = textMode.onclick = null;
     area.replaceChildren();
   }
   function pdfControls(image, text) {
     find('[data-ocr]').hidden = false;
+    if (pdfSearchWrap) pdfSearchWrap.hidden = false;
     zoom.hidden = false;
     zoom.onchange = () => { image.style.width = zoom.value === 'fit' ? '' : zoom.value; };
     zoom.onchange();
@@ -119,7 +239,7 @@
       area.scrollTop = area.scrollLeft = 0;
     };
   }
-  function grid(data) {
+  function grid(data, opts = {}) {
     const table = document.createElement('table');
     const spreadsheet = /\.(xlsx?|csv|tsv)$/i.test(current.filename);
     const width = data.rows.reduce((max,row) => Math.max(max,row.length), 0);
@@ -142,8 +262,16 @@
 
     });
     area.append(table);
-    filter.hidden = !entries.length;
+    filter.hidden = !entries.length && !opts.fromBackend;
+    if (spreadsheet) {
+      if (filterCond) filterCond.hidden = false;
+      if (filterCol) filterCol.hidden = false;
+      if (sortDir) sortDir.hidden = false;
+      if (filterApply) filterApply.hidden = false;
+      if (filterReset) filterReset.hidden = false;
+    }
     filter.oninput = () => {
+      if (excelFilterActive) return;
       const query = filter.value.trim().toLowerCase();
       let visible = 0;
       for (const entry of entries) {
@@ -153,7 +281,7 @@
       count.hidden = !query;
       count.textContent = visible + ' / ' + entries.length;
       area.scrollTop = 0;
-      status.textContent = query ? '筛选仅影响预览，问答仍使用所选范围。' : '选择问答范围后再发送消息。默认从文档开头读取，每次最多 24,000 字符。';
+      status.textContent = query ? '筛选仅影响预览，点击「全表筛选」可跨页筛选全部数据。' : '选择问答范围后再发送消息。默认从文档开头读取，每次最多 24,000 字符。';
     };
   }
   async function load(index, tab) {
@@ -235,6 +363,8 @@
   }
   function open(file, index=0) {
     current = file;
+    excelFilterActive = false;
+    resetPdfSearch();
     find('[data-tables]').hidden = !/\.pdf$/i.test(file.filename);
     for (const field of find('[data-replace]').querySelectorAll('input')) field.value = '';
     zoom.value = 'fit';
@@ -367,9 +497,9 @@
     } catch(error) { if (token===version) status.textContent = error.message; }
     finally { find('[data-save]').disabled = false; }
   };
-  sheet.onchange = () => load(0,sheet.value);
-  find('[data-prev]').onclick = () => load(page-1,sheet.hidden?null:sheet.value);
-  find('[data-next]').onclick = () => load(page+1,sheet.hidden?null:sheet.value);
+  sheet.onchange = () => { excelFilterActive = false; load(0,sheet.value); };
+  find('[data-prev]').onclick = () => excelFilterActive ? runExcelBackendFilter(page - 1) : load(page-1,sheet.hidden?null:sheet.value);
+  find('[data-next]').onclick = () => excelFilterActive ? runExcelBackendFilter(page + 1) : load(page+1,sheet.hidden?null:sheet.value);
   find('[data-close]').onclick = () => dialog.close();
   dialog.onclose = () => {
     if (dialog.open) return;

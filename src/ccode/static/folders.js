@@ -161,7 +161,7 @@
       const data = await projectRequest(cid || 'new');
       if (!newTask.open || epoch !== newTaskEpoch) return;
       newPath.value = data.root;
-      newStatus.textContent = '隔离工作区需要已提交且干净的 Git 仓库根目录。';
+      newStatus.textContent = 'Git 仓库将创建隔离 worktree；非 Git 目录将自动创建隔离快照副本。';
     } catch (error) {
       if (newTask.open && epoch === newTaskEpoch) newStatus.textContent = error.message;
     } finally {
@@ -196,6 +196,7 @@
       window.webkit.messageHandlers.chooseFolder.postMessage('choose');
     } else {
       show(cached(conversation()) || '');
+      loadRecentProjects();
       path.focus();
     }
   });
@@ -203,7 +204,7 @@
   launch.title = '选择整个文件夹（包含子目录）';
   launch.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span>文件夹</span>';
   (document.getElementById('composerMode') || document.getElementById('composerModel')).after(launch);
-  const badge = button('', () => show(cached(conversation()) || ''));
+  const badge = button('', () => { show(cached(conversation()) || ''); loadRecentProjects(); });
   badge.className = 'folder-badge'; badge.hidden = true;
   launch.after(badge);
 
@@ -215,6 +216,38 @@
     next.hidden = true;
     readGeneration++;
   }
+  const recentBox = node('div');
+  recentBox.className = 'folder-recent';
+  recentBox.hidden = true;
+  async function loadRecentProjects() {
+    try {
+      const resp = await fetch('/api/projects/recent?limit=10');
+      if (!resp || !resp.ok) return;
+      const data = await resp.json();
+      const list = Array.isArray(data?.projects) ? data.projects.filter(p => p && p.exists !== false) : [];
+      if (!list.length) { recentBox.hidden = true; return; }
+      recentBox.hidden = false;
+      if (typeof recentBox.replaceChildren === 'function') recentBox.replaceChildren();
+      else recentBox.children = [];
+      const title = node('div', english() ? 'Recent projects' : '最近打开的项目');
+      title.className = 'folder-recent-title';
+      recentBox.append(title);
+      const wrap = node('div');
+      wrap.className = 'folder-recent-list';
+      for (const proj of list) {
+        const label = (proj.name || proj.root) + (Array.isArray(proj.open_tabs) && proj.open_tabs.length ? ` (${proj.open_tabs.length})` : '');
+        const itemBtn = button(label, async () => {
+          try { await selectProject(proj.root); }
+          catch (err) { status.textContent = err.message; }
+        });
+        itemBtn.className = 'folder-recent-item';
+        itemBtn.title = proj.root;
+        wrap.append(itemBtn);
+      }
+      recentBox.append(wrap);
+    } catch {}
+  }
+
   function show(value) {
     if (path.value !== value || current?.cid !== conversation()) invalidatePreview();
     path.value = value;
@@ -390,7 +423,7 @@
   path.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); read(); }
   });
-  dialog.append(header, node('p', '递归读取文本文件。依赖目录、二进制、大文件和敏感配置会列为跳过项；较长内容分多页读取。'), path, actions, status, isolationStatus, tree, preview, isolationDiff);
+  dialog.append(header, node('p', '递归读取文本文件。依赖目录、二进制、大文件和敏感配置会列为跳过项；较长内容分多页读取。'), path, actions, recentBox, status, isolationStatus, tree, preview, isolationDiff);
   document.body.append(dialog, newTask);
 
   function refreshBadge() {

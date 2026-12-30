@@ -1,6 +1,9 @@
 """Scoped project file tools with optimistic conflict checks, streaming slices, and symbol outlines."""
+from __future__ import annotations
+
 import ast
 import contextvars
+import fnmatch
 import hashlib
 import os
 import re
@@ -212,6 +215,209 @@ def search_project_files(query, relative='.', max_results=40):
         'total_matches': total_matches,
         'truncated': total_matches > len(matches),
         'matches': matches,
+    }
+
+
+def _match_glob_patterns(rel_posix: str, glob_spec: str) -> bool:
+    if not glob_spec or not glob_spec.strip():
+        return True
+    patterns = [p.strip().replace('\\', '/') for p in re.split(r'[,;\s]+', glob_spec.strip()) if p.strip()]
+    if not patterns:
+        return True
+    name = rel_posix.rsplit('/', 1)[-1]
+    for pat in patterns:
+        if '/' in pat:
+            if fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(rel_posix.lower(), pat.lower()):
+                return True
+        else:
+            if fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(name.lower(), pat.lower()):
+                return True
+    return False
+
+
+def fulltext_search_project(
+    root_path: str | Path,
+    query: str,
+    *,
+    regex: bool = False,
+    case_sensitive: bool = False,
+    glob: str = '',
+    max_results: int = 200,
+    max_files: int = 3000,
+) -> dict[str, object]:
+    """Structured full-text search across a project root with regex, case, and glob filters."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError('query 必须是非空字符串')
+    root = Path(root_path).resolve()
+    if not root.is_dir():
+        raise ValueError('项目目录不存在')
+
+    needle = query.strip()
+    limit = max(1, min(500, int(max_results or 200)))
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        pattern = re.compile(needle if regex else re.escape(needle), flags)
+    except re.error as exc:
+        raise ValueError(f'无效的正则表达式：{exc}') from exc
+
+    files_out: list[dict[str, object]] = []
+    hits_flat: list[dict[str, object]] = []
+    total_matches = 0
+    files_scanned = 0
+    truncated = False
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _SEARCH_SKIP_DIRS and not (Path(dirpath) / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            if files_scanned >= max_files:
+                truncated = True
+                break
+            fp = Path(dirpath) / fname
+            if fp.is_symlink():
+                continue
+            try:
+                rel = fp.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if glob and not _match_glob_patterns(rel, glob):
+                continue
+            try:
+                if not fp.is_file() or fp.stat().st_size > 1024 * 1024:
+                    continue
+                raw = fp.read_bytes()
+                if b'\x00' in raw[:4096]:
+                    continue
+                text = raw.decode('utf-8', errors='ignore')
+            except OSError:
+                continue
+            files_scanned += 1
+            file_hits: list[dict[str, object]] = []
+            for line_no, line in enumerate(text.splitlines(), 1):
+                m = pattern.search(line)
+                if not m:
+                    continue
+                total_matches += 1
+                if len(hits_flat) < limit:
+                    # Clip overly long lines around the match so UI stays fast
+                    start, end = m.start(), m.end()
+                    display = line
+                    offset = 0
+                    if len(display) > 260:
+                        win_start = max(0, start - 80)
+                        win_end = min(len(display), max(end + 120, win_start + 240))
+                        display = display[win_start:win_end]
+                        offset = win_start
+                    hit = {
+                        'path': rel,
+                        'full_path': str(fp.resolve()),
+                        'line': line_no,
+                        'column': start + 1,
+                        'text': display,
+                        'match_start': max(0, start - offset),
+                        'match_end': max(0, min(len(display), end - offset)),
+                    }
+                    hits_flat.append(hit)
+                    file_hits.append(hit)
+                else:
+                    truncated = True
+            if file_hits:
+                files_out.append({
+                    'path': rel,
+                    'full_path': str(fp.resolve()),
+                    'name': fname,
+                    'count': len(file_hits),
+                    'matches': file_hits,
+                })
+        if files_scanned >= max_files:
+            break
+
+    return {
+        'root': str(root),
+        'root_name': root.name or str(root),
+        'query': needle,
+        'regex': bool(regex),
+        'case_sensitive': bool(case_sensitive),
+        'glob': glob or '',
+        'files_scanned': files_scanned,
+        'total_matches': total_matches,
+        'truncated': truncated or total_matches > len(hits_flat),
+        'files': files_out,
+        'matches': hits_flat,
+    }
+
+
+def fulltext_search_projects(
+    roots: list[str | Path],
+    query: str,
+    *,
+    regex: bool = False,
+    case_sensitive: bool = False,
+    glob: str = '',
+    max_results: int = 200,
+) -> dict[str, object]:
+    """Cross-project full-text search across multiple registered/recent project roots."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError('query 必须是非空字符串')
+    limit = max(1, min(500, int(max_results or 200)))
+    seen: set[str] = set()
+    projects_out: list[dict[str, object]] = []
+    all_matches: list[dict[str, object]] = []
+    total_matches = 0
+    total_scanned = 0
+    truncated = False
+
+    for raw_root in roots:
+        if not raw_root:
+            continue
+        try:
+            rp = Path(raw_root).expanduser().resolve()
+        except OSError:
+            continue
+        key = str(rp).lower() if os.name == 'nt' else str(rp)
+        if key in seen or not rp.is_dir():
+            continue
+        seen.add(key)
+        remaining = limit - len(all_matches)
+        if remaining <= 0:
+            truncated = True
+            break
+        res = fulltext_search_project(
+            rp,
+            query,
+            regex=regex,
+            case_sensitive=case_sensitive,
+            glob=glob,
+            max_results=remaining,
+        )
+        total_scanned += int(res['files_scanned'])
+        total_matches += int(res['total_matches'])
+        if res['truncated']:
+            truncated = True
+        proj_files = res['files']
+        if proj_files:
+            projects_out.append({
+                'root': str(rp),
+                'root_name': rp.name or str(rp),
+                'total_matches': res['total_matches'],
+                'files': proj_files,
+            })
+            for hit in res['matches']:
+                all_matches.append({**hit, 'project_root': str(rp), 'project_name': rp.name or str(rp)})
+
+    return {
+        'query': query.strip(),
+        'regex': bool(regex),
+        'case_sensitive': bool(case_sensitive),
+        'glob': glob or '',
+        'projects_searched': len(seen),
+        'files_scanned': total_scanned,
+        'total_matches': total_matches,
+        'truncated': truncated or total_matches > len(all_matches),
+        'projects': projects_out,
+        'matches': all_matches,
     }
 
 
