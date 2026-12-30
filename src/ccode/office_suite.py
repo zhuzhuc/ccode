@@ -574,6 +574,26 @@ def create_word(
     return result
 
 
+def _publish_checked(target: Path, save, verify, *, copy_only=False) -> Path:
+    """Never expose a half-written document or clobber another automatic copy."""
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        staged = Path(temp) / ("output" + target.suffix)
+        save(str(staged))
+        verify(str(staged))
+        if not copy_only:
+            os.replace(staged, target)
+            return target
+        for n in range(1, 10001):
+            suffix = "" if n == 1 else f"_{n}"
+            candidate = target.with_name(f"{target.stem}_edited{suffix}{target.suffix}")
+            try:
+                os.link(staged, candidate)
+            except FileExistsError:
+                continue
+            return candidate
+        raise FileExistsError("请指定其他导出文件名")
+
+
 def edit_word(
     path: str,
     *,
@@ -656,7 +676,7 @@ def edit_word(
                         p._element.getparent().remove(p._element)
                         applied += 1
 
-    doc.save(str(dst))
+    dst = _publish_checked(dst, doc.save, Document, copy_only=not output_path)
     size = dst.stat().st_size
     return {"path": str(dst), "size": size, "size_human": _fmt_size(size), "applied_operations": applied}
 
@@ -796,7 +816,38 @@ def create_excel(
         if sh.get("auto_filter", True) and header_row_idx is not None and cur_row > header_row_idx + 1:
             ws.auto_filter.ref = f"A{header_row_idx}:{get_column_letter(num_cols)}{cur_row - 1}"
 
-    wb.save(str(target))
+
+        chart_spec = sh.get("chart")
+        if chart_spec:
+            from openpyxl.chart import BarChart, LineChart, Reference
+            if not isinstance(chart_spec, dict) or not header_row_idx or not sh_rows:
+                raise ValueError("图表需要列名和数据行")
+            chart_type = {"bar": BarChart, "line": LineChart}.get(chart_spec.get("type", "bar"))
+            category = chart_spec.get("category", 1)
+            values = chart_spec.get("values", [2])
+            if (not chart_type or not isinstance(values, list) or not values or len(values) > 32
+                    or any(type(c) is not int or not 1 <= c <= len(sh_headers) for c in [category, *values])
+                    or category in values or len(set(values)) != len(values)):
+                raise ValueError("图表类型或数据列无效，列号从 1 开始")
+            chart = chart_type()
+            chart.title = str(chart_spec.get("title") or sh_title or safe_name)
+            for column in values:
+                chart.add_data(Reference(ws, min_col=column, min_row=header_row_idx,
+                                         max_row=cur_row - 1), titles_from_data=True)
+            chart.set_categories(Reference(ws, min_col=category, min_row=header_row_idx + 1,
+                                           max_row=cur_row - 1))
+            ws.add_chart(chart, "A" + str(cur_row + 1))
+
+    def verify_book(path):
+        check = load_workbook(path, read_only=True, data_only=False)
+        try:
+            for name in created_names:
+                if check[name].max_row != wb[name].max_row:
+                    raise ValueError("Excel 导出行数不一致")
+        finally:
+            check.close()
+
+    _publish_checked(target, wb.save, verify_book)
     size = target.stat().st_size
     return {
         "path": str(target),
@@ -1392,15 +1443,21 @@ def edit_pdf(
 
     font_file = _find_cjk_font_file()
 
-    def _save_safe(doc, src: Path | None, dst: Path) -> None:
-        if src is not None and dst.resolve() == src.resolve():
-            tmp = dst.with_suffix(".edit_tmp.pdf")
-            doc.save(str(tmp), garbage=4, deflate=True)
-            doc.close()
-            shutil.move(str(tmp), str(dst))
-        else:
-            doc.save(str(dst), garbage=4, deflate=True)
-            doc.close()
+    def _save_safe(doc, dst: Path) -> Path:
+        pages_expected = len(doc)
+
+        def save(path):
+            try:
+                doc.save(path, garbage=4, deflate=True)
+            finally:
+                doc.close()
+
+        def verify(path):
+            with pymupdf.open(path) as check:
+                if len(check) != pages_expected:
+                    raise ValueError("PDF 导出页数不一致")
+
+        return _publish_checked(dst, save, verify, copy_only=not output_path)
 
     if op == "merge":
         sources: list[Path] = []
@@ -1418,7 +1475,7 @@ def edit_pdf(
             with pymupdf.open(str(src_p)) as part:
                 out.insert_pdf(part)
         total_pages = len(out)
-        _save_safe(out, None, dst)
+        dst = _save_safe(out, dst)
         size = dst.stat().st_size
         return {"operation": "merge", "path": str(dst), "pages": total_pages, "merged_files": len(sources), "size": size, "size_human": _fmt_size(size)}
 
@@ -1453,7 +1510,7 @@ def edit_pdf(
         doc.close()
         dst = resolve_output_path(output_path, ".pdf", fallback_stem=f"{src.stem}_pages")
         total_pages = len(out)
-        _save_safe(out, None, dst)
+        dst = _save_safe(out, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1465,7 +1522,7 @@ def edit_pdf(
         for p_idx in to_del:
             doc.delete_page(p_idx)
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "deleted_count": len(to_del), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1476,7 +1533,7 @@ def edit_pdf(
             pg = doc[p_idx]
             pg.set_rotation((pg.rotation + rot) % 360)
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "rotated_pages": len(indices), "angle": rot, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1501,7 +1558,7 @@ def edit_pdf(
                 **font_kw,
             )
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "watermark": wm_text, "affected_pages": len(indices), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1517,7 +1574,7 @@ def edit_pdf(
         rect = pymupdf.Rect(float(x or 72), float(y or 72), pg.rect.width - 36, pg.rect.height - 36)
         pg.insert_textbox(rect, ins_text, fontsize=float(font_size or 12.0), color=rgb, **font_kw)
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "page": p_idx + 1, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1545,7 +1602,7 @@ def edit_pdf(
                     expanded = pymupdf.Rect(r.x0, r.y0 - 1, max(r.x1 + 120, pg.rect.width - 36), r.y1 + 4)
                     pg.insert_textbox(expanded, str(new_text), fontsize=est_size, color=rgb, **font_kw)
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "matches": hits, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
@@ -1556,14 +1613,14 @@ def edit_pdf(
                 meta[k] = str(v)
         doc.set_metadata(meta)
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         size = dst.stat().st_size
         return {"operation": op, "path": str(dst), "metadata": meta, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
 
     if op == "compress":
         before = src.stat().st_size
         total_pages = len(doc)
-        _save_safe(doc, src, dst)
+        dst = _save_safe(doc, dst)
         after = dst.stat().st_size
         return {
             "operation": op,
@@ -1657,7 +1714,7 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
         "tool": "office_word_edit",
         "description": (
             "Edit an existing Word (.docx) file: replace_text, append_heading, append_paragraph, "
-            "append_bullets, append_table, or delete_paragraph."
+            "append_bullets, append_table, or delete_paragraph. Omit output_path to save a new copy."
         ),
         "args": {
             "path": "~/Downloads/report.docx",
@@ -1670,7 +1727,7 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
         "tool": "office_excel_create",
         "description": (
             "Create or update a styled Excel (.xlsx) workbook with multiple sheets, styled headers, "
-            "zebra rows, formulas (=SUM(...)), CJK auto-fitted column widths, freeze panes, and auto-filters."
+            "zebra rows, formulas (=SUM(...)), CJK auto-fitted column widths, freeze panes, and auto-filters. Optional sheets[].chart: {type: bar or line, category: 1, values: [2]} (1-based columns)."
         ),
         "args": {
             "path": "~/Downloads/data.xlsx",
@@ -1717,7 +1774,7 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
     {
         "tool": "office_pdf_edit",
         "description": (
-            "Edit existing PDF files: operation='merge'|'split'|'extract_pages'|'delete_pages'|'rotate_pages'|"
+            "Edit PDF files (omit output_path for a new copy): operation='merge'|'split'|'extract_pages'|'delete_pages'|'rotate_pages'|"
             "'watermark'|'add_text'|'replace_text'|'redact'|'set_metadata'|'compress'|'extract_images'."
         ),
         "args": {

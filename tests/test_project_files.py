@@ -409,3 +409,27 @@ def test_file_view_supports_office_pdf_and_binary_inspection(tmp_path, monkeypat
     assert 'ELF' in bin_meta['magic']
     assert '7F 45 4C 46' in bin_meta['hex_preview']
     assert 'HelloWorldBinary' in bin_meta['strings_preview']
+
+
+def test_editor_revision_conflict_preserves_both_versions(tmp_path, monkeypatch):
+    from ccode import web
+    from types import SimpleNamespace
+    monkeypatch.setattr(web, "resolve_project", lambda _: str(tmp_path))
+    monkeypatch.setattr(web, "sandbox", SimpleNamespace(
+        is_fail_closed=False, get_mode=lambda _: "workspace",
+        backup_before_write=lambda *a, **k: SimpleNamespace(backup_id="revision-test")))
+    file = tmp_path / "draft.txt"
+    file.write_text("before")
+    viewed = web._read_view_file_sync("draft.txt", tmp_path)
+    draft = web.FileSaveRequest(path="draft.txt", content="editor", revision=viewed["revision"])
+    saved = asyncio.run(web.save_file_endpoint(draft))
+    assert saved["revision"] == hashlib.sha256(b"editor").hexdigest()
+    file.write_text("external")
+    with pytest.raises(web.HTTPException) as exc:
+        asyncio.run(web.save_file_endpoint(draft))
+    assert exc.value.status_code == 409
+    assert file.read_text() == "external" and draft.content == "editor"
+    file.unlink()
+    with pytest.raises(web.HTTPException) as exc:
+        asyncio.run(web.save_file_endpoint(draft))
+    assert exc.value.status_code == 409 and not file.exists()

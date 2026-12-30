@@ -2917,11 +2917,24 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
             detect_parallel_desktop_tasks,
             run_parallel_cluster_task,
         )
+        # Never block the event loop handling pause, takeover and emergency stop.
+        session = computer_use._session(cid)
+        generation, initial_state = session.generation, session.state
+        report("preflight", "正在核对桌面任务范围", status="running")
         try:
-            avail_wins = computer_use.adapter.list_windows()
-        except Exception:
-            avail_wins = []
-        parallel_tasks = detect_parallel_desktop_tasks(request.message, avail_wins)
+            parallel_tasks = await asyncio.wait_for(asyncio.to_thread(
+                detect_parallel_desktop_tasks, request.message, computer_use.adapter.list_windows
+            ), timeout=5)
+        except (asyncio.TimeoutError, OSError, RuntimeError):
+            # Window ownership is unknown. Do not silently run as a single task.
+            report("end", "窗口列表暂不可用，未派发操作，请刷新后重试。", ok=False, status="failed")
+            return {"conversation_id": cid, "response": steps[-1]["summary"], "mode": request.mode,
+                    "steps": steps, "tool_calls": 0, "status": "failed", "local_only": True}
+        if (session.generation != generation or session.state != initial_state
+                or computer_use.is_emergency_stopped()):
+            report("end", "桌面控制状态已改变，未派发操作。", ok=False, status="cancelled")
+            return {"conversation_id": cid, "response": steps[-1]["summary"], "mode": request.mode,
+                    "steps": steps, "tool_calls": 0, "status": "cancelled", "local_only": True}
         if len(parallel_tasks) >= 2:
             cluster_res = await run_parallel_cluster_task(
                 computer_workers,
@@ -3188,7 +3201,10 @@ async def _run_scoped_turn(request, history, store):
                 return {"conversation_id": cid, "response": reply, "mode": "agent",
                         "steps": steps, "tool_calls": len(steps), "local_only": True}
         context_stats = {}
-        memory = await refresh_memory(store, cid, history, None, model=request.model, provider=request.provider)
+        memory = await refresh_memory(
+            store, cid, history, None, model=request.model, provider=request.provider,
+            on_compact=lambda event: _progress_add(cid, event),
+        )
         covered = (memory or {}).get("covers", 0)
         history_note = memory_prompt(memory, model=request.model, provider=request.provider)
         context = account_context(history[covered:], context_stats, reserved=len(history_note))
@@ -6731,6 +6747,7 @@ def _read_view_file_sync(raw: str, root: Path) -> dict[str, object]:
         'kind': 'text',
         'size': size,
         'truncated': truncated,
+        'revision': None if truncated else hashlib.sha256(data).hexdigest(),
         'content': text,
         'lines': len(text.splitlines()),
     }
@@ -6780,7 +6797,11 @@ async def view_file_raw_endpoint(path: str, conversation_id: str | None = None):
     )
 
 
+_editor_save_lock = asyncio.Lock()
+
+
 class FileSaveRequest(BaseModel):
+    revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     path: str = Field(..., min_length=1, max_length=4096)
     content: str = Field(..., max_length=2 * 1024 * 1024)
     conversation_id: str | None = None
@@ -6814,10 +6835,30 @@ async def save_file_endpoint(body: FileSaveRequest):
         pass
 
     def _write():
+        import tempfile
+        import stat
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(body.content, encoding='utf-8')
+        data = body.content.encode("utf-8")
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                tmp = Path(out.name)
+                out.write(data)
+            if target.is_file():
+                tmp.chmod(stat.S_IMODE(target.stat().st_mode) & 0o777)
+            if body.revision:
+                # The editor only returns revisions for untruncated text.
+                if (not target.is_file() or target.stat().st_size > 1024 * 1024
+                        or hashlib.sha256(target.read_bytes()).hexdigest() != body.revision):
+                    raise HTTPException(409, "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。")
+            os.replace(tmp, target)
+            return hashlib.sha256(data).hexdigest()
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
-    await asyncio.to_thread(_write)
+    async with _editor_save_lock:
+        revision = await asyncio.to_thread(_write)
     try:
         sandbox.audit.record(
             conversation_id=cid,
@@ -6831,7 +6872,7 @@ async def save_file_endpoint(body: FileSaveRequest):
         )
     except Exception:
         pass
-    return {'ok': True, 'path': str(target), 'lines': len(body.content.splitlines()), 'backup_id': backup_id}
+    return {'ok': True, 'path': str(target), 'lines': len(body.content.splitlines()), 'backup_id': backup_id, 'revision': revision}
 
 
 # ── Built-in Interactive Browser (Antigravity-style persistent Chromium + CDP screencast) ──
@@ -7076,7 +7117,9 @@ class CollaborationBody(SubagentSpawnBody):
 
 
     def routed_models(self) -> dict[str, str]:
-        return route_models(self.candidates, self.model, vision=self.vision if self.provider == "ollama" else None)
+        caps = policy.routing_capabilities(self.provider, self.candidates, self.ollama_url)
+        return route_models(self.candidates, self.model, capabilities=caps,
+                            vision=self.vision if self.provider == "ollama" else None)
 
 
 class SubagentMessageBody(BaseModel):

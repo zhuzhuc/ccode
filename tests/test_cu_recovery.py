@@ -284,3 +284,69 @@ def test_expired_checkpoint_and_different_owner_never_replay(ctrl):
     cp = resume(ctrl).model_copy(update={"model": "different-model"})
     assert "更换" in drive(ctrl, cp, [CLICK])[0]
     assert not ctrl.status(CID)["session"]["checkpoint"] and not ctrl.adapter.click_calls
+
+
+@pytest.mark.parametrize("global_stop", [False, True])
+def test_stop_revokes_live_window_before_worker_cleanup(ctrl, global_stop):
+    session = ctrl._session(CID)
+    generation = session.generation
+    session.task_active = True
+    session.last_verified_at = time.time()
+    session.last_cursor = {"seq": 7}
+    assert session.authorized_hwnd == 101
+
+    result = ctrl.emergency_stop() if global_stop else ctrl.stop(CID)
+    assert result["ok"]
+    assert session.generation > generation
+    assert not session.task_active
+    assert session.last_verified_at is None and session.last_cursor is None
+    assert not session.owner and not session.checkpoint
+    assert not session.authorized_hwnd and not session.authorized_pid
+    assert not session.authorized_title and not session.authorized_app
+    assert not session.identity_fingerprint and not session.last_foreground_fingerprint
+    if global_stop:
+        assert session.state == "emergency_stopped"
+        ctrl.reset_emergency_stop()
+    assert ctrl.resume(CID)["session"]["state"] == "idle"
+
+
+def test_single_action_skips_cluster_enumeration():
+    from ccode.computer_use.cluster_orchestrator import detect_parallel_desktop_tasks
+    assert detect_parallel_desktop_tasks("点击保存按钮", lambda: pytest.fail("unnecessary window scan")) == []
+
+
+@pytest.mark.parametrize("control", ["stop", "takeover", "emergency_stop", "pause"])
+def test_preflight_control_wins_before_cluster_dispatch(ctrl, monkeypatch, control):
+    import asyncio
+    import threading
+    from ccode import web
+    from ccode.computer_use import cluster_orchestrator as cluster
+
+    started, release = threading.Event(), threading.Event()
+
+    def delayed():
+        started.set()
+        if not release.wait(2):
+            raise AssertionError("event loop blocked")
+        return ctrl.adapter.windows
+
+    async def exercise():
+        pending = asyncio.create_task(web._desktop_turn(
+            request("同时在 TextEdit 写总结；在 Safari 查资料"), "act"))
+        try:
+            assert await asyncio.to_thread(started.wait, 1)
+            if control == "emergency_stop":
+                ctrl.emergency_stop()
+            else:
+                getattr(ctrl, control)(CID)
+        finally:
+            release.set()
+        result = await pending
+        assert result["status"] == "cancelled" and not result["tool_calls"]
+        assert not ctrl.adapter.click_calls
+
+    monkeypatch.setattr(web, "computer_use", ctrl)
+    monkeypatch.setattr(ctrl.adapter, "list_windows", delayed)
+    monkeypatch.setattr(cluster, "run_parallel_cluster_task",
+                        lambda *a, **k: pytest.fail("stopped job dispatched"))
+    asyncio.run(exercise())

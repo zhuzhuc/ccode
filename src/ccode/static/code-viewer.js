@@ -7,6 +7,32 @@
   const REVIEW_CACHE_TTL_MS = 4000;
 
   const openTabs = [];
+  // Drafts stay in memory only. Do not retain clean file bodies for inactive projects.
+  const draftGroups = new Map();
+  const scopeKey = () => JSON.stringify([typeof conversationId === 'string' ? conversationId : '',
+    window.ccodeFolderPath?.() || '']);
+  let tabScope = null;
+  let openSequence = 0;
+  function switchTabScope() {
+    const next = scopeKey();
+    if (tabScope === null) tabScope = next;
+    if (tabScope === next) return;
+    ++openSequence;
+    const pending = openTabs.filter(tab => tab.dirty || tab.saving);
+    if (pending.length) draftGroups.set(tabScope, {pending, activeTabPath});
+    const saved = draftGroups.get(next);
+    draftGroups.delete(next);
+    tabScope = next;
+    openTabs.splice(0, openTabs.length, ...(saved?.pending || []));
+    activeTabPath = openTabs.find(tab => tab.path === saved?.activeTabPath)?.path || openTabs.at(-1)?.path || null;
+    editMode = !!activeTabPath;
+    diffMode = false;
+    const pane = document.getElementById('codeViewerPane');
+    if (pane && !pane.hidden) {
+      if (activeTabPath) renderActiveTab();
+      else closeViewer();
+    }
+  }
   let activeTabPath = null;
   let wrapLines = false;
   let diffMode = false;
@@ -54,12 +80,14 @@
   }
 
   window.ccodeResetChatTree = () => {
+    switchTabScope();
     if (treeConversation === conversationId) return;
     if (treeLocation) closeViewer();
     changeTreeSource('');
   };
 
   window.ccodeProjectChanged = () => {
+    switchTabScope();
     if (treeLocation) return;
     changeTreeSource('');
     const pane = document.getElementById('codeViewerPane');
@@ -881,14 +909,15 @@
     async function saveActiveEditor() {
       const current = openTabs.find(t => t.path === activeTabPath);
       const editor = pane.querySelector('#cvEditor');
-      if (!current || !editor || current.saving) return;
+      if (!current || !editor || current.saving || current.truncated || current.virtual) return;
+      if (scopeKey() !== tabScope) { switchTabScope(); return; }
       current.saving = true;
       syncEditorMeta(current);
       const nextContent = editor.value;
       try {
         const r = await fetch('/api/file-save', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({path: current.path, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
+          body: JSON.stringify({path: current.path, revision: current.revision, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
         });
         if (!r.ok) {
           let detail = '';
@@ -900,11 +929,15 @@
           }
           throw new Error(detail || ('HTTP ' + r.status));
         }
+        const saved = await r.json();
+        if (!saved.ok || !saved.revision) throw new Error('保存结果未确认');
+        current.revision = saved.revision;
         current.content = nextContent;
         current._lines = null;
         current.dirty = current.draftContent != null && current.draftContent !== nextContent;
         if (!current.dirty) delete current.draftContent;
-        const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+        if (!openTabs.includes(current)) return;
+        const activeTabEl = current.path === activeTabPath && pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
         if (activeTabEl) activeTabEl.hidden = !current.dirty;
         pane._renderTreeView?.();
         if (current.path === activeTabPath && !pane.hidden) {
@@ -916,7 +949,7 @@
         if (typeof toast === 'function') toast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err?.message || ''), 'err');
       } finally {
         current.saving = false;
-        if (current.path === activeTabPath && editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
+        if (openTabs.includes(current) && current.path === activeTabPath && editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
       }
     }
 
@@ -1176,7 +1209,8 @@
       const dirty = ev.target.value !== String(current.content || '');
       if (dirty !== !!current.dirty) {
         current.dirty = dirty;
-        const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
+        if (!openTabs.includes(current)) return;
+        const activeTabEl = current.path === activeTabPath && pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
         if (activeTabEl) activeTabEl.hidden = !dirty;
         pane._renderTreeView?.();
       }
@@ -2596,7 +2630,9 @@
       document.querySelector('.app')?.classList.add('sidebar-hidden');
     }
     if (options.diff !== undefined) diffMode = false;
-    const existing = openTabs.find(t => t.path === rawPath || t.name === rawPath);
+    switchTabScope();
+    const sequence = ++openSequence;
+    const existing = openTabs.find(t => t.path === rawPath);
     if (existing && !options.forceReload) {
       activeTabPath = existing.path;
       rememberRecentFile(existing.path);
@@ -2629,6 +2665,7 @@
         return;
       }
       const data = await r.json();
+      if (sequence !== openSequence || tabScope !== scopeKey()) return;
       if (options.treeVersion != null && options.treeVersion !== treeVersion) return;
       const idx = openTabs.findIndex(t => t.path === data.path);
       const extLow = String(data.name || '').includes('.') ? String(data.name).split('.').pop().toLowerCase() : '';
@@ -2644,6 +2681,13 @@
         startLine: options.startLine || null,
         endLine: options.endLine || null,
       };
+      if (idx >= 0 && openTabs[idx].saving) return;
+      if (idx >= 0 && openTabs[idx].dirty && !options.forceReload) {
+        activeTabPath = data.path;
+        editMode = true;
+        renderActiveTab(options);
+        return;
+      }
       if (idx >= 0 && openTabs[idx].dirty && !confirmDiscard(openTabs[idx])) return;
       if (idx >= 0) openTabs[idx] = {...entry, pinned: openTabs[idx].pinned, _mdMode: options.startLine ? 'source' : (openTabs[idx]._mdMode || defaultMdMode)};
       else openTabs.push(entry);

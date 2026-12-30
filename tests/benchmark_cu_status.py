@@ -27,7 +27,7 @@ def run_batch(count):
         results = []
         with tempfile.TemporaryDirectory() as path:
             adapter = FakeDesktopAdapter()
-            adapter.windows[0].app = "chrome.exe"
+            adapter.windows[0].app = "Google Chrome" if sys.platform == "darwin" else "chrome.exe"
             adapter.launch_app = lambda _: adapter.windows[0]
             ctrl = ComputerUseController(base_dir=Path(path), adapter=adapter)
             for i in range(count):

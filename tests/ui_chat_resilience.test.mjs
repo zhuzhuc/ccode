@@ -85,3 +85,41 @@ test('stream preserves split CRLF events, UTF-8 characters and final unframed ev
   decode(undefined,true);
   assert.deepEqual(blocks,['event: delta\ndata: 中文','event: delta\ndata: hello','event: done\ndata: {}']);
 });
+
+test('editor drafts are scoped by both project and conversation, including identical filenames',()=>{
+  const code = readFileSync(new URL('../src/ccode/static/code-viewer.js',import.meta.url),'utf8');
+  const ctx=vm.createContext({window:{ccodeFolderPath:()=>ctx.project},document:{getElementById:()=>null},
+    conversationId:'A',project:'one'});
+  const run = script=>vm.runInContext(script,ctx);
+  run(code.slice(code.indexOf('  const openTabs ='),code.indexOf('  let fileBrowserOpen')));
+  run("switchTabScope(); openTabs.push({path:'same.txt',dirty:true,draftContent:'first'},{path:'clean.txt'});");
+  ctx.project='two';
+  assert.equal(run('switchTabScope();openTabs.length'),0);
+  run("openTabs.push({path:'same.txt',dirty:true,draftContent:'second'});");
+  ctx.conversationId='B';
+  assert.equal(run('switchTabScope();openTabs.length'),0);
+  ctx.conversationId='A';
+  assert.equal(run('switchTabScope();openTabs[0].draftContent'),'second');
+  ctx.project='one';
+  assert.equal(run('switchTabScope();openTabs.length'),1);
+  assert.equal(run('openTabs[0].draftContent'),'first');
+});
+
+test('read approval clock counts overlapping user waits once, excluding background denials',async()=>{
+  const code=readFileSync(new URL('../src/ccode/static/chat.js',import.meta.url),'utf8');
+  const resolve=[], decisions=[];
+  let now=0;
+  const ctx=vm.createContext({AbortController, performance:{now:()=>now},cid:'A',conversationId:'A',
+    view:{},confirmLocalApp:()=>new Promise(done=>resolve.push(done)),
+    fetch:async(_,opts)=>{decisions.push(JSON.parse(opts.body));return {ok:true};}});
+  vm.runInContext(code.slice(code.indexOf('  const approvals = new AbortController();'),
+    code.indexOf('  try {\n    const reqInit =')),ctx);
+  const a=ctx.decideRead({readApproval:'first'});
+  now=40;
+  const b=ctx.decideRead({readApproval:'second'});
+  now=100;resolve[0]({allow:true});await a;
+  now=150;resolve[1]({allow:false});await b;
+  ctx.conversationId='B';now=250;await ctx.decideRead({readApproval:'third'});
+  assert.equal(vm.runInContext('approvalMs',ctx),150);
+  assert.deepEqual(decisions.map(d=>d.allow),[true,false,false]);
+});

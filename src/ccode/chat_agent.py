@@ -689,6 +689,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         memory = await refresh_memory(
             memory_store, conversation_id, conversation[:-1],
             None if request.stream else client, model=request.model, provider=request.provider,
+            on_compact=lambda event: _progress_add(conversation_id, event),
         )
         covered = (memory or {}).get("covers", 0)
         history_note = memory_prompt(memory, model=request.model, provider=request.provider)

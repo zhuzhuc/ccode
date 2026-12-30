@@ -365,3 +365,34 @@ def test_account_usage_live_matches_restore_after_turn(store, monkeypatch, shari
     for data in (live, restored):
         assert (data["context_chars"], data["context_messages"]) == (4, 2)
         assert not data["context_compacted"]
+
+
+def test_compaction_notification_precedes_write_and_excludes_text(store):
+    messages = [{"role": "user", "content": "private text " * 70} for _ in range(60)]
+    notices = []
+
+    def notify(event):
+        assert not store.load_memory("notify")
+        assert "private" not in str(event)
+        notices.append(event)
+
+    result = asyncio.run(refresh_memory(store, "notify", messages, None, on_compact=notify))
+    assert len(notices) == 1
+    assert notices[0]["start"] == 1 and notices[0]["end"] == result["covers"]
+    assert notices[0]["estimated_release_chars"] > 0
+    assert len(messages) == 60
+
+
+def test_catalog_routing_is_scoped_and_expires(monkeypatch):
+    monkeypatch.setattr(policy, "_capabilities", {})
+    body = web.CollaborationBody(conversation_id="c", prompt="plan", provider="codex",
+                                candidates=["vision-mini", "coder", "verified"], model="base")
+    policy.record_limit("codex", "verified", {"capabilities": {
+        "tools": True, "search": True, "thinking": True, "vision": True}}, "codex/catalog")
+    assert set(body.routed_models().values()) == {"verified"}
+    body.provider = "claude"
+    assert body.routed_models()["browser"] == "vision-mini"
+    body.provider = "codex"
+    key = policy.owner("codex", "verified")
+    policy._capabilities[key] = (0, policy._capabilities[key][1])
+    assert body.routed_models()["coder"] == "coder"

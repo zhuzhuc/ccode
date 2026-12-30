@@ -98,7 +98,7 @@ def _contains_token(haystack: str, needle: str) -> bool:
 
 def detect_parallel_desktop_tasks(
     prompt: str,
-    available_windows: list[WindowInfo] | None = None,
+    available_windows: list[WindowInfo] | Callable[[], list[WindowInfo]] | None = None,
     *,
     max_tasks: int = 6,
 ) -> list[dict[str, Any]]:
@@ -125,7 +125,6 @@ def detect_parallel_desktop_tasks(
     if not _DESKTOP_ACTION_RE.search(cleaned) and not explicit_computer:
         return []
 
-    wins = list(available_windows or [])
     # Split into candidate clauses; also split "在 X ... 在 Y ..." or "in X ... in Y ..." patterns
     pre_split = re.sub(r"(?<=[^\s，,、；;])\s+(?=(?:在|用|打开|去|in\s+|on\s+|open\s+))", "；", cleaned, flags=re.IGNORECASE)
     # Also split compact Chinese "在Chrome查资料在TextEdit写总结"
@@ -137,6 +136,12 @@ def detect_parallel_desktop_tasks(
         parts = re.split(r"\s*(?:和|与|及|跟|\band\b|\+)\s*", single, flags=re.IGNORECASE)
         if len(parts) >= 2:
             raw_clauses = [p.strip() for p in parts if p.strip()]
+
+    # Single-clause requests cannot spawn a cluster. Avoid an OS window
+    # enumeration (and its associated permission checks) for these requests.
+    if len(raw_clauses) < 2:
+        return []
+    wins = list((available_windows() if callable(available_windows) else available_windows) or [])
 
     tasks: list[dict[str, Any]] = []
     seen_targets: set[tuple[str, int]] = set()

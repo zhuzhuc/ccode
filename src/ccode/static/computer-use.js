@@ -50,20 +50,27 @@
   let hudPollTimer = null;
   let lastHudImgSrc = '';
 
+  const submittingApprovals = new Set();
   async function submitComputerApproval(token, decision, extraConfirmed = false) {
+    if (!token || submittingApprovals.has(token)) return false;
+    submittingApprovals.add(token);
+    const epoch = conversationEpoch;
+    const cid = activeCid();
     try {
       const r = await fetch('/api/computer/approval', {
-        method: 'POST',
+        method: 'POST', signal: requestSignal(),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, decision, extra_confirmed: !!extraConfirmed }),
       });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.detail || '审批提交失败');
-      await refreshComputerPanel(false);
+      const d = await r.json().catch(() => null);
+      if (!r.ok || d?.ok !== true) throw new Error(d?.detail || (isZh() ? '审批未确认，请核对状态' : 'Approval not confirmed. Check status.'));
       return true;
     } catch (e) {
-      if (typeof toast === 'function') toast(e.message, 'err');
+      if (epoch === conversationEpoch && cid === activeCid() && typeof toast === 'function') toast(e.message, 'err');
       return false;
+    } finally {
+      if (epoch === conversationEpoch && cid === activeCid()) await refreshComputerPanel(false);
+      submittingApprovals.delete(token);
     }
   }
 
@@ -259,7 +266,7 @@
         stopHudPolling();
         return;
       }
-      void refreshComputerPanel(false);
+      if (!pendingStatus) void refreshComputerPanel(false);
     }, 900);
   }
 
@@ -435,11 +442,7 @@
       };
       dock.append(b);
     }
-    const control = async action => {
-      await fetch('/api/computer/' + action, {method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({conversation_id: cid})});
-      if (cid === activeCid()) await refreshComputerPanel(false);
-    };
+    const control = action => sendControl(action, cid);
     if (card) {
       const expiry = new Date(card.expires_at * 1000).toLocaleTimeString();
       label.textContent = [card.scope, card.window_title, card.purpose, card.data_destination, expiry + ' 前确认'].filter(Boolean).join(' · ');
@@ -470,14 +473,20 @@
     const timelineBox = document.getElementById('cuTimeline');
     const pauseBtn = document.getElementById('cuPauseBtn');
     const emergBtn = document.getElementById('cuEmergencyBtn');
-    const picker = document.getElementById('cuWindowPicker');
     const tabBadge = document.getElementById('rbTabComputerCount');
     syncShareImageAvailability();
     if (!stateBadge) return;
 
     const zh = isZh();
     const sess = status?.session || {};
+    if (sess.conversation_id && sess.conversation_id !== activeCid()) return;
     if (!acceptWindow(sess.generation)) return;
+    if (status?.latest_preview?.created_at && status.latest_preview.created_at < hudState.previewTs) return;
+    lastAuthorizedWindow = sess.authorized_hwnd || 0;
+    const windowPicker = document.getElementById('cuWindowPicker');
+    if (windowPicker && !windowPicker.value && lastAuthorizedWindow) {
+      windowPicker.value = String(lastAuthorizedWindow);
+    }
     diagnostic = status?.diagnostic || {};
     renderDock(status?.pending_approvals, sess.checkpoint, sess.task_active);
     const stKey = status?.emergency_stopped ? 'emergency_stopped' : (sess.state || 'idle');
@@ -547,13 +556,11 @@
     }
 
     // Sync Floating Live Mini-Window HUD + Native macOS PiP HUD
-    const serverActive = sess.task_active === true;
-    const effectiveActive = serverActive || (hudState.active && stKey !== 'emergency_stopped');
+    const effectiveActive = !status?.emergency_stopped && (sess.task_active ?? hudState.active);
     hudState.state = (stKey === 'idle' && effectiveActive) ? 'running' : stKey;
     hudState.emergencyStopped = !!status?.emergency_stopped;
-    if (typeof sess.task_active === 'boolean') {
-      if (sess.task_active || stKey !== 'idle') hudState.active = sess.task_active;
-    }
+    hudState.active = effectiveActive;
+    if (hudState.emergencyStopped) hudState.manualOpen = false;
     if (sess.authorized_app) hudState.app = sess.authorized_app;
     else if (stKey === 'idle' && !hudState.active) hudState.app = '';
     if (typeof sess.authorized_title === 'string' && (sess.authorized_title || !hudState.active)) {
@@ -561,9 +568,8 @@
     }
     const prev = status?.latest_preview;
     if (prev && prev.url) {
-      if (prev.created_at && prev.created_at < hudState.previewTs) return;
       hudState.previewUrl = prev.url;
-      hudState.previewTs = prev.created_at || Date.now();
+      hudState.previewTs = prev.created_at || 0;
       hudState.previewW = prev.width || 0;
       hudState.previewH = prev.height || 0;
     } else {
@@ -576,9 +582,6 @@
     else hudState.cursor = null;
     if (Array.isArray(status?.pending_approvals)) {
       hudState.pendingApprovals = status.pending_approvals;
-    }
-    if (Array.isArray(windowsList)) {
-      hudState.windows = windowsList;
     }
     if (hudState.active && !hudState.dismissed) {
       hudState.visible = true;
@@ -630,26 +633,17 @@
       }
     }
 
-    // Window picker options (C02)
-    if (picker && Array.isArray(windowsList)) {
-      const curVal = picker.value || String(sess.authorized_hwnd || '');
-      picker.innerHTML = `<option value="">${escapeHtml(zh ? '选择要授权的窗口…' : 'Select window to authorize…')}</option>` +
-        windowsList.slice(0, 40).map(w => {
-          const label = `${w.app || 'App'}${w.title ? ' — ' + w.title.slice(0, 36) : ''}`;
-          return `<option value="${w.hwnd}" data-app="${escapeHtml(w.app || '')}">${escapeHtml(label)}</option>`;
-        }).join('');
-      if (curVal) picker.value = curVal;
-    }
-
+    if (Array.isArray(windowsList)) renderWindows(windowsList, sess.authorized_hwnd);
     // Pending Approval Cards (action, scope, purpose, data_destination + deny/allow_once/allow_session)
     if (approvalBox) {
       const cards = status?.pending_approvals || [];
       if (!cards.length) {
         approvalBox.hidden = true;
         approvalBox.innerHTML = '';
+        approvalBox._cuMarkup = '';
       } else {
         approvalBox.hidden = false;
-        approvalBox.innerHTML = cards.map(c => {
+        const markup = cards.map(c => {
           const point = c.visual_target;
           const visual = c.action === 'visual_click';
           const marker = visual && /^[a-f0-9]{14}$/.test(point?.shot_id) &&
@@ -676,34 +670,28 @@
             sessionBtn +
             `</div></div>`;
         }).join('');
-        approvalBox.querySelectorAll('.cu-visual-target img').forEach(img => {
-          const enable = () => {
-            const button = img.closest('.cu-ap-card')?.querySelector('[data-cu-decision="allow_once"]');
-            if (button && img.naturalWidth > 0) button.disabled = false;
-          };
-          if (img.complete) enable();
-          else img.addEventListener('load', enable, {once:true});
-        });
-        approvalBox.querySelectorAll('[data-cu-decision]').forEach(btn => {
-          btn.addEventListener('click', async () => {
-            const token = btn.dataset.token;
-            const decision = btn.dataset.cuDecision;
-            const cb = approvalBox.querySelector(`.cu-extra-cb[data-token="${token}"]`);
-            const extraConfirmed = cb ? !!cb.checked : false;
-            try {
-              const r = await fetch('/api/computer/approval', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, decision, extra_confirmed: extraConfirmed }),
-              });
-              const d = await r.json().catch(() => ({}));
-              if (!r.ok) throw new Error(d.detail || '审批提交失败');
-              window.ccodeRefreshComputerPanel?.();
-            } catch (e) {
-              if (typeof toast === 'function') toast(e.message, 'err');
-            }
+        // Do not reset a checked confirmation or reload the image on each HUD tick.
+        if (approvalBox._cuMarkup !== markup) {
+          approvalBox._cuMarkup = markup;
+          approvalBox.innerHTML = markup;
+          approvalBox.querySelectorAll('.cu-visual-target img').forEach(img => {
+            const enable = () => {
+              const button = img.closest('.cu-ap-card')?.querySelector('[data-cu-decision="allow_once"]');
+              if (button && img.naturalWidth > 0) button.disabled = false;
+            };
+            if (img.complete) enable();
+            else img.addEventListener('load', enable, {once:true});
           });
-        });
+          approvalBox.querySelectorAll('[data-cu-decision]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const token = btn.dataset.token;
+              const decision = btn.dataset.cuDecision;
+              const cb = approvalBox.querySelector(`.cu-extra-cb[data-token="${token}"]`);
+              const extraConfirmed = cb ? !!cb.checked : false;
+              await submitComputerApproval(token, decision, extraConfirmed);
+            });
+          });
+        }
       }
     }
 
@@ -726,39 +714,106 @@
     }
   }
 
-  let refreshSeq = 0;
-  async function refreshComputerPanel(loadWindows = false) {
-    const seq = ++refreshSeq;
-    const cid = activeCid();
-    try {
-      const reqs = [fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid)).then(r => r.ok ? r.json() : null)];
-      if (loadWindows) {
-        reqs.push(fetch('/api/computer/windows').then(r => r.ok ? r.json() : { windows: [] }));
-      }
-      const [st, winData] = await Promise.all(reqs);
-      if (st && seq === refreshSeq && cid === activeCid()) renderComputerPanel(st, winData?.windows);
-      return st;
-    } catch {
-      return null;
+  function renderWindows(windowsList, authorizedHwnd) {
+    const picker = document.getElementById('cuWindowPicker');
+    const zh = isZh();
+    hudState.windows = windowsList;
+    if (picker) {
+      const curVal = picker.value || String(authorizedHwnd || '');
+      picker.innerHTML = `<option value="">${escapeHtml(zh ? '选择要授权的窗口…' : 'Select window to authorize…')}</option>` +
+        windowsList.slice(0, 40).map(w => {
+          const label = `${w.app || 'App'}${w.title ? ' — ' + w.title.slice(0, 36) : ''}`;
+          return `<option value="${w.hwnd}" data-app="${escapeHtml(w.app || '')}">${escapeHtml(label)}</option>`;
+        }).join('');
+      if (curVal) picker.value = curVal;
     }
   }
 
-  async function triggerEmergencyStop(reason) {
+  let refreshSeq = 0;
+  let windowSeq = 0;
+  let pendingStatus = null;
+  let conversationEpoch = 0;
+  const requestSignal = () => globalThis.AbortSignal?.timeout?.(8000);
+  async function refreshWindows(cid) {
+    const seq = ++windowSeq;
     try {
-      const r = await fetch('/api/computer/emergency-stop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: activeCid(), reason: reason || '全局紧急停止快捷键触发' }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (typeof toast === 'function') {
-        toast(isZh() ? '已触发全局紧急停止：所有桌面操作已中止并清理临时截图' : 'Global emergency stop triggered', 'err');
+      const r = await fetch('/api/computer/windows', {signal: requestSignal()});
+      if (!r.ok) throw new Error();
+      const data = await r.json();
+      if (seq === windowSeq && cid === activeCid() && Array.isArray(data.windows)) {
+        renderWindows(data.windows, lastAuthorizedWindow);
       }
-      await refreshComputerPanel(false);
-      return d;
+    } catch {
+      if (seq === windowSeq && cid === activeCid()) {
+        renderWindows([], 0);
+        if (typeof toast === 'function') toast(isZh() ? '无法获取窗口列表，请刷新' : 'Could not load windows. Refresh to retry.', 'err');
+      }
+    }
+  }
+
+  let lastAuthorizedWindow = 0;
+  async function refreshComputerPanel(loadWindows = false) {
+    const seq = ++refreshSeq;
+    const cid = activeCid();
+    pendingStatus = seq;
+    // Enumeration is independent: a slow window list must never delay a stop/approval.
+    if (loadWindows) void refreshWindows(cid);
+    try {
+      const r = await fetch('/api/computer/status?conversation_id=' + encodeURIComponent(cid), {signal: requestSignal()});
+      const st = r.ok ? await r.json() : null;
+      if (st?.session && seq === refreshSeq && cid === activeCid()) renderComputerPanel(st);
+      return st;
     } catch {
       return null;
+    } finally {
+      if (pendingStatus === seq) pendingStatus = null;
     }
+  }
+
+  async function sendControl(action, cid = activeCid(), reason) {
+    const epoch = conversationEpoch;
+    const globalStop = action === 'emergency-stop';
+    const reset = action === 'emergency-stop/reset';
+    const current = () => cid === activeCid() && epoch === conversationEpoch;
+    let data;
+    try {
+      const r = await fetch('/api/computer/' + action, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: cid, reason }), signal: requestSignal(),
+      });
+      data = await r.json().catch(() => null);
+      if (!r.ok || data?.ok !== true || ((globalStop || reset) && data.emergency_stopped !== globalStop)) {
+        throw new Error(typeof data?.detail === 'string' ? data.detail : (!r.ok ? 'HTTP ' + r.status : ''));
+      }
+    } catch (e) {
+      if (current() || globalStop || reset) {
+        const warning = isZh() ? '操作未确认，桌面可能仍在运行，请检查状态' :
+          'Action not confirmed. Desktop automation may still be running. Check status';
+        if (typeof toast === 'function') toast(warning + (e.message ? ': ' + e.message : ''), 'err');
+        void refreshComputerPanel(false);
+      }
+      return null;
+    }
+    if (!current() && !globalStop && !reset) return null;
+    if (reset) hudState.emergencyStopped = false;
+    if (action === 'stop' || globalStop) {
+      if (data.session && !acceptWindow(data.session.generation)) return data;
+      stopHudPolling();
+      Object.assign(hudState, {active:false, manualOpen:false, lastOutcome:'cancelled'});
+      renderComputerPanel({session: data.session || {state:'emergency_stopped', task_active:false},
+        emergency_stopped: globalStop || data.session?.state === 'emergency_stopped', pending_approvals: []});
+      hideFloatingHud(false);
+    }
+    if (typeof toast === 'function') {
+      if (globalStop) toast(isZh() ? '已确认全局紧急停止' : 'Global emergency stop confirmed', 'err');
+      if (action === 'takeover') toast(isZh() ? '已切换为手动接管，自动桌面操作已暂停' : 'Manual takeover active; desktop automation paused', 'inf');
+    }
+    await refreshComputerPanel(false);
+    return data;
+  }
+
+  function triggerEmergencyStop(reason) {
+    return sendControl('emergency-stop', activeCid(), reason || '全局紧急停止快捷键触发');
   }
 
   // C17 Global Emergency Stop Hotkey: Cmd+Shift+Escape (macOS) / Ctrl+Shift+Escape (Windows/Linux)
@@ -767,30 +822,8 @@
     return !!(ev.metaKey || ev.ctrlKey);
   }
 
-  async function triggerTakeover() {
-    await fetch('/api/computer/takeover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversation_id: activeCid() }),
-    }).catch(() => {});
-    if (typeof toast === 'function') {
-      toast(isZh() ? '已切换为手动接管，自动桌面操作已暂停' : 'Manual takeover active; desktop automation paused', 'inf');
-    }
-    await refreshComputerPanel(false);
-  }
-
-  async function stopComputerSession() {
-    stopHudPolling();
-    hudState.active = false;
-    hudState.lastOutcome = 'cancelled';
-    await fetch('/api/computer/stop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversation_id: activeCid() }),
-    }).catch(() => {});
-    hideFloatingHud(false);
-    await refreshComputerPanel(false);
-  }
+  const triggerTakeover = () => sendControl('takeover');
+  const stopComputerSession = () => sendControl('stop');
 
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', (ev) => {
@@ -840,23 +873,11 @@
       const togglePause = async (btnEl) => {
         const act = btnEl?.dataset?.action === 'resume' ? 'resume' : 'pause';
         if (act === 'resume' && checkpoint) return recoverTask(checkpoint);
-        try {
-          const r = await fetch('/api/computer/' + act, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ conversation_id: activeCid() }),
-          });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(d.detail || '操作失败');
-          await refreshComputerPanel(false);
-        } catch (e) {
-          if (typeof toast === 'function') toast(e.message, 'err');
-        }
+        return sendControl(act);
       };
       const handleEmergencyClick = async (btnEl, srcLabel) => {
         if (btnEl?.dataset?.stopped === 'true') {
-          await fetch('/api/computer/emergency-stop/reset', { method: 'POST' }).catch(() => {});
-          await refreshComputerPanel(false);
+          await sendControl('emergency-stop/reset');
         } else {
           await triggerEmergencyStop(srcLabel);
         }
@@ -931,8 +952,7 @@
       document.getElementById('cuHudTakeoverBtn')?.addEventListener('click', () => void triggerTakeover());
       document.getElementById('cuHudEmergencyBtn')?.addEventListener('click', async (ev) => {
         if (ev.currentTarget?.dataset?.stopped === 'true') {
-          await fetch('/api/computer/emergency-stop/reset', { method: 'POST' }).catch(() => {});
-          await refreshComputerPanel(false);
+          await sendControl('emergency-stop/reset');
         } else {
           await stopComputerSession();
         }
@@ -950,6 +970,9 @@
   };
   globalThis.ccodeResetComputerPanel = () => {
     generation = -1;
+    ++conversationEpoch;
+    ++windowSeq;
+    pendingStatus = null;
     diagnostic = {};
     renderDock([], null, false);
     document.getElementById('cuHudImg')?.removeAttribute?.('src');
@@ -985,7 +1008,13 @@
     if (bar?.classList.contains('open') && bar.dataset.activeTab === 'computer') void refreshComputerPanel(true);
   };
   globalThis.ccodeComputerProgress = (event, cid) => {
-    if (activeCid() !== cid || !acceptWindow(event.generation)) return;
+    if (activeCid() !== cid) return;
+    if (hudState.emergencyStopped || event.state === 'emergency_stopped') {
+      if (!pendingStatus) void refreshComputerPanel(false);
+      return;
+    }
+    if (!acceptWindow(event.generation)) return;
+    if (event.preview_ts && event.preview_ts < hudState.previewTs && event.phase !== 'end') return;
     ++refreshSeq;
     renderDock(event.pending_approvals, event.checkpoint, event.phase !== 'end');
     const label = document.getElementById('cuTaskStatus');
@@ -1002,10 +1031,9 @@
     if (event.app) hudState.app = event.app;
     if (typeof event.window_title === 'string') hudState.windowTitle = event.window_title;
     if (event.state) hudState.state = event.state;
-    if (event.preview_ts && event.preview_ts < hudState.previewTs && phase !== "end") return;
     if (event.preview_url && (!event.preview_ts || event.preview_ts >= hudState.previewTs)) {
       hudState.previewUrl = event.preview_url;
-      hudState.previewTs = event.preview_ts || Date.now();
+      hudState.previewTs = event.preview_ts || 0;
       if (event.preview_width) hudState.previewW = event.preview_width;
       if (event.preview_height) hudState.previewH = event.preview_height;
     }
@@ -1053,5 +1081,6 @@
   globalThis.ccodeComputerTakeover = triggerTakeover;
   globalThis.ccodeComputerSyncShareCapability = syncShareImageAvailability;
   globalThis.ccodeComputerEmergencyStop = triggerEmergencyStop;
+  globalThis.ccodeComputerResetStop = () => sendControl('emergency-stop/reset');
   globalThis.ccodeIsEmergencyStopKey = isEmergencyStopKey;
 })();

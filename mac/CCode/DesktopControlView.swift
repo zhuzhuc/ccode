@@ -605,8 +605,6 @@ final class ComputerHudPanelController {
                     if self.model.emergencyStopped {
                         self.postComputerAction("emergency-stop/reset")
                     } else {
-                        self.model.visible = false
-                        self.panel?.orderOut(nil)
                         self.postComputerAction("stop")
                     }
                 }
@@ -678,7 +676,11 @@ final class ComputerHudPanelController {
     }
 
     private func postComputerAction(_ endpoint: String, extra: [String: Any] = [:]) {
-        guard let origin = serverOrigin else { return }
+        let cid = model.conversationId
+        guard let origin = serverOrigin else {
+            showUnconfirmedAction()
+            return
+        }
         let url = origin.appendingPathComponent("api/computer/\(endpoint)")
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
@@ -686,15 +688,33 @@ final class ComputerHudPanelController {
         if let token = authToken, !token.isEmpty {
             req.setValue(token, forHTTPHeaderField: "X-CCode-Token")
         }
-        var body: [String: Any] = ["conversation_id": model.conversationId]
+        var body: [String: Any] = ["conversation_id": cid]
         for (k, v) in extra { body[k] = v }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         Task {
-            _ = try? await URLSession.shared.data(for: req)
-            await MainActor.run {
-                WebViewHub.shared.evaluate("window.ccodeRefreshComputerPanel?.(false);")
+            defer { WebViewHub.shared.evaluate("window.ccodeRefreshComputerPanel?.(false);") }
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      result["ok"] as? Bool == true,
+                      endpoint != "emergency-stop/reset" || result["emergency_stopped"] as? Bool == false
+                else { throw URLError(.badServerResponse) }
+                if endpoint == "stop", model.conversationId == cid {
+                    model.visible = false
+                    panel?.orderOut(nil)
+                }
+            } catch {
+                if model.conversationId == cid || endpoint == "emergency-stop/reset" {
+                    showUnconfirmedAction()
+                }
             }
         }
+    }
+
+    private func showUnconfirmedAction() {
+        model.step = "操作未确认，桌面可能仍在运行，请检查状态"
+        WebViewHub.shared.evaluate("if (typeof toast === 'function') toast('操作未确认，桌面可能仍在运行，请检查状态', 'err');")
     }
 
     /// Briefly flashes a click-through glowing target ring on the real macOS desktop at CG coordinates `(cgX, cgY)`.

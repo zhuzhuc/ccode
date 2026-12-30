@@ -478,7 +478,7 @@
     </section>`;
   }
 
-  function render() {
+  function render(preserveDrawer = false) {
     if (typeof document === 'undefined') return;
     const root = document.getElementById('agentBoardView');
     if (!root) return;
@@ -505,7 +505,7 @@
         ? renderKeyPoolDrawer(snap)
         : (state.drawer === 'nodes' ? renderRemoteNodesDrawer(snap) : ''));
 
-    root.innerHTML = `<div class="ab-shell">
+    const html = `<div class="ab-shell">
       <header class="ab-header">
         <div class="ab-hdr-left">
           <h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
@@ -546,34 +546,61 @@
         <aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>
       </div>
     </div>`;
+    // Leave the actual open form mounted: polling must not reset focus, IME or drafts.
+    const drawer = preserveDrawer && state.drawer && root.querySelector?.('.ab-drawer');
+    if (drawer) {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const next = template.content.querySelector('.ab-drawer');
+      if (next && next.id === drawer.id) {
+        while (drawer.previousSibling) drawer.previousSibling.remove();
+        while (drawer.nextSibling) drawer.nextSibling.remove();
+        const nodes = [...next.parentElement.childNodes];
+        const at = nodes.indexOf(next);
+        drawer.before(...nodes.slice(0, at));
+        drawer.after(...nodes.slice(at + 1));
+        return;
+      }
+    }
+    root.innerHTML = html;
   }
 
-  async function refresh(loadWindows = false) {
+  async function readJson(url) {
+    const response = await fetch(url, {signal: globalThis.AbortSignal?.timeout?.(8000)});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }
+
+  async function refresh(loadWindows = false, background = false) {
+    stopPoll();
     const seq = ++state.reqSeq;
     state.loading = true;
     try {
-      const reqs = [fetch('/api/agent-board').then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))];
-      if (loadWindows || state.drawer === 'spawn') {
-        reqs.push(fetch('/api/computer/windows').then((r) => (r.ok ? r.json() : { windows: [] })).catch(() => ({ windows: [] })));
-      }
-      const [snap, winRes] = await Promise.all(reqs);
+      const [snap, winRes] = await Promise.all([
+        readJson('/api/agent-board'),
+        loadWindows && state.drawer === 'spawn'
+          ? readJson('/api/computer/windows').catch(() => ({ windows: [] }))
+          : null,
+      ]);
       if (seq !== state.reqSeq) return snap;
       state.snapshot = snap;
       state.error = '';
       if (winRes && Array.isArray(winRes.windows)) state.windows = winRes.windows;
       syncNavBadge(snap);
       syncNativeClusterCursors(snap);
-      if (state.active) render();
-      schedulePoll();
+      if (state.active) render(background);
       return snap;
     } catch (err) {
       if (seq === state.reqSeq) {
         state.error = err?.message || t('无法获取看板状态', 'Failed to load board status');
-        if (state.active) render();
+        if (state.active) render(background);
       }
       return null;
     } finally {
-      state.loading = false;
+      if (seq === state.reqSeq) {
+        state.loading = false;
+        schedulePoll();
+      }
     }
   }
 
@@ -588,13 +615,9 @@
     const sum = state.snapshot?.summary || {};
     const activeWorkers = Number(sum.active_workers || 0);
     const busy = activeWorkers + Number(sum.active_subagents || 0) + Number(sum.pending_approvals || 0) > 0;
-    if (!state.active) {
-      if (activeWorkers > 0) {
-        state.pollTimer = setTimeout(() => void refresh(false), 800);
-      }
-      return;
-    }
-    state.pollTimer = setTimeout(() => void refresh(false), activeWorkers > 0 ? 650 : (busy ? 1200 : 3500));
+    if (!state.active && !activeWorkers) return;
+    const delay = state.error ? 3500 : !state.active ? 800 : activeWorkers ? 650 : busy ? 1200 : 3500;
+    state.pollTimer = setTimeout(() => void refresh(false, true), delay);
   }
 
   function setActive(active) {
@@ -614,7 +637,8 @@
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+    if (!r.ok || d.ok === false) throw new Error(d.detail || d.error || (r.ok
+      ? t('操作未确认，请检查状态', 'Action not confirmed. Check status.') : 'HTTP ' + r.status));
     return d;
   }
 
@@ -645,11 +669,10 @@
           }
           if (btn.dataset.abEstop) {
             if (btn.dataset.abEstop === 'reset') {
-              await postJson('/api/computer/emergency-stop/reset', {});
-              notify(t('已解除全局急停', 'Emergency stop cleared'), 'ok');
+              const result = await globalThis.ccodeComputerResetStop();
+              if (result) notify(t('已解除全局急停', 'Emergency stop cleared'), 'ok');
             } else {
-              await postJson('/api/computer/emergency-stop', { reason: '看板触发全局急停' });
-              notify(t('已触发全局紧急停止，全部桌面 Worker 已中止', 'Global emergency stop triggered'), 'err');
+              await globalThis.ccodeComputerEmergencyStop('看板触发全局急停');
             }
             await refresh(false);
             return;
