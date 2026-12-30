@@ -8,10 +8,11 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
-from ccode.api_models import ChatRequest
-from ccode.key_pool import KeyPoolRouter, get_key_pool_router
+if TYPE_CHECKING:
+    from ccode.api_models import ChatRequest
+    from ccode.key_pool import KeyPoolRouter
 
 WorkerStatus = Literal[
     "queued",
@@ -349,6 +350,9 @@ class ComputerWorkerPool:
             raise ValueError("请填写该鼠标 Worker 的执行目标。")
         if self.ctrl.is_emergency_stopped():
             raise PermissionError("当前处于全局紧急停止状态，请先解除急停。")
+
+        from ccode.api_models import ChatRequest
+        from ccode.key_pool import get_key_pool_router
 
         cfg = get_key_pool_router().get_config()
         max_parallel = max(1, int(cfg.max_parallel_workers or 3))
@@ -707,6 +711,8 @@ class ComputerWorkerPool:
                     "steps": steps,
                     "timeline": raw_tl[-48:],
                 })
+
+        from ccode.key_pool import get_key_pool_router
 
         router = key_pool_router or get_key_pool_router()
         kp = router.status()

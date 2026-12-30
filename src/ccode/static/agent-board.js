@@ -604,6 +604,11 @@
     }
   }
 
+  function isBoardHidden() {
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    return Boolean(globalThis.CCodeIdleManager?.isHidden?.());
+  }
+
   function stopPoll() {
     if (state.pollTimer && typeof clearTimeout === 'function') clearTimeout(state.pollTimer);
     state.pollTimer = null;
@@ -612,12 +617,28 @@
   function schedulePoll() {
     stopPoll();
     if (typeof setTimeout !== 'function') return;
+    if (isBoardHidden()) return;
     const sum = state.snapshot?.summary || {};
     const activeWorkers = Number(sum.active_workers || 0);
     const busy = activeWorkers + Number(sum.active_subagents || 0) + Number(sum.pending_approvals || 0) > 0;
     if (!state.active && !activeWorkers) return;
     const delay = state.error ? 3500 : !state.active ? 800 : activeWorkers ? 650 : busy ? 1200 : 3500;
     state.pollTimer = setTimeout(() => void refresh(false, true), delay);
+  }
+
+  function handleBoardVisibilityChange() {
+    if (isBoardHidden()) {
+      stopPoll();
+      return;
+    }
+    const activeWorkers = Number(state.snapshot?.summary?.active_workers || 0);
+    if (state.active || activeWorkers > 0) {
+      void refresh(false, true);
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleBoardVisibilityChange);
   }
 
   function setActive(active) {

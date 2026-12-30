@@ -597,8 +597,44 @@ function warnThreadQuota() {
 function renderHistoryList(list, prependTo, threads) {
   window.ccodeResetChatTree?.();
   const box = $('chatMessages');
+  const fullList = Array.isArray(list) ? list : [];
+
+  if (box && fullList.length > CHAT_VIRTUAL_THRESHOLD && window.CCodeVirtualList) {
+    destroyChatVirtualList();
+    box.innerHTML = '';
+    const host = document.createElement('div');
+    host.className = 'chat-vl-host';
+    host.dataset.virtualListHost = '1';
+    box.appendChild(host);
+    chatVirtualList = window.CCodeVirtualList.create({
+      container: host,
+      scrollContainer: $('chatScroll') || box,
+      items: fullList,
+      estimateHeight: (m) => {
+        const len = String(m?.text || '').length;
+        return Math.min(360, Math.max(56, 48 + Math.ceil(len / 90) * 22));
+      },
+      overscan: 8,
+      threshold: CHAT_VIRTUAL_THRESHOLD,
+      keyOf: (m, i) => (m && m.seq ? 'seq:' + m.seq : 'idx:' + i + ':' + (m?.type || '')),
+      renderItem: (m) => buildHistoryMessageNode(m, box),
+      renderImmediately: false,
+    });
+    if (!prependTo) {
+      chatVirtualList.scrollToIndex(fullList.length - 1, 'end');
+    } else {
+      chatVirtualList.refresh();
+    }
+    renderChatRail();
+    if (!prependTo) { scrollDown(true); window.ccodeRestoreUsage?.(); }
+    window.CcodeLongform?.refresh(threads);
+    window.CcodeHistoryPages?.refresh();
+    return;
+  }
+
+  destroyChatVirtualList();
   const prepend = prependTo && box && box.children.length === prependTo.length;
-  let batch = list || [];
+  let batch = fullList;
   const first = prepend && box.firstElementChild;
   if (prepend) {
     const retainedAt = list.indexOf(prependTo[0]);
@@ -621,6 +657,47 @@ function renderHistoryList(list, prependTo, threads) {
   if (!prependTo) { scrollDown(true); window.ccodeRestoreUsage?.(); }
   window.CcodeLongform?.refresh(threads);
   window.CcodeHistoryPages?.refresh();
+}
+
+const CHAT_VIRTUAL_THRESHOLD = 80;
+let chatVirtualList = null;
+
+function destroyChatVirtualList() {
+  if (chatVirtualList) {
+    chatVirtualList.destroy();
+    chatVirtualList = null;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.CCodeChatVirtual = {
+    threshold: CHAT_VIRTUAL_THRESHOLD,
+    getInstance: () => chatVirtualList,
+    trim: () => chatVirtualList?.trimOffscreen?.() || 0,
+  };
+  window.CCodeIdleManager?.registerCache?.('chat-virtual-list', () => chatVirtualList?.trimOffscreen?.() || 0);
+}
+
+function buildHistoryMessageNode(m, box) {
+  const prevBulk = window.__ccodeBulkRender;
+  window.__ccodeBulkRender = true;
+  const beforeLen = box ? box.children.length : 0;
+  try {
+    addChatDOM(m.type, m.text, null, m.activity, m.directory, m.media);
+    const node = box && box.children.length > beforeLen ? box.lastElementChild : null;
+    if (node) {
+      if (m.seq) node.dataset.historySeq = m.seq;
+      node.remove();
+      return node;
+    }
+  } finally {
+    window.__ccodeBulkRender = prevBulk;
+  }
+  const fallback = document.createElement('div');
+  fallback.className = 'msg sy';
+  fallback.textContent = String(m?.text || '');
+  if (m?.seq) fallback.dataset.historySeq = m.seq;
+  return fallback;
 }
 
 function threadTitle(messages) {
@@ -4764,9 +4841,15 @@ function setRunControls(running) {
   updateComposerStatus();
 }
 
+let fallbackPollRunId = null;
+let fallbackPollDelay = 1500;
+let fallbackPollTickFn = null;
+
 function stopRunStream() {
   if (runStream) { try { runStream.close(); } catch(e) {} runStream = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  fallbackPollRunId = null;
+  fallbackPollTickFn = null;
 }
 
 function startRunStream(runId) {
@@ -4809,8 +4892,15 @@ function startRunStream(runId) {
 
 function startFallbackPoll(runId) {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  fallbackPollRunId = runId;
+  fallbackPollDelay = 1500;
+  const isHidden = () => (typeof document !== 'undefined' && document.hidden) || Boolean(window.CCodeIdleManager?.isHidden?.());
   const tick = async function() {
-    if (activeRunId !== runId) return;
+    if (activeRunId !== runId) { stopRunStream(); return; }
+    if (isHidden()) {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      return;
+    }
     try {
       const r = await fetch('/api/runs/' + runId + '?since=' + lastEventId);
       if (!r.ok) {
@@ -4825,17 +4915,34 @@ function startFallbackPoll(runId) {
         finishRun(runId, run.status, run.message || '', run.kind || null, run.suggested_model || null);
       }
     } catch(e) {
-      stopRunStream();
+      if (runStream) { try { runStream.close(); } catch {} runStream = null; }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       endRunTimeline(false);
       // Retain the active id and Stop control so a temporary disconnect does
       // not leave an invisible background scan. Retry on the next interval.
       setRunControls(true);
       updateComposerStatus(lang === 'zh' ? '连接中断，正在重试…' : 'Connection lost, retrying…');
-      pollTimer = setInterval(tick, 3000);
+      fallbackPollDelay = 3000;
+      if (!isHidden()) pollTimer = setInterval(tick, fallbackPollDelay);
     }
   };
-  pollTimer = setInterval(tick, 1500);
-  tick();
+  fallbackPollTickFn = tick;
+  if (!isHidden()) {
+    pollTimer = setInterval(tick, fallbackPollDelay);
+    tick();
+  }
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (!fallbackPollRunId || activeRunId !== fallbackPollRunId || !fallbackPollTickFn) return;
+    if (document.hidden) {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    } else if (!pollTimer) {
+      pollTimer = setInterval(fallbackPollTickFn, fallbackPollDelay);
+      fallbackPollTickFn();
+    }
+  });
 }
 
 function finishRun(runId, status, message, kind, suggestedModel) {
@@ -5775,7 +5882,21 @@ document.addEventListener('DOMContentLoaded', () => {
     close.setAttribute('aria-label', zh ? '关闭' : 'Close');
     close.onclick = () => dialog.close();
     const controller = new AbortController();
-    dialog.onclose = () => { controller.abort(); dialog.remove(); };
+    const loadedRows = [];
+    let savedVirtual = null;
+    const renderSavedRow = (row) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = row.title || (zh ? '未命名对话' : 'Untitled chat');
+      button.title = button.textContent;
+      button.onclick = () => { dialog.close(); openGlobalSearchHit(row.cid, ''); };
+      return button;
+    };
+    dialog.onclose = () => {
+      controller.abort();
+      if (savedVirtual) { savedVirtual.destroy(); savedVirtual = null; }
+      dialog.remove();
+    };
     let cursor = null;
     more.textContent = zh ? '加载更多' : 'Load more';
     more.onclick = async () => {
@@ -5783,17 +5904,29 @@ document.addEventListener('DOMContentLoaded', () => {
       status.textContent = zh ? '正在加载…' : 'Loading…';
       try {
         const page = await apiJson('/api/chats/recent?limit=30' + (cursor ? '&before=' + cursor : ''), {signal:controller.signal});
-        for (const row of page.items) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = row.title || (zh ? '未命名对话' : 'Untitled chat');
-          button.title = button.textContent;
-          button.onclick = () => { dialog.close(); openGlobalSearchHit(row.cid, ''); };
-          list.append(button);
+        const items = Array.isArray(page.items) ? page.items : [];
+        loadedRows.push(...items);
+        if (window.CCodeVirtualList) {
+          if (!savedVirtual) {
+            savedVirtual = window.CCodeVirtualList.create({
+              container: list,
+              scrollContainer: list,
+              items: loadedRows,
+              estimateHeight: 38,
+              overscan: 8,
+              threshold: 40,
+              keyOf: (row, idx) => row.cid || ('row:' + idx),
+              renderItem: renderSavedRow,
+            });
+          } else {
+            savedVirtual.setItems(loadedRows, { resetCache: false });
+          }
+        } else {
+          for (const row of items) list.append(renderSavedRow(row));
         }
         cursor = page.before;
         more.hidden = !cursor;
-        status.textContent = list.childElementCount ? '' : zh ? '暂无记录' : 'No chats yet';
+        status.textContent = loadedRows.length ? '' : zh ? '暂无记录' : 'No chats yet';
       } catch (err) {
         status.textContent = err.message;
       } finally { more.disabled = false; }

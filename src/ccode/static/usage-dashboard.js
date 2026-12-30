@@ -350,9 +350,12 @@
     }).join('');
   }
 
+  let renderCount = 0;
+
   function render() {
     const root = document.getElementById('usageDashboardRoot');
     if (!root) return;
+    renderCount++;
     const zh = isZh();
     const u = state.usage || {};
     const lifetime = u.lifetime || u.month || {};
@@ -447,30 +450,47 @@
     });
   }
 
+  let loadInflight = null;
   async function loadDashboard({ refresh = false } = {}) {
-    render();
-    try {
-      const r = await fetch('/api/usage');
-      if (r.ok) {
-        state.usage = await r.json();
+    const root = document.getElementById('usageDashboardRoot');
+    if (loadInflight) return loadInflight;
+    const hadContent = Boolean(root && root.childElementCount > 0);
+    state.loadingQuotas = true;
+    // Stale-While-Revalidate: keep existing dashboard interactive without wiping or multi-rendering;
+    // update refresh button label in place if already mounted.
+    if (hadContent) {
+      const btn = root.querySelector('#qdRefreshBtn');
+      if (btn) {
+        const span = btn.querySelector('span');
+        if (span) span.textContent = isZh() ? '刷新中…' : 'Refreshing…';
+      }
+    }
+    loadInflight = (async () => {
+      try {
+        const [usageRes, quotasRes] = await Promise.allSettled([
+          fetch('/api/usage').then(r => (r.ok ? r.json() : null)),
+          fetch('/api/accounts/quotas' + (refresh ? '?refresh=1' : '')).then(r => (r.ok ? r.json() : null)),
+        ]);
+        if (usageRes.status === 'fulfilled' && usageRes.value) {
+          state.usage = usageRes.value;
+        }
+        if (quotasRes.status === 'fulfilled' && quotasRes.value && Array.isArray(quotasRes.value.accounts)) {
+          state.quotas = quotasRes.value.accounts;
+        }
+      } catch {} finally {
+        state.loadingQuotas = false;
+        loadInflight = null;
+        // Single batched render per refresh instead of 3-4 redundant DOM rebuilds.
         render();
       }
-    } catch {}
-    if (state.loadingQuotas) return;
-    state.loadingQuotas = true;
-    render();
-    try {
-      const r = await fetch('/api/accounts/quotas' + (refresh ? '?refresh=1' : ''));
-      if (r.ok) {
-        const data = await r.json();
-        if (Array.isArray(data.accounts)) state.quotas = data.accounts;
-      }
-    } catch {} finally {
-      state.loadingQuotas = false;
-      render();
-    }
+    })();
+    return loadInflight;
   }
 
   window.ccodeRenderUsageDashboard = loadDashboard;
-  window.ccodeUsageDashboardHelpers = { fmtTokens, fmtDuration, fmtCountdown, sliceDaily };
+  window.ccodeUsageDashboardHelpers = {
+    fmtTokens, fmtDuration, fmtCountdown, sliceDaily,
+    getRenderCount: () => renderCount,
+    resetRenderCount: () => { renderCount = 0; },
+  };
 })();

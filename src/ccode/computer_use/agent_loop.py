@@ -11,17 +11,15 @@ from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
-
-from ccode.context_policy import target_id
 
 from .feedback import Receipt, geometry
 from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
-from .fast_path import StageTimer
-from .planner import ActionBatch, DesktopPlanner, Finish, Scroll, SwitchWindow, TypeText, VisualClick, Wait
 from .safety import classify_action_risk
-from .visual import VisualTarget, difference, geometry as visual_geometry, locate
-from .worker_pool import get_cursor_lease, get_window_locks
+
+if TYPE_CHECKING:
+    from .visual import VisualTarget
 
 _DESKTOP = threading.Lock()
 MAX_ACTIONS = 8
@@ -266,7 +264,7 @@ class DesktopRun:
         self.parallel_worker = bool(parallel_worker)
         self.worker_id = worker_id or self.cid
         self.session = controller._session(self.cid)
-        self.planner = planner or DesktopPlanner(request, worker_id=self.worker_id)
+        self._planner = planner
         self.generation = self.session.generation
         self.cancelled = threading.Event()
         self.pending = None
@@ -278,11 +276,23 @@ class DesktopRun:
         self.resuming = False
         self.kind = ""
         self.title = ""
+        from ccode.context_policy import target_id
         self.owner = target_id(request)
         self.model_called = False
         self.status = "failed"
         self._task_grant: _TaskGrant | None = None
         self.recovery: dict[str, str] | None = None
+
+    @property
+    def planner(self):
+        if self._planner is None:
+            from .planner import DesktopPlanner
+            self._planner = DesktopPlanner(self.req, worker_id=self.worker_id)
+        return self._planner
+
+    @planner.setter
+    def planner(self, value) -> None:
+        self._planner = value
 
     def _revoke_task_grant(self) -> None:
         self._task_grant = None
@@ -449,12 +459,21 @@ class DesktopRun:
             self.ctrl.resolve_approval(card.token, "allow_once")
         else:
             self.report("approval", "请核对本次操作与数据去向。")
-        while card.status == "pending":
-            self.check()
-            if card.is_expired():
-                card.status = "timed_out"
-                break
-            await asyncio.sleep(.15)
+        wait_tok = None
+        if card.status == "pending":
+            from ccode.runtime.events import begin_active_approval, end_active_approval
+            wait_tok = begin_active_approval(self.cid, kind="computer_use", token=f"cu:{card.token}", label=purpose[:120])
+        try:
+            while card.status == "pending":
+                self.check()
+                if card.is_expired():
+                    card.status = "timed_out"
+                    break
+                await asyncio.sleep(.15)
+        finally:
+            if wait_tok is not None:
+                from ccode.runtime.events import end_active_approval
+                end_active_approval(self.cid, token=wait_tok, kind="computer_use")
         self.check()
         if card.status != "allowed_once":
             if card.status in {"denied", "cancelled"}:
@@ -625,6 +644,7 @@ class DesktopRun:
         if match[1] == "重新查看结果":
             if not cp.receipt:
                 raise Halt("没有可核对的动作。")
+            from .visual import VisualTarget, difference, geometry as visual_geometry
             self.report("observe", "仅重新查看结果，不发送输入")
             if isinstance(cp.receipt, VisualTarget):
                 marker = cp.receipt
@@ -662,6 +682,7 @@ class DesktopRun:
         return await self.loop(cp.kind)
 
     async def run(self, kind):
+        from .worker_pool import get_window_locks
         queued = time.monotonic()
         win_locks = get_window_locks()
         if not win_locks.acquire_cid(self.cid):
@@ -765,6 +786,7 @@ class DesktopRun:
                 "goal": "Read the number below IMAGE TEST. Return only its six digits as summary.",
             }, path, probe=True)
         self.check(probe=True)
+        from .planner import Finish
         if not isinstance(result, Finish) or result.action != "done" or result.summary.strip() != code:
             raise Halt(f"{dest} 未正确读出测试图，暂不能确认图像能力。未读取桌面。")
         return f"{dest} 已正确读出随机六位数字。仅验证本次图片传输和识别，未读取桌面或授权截图分享。"
@@ -782,6 +804,7 @@ class DesktopRun:
         if kind != "preview" and (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
                                   or is_sensitive_ocr_text(req.message)):
             raise Halt("任务涉及敏感或高影响操作，请手动接管。")
+        from .worker_pool import get_window_locks
         started = time.monotonic()
         win = await asyncio.to_thread(self.window) if self.resuming else await self.authorize()
         if not get_window_locks().bind_hwnd(self.cid, win.hwnd):
@@ -828,6 +851,8 @@ class DesktopRun:
         waits = 0
         digits = expected_digits(req.message)
         reread = False
+        from .fast_path import StageTimer
+        from .planner import ActionBatch, Finish, Scroll, SwitchWindow, VisualClick, Wait
         timer = StageTimer()
         from ccode.key_pool import get_key_pool_router
         pool_cfg = get_key_pool_router().get_config()
@@ -1027,6 +1052,9 @@ class DesktopRun:
             self.session.metrics["stages"] = timer.summary()
 
     async def act(self, decision, controls, win, scope, frame):
+        from .planner import Scroll, TypeText, VisualClick
+        from .visual import locate
+        from .worker_pool import get_cursor_lease
         action = decision.action
         expected = None
         visual = None

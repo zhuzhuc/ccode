@@ -7,6 +7,8 @@ from pathlib import Path
 
 _TEXT_CODE_SUFFIXES = {".py", ".js", ".css", ".html", ".svg"}
 _BINARY_ASSET_SUFFIXES = {".png", ".woff", ".woff2", ".ttf"}
+_SKIP_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".pytest_cache"}
+_CACHED_BUILD_ID: str | None = None
 
 
 def source_build_id(root: Path | None = None) -> str:
@@ -21,9 +23,13 @@ def source_build_id(root: Path | None = None) -> str:
                 if text:
                     return text[:16]
     digest = hashlib.sha256()
-    for path in sorted(base.rglob("*")):
-        if "__pycache__" in path.parts or not path.is_file():
-            continue
+    paths: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            paths.append(cur / fname)
+    for path in sorted(paths):
         suffix = path.suffix
         if suffix in _TEXT_CODE_SUFFIXES:
             digest.update(path.relative_to(base).as_posix().encode())
@@ -34,4 +40,21 @@ def source_build_id(root: Path | None = None) -> str:
     return digest.hexdigest()[:16]
 
 
-BUILD_ID = source_build_id()
+def get_build_id(root: Path | None = None) -> str:
+    global _CACHED_BUILD_ID
+    if root is None:
+        if _CACHED_BUILD_ID is None:
+            _CACHED_BUILD_ID = source_build_id()
+        return _CACHED_BUILD_ID
+    return source_build_id(root)
+
+
+def __getattr__(name: str):
+    if name == "BUILD_ID":
+        value = get_build_id()
+        globals()["BUILD_ID"] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["BUILD_ID", "get_build_id", "source_build_id"]

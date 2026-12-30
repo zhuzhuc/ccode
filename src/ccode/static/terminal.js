@@ -387,7 +387,21 @@ function renderTermEntry(e) {
 
 // Cache against the rendered node so clearing a session also invalidates the cache.
 const pendingCardMarkup = new WeakMap();
+const trackedTermPendingIds = new Set();
 function renderTermPending(list, host = $('termPending')) {
+  const curIds = new Set((Array.isArray(list) ? list : []).map(p => String(p.id)));
+  for (const id of [...trackedTermPendingIds]) {
+    if (!curIds.has(id)) {
+      trackedTermPendingIds.delete(id);
+      globalThis.ccodeTrackApprovalWait?.end?.('term:' + id, 'terminal');
+    }
+  }
+  for (const id of curIds) {
+    if (!trackedTermPendingIds.has(id)) {
+      trackedTermPendingIds.add(id);
+      globalThis.ccodeTrackApprovalWait?.begin?.('terminal', 'term:' + id);
+    }
+  }
   if (!host) return;
   if (!list.length) {
     if (host.firstElementChild) host.replaceChildren();
@@ -482,6 +496,10 @@ function navigateTermHist(delta) {
 async function approveTerminal(id, allow) {
   if (termApprovalsBusy.has(id)) return;
   termApprovalsBusy.add(id);
+  const key = String(id);
+  if (trackedTermPendingIds.delete(key)) {
+    globalThis.ccodeTrackApprovalWait?.end?.('term:' + key, 'terminal');
+  }
   try {
     const r = await fetch('/api/terminal/approve', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

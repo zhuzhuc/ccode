@@ -6,25 +6,55 @@ import json
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Literal
-
-from pydantic import BaseModel, Field
+from typing import TYPE_CHECKING, Literal
 
 from ccode.account_profile import profile
 
+if TYPE_CHECKING:
+    from pydantic import BaseModel, Field
 
-class ModelTarget(BaseModel):
-    provider: str = Field(max_length=64)
-    model: str = Field(max_length=256)
-    ollama_url: str = Field(default="", max_length=2048)
-    keep_recent: int = Field(default=8, ge=2, le=20)
-    preview_id: str | None = None
+    class ModelTarget(BaseModel):
+        provider: str = Field(max_length=64)
+        model: str = Field(max_length=256)
+        ollama_url: str = Field(default="", max_length=2048)
+        keep_recent: int = Field(default=8, ge=2, le=20)
+        preview_id: str | None = None
+
+    class Preferences(ModelTarget):
+        enabled: bool = False
+        notes: list[str] = Field(default_factory=list, max_length=20)
+        window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
 
 
-class Preferences(ModelTarget):
-    enabled: bool = False
-    notes: list[str] = Field(default_factory=list, max_length=20)
-    window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
+def _load_pydantic_models() -> tuple[type, type]:
+    cached = globals().get("_PYDANTIC_MODELS")
+    if cached is not None:
+        return cached
+    from pydantic import BaseModel, Field
+
+    class ModelTarget(BaseModel):
+        provider: str = Field(max_length=64)
+        model: str = Field(max_length=256)
+        ollama_url: str = Field(default="", max_length=2048)
+        keep_recent: int = Field(default=8, ge=2, le=20)
+        preview_id: str | None = None
+
+    class Preferences(ModelTarget):
+        enabled: bool = False
+        notes: list[str] = Field(default_factory=list, max_length=20)
+        window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
+
+    globals()["ModelTarget"] = ModelTarget
+    globals()["Preferences"] = Preferences
+    globals()["_PYDANTIC_MODELS"] = (ModelTarget, Preferences)
+    return ModelTarget, Preferences
+
+
+def __getattr__(name: str):
+    if name in ("ModelTarget", "Preferences"):
+        model_target, prefs_cls = _load_pydantic_models()
+        return model_target if name == "ModelTarget" else prefs_cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _limits = {}

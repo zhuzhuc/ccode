@@ -52,7 +52,85 @@
   let searchIndex = -1;
   let pendingReviewCache = null;
   let reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
+  const TREE_CACHE_MAX = 64;
+  const TREE_VIRTUAL_THRESHOLD = 150;
+  const CHUNK_VIRTUAL_THRESHOLD = 12;
   const treeCache = new Map();
+  let treeVirtualList = null;
+  let treeFlatRows = [];
+  let codeChunkVirtualList = null;
+  let clearEditorHlCacheFn = null;
+
+  function treeCacheGet(key) {
+    if (!treeCache.has(key)) return undefined;
+    const val = treeCache.get(key);
+    treeCache.delete(key);
+    treeCache.set(key, val);
+    return val;
+  }
+
+  function treeCacheSet(key, entries) {
+    if (treeCache.has(key)) treeCache.delete(key);
+    treeCache.set(key, entries);
+    while (treeCache.size > TREE_CACHE_MAX) {
+      let victim = null;
+      for (const k of treeCache.keys()) {
+        if (k !== '') { victim = k; break; }
+      }
+      if (victim === null) break;
+      treeCache.delete(victim);
+    }
+  }
+
+  function destroyTreeVirtualList() {
+    if (treeVirtualList) {
+      treeVirtualList.destroy();
+      treeVirtualList = null;
+    }
+    treeFlatRows = [];
+  }
+
+  function destroyCodeChunkVirtualList() {
+    if (codeChunkVirtualList) {
+      codeChunkVirtualList.destroy();
+      codeChunkVirtualList = null;
+    }
+  }
+
+  function evictIdleCaches() {
+    let evictedTabs = 0;
+    for (const tab of openTabs) {
+      // NEVER evict dirty drafts or tabs currently being saved!
+      if (tab.path !== activeTabPath && !tab.dirty && !tab.saving && tab._lines) {
+        tab._lines = null;
+        evictedTabs++;
+      }
+    }
+    let evictedTreeDirs = 0;
+    for (const key of [...treeCache.keys()]) {
+      if (key !== '' && !expandedDirs.has(key)) {
+        treeCache.delete(key);
+        evictedTreeDirs++;
+      }
+    }
+    if (!editMode && typeof clearEditorHlCacheFn === 'function') {
+      clearEditorHlCacheFn();
+    }
+    const trimmedTree = treeVirtualList?.trimOffscreen?.() || 0;
+    const trimmedChunks = codeChunkVirtualList?.trimOffscreen?.() || 0;
+    return { evictedTabs, evictedTreeDirs, trimmedTree, trimmedChunks };
+  }
+
+  globalThis.CCodeIdleManager?.registerCache?.('code-viewer', evictIdleCaches);
+  globalThis.CCodeCodeViewerCache = {
+    treeCacheMax: TREE_CACHE_MAX,
+    treeVirtualThreshold: TREE_VIRTUAL_THRESHOLD,
+    chunkVirtualThreshold: CHUNK_VIRTUAL_THRESHOLD,
+    evictIdleCaches,
+    getTreeCacheSize: () => treeCache.size,
+    getChunkVirtualStats: () => codeChunkVirtualList?.getStats?.() || null,
+    getTreeVirtualStats: () => treeVirtualList?.getStats?.() || null,
+  };
   const expandedDirs = new Set();
   let treeRoot = '';
   let treeRootName = '';
@@ -72,6 +150,7 @@
     treeFilterSeq++;
     expandedDirs.clear();
     treeCache.clear();
+    destroyTreeVirtualList();
     const search = document.getElementById('cvtSearchInput');
     if (search) search.value = '';
     document.getElementById('cvtTree')?.replaceChildren();
@@ -494,7 +573,7 @@
     async function fetchTreeDir(subpath = '', { force = false } = {}) {
       const version = treeVersion;
       const key = String(subpath || '');
-      if (!force && treeCache.has(key)) return treeCache.get(key);
+      if (!force && treeCache.has(key)) return treeCacheGet(key);
       const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
       const q = new URLSearchParams({ conversation_id: cid });
       if (treeLocation) q.set('location', treeLocation);
@@ -510,7 +589,7 @@
         if (rn) { rn.textContent = treeRootName; rn.title = treeRoot; }
       }
       const entries = Array.isArray(data.entries) ? data.entries : [];
-      treeCache.set(key, entries);
+      treeCacheSet(key, entries);
       return entries;
     }
 
@@ -520,108 +599,153 @@
       const activeRel = normalizeTreeRelPath(activeTabPath, treeRoot);
       const zhLoc = typeof lang === 'undefined' || lang === 'zh';
 
+      const buildFilterRow = (item) => {
+        const dirty = isTreePathDirty(item.path);
+        const row = document.createElement('div');
+        row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '') + (dirty ? ' is-dirty' : '');
+        row.setAttribute('role', 'treeitem');
+        row.dataset.treePath = item.path;
+        row.style.setProperty('--depth', '0');
+        row.innerHTML =
+          '<button type="button" class="cvt-row-btn" title="' + escHtml(item.path) + '">' +
+            changeFileIcon(item.name) +
+            '<span class="cvt-label-wrap"><span class="cvt-name">' + escHtml(item.name) + '</span>' +
+            (item.dir && item.dir !== '.' ? '<span class="cvt-sub">' + escHtml(item.dir) + '</span>' : '') + '</span>' +
+            (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
+          '</button>' +
+          (isImageName(item.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
+          '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+        row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(item.full_path || item.path));
+        row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(item.full_path || item.path, { edit: true }); });
+        row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(item.path); });
+        return row;
+      };
+
+      const buildTreeEntryRow = (spec) => {
+        const { entry, depth, isDir, isOpen, isActive } = spec;
+        const row = document.createElement('div');
+        row.className = 'cvt-node ' + (isDir ? 'is-dir' : 'is-file') + (isOpen ? ' is-open' : '') + (isActive ? ' is-active' : '');
+        row.setAttribute('role', 'treeitem');
+        if (isDir) row.setAttribute('aria-expanded', String(isOpen));
+        row.dataset.treePath = entry.path;
+        row.style.setProperty('--depth', String(depth));
+        if (isDir) {
+          row.innerHTML =
+            '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+              (entry.has_children === false ? '<span class="cvt-chev-spacer"></span>' : CHEV_SVG) +
+              (isOpen ? DIR_OPEN_SVG : DIR_CLOSED_SVG) +
+              '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+            '</button>';
+          row.querySelector('.cvt-row-btn').addEventListener('click', async () => {
+            if (expandedDirs.has(entry.path)) {
+              expandedDirs.delete(entry.path);
+              renderTreeView();
+              return;
+            }
+            expandedDirs.add(entry.path);
+            if (!treeCache.has(entry.path)) {
+              row.classList.add('is-loading');
+              try { await fetchTreeDir(entry.path); } catch {}
+              row.classList.remove('is-loading');
+            }
+            renderTreeView();
+          });
+          return row;
+        }
+        const dirty = isTreePathDirty(entry.path);
+        if (dirty) row.classList.add('is-dirty');
+        row.innerHTML =
+          '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
+            '<span class="cvt-chev-spacer"></span>' +
+            changeFileIcon(entry.name) +
+            '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
+            (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
+          '</button>' +
+          (isImageName(entry.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
+          '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
+        row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path, {treeVersion}));
+        row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(entry.full_path || entry.path, {treeVersion, edit: true}); });
+        row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
+        return row;
+      };
+
       if (treeFilterQuery) {
         const list = Array.isArray(treeFilterResults) ? treeFilterResults : [];
         if (!list.length) {
+          destroyTreeVirtualList();
           hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '未找到匹配文件' : 'No matching files') + '</div>';
           return;
         }
-        const frag = document.createDocumentFragment();
-        for (const item of list) {
-          const dirty = isTreePathDirty(item.path);
-          const row = document.createElement('div');
-          row.className = 'cvt-node is-file is-filter-hit' + (activeRel && item.path.toLowerCase() === activeRel.toLowerCase() ? ' is-active' : '') + (dirty ? ' is-dirty' : '');
-          row.setAttribute('role', 'treeitem');
-          row.dataset.treePath = item.path;
-          row.style.setProperty('--depth', '0');
-          row.innerHTML =
-            '<button type="button" class="cvt-row-btn" title="' + escHtml(item.path) + '">' +
-              changeFileIcon(item.name) +
-              '<span class="cvt-label-wrap"><span class="cvt-name">' + escHtml(item.name) + '</span>' +
-              (item.dir && item.dir !== '.' ? '<span class="cvt-sub">' + escHtml(item.dir) + '</span>' : '') + '</span>' +
-              (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
-            '</button>' +
-            (isImageName(item.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
-            '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
-          row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(item.full_path || item.path));
-          row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(item.full_path || item.path, { edit: true }); });
-          row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(item.path); });
-          frag.appendChild(row);
+        if (list.length > TREE_VIRTUAL_THRESHOLD && globalThis.CCodeVirtualList) {
+          destroyTreeVirtualList();
+          treeFlatRows = list.map(item => ({ path: item.path, item }));
+          treeVirtualList = globalThis.CCodeVirtualList.create({
+            container: hostTree,
+            scrollContainer: hostTree,
+            items: list,
+            estimateHeight: 28,
+            overscan: 12,
+            threshold: TREE_VIRTUAL_THRESHOLD,
+            keyOf: (item) => 'f:' + item.path,
+            renderItem: buildFilterRow,
+          });
+          return;
         }
+        destroyTreeVirtualList();
+        const frag = document.createDocumentFragment();
+        for (const item of list) frag.appendChild(buildFilterRow(item));
         hostTree.replaceChildren(frag);
         return;
       }
 
-      const rootEntries = treeCache.get('');
+      const rootEntries = treeCacheGet('');
       if (!rootEntries) {
+        destroyTreeVirtualList();
         hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '正在加载文件树…' : 'Loading workspace tree…') + '</div>';
         return;
       }
       if (!rootEntries.length) {
+        destroyTreeVirtualList();
         hostTree.innerHTML = '<div class="cvt-empty">' + (zhLoc ? '当前目录为空' : 'Directory is empty') + '</div>';
         return;
       }
 
-      const frag = document.createDocumentFragment();
-      const renderLevel = (entries, depth) => {
+      const flat = [];
+      const collectLevel = (entries, depth) => {
         for (const entry of entries) {
           const isDir = entry.kind === 'dir';
           const isOpen = isDir && expandedDirs.has(entry.path);
           const isActive = !isDir && activeRel && entry.path.toLowerCase() === activeRel.toLowerCase();
-          const row = document.createElement('div');
-          row.className = 'cvt-node ' + (isDir ? 'is-dir' : 'is-file') + (isOpen ? ' is-open' : '') + (isActive ? ' is-active' : '');
-          row.setAttribute('role', 'treeitem');
-          if (isDir) row.setAttribute('aria-expanded', String(isOpen));
-          row.dataset.treePath = entry.path;
-          row.style.setProperty('--depth', String(depth));
-          if (isDir) {
-            row.innerHTML =
-              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
-                (entry.has_children === false ? '<span class="cvt-chev-spacer"></span>' : CHEV_SVG) +
-                (isOpen ? DIR_OPEN_SVG : DIR_CLOSED_SVG) +
-                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
-              '</button>';
-            row.querySelector('.cvt-row-btn').addEventListener('click', async () => {
-              if (expandedDirs.has(entry.path)) {
-                expandedDirs.delete(entry.path);
-                renderTreeView();
-                return;
-              }
-              expandedDirs.add(entry.path);
-              if (!treeCache.has(entry.path)) {
-                row.classList.add('is-loading');
-                try { await fetchTreeDir(entry.path); } catch {}
-                row.classList.remove('is-loading');
-              }
-              renderTreeView();
-            });
-            frag.appendChild(row);
-            if (isOpen) {
-              const children = treeCache.get(entry.path);
-              if (Array.isArray(children) && children.length) {
-                renderLevel(children, depth + 1);
-              }
+          flat.push({ entry, depth, isDir, isOpen, isActive, path: entry.path });
+          if (isOpen) {
+            const children = treeCacheGet(entry.path);
+            if (Array.isArray(children) && children.length) {
+              collectLevel(children, depth + 1);
             }
-          } else {
-            const dirty = isTreePathDirty(entry.path);
-            if (dirty) row.classList.add('is-dirty');
-            row.innerHTML =
-              '<button type="button" class="cvt-row-btn" title="' + escHtml(entry.path) + '">' +
-                '<span class="cvt-chev-spacer"></span>' +
-                changeFileIcon(entry.name) +
-                '<span class="cvt-name">' + escHtml(entry.name) + '</span>' +
-                (dirty ? '<span class="cvt-dirty-dot" title="' + (zhLoc ? '有未保存的修改' : 'Unsaved changes') + '"></span>' : '') +
-              '</button>' +
-              (isImageName(entry.name) ? '' : '<button type="button" class="cvt-edit-btn" title="' + (zhLoc ? '编辑此文件' : 'Edit file') + '" aria-label="' + (zhLoc ? '编辑文件' : 'Edit file') + '">' + TREE_EDIT_SVG + '</button>') +
-              '<button type="button" class="cvt-mention-btn" title="' + (zhLoc ? '插入 @ 引用到对话' : 'Mention @ in chat') + '">@</button>';
-            row.querySelector('.cvt-row-btn').addEventListener('click', () => openFile(entry.full_path || entry.path, {treeVersion}));
-            row.querySelector('.cvt-edit-btn')?.addEventListener('click', ev => { ev.stopPropagation(); openFile(entry.full_path || entry.path, {treeVersion, edit: true}); });
-            row.querySelector('.cvt-mention-btn').addEventListener('click', ev => { ev.stopPropagation(); insertMentionFromTree(entry.path); });
-            frag.appendChild(row);
           }
         }
       };
-      renderLevel(rootEntries, 0);
+      collectLevel(rootEntries, 0);
+
+      if (flat.length > TREE_VIRTUAL_THRESHOLD && globalThis.CCodeVirtualList) {
+        destroyTreeVirtualList();
+        treeFlatRows = flat;
+        treeVirtualList = globalThis.CCodeVirtualList.create({
+          container: hostTree,
+          scrollContainer: hostTree,
+          items: flat,
+          estimateHeight: 26,
+          overscan: 12,
+          threshold: TREE_VIRTUAL_THRESHOLD,
+          keyOf: (spec) => (spec.isDir ? 'd:' : 'e:') + spec.path + ':' + (spec.isOpen ? '1' : '0') + ':' + (spec.isActive ? '1' : '0'),
+          renderItem: buildTreeEntryRow,
+        });
+        return;
+      }
+
+      destroyTreeVirtualList();
+      const frag = document.createDocumentFragment();
+      for (const spec of flat) frag.appendChild(buildTreeEntryRow(spec));
       hostTree.replaceChildren(frag);
     }
 
@@ -658,6 +782,10 @@
       }
       renderTreeView();
       if (scroll) {
+        if (treeVirtualList && treeFlatRows.length) {
+          const hitIdx = treeFlatRows.findIndex(r => String(r.path || '').toLowerCase() === rel.toLowerCase());
+          if (hitIdx >= 0) treeVirtualList.scrollToIndex(hitIdx, 'center');
+        }
         const activeNode = [...pane.querySelectorAll('#cvtTree .cvt-node.is-file')]
           .find(n => (n.dataset.treePath || '').toLowerCase() === rel.toLowerCase());
         activeNode?.scrollIntoView({ block: 'nearest' });
@@ -795,6 +923,12 @@
 
     let editorHlText = null;
     let editorHlExt = '';
+    clearEditorHlCacheFn = () => {
+      editorHlText = null;
+      editorHlExt = '';
+      const hlCode = pane.querySelector('#cvEditHlCode');
+      if (hlCode && !editMode) hlCode.textContent = '';
+    };
     function renderEditorHighlight(text, fileName) {
       const hlCode = pane.querySelector('#cvEditHlCode');
       const hlPre = pane.querySelector('#cvEditHl');
@@ -1037,6 +1171,10 @@
               if (countEl) countEl.textContent = 'L' + ln;
               return;
             }
+          }
+          if (codeChunkVirtualList) {
+            const targetChunk = Math.floor((ln - 1) / CV_CHUNK_SIZE);
+            codeChunkVirtualList.scrollToIndex(targetChunk, 'center');
           }
           const row = linesEl.querySelector(`.cv-line[data-line="${ln}"]`);
           if (row) {
@@ -1771,6 +1909,7 @@
       }
     }
     refreshPendingReview(pane, current);
+    destroyCodeChunkVirtualList();
     if (isImage) {
       if (editStage) editStage.hidden = true;
       if (linesEl) linesEl.hidden = false;
@@ -2571,20 +2710,14 @@
     const rawLines = current._lines || (current._lines = String(current.content || '').split('\n'));
     const startLine = options.startLine ?? current.startLine ?? null;
     const endLine = options.endLine ?? current.endLine ?? startLine;
-    const frag = document.createDocumentFragment();
-    if (current.truncated) {
-      const banner = document.createElement('div');
-      banner.className = 'cv-trunc-banner';
-      banner.textContent = zhLoc
-        ? `文件较大（${formatImgBytes(current.size)}），当前仅只读预览前 256 KB 内容。`
-        : `Large file (${formatImgBytes(current.size)}) — showing first 256 KB read-only.`;
-      frag.appendChild(banner);
-    }
-    for (let start = 0; start < rawLines.length; start += CV_CHUNK_SIZE) {
+    const totalChunks = Math.ceil(rawLines.length / CV_CHUNK_SIZE);
+    const buildCodeChunk = (chunkIdx) => {
+      const start = chunkIdx * CV_CHUNK_SIZE;
+      const end = Math.min(rawLines.length, start + CV_CHUNK_SIZE);
       const chunk = document.createElement('div');
       chunk.className = 'cv-chunk';
+      chunk.dataset.chunkIndex = String(chunkIdx);
       let chunkHtml = '';
-      const end = Math.min(rawLines.length, start + CV_CHUNK_SIZE);
       for (let idx = start; idx < end; idx++) {
         const ln = idx + 1;
         const lineText = rawLines[idx];
@@ -2597,7 +2730,57 @@
           '</div>';
       }
       chunk.innerHTML = chunkHtml;
-      frag.appendChild(chunk);
+      return chunk;
+    };
+
+    if (totalChunks > CHUNK_VIRTUAL_THRESHOLD && globalThis.CCodeVirtualList) {
+      linesEl.replaceChildren();
+      if (current.truncated) {
+        const banner = document.createElement('div');
+        banner.className = 'cv-trunc-banner';
+        banner.textContent = zhLoc
+          ? `文件较大（${formatImgBytes(current.size)}），当前仅只读预览前 256 KB 内容。`
+          : `Large file (${formatImgBytes(current.size)}) — showing first 256 KB read-only.`;
+        linesEl.appendChild(banner);
+      }
+      const vlHost = document.createElement('div');
+      vlHost.className = 'cv-chunks-virtual';
+      linesEl.appendChild(vlHost);
+      const chunkIndices = Array.from({ length: totalChunks }, (_, i) => i);
+      codeChunkVirtualList = globalThis.CCodeVirtualList.create({
+        container: vlHost,
+        scrollContainer: scrollEl || linesEl,
+        items: chunkIndices,
+        estimateHeight: (_, idx) => {
+          const count = Math.min(CV_CHUNK_SIZE, rawLines.length - idx * CV_CHUNK_SIZE);
+          return Math.max(24, count * 21);
+        },
+        overscan: 2,
+        threshold: CHUNK_VIRTUAL_THRESHOLD,
+        keyOf: (idx) => current.path + ':c:' + idx,
+        renderItem: buildCodeChunk,
+      });
+      if (startLine) {
+        codeChunkVirtualList.scrollToIndex(Math.floor((startLine - 1) / CV_CHUNK_SIZE), 'center');
+        requestAnimationFrame(() => {
+          const targetRow = linesEl.querySelector(`.cv-line[data-line="${startLine}"]`);
+          targetRow?.scrollIntoView({block: 'center', behavior: 'smooth'});
+        });
+      }
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    if (current.truncated) {
+      const banner = document.createElement('div');
+      banner.className = 'cv-trunc-banner';
+      banner.textContent = zhLoc
+        ? `文件较大（${formatImgBytes(current.size)}），当前仅只读预览前 256 KB 内容。`
+        : `Large file (${formatImgBytes(current.size)}) — showing first 256 KB read-only.`;
+      frag.appendChild(banner);
+    }
+    for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+      frag.appendChild(buildCodeChunk(cIdx));
     }
     linesEl.replaceChildren(frag);
 

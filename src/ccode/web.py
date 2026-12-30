@@ -2015,6 +2015,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             asyncio_task=current_task,
         )
         runtime.streams.begin(cid, task_id, provider=request.provider, model=request.model)
+        if not request.stream:
+            runtime.streams.mark_phase(cid, "waiting")
         history_start = len(conversations[cid])
         turn_started = time.monotonic()
         from ccode.conversations import StoredConversation
@@ -2244,16 +2246,24 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             else:
                 cache_hit = min(99, round((prev_chars / max(1, total_chars)) * 100)) if rounds > 1 and prev_chars > 0 else 0
             cached_tokens = real_cached or round(prompt_tokens * (cache_hit / 100.0))
-            gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
+            stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
+            approval_wait_ms = int(stream_timing.get("approval_wait_ms") or 0)
+            net_elapsed_s = max(0.05, elapsed_s - (approval_wait_ms / 1000.0))
+            net_gen_ms = stream_timing.get("net_generation_ms")
+            if eval_duration_ns > 0:
+                gen_s = eval_duration_ns / 1e9
+            elif isinstance(net_gen_ms, (int, float)) and net_gen_ms > 50:
+                gen_s = net_gen_ms / 1000.0
+            else:
+                gen_s = net_elapsed_s
             tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
             reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
-            stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
             runtime.tasks.finish(task_id, state=task_status if desktop_kind or browser_kind else "completed")
             if not (desktop_kind or browser_kind) or task_status == "completed":
                 runtime.health.record_success(
                     request.provider,
                     active_slot,
-                    latency_ms=stream_timing.get("first_token_ms") or int(elapsed_s * 1000),
+                    latency_ms=stream_timing.get("net_first_token_ms") or stream_timing.get("first_token_ms") or int(net_elapsed_s * 1000),
                 )
             result["telemetry"] = {
                 "rounds": rounds,
@@ -2273,11 +2283,19 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
                 **result.get("telemetry", {}),
                 "duration_ms": int(elapsed_s * 1000),
+                "active_ms": stream_timing.get("active_ms"),
                 "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
                 "prep_ms": stream_timing.get("prep_ms"),
+                "preparation_ms": stream_timing.get("preparation_ms"),
+                "send_to_ack_ms": stream_timing.get("send_to_ack_ms"),
+                "after_accept_ms": stream_timing.get("after_accept_ms"),
+                "ack_to_first_token_ms": stream_timing.get("ack_to_first_token_ms"),
                 "first_token_ms": stream_timing.get("first_token_ms"),
-                "approval_wait_ms": stream_timing.get("approval_wait_ms"),
+                "net_first_token_ms": stream_timing.get("net_first_token_ms"),
+                "approval_wait_ms": approval_wait_ms,
+                "approval_waits_by_kind": stream_timing.get("approval_waits_by_kind") or {},
                 "generation_ms": stream_timing.get("generation_ms"),
+                "net_generation_ms": stream_timing.get("net_generation_ms"),
             }
             result["runtime"] = {
                 "task_id": task_id,
@@ -2755,7 +2773,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     pending = asyncio.get_running_loop().create_future()
     _read_prompts[token] = (pending, cid, resolved_key, label)
     try:
-        runtime.streams.begin_approval_wait(cid, label=label)
+        runtime.streams.begin_approval(cid, kind="read", token=token, label=label)
         _progress_delta(cid, {
             "readApproval": token,
             "label": label,
@@ -2768,7 +2786,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     except asyncio.TimeoutError:
         return False
     finally:
-        runtime.streams.end_approval_wait(cid)
+        runtime.streams.end_approval(cid, token=token, kind="read")
         _read_prompts.pop(token, None)
 
 
@@ -3228,8 +3246,9 @@ async def _run_scoped_turn(request, history, store):
         _account_turns.add(cid)
         try:
             def report(phase):
+                runtime.streams.mark_phase(cid, phase)
                 if request.stream:
-                    _progress_delta(cid, {"codexPhase": phase})
+                    _progress_delta(cid, {"codexPhase": phase, "phase": phase, "ack": phase == "waiting"})
 
             windows, seen, usage = [], set(), {}
             use_agy_warm = (

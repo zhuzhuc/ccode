@@ -512,11 +512,16 @@ class BrowserAgentRun:
                         if submit:
                             target_lbl += "（可能提交或更改数据）"
                         self.report("approval", f"等待你确认高风险网页操作：{target_lbl}", extra={"open_browser": True})
-                        allowed = await self.browser.request_approval(
-                            action=decision.action,
-                            target=target_lbl,
-                            reason=f"即将执行「{target_lbl}」，请核对后允许",
-                        )
+                        from ccode.runtime.events import begin_active_approval, end_active_approval
+                        br_tok = begin_active_approval(self.cid, kind="browser", label=target_lbl[:120])
+                        try:
+                            allowed = await self.browser.request_approval(
+                                action=decision.action,
+                                target=target_lbl,
+                                reason=f"即将执行「{target_lbl}」，请核对后允许",
+                            )
+                        finally:
+                            end_active_approval(self.cid, token=br_tok, kind="browser")
                         if not allowed:
                             self.status = "cancelled"
                             return f"你已拒绝或取消高风险操作「{target_lbl}」，任务已停止。"

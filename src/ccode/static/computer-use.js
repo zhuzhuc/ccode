@@ -51,9 +51,32 @@
   let lastHudImgSrc = '';
 
   const submittingApprovals = new Set();
+  const trackedCuApprovalTokens = new Set();
+  function syncCuApprovalTracking(cards, cid) {
+    const active = new Set(
+      (Array.isArray(cards) ? cards : [])
+        .filter(c => c && c.status === 'pending' && c.token && (!c.conversation_id || c.conversation_id === cid))
+        .map(c => String(c.token))
+    );
+    for (const tok of [...trackedCuApprovalTokens]) {
+      if (!active.has(tok)) {
+        trackedCuApprovalTokens.delete(tok);
+        globalThis.ccodeTrackApprovalWait?.end?.('cu:' + tok, 'computer');
+      }
+    }
+    for (const tok of active) {
+      if (!trackedCuApprovalTokens.has(tok)) {
+        trackedCuApprovalTokens.add(tok);
+        globalThis.ccodeTrackApprovalWait?.begin?.('computer', 'cu:' + tok);
+      }
+    }
+  }
   async function submitComputerApproval(token, decision, extraConfirmed = false) {
     if (!token || submittingApprovals.has(token)) return false;
     submittingApprovals.add(token);
+    if (trackedCuApprovalTokens.delete(String(token))) {
+      globalThis.ccodeTrackApprovalWait?.end?.('cu:' + String(token), 'computer');
+    }
     const epoch = conversationEpoch;
     const cid = activeCid();
     try {
@@ -259,10 +282,16 @@
     syncHudControlsVisibility();
   }
 
+  function isPageHidden() {
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    return Boolean(globalThis.CCodeIdleManager?.isHidden?.());
+  }
+
   function startHudPolling() {
     if (hudPollTimer || typeof setInterval !== 'function') return;
+    if (isPageHidden()) return;
     hudPollTimer = setInterval(() => {
-      if (!hudState.active) {
+      if (!hudState.active || isPageHidden()) {
         stopHudPolling();
         return;
       }
@@ -275,6 +304,19 @@
       clearInterval(hudPollTimer);
     }
     hudPollTimer = null;
+  }
+
+  function handleHudVisibilityChange() {
+    if (isPageHidden()) {
+      stopHudPolling();
+    } else if (hudState.active && !hudState.dismissed) {
+      startHudPolling();
+      if (!pendingStatus) void refreshComputerPanel(false);
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleHudVisibilityChange);
   }
 
   function showFloatingHud(force = false, { manual = false } = {}) {
@@ -418,9 +460,10 @@
 
   function renderDock(cards, cp, active) {
     checkpoint = cp || null;
+    const cid = activeCid();
+    syncCuApprovalTracking(cards, cid);
     const dock = document.getElementById('cuConversationControls');
     if (!dock) return;
-    const cid = activeCid();
     const card = cards?.find(c => c.automatic && c.status === 'pending' && c.conversation_id === cid);
     const sig = JSON.stringify([cid, card?.token, cp, active, generation]);
     if (lastDock === sig) return;

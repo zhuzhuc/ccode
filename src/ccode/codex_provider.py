@@ -490,9 +490,15 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
             return (item.get("type") == "agentMessage" and item.get("text")
                     and (not desktop_prompt or item.get("phase") in (None, "final_answer")))
 
+        from ccode.runtime.retry import RetryPolicy, SideEffectGuard
+
         chunks, final, usage = [], "", {}
         reasoning_live: dict[str, list[str]] = {}
         last_summary_emit = 0.0
+        retry_policy = RetryPolicy(max_retries=3, max_total_elapsed_s=30.0)
+        guard = SideEffectGuard()
+        retry_count = 0
+        retry_window_started: float | None = None
         while True:
             try:
                 msg = await asyncio.wait_for(rpc.event(), 120)
@@ -512,6 +518,16 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                 continue
             if name == "error":
                 if not data.get("willRetry"):
+                    raise turn_error(data.get("error"))
+                now_mono = time.monotonic()
+                if retry_window_started is None:
+                    retry_window_started = now_mono
+                retry_count += 1
+                if (
+                    not guard.can_retry()
+                    or retry_count > retry_policy.max_retries
+                    or (now_mono - retry_window_started) > retry_policy.max_total_elapsed_s
+                ):
                     raise turn_error(data.get("error"))
                 if progress:
                     progress("retrying")
@@ -538,9 +554,12 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                 continue
             if name == "item/agentMessage/delta":
                 if not desktop_prompt:
+                    if data.get("delta"):
+                        guard.mark_output()
                     chunks.append(data["delta"])
                     delta(data["delta"])
             elif name == "item/completed" and usable_message(data["item"]):
+                guard.mark_output()
                 final = data["item"]["text"]
             elif name == "thread/tokenUsage/updated":
                 from ccode.context_policy import record_limit

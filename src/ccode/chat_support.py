@@ -118,9 +118,14 @@ def set_runtime_stream_sink(sink) -> None:
     """Attach an optional runtime StreamManager so deltas/steps also publish sequenced runtime events."""
     global _runtime_stream_sink
     _runtime_stream_sink = sink
+    try:
+        from ccode.runtime.events import set_active_stream_manager
+        set_active_stream_manager(sink)
+    except Exception:
+        pass
 
 
-def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
+def _progress_delta(cid: str, text: str | dict[str, Any]) -> None:
     entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
     entry.setdefault("deltas", []).append(text)
     sink = _runtime_stream_sink
@@ -129,6 +134,10 @@ def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
             if isinstance(text, dict):
                 if "codexPhase" in text:
                     sink.mark_phase(cid, str(text["codexPhase"]))
+                elif "phase" in text:
+                    sink.mark_phase(cid, str(text["phase"]))
+                elif text.get("ack"):
+                    sink.mark_phase(cid, "waiting")
                 elif "text" in text and not text.get("reset"):
                     sink.emit_delta(cid, str(text["text"]))
             elif isinstance(text, str) and text:
