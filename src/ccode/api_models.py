@@ -62,6 +62,7 @@ class ChatRequest(BaseModel):
     browser_open: bool = False
     mode: Literal["agent", "plan", "ask"] = "agent"
     sandbox_mode: Literal["chat_only", "read_only", "workspace", "office", "computer_use", "isolated"] | None = None
+    plugin_names: list[str] | None = Field(default=None, max_length=100)
     target: str | None = None
 
 

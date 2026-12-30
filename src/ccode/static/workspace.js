@@ -3,7 +3,79 @@
 (() => {
   'use strict';
   const text = (zh, en) => lang === 'zh' ? zh : en;
-  const {icon} = window.CCodeUI;
+  const fallbackIcons = {
+    puzzle: '<path d="M9 3H4v6a3 3 0 1 1 0 6v5h6a3 3 0 1 1 6 0h4v-6a3 3 0 1 0 0-6V3h-5a3 3 0 1 0-6 0Z"/>',
+    sparkles: '<path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/><path d="m20 2 .6 1.4L22 4l-1.4.6L20 6l-.6-1.4L18 4l1.4-.6L20 2Z"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+    file: '<path d="M6 3h8l4 4v14H6ZM14 3v5h4M9 13h6m-6 4h6"/>',
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    arrow: '<path d="m9 5 7 7-7 7"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+    close: '<path d="m6 6 12 12M6 18 18 6"/>',
+    settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/>',
+    model: '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/><rect x="10" y="10" width="4" height="4" rx="1"/>',
+    display: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+    target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M20.8 15a9 9 0 0 1-11.9-11.8A9.1 9.1 0 1 0 20.8 15Z"/>',
+    upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/>',
+    download: '<path d="M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+    shield: '<path d="M12 3 4 7v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V7l-8-4Z"/>',
+    activity: '<polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/>',
+    history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+    upgrade: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+    terminal: '<path d="m5 6 6 6-6 6m9 0h6"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z"/>',
+  };
+  const icon = name => {
+    if (typeof window !== 'undefined' && window.CCodeUI && typeof window.CCodeUI.icon === 'function' && !['shield', 'history', 'upgrade'].includes(name)) {
+      const rendered = window.CCodeUI.icon(name);
+      if (rendered) return rendered;
+    }
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${fallbackIcons[name] || fallbackIcons.puzzle}</svg>`;
+  };
+  const PLUGIN_PERM_OPTIONS = ['network', 'filesystem', 'shell', 'env', 'mutating'];
+  const permLabel = perm => {
+    const map = {
+      network: text('网络', 'Network'),
+      filesystem: text('文件系统', 'Filesystem'),
+      shell: text('终端命令', 'Shell'),
+      env: text('环境变量', 'Env'),
+      mutating: text('写入变更', 'Mutating'),
+      read_only: text('只读', 'Read-only'),
+    };
+    return map[String(perm || '').toLowerCase()] || String(perm || '');
+  };
+  const formatBytes = bytes => {
+    if (bytes == null || !Number.isFinite(Number(bytes)) || Number(bytes) < 0) return '—';
+    const b = Number(bytes);
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  };
+  const formatUptime = secs => {
+    const s = Number(secs || 0);
+    if (!Number.isFinite(s) || s <= 0) return '0s';
+    if (s < 60) return `${Math.round(s)}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  };
+  function downloadJsonFile(filename, data) {
+    const content = JSON.stringify(data, null, 2);
+    if (typeof window.ccodeExportFile === 'function') {
+      window.ccodeExportFile({ filename, content, mime: 'application/json;charset=utf-8' });
+      return;
+    }
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   const state = {view: 'chat', query: '', filter: 'all', plugins: [], skills: [], loaded: false, error: '', busy: new Set(), selected: []};
   try {
     const saved = JSON.parse(localStorage.getItem('ccode.selectedPlugins') || '[]');
@@ -138,7 +210,7 @@
               ? text('管理 MCP 连接，在对话中选择要用的工具。', 'Manage MCP connections and choose tools for each chat.')
               : text('查看执行步骤，选择或创建可复用的工作流程。', 'Inspect the steps, choose a workflow or create your own.')}</p></div>
           </div>
-          <div class="extension-header-actions">${plugins ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加插件', 'Add plugin')}</button>` : `<button class="wx-button" data-w-action="importSkills">${icon('upload')}${text('导入', 'Import')}</button><button class="wx-button primary" data-w-action="newSkill">${icon('plus')}${text('新建 Skill', 'New Skill')}</button>`}</div>
+          <div class="extension-header-actions">${plugins ? `<button class="wx-button" data-w-action="exportPlugins">${icon('download')}${text('导出配置', 'Export')}</button><button class="wx-button" data-w-action="importPlugins">${icon('upload')}${text('导入配置', 'Import')}</button><button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加插件', 'Add plugin')}</button>` : `<button class="wx-button" data-w-action="exportAllSkills">${icon('download')}${text('全部导出', 'Export All')}</button><button class="wx-button" data-w-action="importSkills">${icon('upload')}${text('导入', 'Import')}</button><button class="wx-button primary" data-w-action="newSkill">${icon('plus')}${text('新建 Skill', 'New Skill')}</button>`}</div>
         </header>
         <div class="extension-toolbar"><div class="extension-tabs" role="group" aria-label="${text('筛选', 'Filter')}">
           <button type="button" class="is-active" aria-pressed="true" data-w-filter="all">${text('全部', 'All')}</button>
@@ -155,12 +227,12 @@
   }
 
   const PLUGIN_PRESETS = [
-    { name: 'filesystem', mark: 'folder', tagEn: 'Files', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件' },
-    { name: 'fetch', mark: 'globe', tagEn: 'Web', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络' },
-    { name: 'github', mark: 'branch', tagEn: 'Code', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发' },
-    { name: 'memory', mark: 'layers', tagEn: 'Memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆' },
-    { name: 'sqlite', mark: 'database', tagEn: 'Data', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据' },
-    { name: 'local-http', mark: 'terminal', tagEn: 'HTTP', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP' },
+    { name: 'filesystem', mark: 'folder', tagEn: 'Files', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'fetch', mark: 'globe', tagEn: 'Web', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络', version: '1.0.0', permissions: ['network'] },
+    { name: 'github', mark: 'branch', tagEn: 'Code', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发', version: '1.0.0', permissions: ['network', 'env'] },
+    { name: 'memory', mark: 'layers', tagEn: 'Memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'sqlite', mark: 'database', tagEn: 'Data', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'local-http', mark: 'terminal', tagEn: 'HTTP', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP', version: '1.0.0', permissions: ['network'] },
   ];
 
   function presetsSection() {
@@ -218,13 +290,40 @@
       : (server.url || [server.command, ...(server.args || [])].join(' '));
     const badge = isBuiltin ? text('内置', 'BUILT-IN') : (server.url ? 'HTTP' : 'STDIO');
     const markIcon = isBuiltin ? icon('sparkles') : icon(server.url ? 'globe' : 'terminal');
-    const status = !server.enabled ? text('已停用', 'Disabled') : server.connected ? text('已连接', 'Connected') : server.error ? text('连接失败', 'Connection failed') : text('连接中', 'Connecting');
-    return `<article class="extension-card plugin-card ${selected ? 'is-selected' : ''}">
-      <div class="extension-card-top"><span class="extension-mark">${markIcon}</span><span class="extension-tag">${badge}</span><button class="extension-switch ${server.enabled ? 'is-on' : ''}" role="switch" aria-checked="${!!server.enabled}" aria-label="${text('启用插件', 'Enable plugin')} ${name}" data-w-action="togglePlugin" data-name="${name}" ${busy ? 'disabled' : ''}><span></span></button></div>
+    const cfgVer = String(server.version || '1.0.0');
+    const infoVer = String(server.server_info?.version || '');
+    const verLabel = infoVer && infoVer !== cfgVer ? `v${cfgVer} · ${infoVer}` : `v${cfgVer}`;
+    const verTitle = infoVer
+      ? text(`配置版本 v${cfgVer} · 服务端报告 ${infoVer}`, `Config v${cfgVer} · Server reported ${infoVer}`)
+      : `v${cfgVer}`;
+    const perms = Array.isArray(server.permissions) ? server.permissions : [];
+    const grantedSet = new Set(Array.isArray(server.granted_permissions) ? server.granted_permissions : []);
+    const permChips = perms.length
+      ? `<div class="plugin-perm-list" aria-label="${text('权限声明', 'Declared permissions')}">${perms.map(p => {
+        const granted = server.enabled && (grantedSet.has(p) || p === 'read_only');
+        return `<span class="plugin-perm-chip ${granted ? 'is-granted' : 'is-revoked'}" data-perm="${esc(p)}" title="${granted ? text('已授权', 'Granted') : text('未授权/已撤销', 'Not granted / revoked')}">${esc(permLabel(p))}</span>`;
+      }).join('')}</div>`
+      : '';
+    const circuitOpen = Boolean(server.circuit_open || server.stats?.circuit_open);
+    const historyCount = Array.isArray(server.version_history) ? server.version_history.length : 0;
+    const statusClass = !server.enabled ? 'off' : circuitOpen ? 'circuit' : server.connected ? 'connected' : 'failed';
+    const statusText = !server.enabled
+      ? text('已停用', 'Disabled')
+      : circuitOpen
+        ? text('熔断保护中', 'Circuit open')
+        : server.connected
+          ? text('已连接', 'Connected')
+          : server.error
+            ? text('连接失败', 'Connection failed')
+            : text('连接中', 'Connecting');
+    const callCount = Number(server.stats?.call_count || 0);
+    return `<article class="extension-card plugin-card ${selected ? 'is-selected' : ''} ${circuitOpen ? 'is-circuit-open' : ''}" data-plugin-card="${name}">
+      <div class="extension-card-top"><span class="extension-mark">${markIcon}</span><span class="extension-tag">${badge}</span><span class="plugin-version-badge" title="${esc(verTitle)}">${esc(verLabel)}</span>${circuitOpen ? `<span class="plugin-circuit-badge" title="${text('连续错误触发熔断，请重连复位', 'Circuit breaker open; reconnect to reset')}">${text('熔断', 'Tripped')}</span>` : ''}<button class="extension-switch ${server.enabled ? 'is-on' : ''}" role="switch" aria-checked="${!!server.enabled}" aria-label="${text('启用插件', 'Enable plugin')} ${name}" data-w-action="togglePlugin" data-name="${name}" ${busy ? 'disabled' : ''}><span></span></button></div>
       <h2>${name}</h2><p class="plugin-endpoint" title="${esc(detail)}">${esc(detail)}</p>
-      <div class="plugin-status ${!server.enabled ? 'off' : server.connected ? 'connected' : 'failed'}"><span></span>${busy ? text('正在处理…', 'Working…') : status}${server.connected ? `<span class="plugin-tool-count">· ${server.tool_count} ${text('个工具', 'tools')}</span>` : ''}</div>
+      ${permChips}
+      <div class="plugin-status ${statusClass}"><span></span>${busy ? text('正在处理…', 'Working…') : statusText}${server.connected ? `<span class="plugin-tool-count">· ${server.tool_count} ${text('个工具', 'tools')}</span>` : ''}${callCount > 0 ? `<span class="plugin-call-count">· ${callCount} ${text('次调用', 'calls')}</span>` : ''}</div>
       ${server.enabled && server.error ? `<div class="plugin-error">${esc(server.error)}</div>` : ''}
-      <div class="extension-card-bottom">${isBuiltin ? `<span class="plugin-builtin-note">${text('对话中自动可用', 'Auto-active in chat')}</span>` : `<label class="plugin-use"><input type="checkbox" data-plugin-use="${name}" ${selected ? 'checked' : ''} ${!server.connected || busy ? 'disabled' : ''}>${text('下次扫描使用', 'Use in next scan')}</label>`}<div class="plugin-actions"><button class="wx-text-button" data-w-action="reconnectPlugin" data-name="${name}" ${!server.enabled || busy ? 'disabled' : ''}>${text('重连', 'Reconnect')}</button>${isBuiltin ? '' : `<button class="wx-icon-button" data-w-action="editPlugin" data-name="${name}" title="${text('配置', 'Configure')}" aria-label="${text('配置', 'Configure')} ${name}" ${busy ? 'disabled' : ''}>${icon('settings')}</button>`}</div></div></article>`;
+      <div class="extension-card-bottom">${isBuiltin ? `<span class="plugin-builtin-note">${text('对话中自动可用', 'Auto-active in chat')}</span>` : `<label class="plugin-use"><input type="checkbox" data-plugin-use="${name}" ${selected ? 'checked' : ''} ${!server.connected || circuitOpen || busy ? 'disabled' : ''}>${text('下次扫描使用', 'Use in next scan')}</label>`}<div class="plugin-actions"><button class="wx-text-button" data-w-action="pluginStats" data-name="${name}" title="${text('资源统计', 'Runtime stats')}" ${busy ? 'disabled' : ''}>${text('统计', 'Stats')}</button>${isBuiltin ? '' : `<button class="wx-text-button" data-w-action="upgradePlugin" data-name="${name}" ${busy ? 'disabled' : ''}>${text('升级', 'Upgrade')}</button>`}${!isBuiltin && historyCount > 0 ? `<button class="wx-text-button" data-w-action="rollbackPlugin" data-name="${name}" ${busy ? 'disabled' : ''}>${text('回滚', 'Rollback')}</button>` : ''}<button class="wx-text-button" data-w-action="reconnectPlugin" data-name="${name}" ${!server.enabled || busy ? 'disabled' : ''}>${text('重连', 'Reconnect')}</button>${isBuiltin ? '' : `<button class="wx-icon-button" data-w-action="editPlugin" data-name="${name}" title="${text('配置', 'Configure')}" aria-label="${text('配置', 'Configure')} ${name}" ${busy ? 'disabled' : ''}>${icon('settings')}</button>`}</div></div></article>`;
   }
 
   function skillCategoryLabel(skill) {
@@ -235,19 +334,22 @@
   }
 
   function skillCard(skill) {
-    const active = selectedSkill() === skill.id;
+    const enabled = skill.enabled !== false;
+    const active = enabled && selectedSkill() === skill.id;
     const custom = skill.source === 'user';
+    const busy = state.busy.has(`skill:${skill.id}`);
     const cat = skillCategoryLabel(skill);
+    const ver = String(skill.version || '1.0.0');
     const builtInMarks = {office:'file', recon:'search', audit:'tasks', report:'chart',
       api:'code', pdf:'file', fast:'activity', thorough:'layers', ctf:'terminal'};
     const mark = custom && skill.icon && !/^[\w-]+$/.test(String(skill.icon))
       ? `<span class="extension-mark-emoji" aria-hidden="true">${esc(skill.icon)}</span>`
       : icon(builtInMarks[skill.category] || 'sparkles');
-    return `<article class="extension-card skill-card ${active ? 'is-selected' : ''}" data-skill-card="${esc(skill.id)}">
-      <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}</div>
+    return `<article class="extension-card skill-card ${active ? 'is-selected' : ''} ${enabled ? '' : 'is-disabled'}" data-skill-card="${esc(skill.id)}">
+      <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span><span class="plugin-version-badge">v${esc(ver)}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}<button class="extension-switch ${enabled ? 'is-on' : ''}" role="switch" aria-checked="${enabled}" aria-label="${text('启用 Skill', 'Enable Skill')} ${esc(skill.name)}" data-w-action="toggleSkill" data-id="${esc(skill.id)}" ${busy ? 'disabled' : ''}><span></span></button></div>
       <h2>${esc(skill.name)}</h2><p class="skill-description" title="${esc(skill.description || '')}">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
-      <div class="skill-meta"><span>${skill.step_count} ${text('个步骤', 'steps')}</span>${skill.estimated_minutes ? `<span>·</span><span>~${skill.estimated_minutes} min</span>` : ''}${cat ? `<span class="skill-category">${esc(cat)}</span>` : ''}</div>
-      <div class="extension-card-bottom"><button class="wx-text-button" data-w-action="skillDetails" data-id="${esc(skill.id)}">${text('查看步骤', 'View steps')}${icon('arrow')}</button><button class="wx-button ${active ? 'selected-button' : ''}" data-w-action="selectSkill" aria-pressed="${active}" data-id="${esc(skill.id)}">${active ? text('取消选择', 'Deselect') : text('使用 Skill', 'Use Skill')}</button></div></article>`;
+      <div class="skill-meta"><span>${skill.step_count} ${text('个步骤', 'steps')}</span>${skill.estimated_minutes ? `<span>·</span><span>~${skill.estimated_minutes} min</span>` : ''}${!enabled ? `<span class="skill-disabled-tag">${text('已停用', 'Disabled')}</span>` : ''}${cat ? `<span class="skill-category">${esc(cat)}</span>` : ''}</div>
+      <div class="extension-card-bottom"><button class="wx-text-button" data-w-action="skillDetails" data-id="${esc(skill.id)}">${text('查看步骤', 'View steps')}${icon('arrow')}</button><button class="wx-button ${active ? 'selected-button' : ''}" data-w-action="selectSkill" aria-pressed="${active}" data-id="${esc(skill.id)}" ${!enabled ? 'disabled' : ''}>${active ? text('取消选择', 'Deselect') : text('使用 Skill', 'Use Skill')}</button></div></article>`;
   }
 
   function chooseSkill(id, notify = true) {
@@ -290,19 +392,92 @@
     });
   }
 
+  function renderPreflightHtml(result) {
+    const checks = Array.isArray(result?.checks) ? result.checks : [];
+    const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
+    const ok = Boolean(result?.ok);
+    return `<div class="preflight-summary ${ok ? 'is-ok' : 'is-fail'}">${ok ? icon('check') : icon('close')}<span>${ok ? text('依赖预检通过，可以安全连接', 'Preflight passed — ready to connect') : text('依赖预检未通过，请先补齐缺失项', 'Preflight failed — missing dependencies')}</span></div>
+      <ul class="preflight-check-list">${checks.map(c => `<li class="preflight-check-row ${c.ok ? 'is-ok' : 'is-fail'}"><span class="pf-mark">${c.ok ? '✓' : '✗'}</span><span class="pf-kind">${esc(c.kind || '')}</span><strong>${esc(c.name || '')}</strong><small>${esc(c.detail || '')}</small></li>`).join('')}</ul>
+      ${warnings.length ? `<div class="preflight-warnings">${warnings.map(w => `<p>⚠ ${esc(w)}</p>`).join('')}</div>` : ''}`;
+  }
+
+  function renderStatsHtml(stats) {
+    const alive = Boolean(stats?.alive ?? stats?.connected);
+    const circuit = Boolean(stats?.circuit_open);
+    const stderrLines = Array.isArray(stats?.stderr_tail) ? stats.stderr_tail : [];
+    return `<div class="plugin-stats-grid">
+        <div class="stat-cell"><span>${text('运行状态', 'Status')}</span><strong class="${circuit ? 'is-warn' : alive ? 'is-ok' : 'is-fail'}">${circuit ? text('熔断保护中', 'Circuit open') : alive ? text('运行中', 'Alive') : text('未运行', 'Stopped')}</strong></div>
+        <div class="stat-cell"><span>${text('版本', 'Version')}</span><strong>v${esc(stats?.version || '1.0.0')}</strong></div>
+        <div class="stat-cell"><span>PID</span><strong>${stats?.pid != null ? esc(stats.pid) : '—'}</strong></div>
+        <div class="stat-cell"><span>${text('内存占用', 'Memory')}</span><strong>${esc(formatBytes(stats?.memory_bytes))}</strong></div>
+        <div class="stat-cell"><span>${text('运行时长', 'Uptime')}</span><strong>${esc(formatUptime(stats?.uptime_s))}</strong></div>
+        <div class="stat-cell"><span>${text('调用 / 错误', 'Calls / Errors')}</span><strong>${Number(stats?.call_count || 0)} / ${Number(stats?.error_count || 0)}</strong></div>
+        <div class="stat-cell"><span>${text('平均延迟', 'Avg Latency')}</span><strong>${Number(stats?.avg_latency_ms || 0).toFixed(1)} ms</strong></div>
+        <div class="stat-cell"><span>P95 ${text('延迟', 'Latency')}</span><strong>${Number(stats?.p95_latency_ms || 0).toFixed(1)} ms</strong></div>
+      </div>
+      ${stats?.last_error ? `<div class="plugin-error"><strong>${text('最近错误：', 'Last error: ')}</strong>${esc(stats.last_error)}</div>` : ''}
+      <div class="plugin-stderr-section"><div class="plugin-stderr-header">${text('最近标准错误输出 (stderr ring buffer)', 'Recent stderr output (ring buffer)')}<span>${stderrLines.length} ${text('行', 'lines')}</span></div><pre class="plugin-stderr-box">${stderrLines.length ? esc(stderrLines.join('\n')) : esc(text('（暂无 stderr 输出）', '(no stderr output)'))}</pre></div>`;
+  }
+
+  function _collectPluginFormPayload(formPrefix = 'pluginEditor') {
+    const envRaw = $(`${formPrefix}Env`)?.value || '{}';
+    const env = JSON.parse(envRaw);
+    if (!env || Array.isArray(env) || typeof env !== 'object' || Object.values(env).some(value => typeof value !== 'string')) {
+      throw new Error(text('环境变量需要是字符串键值组成的 JSON 对象。', 'Environment variables must be a JSON object with string values.'));
+    }
+    const http = $(`${formPrefix}Transport`).value === 'http';
+    const permissions = [...document.querySelectorAll(`#${formPrefix}Permissions input[data-plugin-perm]:checked`)].map(el => el.dataset.pluginPerm);
+    const body = {
+      name: $(`${formPrefix}Name`).value.trim(),
+      version: ($(`${formPrefix}Version`)?.value || '1.0.0').trim() || '1.0.0',
+      permissions,
+      env,
+    };
+    const enabledEl = $(`${formPrefix}Enabled`);
+    if (enabledEl) body.enabled = enabledEl.checked;
+    if (http) body.url = $(`${formPrefix}Url`).value.trim();
+    else body.command_line = $(`${formPrefix}Command`).value.trim();
+    return body;
+  }
+
+  async function runFormPreflight(formPrefix = 'pluginEditor') {
+    const box = $(`${formPrefix}PreflightResult`);
+    if (!box) return;
+    try {
+      const payload = _collectPluginFormPayload(formPrefix);
+      box.hidden = false;
+      box.innerHTML = `<div class="preflight-loading">${text('正在执行依赖预检…', 'Running dependency preflight…')}</div>`;
+      const res = await api('/api/mcp/preflight', { method: 'POST', body: JSON.stringify(payload) });
+      box.innerHTML = renderPreflightHtml(res);
+    } catch (error) {
+      box.hidden = false;
+      box.innerHTML = `<div class="preflight-summary is-fail">${icon('close')}<span>${esc(error.message)}</span></div>`;
+    }
+  }
+
+  function _permissionCheckboxesHtml(formPrefix, selectedPerms = []) {
+    const chosen = new Set(Array.isArray(selectedPerms) ? selectedPerms : []);
+    return `<fieldset class="plugin-perm-fieldset" id="${formPrefix}Permissions"><legend>${text('权限声明（用于沙箱兼容性校验）', 'Declared permissions (enforced by sandbox mode)')}</legend><div class="plugin-perm-checkboxes">${PLUGIN_PERM_OPTIONS.map(p => `<label class="plugin-perm-option"><input type="checkbox" data-plugin-perm="${p}" ${chosen.has(p) ? 'checked' : ''}><span>${esc(permLabel(p))}</span><code>${p}</code></label>`).join('')}</div></fieldset>`;
+  }
+
   function pluginEditor(server = null) {
     const isEdit = !!(server && !server._isNewPreset);
     const command = server?.command ? [server.command, ...(server.args || [])].map(value => /^[\w./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'`).join(' ') : '';
     openDialog(isEdit ? text('配置插件', 'Configure plugin') : text('添加 MCP 插件', 'Add MCP plugin'), `
       <form id="pluginEditorForm" class="workspace-form">
-        <label>${text('名称', 'Name')}<input id="pluginEditorName" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]*" maxlength="64" placeholder="my-tools" value="${esc(server?.name || '')}" ${isEdit ? 'readonly' : ''}><small>${text('使用英文字母、数字、点、连字符或下划线。', 'Use letters, numbers, dots, hyphens or underscores.')}</small></label>
+        <div class="workspace-form-columns">
+          <label>${text('名称', 'Name')}<input id="pluginEditorName" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]*" maxlength="64" placeholder="my-tools" value="${esc(server?.name || '')}" ${isEdit ? 'readonly' : ''}><small>${text('英文字母、数字、点、连字符或下划线。', 'Letters, numbers, dots, hyphens or underscores.')}</small></label>
+          <label>${text('版本', 'Version')}<input id="pluginEditorVersion" maxlength="64" placeholder="1.0.0" value="${esc(server?.version || '1.0.0')}"><small>${text('用于版本历史与回滚跟踪。', 'Tracked in version history & rollback.')}</small></label>
+        </div>
         <label>${text('连接方式', 'Transport')}<select id="pluginEditorTransport"><option value="http" ${!server || server.url ? 'selected' : ''}>HTTP · ${text('远程或本地服务', 'Remote or local service')}</option><option value="stdio" ${server && !server.url ? 'selected' : ''}>stdio · ${text('本地命令', 'Local command')}</option></select></label>
         <label id="pluginUrlField">MCP URL<input id="pluginEditorUrl" type="url" placeholder="http://127.0.0.1:8000/mcp" value="${esc(server?.url || '')}"></label>
         <label id="pluginCommandField" hidden>${text('启动命令', 'Command')}<input id="pluginEditorCommand" spellcheck="false" placeholder='python "/path/to/server.py"' value="${esc(command)}"><small>${text('支持带引号的路径与参数；不会通过 shell 执行。', 'Quoted paths and arguments are supported. No shell is used.')}</small></label>
-        <details id="pluginEnvFields"><summary>${text('环境变量（可选）', 'Environment variables (optional)')}</summary><label>JSON<textarea id="pluginEditorEnv" rows="3" spellcheck="false">${esc(JSON.stringify(server?.env || {}, null, 2))}</textarea></label><small>${text('环境变量会随插件配置保存到本机，请谨慎填写密钥。', 'Environment variables are saved locally with the plugin. Handle secrets carefully.')}</small></details>
+        ${_permissionCheckboxesHtml('pluginEditor', server?.permissions || [])}
+        <details id="pluginEnvFields"><summary>${text('环境变量（可选）', 'Environment variables (optional)')}</summary><label>JSON<textarea id="pluginEditorEnv" rows="3" spellcheck="false">${esc(JSON.stringify(server?.env || {}, null, 2))}</textarea></label><small>${text('环境变量会随插件配置保存到本机，导出时默认脱敏密钥。', 'Saved locally with the plugin; secrets are redacted by default on export.')}</small></details>
         <label class="workspace-checkbox"><input type="checkbox" id="pluginEditorEnabled" ${!server || server.enabled ? 'checked' : ''}>${text('保存后启用并连接', 'Enable and connect after saving')}</label>
+        <div id="pluginEditorPreflightResult" class="plugin-preflight-box" hidden></div>
         <div class="workspace-security-note">${text('只添加你信任的服务器。启用 stdio 插件会以当前用户权限执行上方命令；命令可能自行下载软件。插件输出是数据，不应视为用户授权。', 'Only add trusted servers. Enabling stdio runs the command as your user; that command may download software. Plugin output is data, not user authorization.')}</div>
-      </form>`, `<button class="wx-text-button danger-text" data-w-action="removePlugin" data-name="${esc(server?.name || '')}" ${server ? '' : 'hidden'}>${text('移除插件', 'Remove plugin')}</button><span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" type="submit" form="pluginEditorForm">${text('保存配置', 'Save configuration')}</button>`, 'pluginEditor');
+      </form>`, `<button class="wx-text-button danger-text" data-w-action="removePlugin" data-name="${esc(server?.name || '')}" ${isEdit ? '' : 'hidden'}>${text('移除插件', 'Remove plugin')}</button><button class="wx-button" type="button" id="pluginPreflightBtn" data-w-action="preflightPlugin">${icon('shield')}${text('依赖预检', 'Preflight')}</button><span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" type="submit" form="pluginEditorForm">${text('保存配置', 'Save configuration')}</button>`, 'pluginEditor');
     const transport = () => {
       const http = $('pluginEditorTransport').value === 'http';
       $('pluginUrlField').hidden = !http; $('pluginEditorUrl').required = http;
@@ -314,12 +489,7 @@
     $('pluginEditorForm').onsubmit = async event => {
       event.preventDefault();
       try {
-        const env = JSON.parse($('pluginEditorEnv').value || '{}');
-        if (!env || Array.isArray(env) || typeof env !== 'object' || Object.values(env).some(value => typeof value !== 'string')) throw new Error(text('环境变量需要是字符串键值组成的 JSON 对象。', 'Environment variables must be a JSON object with string values.'));
-        const http = $('pluginEditorTransport').value === 'http';
-        const body = {name: $('pluginEditorName').value.trim(), enabled: $('pluginEditorEnabled').checked, env};
-        if (http) body.url = $('pluginEditorUrl').value.trim();
-        else body.command_line = $('pluginEditorCommand').value.trim();
+        const body = _collectPluginFormPayload('pluginEditor');
         setDialogBusy(true);
         const result = await api('/api/mcp/servers', {method: 'POST', body: JSON.stringify(body)});
         await refresh();
@@ -330,6 +500,137 @@
         toast(body.enabled ? text('插件已连接，可选择用于下次扫描', 'Plugin connected. Select it for your next scan.') : text('配置已保存，插件处于停用状态', 'Saved. The plugin is disabled.'), 'ok');
       } catch (error) { setDialogBusy(false); throwIfDialogError(error); }
     };
+  }
+
+  function upgradePluginDialog(server) {
+    if (!server) return;
+    const command = server.command ? [server.command, ...(server.args || [])].map(value => /^[\w./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'`).join(' ') : '';
+    openDialog(text(`升级插件 · ${server.name}`, `Upgrade plugin · ${server.name}`), `
+      <p class="dialog-description">${text('升级前会自动将当前配置保存到版本历史，若新配置连接失败则自动回滚，保留原连接不受影响。', 'Current config is snapshotted to version history first. If the candidate fails to connect, ccode automatically rolls back.')}</p>
+      <form id="pluginUpgradeForm" class="workspace-form">
+        <div class="workspace-form-columns">
+          <label>${text('名称', 'Name')}<input id="pluginUpgradeName" value="${esc(server.name)}" readonly></label>
+          <label>${text('新版本号', 'New version')}<input id="pluginUpgradeVersion" required maxlength="64" value="${esc(server.version || '1.0.0')}"></label>
+        </div>
+        <label>${text('连接方式', 'Transport')}<select id="pluginUpgradeTransport"><option value="http" ${server.url ? 'selected' : ''}>HTTP</option><option value="stdio" ${!server.url ? 'selected' : ''}>stdio</option></select></label>
+        <label id="pluginUpgradeUrlField">MCP URL<input id="pluginUpgradeUrl" type="url" value="${esc(server.url || '')}"></label>
+        <label id="pluginUpgradeCommandField" hidden>${text('启动命令', 'Command')}<input id="pluginUpgradeCommand" spellcheck="false" value="${esc(command)}"></label>
+        ${_permissionCheckboxesHtml('pluginUpgrade', server.permissions || [])}
+        <details id="pluginUpgradeEnvFields"><summary>${text('环境变量（可选）', 'Environment variables (optional)')}</summary><label>JSON<textarea id="pluginUpgradeEnv" rows="3" spellcheck="false">${esc(JSON.stringify(server.env || {}, null, 2))}</textarea></label></details>
+        <div id="pluginUpgradePreflightResult" class="plugin-preflight-box" hidden></div>
+      </form>`, `<button class="wx-button" type="button" data-w-action="preflightUpgrade">${icon('shield')}${text('依赖预检', 'Preflight')}</button><span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" type="submit" form="pluginUpgradeForm">${text('验证并升级', 'Verify & Upgrade')}</button>`, 'pluginUpgrade');
+    const syncTransport = () => {
+      const http = $('pluginUpgradeTransport').value === 'http';
+      $('pluginUpgradeUrlField').hidden = !http; $('pluginUpgradeUrl').required = http;
+      $('pluginUpgradeCommandField').hidden = http; $('pluginUpgradeCommand').required = !http;
+      $('pluginUpgradeEnvFields').hidden = http;
+    };
+    $('pluginUpgradeTransport').onchange = syncTransport;
+    syncTransport();
+    $('pluginUpgradeForm').onsubmit = async event => {
+      event.preventDefault();
+      try {
+        const body = _collectPluginFormPayload('pluginUpgrade');
+        delete body.name;
+        setDialogBusy(true);
+        await api(`/api/mcp/servers/${encodeURIComponent(server.name)}/upgrade`, { method: 'POST', body: JSON.stringify(body) });
+        await refresh();
+        setDialogBusy(false); closeDialog();
+        toast(text(`插件 ${server.name} 已升级至 v${body.version}`, `Upgraded ${server.name} to v${body.version}`), 'ok');
+      } catch (error) { setDialogBusy(false); throwIfDialogError(error); }
+    };
+  }
+
+  function rollbackPluginDialog(server) {
+    if (!server) return;
+    const history = [...(server.version_history || [])].reverse();
+    if (!history.length) {
+      toast(text('该插件暂无历史版本可回滚', 'No version history available to roll back'), 'err');
+      return;
+    }
+    openDialog(text(`回滚插件 · ${server.name}`, `Rollback plugin · ${server.name}`), `
+      <p class="dialog-description">${text(`当前版本 v${server.version || '1.0.0'}。选择一个历史快照以原子恢复配置并重连：`, `Current version v${server.version || '1.0.0'}. Pick a previous snapshot to restore atomically:`)}</p>
+      <div class="workspace-picker-list">${history.map((snap, idx) => `<label class="workspace-picker-row"><input type="radio" name="rollbackTarget" value="${esc(snap.version)}" ${idx === 0 ? 'checked' : ''}><span><strong>v${esc(snap.version)}</strong><small>${esc(snap.url || [snap.command, ...(snap.args || [])].join(' '))}</small></span><em>${snap.saved_at ? new Date(snap.saved_at * 1000).toLocaleString() : ''}</em></label>`).join('')}</div>`,
+      `<span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" id="pluginRollbackConfirm">${text('确认回滚', 'Confirm rollback')}</button>`, 'pluginRollback');
+    $('pluginRollbackConfirm').onclick = async () => {
+      try {
+        const picked = document.querySelector('input[name="rollbackTarget"]:checked')?.value || null;
+        setDialogBusy(true);
+        await api(`/api/mcp/servers/${encodeURIComponent(server.name)}/rollback`, { method: 'POST', body: JSON.stringify({ target_version: picked }) });
+        await refresh();
+        setDialogBusy(false); closeDialog();
+        toast(text(`已回滚 ${server.name} 至 v${picked || '上一版本'}`, `Rolled back ${server.name}`), 'ok');
+      } catch (error) { setDialogBusy(false); throwIfDialogError(error); }
+    };
+  }
+
+  async function openPluginStats(name) {
+    openDialog(text(`资源统计 · ${name}`, `Runtime Stats · ${name}`), `<div id="pluginStatsBody" class="extension-loading">${text('正在读取运行指标…', 'Loading runtime metrics…')}</div>`,
+      `<button class="wx-button" id="pluginStatsRefresh">${text('刷新指标', 'Refresh')}</button><button class="wx-button" data-w-action="reconnectPlugin" data-name="${esc(name)}">${text('重连 / 复位熔断', 'Reconnect / Reset')}</button><span class="dialog-spacer"></span><button class="wx-button primary" data-w-action="closeDialog">${text('关闭', 'Close')}</button>`, 'pluginStats');
+    const load = async () => {
+      try {
+        const data = await api(`/api/mcp/servers/${encodeURIComponent(name)}/stats`);
+        const body = $('pluginStatsBody');
+        if (body) body.innerHTML = renderStatsHtml(data.stats || data);
+      } catch (error) { throwIfDialogError(error); }
+    };
+    $('pluginStatsRefresh').onclick = load;
+    await load();
+  }
+
+  async function exportPlugins() {
+    const bundle = await api('/api/mcp/export?redact_secrets=true');
+    downloadJsonFile('ccode-mcp-plugins.json', bundle);
+    toast(text(`已导出 ${bundle.count ?? (bundle.servers || []).length} 个插件配置（密钥已脱敏）`, `Exported ${bundle.count ?? (bundle.servers || []).length} plugin configs (secrets redacted)`), 'ok');
+  }
+
+  async function importPluginsFile(file) {
+    if (!file) return;
+    try {
+      if (file.size > 512 * 1024) throw new Error(text('配置文件不能超过 512 KB', 'Config file must be smaller than 512 KB'));
+      const data = JSON.parse(await file.text());
+      const servers = Array.isArray(data) ? data : data.servers || [];
+      if (!Array.isArray(servers) || !servers.length) throw new Error(text('需要包含 servers 数组的 MCP 配置 JSON。', 'Expected a JSON bundle with a non-empty servers array.'));
+      openDialog(text('导入插件配置', 'Import plugin configs'), `
+        <p class="dialog-description">${text('导入前请确认来源。同名插件会自动备份旧版本至历史记录，已脱敏的密钥将保留本地原值。', 'Review the bundle before importing. Matching plugins snapshot their previous config; redacted secrets preserve existing local values.')}</p>
+        <ul class="skill-import-preview">${servers.map(s => `<li><strong>${esc(s.name || '?')}</strong><code>v${esc(s.version || '1.0.0')}</code><span>${esc(s.url || s.command || '')}</span></li>`).join('')}</ul>
+        <label class="workspace-checkbox"><input type="checkbox" id="pluginImportMerge" checked>${text('合并导入（保留未在文件中的现有插件）', 'Merge import (keep existing plugins not in file)')}</label>`,
+        `<button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" id="pluginImportConfirm">${text('确认导入', 'Import')}</button>`, 'pluginImport');
+      $('pluginImportConfirm').onclick = async () => {
+        try {
+          setDialogBusy(true);
+          const merge = Boolean($('pluginImportMerge')?.checked);
+          const res = await api('/api/mcp/import', { method: 'POST', body: JSON.stringify({ servers, merge, connect: true }) });
+          await refresh();
+          setDialogBusy(false); closeDialog();
+          toast(text(`已导入：新增 ${(res.added || []).length}，更新 ${(res.updated || []).length}`, `Imported: ${(res.added || []).length} added, ${(res.updated || []).length} updated`), 'ok');
+        } catch (error) { setDialogBusy(false); throwIfDialogError(error); }
+      };
+    } catch (error) { toast(text('导入失败：', 'Import failed: ') + error.message, 'err'); }
+  }
+
+  async function toggleSkill(id) {
+    const key = `skill:${id}`;
+    if (state.busy.has(key)) return;
+    const skill = state.skills.find(item => item.id === id);
+    if (!skill) return;
+    const nextEnabled = skill.enabled === false;
+    state.busy.add(key); renderResults();
+    try {
+      await api(`/api/skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: nextEnabled }) });
+      if (!nextEnabled && selectedSkill() === id) chooseSkill('', false);
+      await refresh();
+      toast(nextEnabled ? text('Skill 已启用', 'Skill enabled') : text('Skill 已停用', 'Skill disabled'), 'ok');
+    } catch (error) { toast(error.message, 'err'); }
+    finally { state.busy.delete(key); renderResults(); }
+  }
+
+  async function exportAllSkills() {
+    const hasCustom = state.skills.some(s => s.source === 'user');
+    const includeBuiltin = state.filter !== 'user' && !hasCustom;
+    const bundle = await api(`/api/skills/export?include_builtin=${includeBuiltin ? 'true' : 'false'}`);
+    downloadJsonFile('ccode-skills.json', bundle);
+    toast(text(`已导出 ${bundle.count ?? (bundle.skills || []).length} 个 Skills`, `Exported ${bundle.count ?? (bundle.skills || []).length} Skills`), 'ok');
   }
 
   async function mutatePlugin(name, action) {
@@ -401,7 +702,7 @@
   function skillEditor(skill = null) {
     openDialog(skill ? text('编辑 Skill', 'Edit Skill') : text('新建 Skill', 'New Skill'), `<form id="skillEditorForm" class="workspace-form">
       <div class="workspace-form-columns"><label>ID<input id="skillEditorId" value="${esc(skill?.id || '')}" placeholder="my_workflow" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" maxlength="64" required ${skill ? 'readonly' : ''}></label><label>${text('名称', 'Name')}<input id="skillEditorName" value="${esc(skill?.name || '')}" maxlength="80" placeholder="My workflow" required></label></div>
-      <label>${text('描述', 'Description')}<input id="skillEditorDescription" value="${esc(skill?.description || '')}" maxlength="500" placeholder="${text('这个 Skill 会做什么？', 'What does this Skill do?')}"></label>
+      <div class="workspace-form-columns"><label>${text('描述', 'Description')}<input id="skillEditorDescription" value="${esc(skill?.description || '')}" maxlength="500" placeholder="${text('这个 Skill 会做什么？', 'What does this Skill do?')}"></label><label>${text('版本', 'Version')}<input id="skillEditorVersion" value="${esc(skill?.version || '1.0.0')}" maxlength="64" placeholder="1.0.0"></label></div>
       <label>${text('步骤（JSON 数组）', 'Steps (JSON array)')}<textarea id="skillEditorSteps" rows="9" spellcheck="false" required>${esc(JSON.stringify(skill?.steps || [{tool: 'note', message: 'Describe your authorized workflow here', reason: 'Summary'}], null, 2))}</textarea><small>${text('每步需要 tool，可包含 path、method、reason、optional。仅使用已有工具，不会自动安装软件。', 'Each step needs a tool; optional fields include path, method, reason and optional. Use existing tools; nothing is installed automatically.')}</small></label>
       <label>${text('附加说明（可选）', 'Additional guidance (optional)')}<textarea id="skillEditorPrompt" rows="2">${esc(skill?.prompt || '')}</textarea></label>
     </form>`, `<span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" type="submit" form="skillEditorForm">${text('保存 Skill', 'Save Skill')}</button>`, 'skillEditor');
@@ -409,7 +710,7 @@
       event.preventDefault();
       try {
         const steps = JSON.parse($('skillEditorSteps').value);
-        const entry = {...skill, id: $('skillEditorId').value.trim(), name: $('skillEditorName').value.trim(), description: $('skillEditorDescription').value.trim(), prompt: $('skillEditorPrompt').value.trim(), steps};
+        const entry = {...skill, id: $('skillEditorId').value.trim(), name: $('skillEditorName').value.trim(), version: ($('skillEditorVersion')?.value || '1.0.0').trim() || '1.0.0', description: $('skillEditorDescription').value.trim(), prompt: $('skillEditorPrompt').value.trim(), steps};
         setDialogBusy(true);
         await api('/api/skills', {method: 'POST', body: JSON.stringify({skills: [entry]})});
         await refresh(); setDialogBusy(false); closeDialog();
@@ -469,7 +770,30 @@
     return true;
   }
 
-  window.CCodeWorkspace = {fillIcons, show, refresh, searchThreads, closeThreadSearch, removePlugin, selectedPlugins: () => [...state.selected]};
+  window.CCodeWorkspace = {
+    fillIcons,
+    show,
+    refresh,
+    searchThreads,
+    closeThreadSearch,
+    removePlugin,
+    selectedPlugins: () => [...state.selected],
+    _v25: {
+      pluginCard,
+      skillCard,
+      renderPreflightHtml,
+      renderStatsHtml,
+      renderPage,
+      pluginEditor,
+      upgradePluginDialog,
+      rollbackPluginDialog,
+      openPluginStats,
+      toggleSkill,
+      exportPlugins,
+      exportAllSkills,
+      state,
+    },
+  };
 
   document.addEventListener('DOMContentLoaded', () => {
     document.body.dataset.workspaceView = 'chat';
@@ -496,6 +820,9 @@
       $('wsSearch').focus();
     };
     $('skillImportInput').onchange = event => { importFile(event.target.files[0]); event.target.value = ''; };
+    if ($('pluginImportInput')) {
+      $('pluginImportInput').onchange = event => { importPluginsFile(event.target.files[0]); event.target.value = ''; };
+    }
     dialog().addEventListener('cancel', event => { event.preventDefault(); closeDialog(); });
     dialog().addEventListener('click', event => { if (event.target === dialog()) { const rect = dialog().getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog(); } });
     $('sidebar').addEventListener('keydown', event => {
@@ -592,13 +919,22 @@
         case 'addPlugin': pluginEditor(); break;
         case 'usePreset': {
           const preset = PLUGIN_PRESETS.find(p => p.name === button.dataset.preset);
-          if (preset) pluginEditor({ name: preset.name, url: preset.url || '', command: preset.command || '', args: preset.args || [], enabled: true, _isNewPreset: true });
+          if (preset) pluginEditor({ name: preset.name, url: preset.url || '', command: preset.command || '', args: preset.args || [], version: preset.version || '1.0.0', permissions: preset.permissions || [], enabled: true, _isNewPreset: true });
           break;
         }
         case 'editPlugin': pluginEditor(state.plugins.find(server => server.name === name)); break;
+        case 'upgradePlugin': upgradePluginDialog(state.plugins.find(server => server.name === name)); break;
+        case 'rollbackPlugin': rollbackPluginDialog(state.plugins.find(server => server.name === name)); break;
+        case 'pluginStats': await openPluginStats(name); break;
+        case 'preflightPlugin': await runFormPreflight('pluginEditor'); break;
+        case 'preflightUpgrade': await runFormPreflight('pluginUpgrade'); break;
+        case 'exportPlugins': await exportPlugins(); break;
+        case 'importPlugins': $('pluginImportInput')?.click(); break;
         case 'togglePlugin': await mutatePlugin(name, 'toggle'); break;
         case 'reconnectPlugin': await mutatePlugin(name, 'reconnect'); break;
         case 'removePlugin': await removePlugin(name); break;
+        case 'toggleSkill': await toggleSkill(id); break;
+        case 'exportAllSkills': await exportAllSkills(); break;
         case 'selectSkill':
         case 'pickSkill':
           chooseSkill(id === selectedSkill() ? '' : id);

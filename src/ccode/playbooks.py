@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field
+import time
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ccode.configuration import writable_config_path, write_json_atomic
+from ccode.mcp import normalize_permissions
 
 
 # ---- Model ----
@@ -41,6 +43,9 @@ class Playbook:
     estimated_minutes: int = 0       # rough wall-clock estimate for the UI
     prompt: str = ""                 # extra instruction shown when the skill runs
     source: str = "builtin"          # builtin | user
+    version: str = "1.0.0"
+    enabled: bool = True
+    permissions: list[str] = field(default_factory=list)
 
     def step_count(self) -> int:
         return len(self.steps)
@@ -395,6 +400,9 @@ def _skill_from_dict(sid: str, data: dict[str, Any]) -> Playbook | None:
         return None
     if not 1 <= max_steps <= 100 or not 0 <= estimated_minutes <= 1440:
         return None
+    version = str(data.get("version") or "1.0.0").strip() or "1.0.0"
+    enabled = bool(data.get("enabled", True))
+    permissions = normalize_permissions(data.get("permissions"))
     return Playbook(
         name=name,
         description=str(data.get("description") or ""),
@@ -406,6 +414,9 @@ def _skill_from_dict(sid: str, data: dict[str, Any]) -> Playbook | None:
         estimated_minutes=estimated_minutes,
         prompt=str(data.get("prompt") or ""),
         source="user",
+        version=version,
+        enabled=enabled,
+        permissions=permissions,
     )
 
 
@@ -422,8 +433,8 @@ def _user_skill_paths() -> list[Path]:
     ]
 
 
-def load_user_skills() -> dict[str, Playbook]:
-    """Load and validate user skills from the first readable skills.json."""
+def _read_skills_storage() -> tuple[dict[str, Playbook], dict[str, dict[str, Any]]]:
+    """Read user skills and persisted skill overrides from the first readable skills.json."""
     for path in _user_skill_paths():
         try:
             if not path.is_file():
@@ -432,22 +443,65 @@ def load_user_skills() -> dict[str, Playbook]:
         except (OSError, json.JSONDecodeError):
             continue
         entries = data.get("skills") if isinstance(data, dict) else data
-        if not isinstance(entries, list):
-            continue
+        raw_overrides = data.get("overrides") if isinstance(data, dict) else {}
         out: dict[str, Playbook] = {}
-        for i, entry in enumerate(entries):
-            sid = str((entry or {}).get("id") or f"user_{i}") if isinstance(entry, dict) else f"user_{i}"
-            skill = _skill_from_dict(sid, entry if isinstance(entry, dict) else {})
-            if skill is not None:
-                out[sid] = skill
-        return out
-    return {}
+        if isinstance(entries, list):
+            for i, entry in enumerate(entries):
+                sid = str((entry or {}).get("id") or f"user_{i}") if isinstance(entry, dict) else f"user_{i}"
+                skill = _skill_from_dict(sid, entry if isinstance(entry, dict) else {})
+                if skill is not None:
+                    out[sid] = skill
+        overrides: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_overrides, dict):
+            for sid, ov in raw_overrides.items():
+                if not isinstance(sid, str) or not isinstance(ov, dict):
+                    continue
+                cleaned: dict[str, Any] = {}
+                if "enabled" in ov and isinstance(ov["enabled"], bool):
+                    cleaned["enabled"] = ov["enabled"]
+                if "permissions" in ov and isinstance(ov["permissions"], list):
+                    cleaned["permissions"] = normalize_permissions(ov["permissions"])
+                if cleaned:
+                    overrides[sid] = cleaned
+        if isinstance(entries, list) or overrides:
+            return out, overrides
+    return {}, {}
+
+
+def _write_skills_storage(
+    user_skills: dict[str, Playbook],
+    overrides: dict[str, dict[str, Any]],
+) -> None:
+    payload: dict[str, Any] = {
+        "skills": [{"id": sid, **asdict(skill)} for sid, skill in user_skills.items()],
+    }
+    if overrides:
+        payload["overrides"] = overrides
+    write_json_atomic(writable_config_path(_user_skill_paths()), payload)
+
+
+def load_user_skills() -> dict[str, Playbook]:
+    """Load and validate user skills from the first readable skills.json."""
+    user_skills, _overrides = _read_skills_storage()
+    return user_skills
 
 
 def all_skills() -> dict[str, Playbook]:
-    """Built-in skills overlaid by user-defined ones (user wins on id clash)."""
+    """Built-in skills overlaid by user-defined ones and persisted overrides."""
     merged = dict(PLAYBOOKS)
-    merged.update(load_user_skills())
+    user_skills, overrides = _read_skills_storage()
+    merged.update(user_skills)
+    for sid, ov in overrides.items():
+        if sid not in merged:
+            continue
+        pb = merged[sid]
+        changes: dict[str, Any] = {}
+        if "enabled" in ov and pb.enabled != ov["enabled"]:
+            changes["enabled"] = bool(ov["enabled"])
+        if "permissions" in ov and list(pb.permissions) != list(ov["permissions"]):
+            changes["permissions"] = list(ov["permissions"])
+        if changes:
+            merged[sid] = replace(pb, **changes)
     return merged
 
 
@@ -471,6 +525,9 @@ def _skill_meta(pid: str, pb: Playbook) -> dict[str, Any]:
         "estimated_minutes": pb.estimated_minutes,
         "prompt": pb.prompt,
         "source": pb.source,
+        "version": pb.version or "1.0.0",
+        "enabled": bool(pb.enabled),
+        "permissions": list(pb.permissions),
     }
 
 
@@ -490,11 +547,99 @@ def skill_document(skill_id: str) -> dict[str, Any]:
     return {"id": skill_id, **asdict(skill)}
 
 
+def update_skill(
+    skill_id: str,
+    *,
+    enabled: bool | None = None,
+    version: str | None = None,
+    permissions: list[str] | None = None,
+) -> dict[str, Any]:
+    """Toggle enable/disable for any skill, and update version/permissions for user skills."""
+    current_all = all_skills()
+    if skill_id not in current_all:
+        raise KeyError(skill_id)
+    norm_perms = (
+        normalize_permissions(permissions, strict=True)
+        if permissions is not None
+        else None
+    )
+    clean_version: str | None = None
+    if version is not None:
+        clean_version = str(version).strip()
+        if not clean_version or len(clean_version) > 64:
+            raise ValueError("Skill version must be 1–64 non-whitespace characters")
+
+    user_skills, overrides = _read_skills_storage()
+    if skill_id in user_skills:
+        pb = user_skills[skill_id]
+        changes: dict[str, Any] = {}
+        if enabled is not None:
+            changes["enabled"] = bool(enabled)
+        if clean_version is not None:
+            changes["version"] = clean_version
+        if norm_perms is not None:
+            changes["permissions"] = norm_perms
+        updated = replace(pb, **changes) if changes else pb
+        user_skills[skill_id] = updated
+        overrides.pop(skill_id, None)
+        _write_skills_storage(user_skills, overrides)
+        return _skill_meta(skill_id, updated)
+
+    # Built-in skill: version is read-only; enabled & permissions persist as overrides.
+    builtin_pb = PLAYBOOKS[skill_id]
+    if clean_version is not None and clean_version != (builtin_pb.version or "1.0.0"):
+        raise ValueError("Built-in skill version is read-only")
+    ov = dict(overrides.get(skill_id) or {})
+    if enabled is not None:
+        ov["enabled"] = bool(enabled)
+    if norm_perms is not None:
+        ov["permissions"] = norm_perms
+    if ov:
+        overrides[skill_id] = ov
+    else:
+        overrides.pop(skill_id, None)
+    _write_skills_storage(user_skills, overrides)
+    refreshed = all_skills()[skill_id]
+    return _skill_meta(skill_id, refreshed)
+
+
+def set_skill_enabled(skill_id: str, enabled: bool) -> dict[str, Any]:
+    """Persist an enabled/disabled state for a built-in or user skill."""
+    return update_skill(skill_id, enabled=bool(enabled))
+
+
+def export_all_skills(
+    *,
+    include_builtin: bool = False,
+    ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Bulk export user (or selected / all) skills as a portable JSON bundle."""
+    skills_map = all_skills()
+    if ids is not None:
+        docs: list[dict[str, Any]] = []
+        for sid in ids:
+            pb = skills_map.get(sid)
+            if pb is None:
+                raise KeyError(sid)
+            docs.append({"id": sid, **asdict(pb)})
+    elif include_builtin:
+        docs = [{"id": sid, **asdict(pb)} for sid, pb in skills_map.items()]
+    else:
+        user_ids = set(load_user_skills().keys())
+        docs = [{"id": sid, **asdict(pb)} for sid, pb in skills_map.items() if sid in user_ids]
+    return {
+        "schema_version": 1,
+        "exported_at": time.time(),
+        "count": len(docs),
+        "skills": docs,
+    }
+
+
 def import_skills(entries: list[dict[str, Any]]) -> list[str]:
     """Validate the whole import before writing; built-ins are read-only."""
     if not entries or len(entries) > 100:
         raise ValueError("Import 1–100 skills at a time")
-    existing = load_user_skills()
+    existing, overrides = _read_skills_storage()
     imported: list[str] = []
     for entry in entries:
         sid = entry.get("id", "")
@@ -508,6 +653,8 @@ def import_skills(entries: list[dict[str, Any]]) -> list[str]:
             raise ValueError(f"{sid}: name is required (up to 80 characters)")
         if len(json.dumps(entry, ensure_ascii=False)) > 64 * 1024:
             raise ValueError(f"{sid}: skill is too large (64 KB maximum)")
+        if "permissions" in entry and entry["permissions"] is not None:
+            normalize_permissions(entry["permissions"], strict=True)
         steps = entry.get("steps")
         if not isinstance(steps, list) or not 1 <= len(steps) <= 100:
             raise ValueError(f"{sid}: provide 1–100 steps")
@@ -523,19 +670,16 @@ def import_skills(entries: list[dict[str, Any]]) -> list[str]:
             raise ValueError(f"{sid}: invalid skill definition")
         existing[sid] = skill
         imported.append(sid)
-    write_json_atomic(writable_config_path(_user_skill_paths()), {
-        "skills": [{"id": sid, **asdict(skill)} for sid, skill in existing.items()]
-    })
+    _write_skills_storage(existing, overrides)
     return imported
 
 
 def delete_user_skill(skill_id: str) -> None:
     if skill_id in PLAYBOOKS:
         raise ValueError("Built-in skills cannot be deleted")
-    existing = load_user_skills()
+    existing, overrides = _read_skills_storage()
     if skill_id not in existing:
         raise KeyError(skill_id)
     del existing[skill_id]
-    write_json_atomic(writable_config_path(_user_skill_paths()), {
-        "skills": [{"id": sid, **asdict(skill)} for sid, skill in existing.items()]
-    })
+    overrides.pop(skill_id, None)
+    _write_skills_storage(existing, overrides)
