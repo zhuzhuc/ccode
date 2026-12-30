@@ -807,5 +807,5 @@ try {
   ws?.close();
   await stop(chrome); await stop(backend);
   // Chromium helpers may still be flushing the disposable profile after exit.
-  rmSync(temp, {recursive:true, force:true, maxRetries:8, retryDelay:150});
+  try { rmSync(temp, {recursive:true, force:true, maxRetries:12, retryDelay:200}); } catch {}
 }

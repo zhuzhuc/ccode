@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.3.14)'
+        description: 'Release tag (e.g. v0.1.3.15)'
         required: true
-        default: 'v0.1.3.14'
+        default: 'v0.1.3.15'
 
 permissions:
   contents: write
@@ -178,7 +178,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## ${RELEASE_TITLE}
 
-          本版正式推出 **多鼠标并行集群（Multi-Cursor Cluster）**、**多 API Key 毫秒熔断路由与快慢双模**、**实时 Agent 与集群看板** 以及 **三平台进程内低延迟控制引擎**，显著提升桌面操控速度与并行任务可见性。
+          本版完整落地路线图 **v2.3–v3.0 核心功能与外观升级**（合入 PR #20、#27–#32，关闭 #19、#21–#26），覆盖按能力选模、上下文记忆、插件与 Skills 架构、IDE 工作区、Office 全格式自动化、性能与冷启动优化，以及 Computer Use 双端缺口补齐与 v3.0 验收工具链。
 
           ### 下载说明
 
@@ -195,16 +195,13 @@ jobs:
 
           ### 本次核心更新（${TAG}）
 
-          - **多 API Key 池与快慢双模路由**：支持按 Provider 配置多把本地加密保存的 API Key（支持快通道/慢通道角色、RPM/TPM 独立令牌桶、Worker 粘性路由与 HTTP/2 连接池）；遇 \`429 / 503 / 超时\` 毫秒级熔断切 Key 并支持跨厂商降级。
-          - **实时 Agent 与多鼠标集群看板**：左侧导航栏新增「Agent 看板」，统一展示全部并行桌面鼠标 Worker、对话桌面任务与子代理，提供完整执行过程时间线、阶段耗时（P50/P95）、路由与 Key 命中信息、目标窗口实时预览落点、内联审批及单路暂停/恢复/接管/停止控制。
-          - **多鼠标并行调度与自然语言多窗口拆解**：全局单锁拆分为按窗口隔离锁（\`WindowLockTable\`）与毫秒级 \`CursorLease\`；支持直接下达多应用并行指令（自动拆解并汇总结果），以及通过 \`/api/computer/cluster/dispatch\` 一键并发派发。
-          - **进程内低延迟引擎与无焦点后台直控**：
-            - **macOS**：CoreGraphics 进程内事件派发与显示枚举替代每步冷起 \`osascript\`，优先 \`AXUIElementPerformAction(AXPress)\` 后台直控；
-            - **Windows**：进程内 Win32 \`PrintWindow(PW_RENDERFULLCONTENT)\` / 可选 DXGI \`dxcam\` 替代每帧 PowerShell 截屏，优先 \`PostMessageW\` 后台点击与滚动；
-            - **动作批处理与图像压缩**：支持确定性 \`ActionBatch\` 批量动作、≤1280px JPEG 快速编码（体积降幅 ~57%）与 64-bit \`dHash\` 热点感知缓存。
-          - **原生多光标透明点击穿透叠加层**：macOS（\`NSPanel\`）与 Windows（\`UpdateLayeredWindow\`）均新增彩色虚拟光标 + 编号胶囊穿透层，不抢焦点、不拦截点击，全局急停即时清空。
-          - **Linux 适配、本地 SoM 预标框与远程真并行节点**：新增 Linux X11/Wayland/AT-SPI2/MPX 适配器、本地 PyMuPDF Set-of-Mark（SoM）标框管线，以及 \`RemoteDesktopAdapter\` 与独立节点脚本 \`scripts/ccode_remote_node.py\`（支持 Docker+Xvfb / VM / Windows Sandbox 10+ 路真并行）。
-          - **macOS 签名打包与安全边界加固**：防止 Python 字节码缓存污染签名包；严格保持跨 Worker 审批隔离、跨窗口隐私遮挡与急停零残余。
+          - **外观与工作区组件（#19 / PR #20）**：工作区界面配色扩充至 22 套（含明暗双版自适应配色），代码语法主题扩充至 15 套，优化首页、设置、工作区组件反馈与无障碍对比度。
+          - **按能力选模与上下文记忆（#21 / PR #29）**：补全 Antigravity / Claude / Codex / Ollama / Gemini 结构化能力采集与按能力选模（消除负向回退并接入单子代理）；全提供商开放 \`/history-usage\`；显式区分服务商上报与字符估算用量；支持 80% 阈值主动压缩与双通道预通知、用户约束固定保留、扩展文件失效检测与长期记忆条目级 CRUD。
+          - **插件与 Skills 架构（#22 / PR #27）**：新增插件与 Skill 版本管理、历史快照、升级预热与失败回滚、权限声明与沙箱联动、依赖预检（\`/api/mcp/preflight\`）、脱敏配置导入导出、运行时资源统计（PID/内存/P95 延迟/stderr）及熔断隔离，并将已启用 MCP 插件接入对话工具注册表。
+          - **IDE 与项目工作区（#23 / PR #30）**：文件树支持分页与返回项目根；多标签草稿持久化（\`ccode.editorDrafts.v1\`）与 409 冲突对比处理；单项目/跨项目全文搜索；Markdown 编辑态分栏实时预览；图片 90°/270° 旋转；全 PDF 检索及本地 PDF/Word/Excel 批注、跨页筛选与副本编辑；Git SCM 与 Diff 分块（Hunk）接受/拒绝；单文件历史回滚、非 Git 任务隔离与最近项目恢复。
+          - **Office 办公自动化（#24 / PR #28）**：支持无数量限制的批量文档摘要与多文档出处对比；Excel 公式语法/引用/循环校验与内置拓扑求值重算、5 类图表与非破坏编辑；Word 保留 Run 格式替换与排版；PDF 多文件拆分与多页/多文件批量 OCR；PPTX 页面级编辑、CSV/MD/TXT 多编码导出、Pillow 图片编辑；全格式 \`dry_run\` 修改前后预览、默认副本与重开校验。
+          - **性能与稳定性（#25 / PR #31）**：CU-18 冷首状态 P95 由 484–571 ms 降至 **~61 ms**（远优于 ≤300 ms 目标）；新增对话/文件树/代码块/历史长列表虚拟滚动与页面隐藏/空闲资源释放；账号与额度改为 SWR 无阻塞后台刷新；全提供商强制重试次数与累计耗时双上限且严禁重放副作用；补齐全提供商 \`发送→确认→首字\` 分段耗时与 5 类重叠用户审批等待单列统计。
+          - **Computer Use 补齐与 v3.0 验收工具链（#26 / PR #32）**：修复 Windows 控件与滚动属性映射并补齐 macOS \`AXScrollArea\`；无控件/无视觉自动本地 OCR 回退（CU-13）；新增 \`hotkey\` 动作与 macOS 中文输入修复（CU-14）；规范 5 类错误与单主建议及重连只读核对（CU-16）；截图内存脱敏落盘与来源徽章（CU-07）；强白名单一键脱敏诊断（CU-23）；Windows / macOS 原生全局急停热键与 Windows 原生置顶不抢焦 HUD（CU-06/11）；新增 \`scripts/verify_v3_release.py\` 双端验收留证脚本。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
