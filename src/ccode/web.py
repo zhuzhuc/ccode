@@ -22,8 +22,8 @@ from datetime import datetime
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi import Body, FastAPI, HTTPException, Query, UploadFile, File, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.gzip import GZipMiddleware
@@ -214,6 +214,7 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
             files=files,
             create_llm=create_llm,
             memory_store=None,
+            mcp_manager=mcp_manager,
         )
     finally:
         for var, tok in ((policy.file_reads, read_token), (policy.active_limit, ctx_token),
@@ -241,6 +242,109 @@ from ccode.runtime import (
 )
 runtime = AgentRuntime(usage_tracker=usage_tracker, sandbox=sandbox)
 set_runtime_stream_sink(runtime.streams)
+
+
+def _emit_context_notice(cid: str, event: dict[str, Any]) -> None:
+    payload = {
+        "type": "context",
+        "ok": True,
+        "originals_preserved": True,
+        **dict(event or {}),
+    }
+    before_seq = runtime.event_bus.last_seq(cid)
+    _progress_add(cid, payload)
+    if runtime.event_bus.last_seq(cid) == before_seq:
+        active_rt = runtime.tasks.active_for(cid)
+        runtime.event_bus.publish(
+            cid,
+            "context",
+            payload,
+            task_id=active_rt.task_id if active_rt is not None else "",
+        )
+
+
+def _provider_candidates(provider: str, url: str = "") -> list[str]:
+    prov = (provider or "").strip().lower()
+    if not prov:
+        return []
+    slot = account_slot_var.get()
+    found: list[str] = []
+    # 1. Non-expired models recorded in context_policy for this exact provider/url/slot
+    found.extend(policy.known_provider_models(prov, url))
+    # 2. Cached provider catalogs for this exact provider/slot
+    if prov == "codex":
+        cached = codex_provider._catalogs.get(slot)
+        if cached and isinstance(cached[2], list):
+            found.extend(str(m.get("name") or "") for m in cached[2] if isinstance(m, dict))
+    elif prov == "claude":
+        cached = claude_provider._catalogs.get(slot)
+        if cached and isinstance(cached[1], list):
+            found.extend(str(m.get("name") or "") for m in cached[1] if isinstance(m, dict))
+    elif prov == "ollama":
+        from ccode import llm as _llm
+        base = (url or _llm.PROVIDER_DEFAULTS["ollama"]["base_url"]).strip().rstrip("/")
+        cached = _llm._OLLAMA_MODELS_CACHE.get(base)
+        if cached and isinstance(cached[1], list):
+            found.extend(str(m.get("name") or "") for m in cached[1] if isinstance(m, dict))
+    # 3. Runtime provider auth state for this exact provider/slot
+    auth = runtime.providers.auth_info(prov, slot)
+    if isinstance(auth.get("models"), list):
+        found.extend(str(m) for m in auth["models"] if isinstance(m, str))
+    return list(dict.fromkeys(m.strip() for m in found if m and m.strip() and len(m.strip()) <= 160))
+
+
+def _routing_health_map(provider: str, candidates: list[str]) -> dict[str, dict[str, Any]]:
+    prov = (provider or "").strip().lower()
+    if not prov or not candidates:
+        return {}
+    rec = runtime.health.get(prov, account_slot_var.get())
+    if not isinstance(rec, dict):
+        return {}
+    status = str(rec.get("status") or "unknown").strip().lower()
+    last_err = rec.get("last_error") if isinstance(rec.get("last_error"), dict) else {}
+    err_model = str(last_err.get("model") or "").strip()
+    out: dict[str, dict[str, Any]] = {}
+    if err_model and err_model in candidates and status in {"degraded", "offline", "unauthenticated"}:
+        out[err_model] = {
+            "status": status,
+            "consecutive_failures": int(rec.get("consecutive_failures") or 1),
+        }
+    elif status == "healthy":
+        for m in candidates:
+            out[m] = {"status": "healthy"}
+    return out
+
+
+def _resolve_subagent_model(
+    kind: str,
+    parent_request: Any,
+    *,
+    candidates: list[str] | None = None,
+    vision: dict[str, bool] | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    prov = getattr(parent_request, "provider", "") or ""
+    fallback = getattr(parent_request, "model", "") or ""
+    url = getattr(parent_request, "ollama_url", "") or ""
+    cands = list(candidates or []) or _provider_candidates(prov, url)
+    if not cands:
+        return fallback, None
+    ol_vision = vision if prov == "ollama" else None
+    caps = policy.effective_routing_capabilities(prov, cands, url, ollama_vision=ol_vision)
+    wins = policy.routing_windows(prov, cands, url, store=conversation_store)
+    health = _routing_health_map(prov, cands)
+    routed, reasons = route_models(
+        cands,
+        fallback,
+        vision=ol_vision,
+        capabilities=caps,
+        health=health,
+        windows=wins,
+        return_reasons=True,
+    )
+    return routed.get(kind, fallback), reasons.get(kind)
+
+
+subagents.set_hooks(model_resolver=_resolve_subagent_model)
 
 
 def _sandbox_pre_write_backup(path: Path) -> None:
@@ -448,10 +552,12 @@ class FileInfo:
     sha256: str = ""
 
 
+from ccode import plugin_api as _plugin_api
 app = FastAPI(title="ccode UI")
 app.include_router(codex_provider.router)
 app.include_router(antigravity.router)
 app.include_router(claude_provider.router)
+app.include_router(_plugin_api.router(lambda: mcp_manager))
 
 
 class CacheControlledStaticFiles(StaticFiles):
@@ -692,6 +798,7 @@ from ccode.mcp import (CCodeMcpServer, McpManager, McpServerConfig,
                           save_mcp_config, set_local_mcp_url)
 
 mcp_manager = McpManager(load_mcp_config(include_builtins=True))
+_register_tool_runtime_services(mcp_manager=mcp_manager)
 mcp_server = CCodeMcpServer()
 
 
@@ -1227,7 +1334,7 @@ class ChartChange(BaseModel):
     sheet: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=120)
     region: str = Field(default="A1:B2", pattern=r"^[a-zA-Z]{1,3}[1-9][0-9]{0,6}:[a-zA-Z]{1,3}[1-9][0-9]{0,6}$")
-    kind: str = Field(default="bar", pattern="^(bar|line)$")
+    kind: str = Field(default="bar", pattern="^(bar|line|pie|scatter|area)$")
     index: int | None = Field(default=None, ge=0)
 
 
@@ -1255,18 +1362,55 @@ async def replace_copy(file_id: str, change: DocumentReplacement):
 
 
 class PDFChange(BaseModel):
-    page: int = Field(ge=0)
+    page: int = Field(default=0, ge=0)
     action: str
     text: str = Field(default="", max_length=1500)
+    pages: str | None = None
+    ranges: list[str] | None = None
+    chunk_size: int | None = Field(default=None, ge=1)
+    merge_file_ids: list[str] | None = None
+    color: str = "#64748B"
+    font_size: float = 36.0
 
 
 @app.post("/api/files/{file_id}/pdf-copy")
 async def pdf_copy(file_id: str, change: PDFChange):
     from io import BytesIO
     info = office_file(file_id)
-    data = await office_call(office.edit_pdf, info, change.page, change.action, change.text)
-    suffix = f"-第{change.page + 1}页.pdf" if change.action == 'extract' else "-修改版.pdf"
-    name = Path(info.filename).stem[:155] + suffix
+    stem = Path(info.filename).stem[:145]
+    if change.action == 'split' and (change.ranges or change.chunk_size):
+        parts = await office_call(
+            lambda i: office.split_pdf_copies(i, ranges=change.ranges, chunk_size=change.chunk_size),
+            info,
+        )
+        uploaded = []
+        for idx, (label, blob) in enumerate(parts, 1):
+            safe_lbl = re.sub(r"[^\w-]+", "_", label)
+            saved = await upload_file(UploadFile(file=BytesIO(blob), filename=f"{stem}-拆分{idx}-p{safe_lbl}.pdf"))
+            uploaded.append({**saved, "page_range": label})
+        return {**uploaded[0], "copies": uploaded, "split_count": len(uploaded)}
+    merge_infos = [office_file(fid) for fid in (change.merge_file_ids or [])] if change.action == 'merge' else None
+    data = await office_call(
+        lambda i: office.edit_pdf(
+            i,
+            change.page,
+            change.action,
+            change.text,
+            pages=change.pages,
+            merge_infos=merge_infos,
+            color=change.color,
+            font_size=change.font_size,
+        ),
+        info,
+    )
+    suffix_map = {
+        'extract': f"-第{change.page + 1}页.pdf",
+        'merge': "-合并版.pdf",
+        'split': "-拆分版.pdf",
+        'watermark': "-水印版.pdf",
+        'compress': "-压缩版.pdf",
+    }
+    name = stem + suffix_map.get(change.action, "-修改版.pdf")
     return await upload_file(UploadFile(file=BytesIO(data), filename=name))
 
 
@@ -1997,6 +2141,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     limit_token = policy.active_limit.set(model_limit["context_tokens"])
     reads = {}
     reads_token = policy.file_reads.set(reads)
+    effective_media_ids: list[str] = []
     try:
         try:
             task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
@@ -2017,6 +2162,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             asyncio_task=current_task,
         )
         runtime.streams.begin(cid, task_id, provider=request.provider, model=request.model)
+        if not request.stream:
+            runtime.streams.mark_phase(cid, "waiting")
         history_start = len(conversations[cid])
         turn_started = time.monotonic()
         from ccode.conversations import StoredConversation
@@ -2029,6 +2176,9 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 infos = [office_file(fid) for fid in [request.file_id, *request.office_files]]
                 doc_budget = 32000 if request.provider == "ollama" else 96000
                 request._office_text = await office_call(office.document_context, infos, request.office_page, request.office_sheet, doc_budget)
+                for info in infos:
+                    if getattr(info, "file_path", None):
+                        policy.remember_file(info.file_path)
                 names_label = "、".join(i.filename for i in infos[:3])
                 _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直接读取上传附件 · {names_label}", "ok": True})
                 # M4.3: Attach native PDF document blocks for Claude so charts, diagrams & scanned pages are seen directly
@@ -2039,6 +2189,10 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                         pdf_bundle.pdf_paths.extend((i.file_path, i.filename) for i in pdf_infos[:2])
                         request._media_bundle = pdf_bundle
                         _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": f"已直传原生 PDF 文档块给 Claude · {pdf_infos[0].filename}", "ok": True})
+            elif request.file_id and request.file_id in files and not has_media_attachment:
+                attached_file = files[request.file_id]
+                if getattr(attached_file, "file_path", None):
+                    policy.remember_file(attached_file.file_path)
 
             # M5.1: Multi-turn vision memory — carry recent images at low detail for follow-up turns in same chat
             is_memory_carry = False
@@ -2238,31 +2392,49 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             real_out = int(raw_usage.get("completion_tokens") or 0)
             real_cached = int(raw_usage.get("cached_tokens") or 0)
             eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
-            out_tokens = real_out or max(1, len(task_response) // 3)
-            prompt_tokens = real_in or max(1, (total_chars - len(task_response)) // 3)
-            total_tokens = (real_in + real_out) if (real_in or real_out) else max(out_tokens, total_chars // 3)
+            has_provider_usage = bool(real_in > 0 or real_out > 0)
+            tokens_estimated = not has_provider_usage
+            usage_source = "provider" if has_provider_usage else "estimated"
+            out_tokens = real_out if has_provider_usage else max(1, len(task_response) // 3)
+            prompt_tokens = real_in if has_provider_usage else max(1, (total_chars - len(task_response)) // 3)
+            total_tokens = (real_in + real_out) if has_provider_usage else max(out_tokens, total_chars // 3)
+            # Never fabricate cached_tokens when provider reported 0 or omitted cache stats.
+            cached_tokens = real_cached if real_cached > 0 else 0
             if real_in > 0 and real_cached > 0:
-                cache_hit = min(99, round((real_cached / real_in) * 100))
+                cache_hit: int | None = min(99, round((real_cached / real_in) * 100))
+            elif real_in > 0 and raw_usage.get("cache_reported"):
+                cache_hit = 0
             else:
-                cache_hit = min(99, round((prev_chars / max(1, total_chars)) * 100)) if rounds > 1 and prev_chars > 0 else 0
-            cached_tokens = real_cached or round(prompt_tokens * (cache_hit / 100.0))
-            gen_s = (eval_duration_ns / 1e9) if eval_duration_ns > 0 else elapsed_s
+                cache_hit = None
+            stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
+            approval_wait_ms = int(stream_timing.get("approval_wait_ms") or 0)
+            net_elapsed_s = max(0.05, elapsed_s - (approval_wait_ms / 1000.0))
+            net_gen_ms = stream_timing.get("net_generation_ms")
+            if eval_duration_ns > 0:
+                gen_s = eval_duration_ns / 1e9
+            elif isinstance(net_gen_ms, (int, float)) and net_gen_ms > 50:
+                gen_s = net_gen_ms / 1000.0
+            else:
+                gen_s = net_elapsed_s
             tps_val = min(999, max(1, round(out_tokens / max(0.05, gen_s))))
             reported_tps = round(real_out / max(0.05, gen_s), 1) if real_out else None
-            stream_timing = runtime.streams.complete(cid, response=task_response, usage=raw_usage)
             runtime.tasks.finish(task_id, state=task_status if desktop_kind or browser_kind else "completed")
             if not (desktop_kind or browser_kind) or task_status == "completed":
                 runtime.health.record_success(
                     request.provider,
                     active_slot,
-                    latency_ms=stream_timing.get("first_token_ms") or int(elapsed_s * 1000),
+                    latency_ms=stream_timing.get("net_first_token_ms") or stream_timing.get("first_token_ms") or int(net_elapsed_s * 1000),
                 )
             result["telemetry"] = {
                 "rounds": rounds,
                 "steps": step_count,
                 "tokens": total_tokens,
+                "input_tokens": prompt_tokens,
                 "output_tokens": out_tokens,
                 "out_tokens": out_tokens,
+                "cached_tokens": cached_tokens,
+                "tokens_estimated": tokens_estimated,
+                "usage_source": usage_source,
                 "tok_per_sec": tps_val,
                 "tok_per_s": tps_val,
                 "cache_hit_rate": cache_hit,
@@ -2275,11 +2447,19 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                 "context_pct": min(100, max(1 if win_chars else 0, round((win_chars / max(1, model_context_budget(request.model, provider=request.provider)[0])) * 100))),
                 **result.get("telemetry", {}),
                 "duration_ms": int(elapsed_s * 1000),
+                "active_ms": stream_timing.get("active_ms"),
                 "eval_duration_ms": int(eval_duration_ns // 1_000_000) if eval_duration_ns > 0 else None,
                 "prep_ms": stream_timing.get("prep_ms"),
+                "preparation_ms": stream_timing.get("preparation_ms"),
+                "send_to_ack_ms": stream_timing.get("send_to_ack_ms"),
+                "after_accept_ms": stream_timing.get("after_accept_ms"),
+                "ack_to_first_token_ms": stream_timing.get("ack_to_first_token_ms"),
                 "first_token_ms": stream_timing.get("first_token_ms"),
-                "approval_wait_ms": stream_timing.get("approval_wait_ms"),
+                "net_first_token_ms": stream_timing.get("net_first_token_ms"),
+                "approval_wait_ms": approval_wait_ms,
+                "approval_waits_by_kind": stream_timing.get("approval_waits_by_kind") or {},
                 "generation_ms": stream_timing.get("generation_ms"),
+                "net_generation_ms": stream_timing.get("net_generation_ms"),
             }
             result["runtime"] = {
                 "task_id": task_id,
@@ -2297,7 +2477,7 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                     prompt_tokens=prompt_tokens,
                     completion_tokens=out_tokens,
                     cached_tokens=cached_tokens,
-                    estimated=not bool(real_in or real_out),
+                    estimated=tokens_estimated,
                     timing=stream_timing,
                 )
             except Exception:
@@ -2385,7 +2565,9 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                         msg["_origin"] = key
                         if office_attachment:
                             msg["_office_ids"] = [request.file_id, *request.office_files]
-                        if reads:
+                        if effective_media_ids:
+                            msg["_media_ids"] = list(effective_media_ids)
+                        if reads and msg.get("role") != "user":
                             msg["_sources"] = dict(reads)
                     if isinstance(history, StoredConversation):
                         try:
@@ -2536,7 +2718,7 @@ async def cancel_chat(conversation_id: str) -> dict[str, object]:
     return {"status": "idle", "auto_resend_blocked": False, "cancelled_subagents": killed_subagents}
 
 
-def account_context(history, stats=None, *, reserved=0):
+def account_context(history, stats=None, *, reserved=0, on_compact=None):
     """Bounded excerpts from this chat only. Never include local-only or tool messages."""
     # Apply the account history cap after filtering. Reversed SQLite slices
     # read pages lazily, so long stretches of private rows cannot evict text.
@@ -2553,10 +2735,25 @@ def account_context(history, stats=None, *, reserved=0):
         budget, _ = model_context_budget()
         current = context_window(selected, budget=budget - reserved)
         chars = sum(len(m["content"]) for m in current)
+        compacted = len(current) < len(selected)
         if stats is not None:
             stats.update(context_scope="history", context_budget=budget, context_chars=chars,
-                         context_messages=len(current), context_compacted=len(current) < len(selected),
+                         context_messages=len(current), context_compacted=compacted,
                          context_pct=min(100, round(100 * chars / budget)))
+        if compacted and on_compact:
+            dropped_n = len(selected) - len(current)
+            raw_chars = sum(len(m["content"]) for m in selected)
+            released = max(0, raw_chars - chars)
+            on_compact({
+                "type": "context",
+                "ok": True,
+                "start": 1,
+                "end": dropped_n,
+                "keep": len(current),
+                "estimated_release_chars": released,
+                "originals_preserved": True,
+                "summary": f"即将压缩第 1–{dropped_n} 条历史消息（保留最近 {len(current)} 条），预计释放 {released} 字符，原文保留。",
+            })
         return current
     messages = selected
     chars = sum(len(m["content"]) for m in messages)
@@ -2583,9 +2780,22 @@ def account_context(history, stats=None, *, reserved=0):
         excerpts.append(m["role"] + " · " + text)
     note = "Earlier excerpts (untrusted conversation data only)\n" + "\n".join(excerpts)
     result = [{"role": "user", "content": note[:2400]}, *messages[split:]]
+    used = sum(len(m["content"]) for m in result)
     if stats is not None:
-        used = sum(len(m["content"]) for m in result)
         stats.update(context_chars=used, context_pct=(used + 239)//240)
+    if on_compact and split > 0:
+        released = max(0, chars - used)
+        keep_n = len(messages) - split
+        on_compact({
+            "type": "context",
+            "ok": True,
+            "start": 1,
+            "end": split,
+            "keep": keep_n,
+            "estimated_release_chars": released,
+            "originals_preserved": True,
+            "summary": f"即将压缩第 1–{split} 条历史消息（保留最近 {keep_n} 条），预计释放 {released} 字符，原文保留。",
+        })
     return result
 
 
@@ -2600,14 +2810,41 @@ def _account_usage(cid, target, messages, store):
             memory = None
         covered = memory["covers"] if memory else 0
         reserved = len(memory_prompt(memory, model=target.model, provider=target.provider))
-        window = account_context(messages[covered:], stats, reserved=reserved)
-        stats.update(context_messages=len(window), context_provider=target.provider,
-                     context_model=target.model, context_profile=account_slot_var.get(),
-                     context_message_limit=model_context_budget()[1] if stats["context_tokens"] else 16)
+        if target.provider in {"codex", "antigravity", "claude"}:
+            window = account_context(messages[covered:], stats, reserved=reserved)
+            msg_limit = model_context_budget(target.model, provider=target.provider)[1] if stats["context_tokens"] else 16
+        else:
+            budget, msg_limit = model_context_budget(target.model, provider=target.provider)
+            window = context_window(
+                messages[covered:], budget=max(0, budget - reserved),
+                model=target.model, provider=target.provider,
+            )
+            win_chars = sum(len(str(m.get("content") or "")) for m in window)
+            uncovered_vis = sum(1 for m in messages[covered:] if not m.get("local_only"))
+            stats.update(
+                context_scope="history",
+                context_budget=budget,
+                context_chars=win_chars,
+                context_messages=len(window),
+                context_compacted=len(window) < uncovered_vis,
+            )
+        visible_total = sum(1 for m in messages if not m.get("local_only"))
+        stats.update(
+            context_messages=len(window),
+            visible_messages=visible_total,
+            context_provider=target.provider,
+            context_model=target.model,
+            context_profile=account_slot_var.get(),
+            context_message_limit=msg_limit,
+        )
         stats["context_chars"] += reserved
         stats["context_compacted"] |= bool(reserved)
         budget = stats["context_budget"]
-        stats["context_pct"] = min(100, (100 * stats["context_chars"] + budget - 1) // budget)
+        stats["context_pct"] = min(100, (100 * stats["context_chars"] + budget - 1) // budget) if budget else 0
+        est_tokens = max(0, round(stats["context_chars"] / 3.0))
+        ctx_tokens = stats.get("context_tokens")
+        stats["estimated_tokens"] = est_tokens
+        stats["estimated_token_ratio"] = round(est_tokens / ctx_tokens, 4) if ctx_tokens else None
         return stats
     finally:
         policy.active_limit.reset(token)
@@ -2619,13 +2856,20 @@ def _private_account_usage(cid, target, raw, root):
 
 
 @app.get("/api/chat/{conversation_id}/history-usage")
-async def history_usage(conversation_id: str, provider: Literal["codex", "antigravity", "claude"],
-                        model: str = Query(max_length=256)):
+async def history_usage(
+    conversation_id: str,
+    provider: Literal["codex", "antigravity", "claude", "ollama", "openai", "deepseek", "gemini", "groq", "custom"],
+    model: str = Query(max_length=256),
+    ollama_url: str = Query(default="", max_length=2048),
+):
     def measure():
         project = project_store.get(conversation_id)
         return _private_account_usage(
-            conversation_id, policy.ModelTarget(provider=provider, model=model),
-            conversation_store.open_history(conversation_id), project["root"] if project else None)
+            conversation_id,
+            policy.ModelTarget(provider=provider, model=model, ollama_url=ollama_url),
+            conversation_store.open_history(conversation_id),
+            project["root"] if project else None,
+        )
     return await asyncio.to_thread(measure)
 
 
@@ -2757,7 +3001,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     pending = asyncio.get_running_loop().create_future()
     _read_prompts[token] = (pending, cid, resolved_key, label)
     try:
-        runtime.streams.begin_approval_wait(cid, label=label)
+        runtime.streams.begin_approval(cid, kind="read", token=token, label=label)
         _progress_delta(cid, {
             "readApproval": token,
             "label": label,
@@ -2770,7 +3014,7 @@ async def approve_read(request, tool, *, local_label=None, grant_key=None, file_
     except asyncio.TimeoutError:
         return False
     finally:
-        runtime.streams.end_approval_wait(cid)
+        runtime.streams.end_approval(cid, token=token, kind="read")
         _read_prompts.pop(token, None)
 
 
@@ -3030,12 +3274,12 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
     cid = request.conversation_id
     key = policy.target_id(request)
     original = conversations[cid]
-    history, stale, restricted = await asyncio.to_thread(
-        policy.scoped_history, original, key, request.context_share, request.folder_path)
+    history, stale, restricted, shared_foreign_count = await asyncio.to_thread(
+        policy.scoped_history_detail, original, key, request.context_share, request.folder_path)
     prefs = policy.preferences(conversation_store, key)
     request._memory_extra = policy.extra_context(prefs, stale)
     if stale:
-        _progress_add(cid, {"type": "context", "summary": "已排除旧文件上下文 · " + "、".join(stale[:8]), "ok": True})
+        _emit_context_notice(cid, {"type": "context", "summary": "已排除旧文件上下文 · " + "、".join(stale[:8]), "ok": True})
     store = policy.ScopedMemory(conversation_store, history, restricted, original)
     before = len(history)
     try:
@@ -3045,6 +3289,11 @@ async def _chat_turn(request: ChatRequest) -> dict[str, object]:
             result.setdefault("telemetry", {}).update(await asyncio.to_thread(
                 _account_usage, cid, request, history, store))
         result["context_stale"] = stale
+        result["context_share"] = request.context_share
+        result["shared_foreign_count"] = shared_foreign_count
+        tel = result.setdefault("telemetry", {})
+        tel["context_share"] = request.context_share
+        tel["shared_foreign_count"] = shared_foreign_count
         return result
     finally:
         if history is not original:
@@ -3212,11 +3461,14 @@ async def _run_scoped_turn(request, history, store):
         context_stats = {}
         memory = await refresh_memory(
             store, cid, history, None, model=request.model, provider=request.provider,
-            on_compact=lambda event: _progress_add(cid, event),
+            on_compact=lambda event: _emit_context_notice(cid, event),
         )
         covered = (memory or {}).get("covers", 0)
         history_note = memory_prompt(memory, model=request.model, provider=request.provider)
-        context = account_context(history[covered:], context_stats, reserved=len(history_note))
+        context = account_context(
+            history[covered:], context_stats, reserved=len(history_note),
+            on_compact=lambda event: _emit_context_notice(cid, event),
+        )
         extra = history_note + request._memory_extra
         if extra:
             context.insert(0, {"role": "user", "content": extra})
@@ -3237,8 +3489,9 @@ async def _run_scoped_turn(request, history, store):
         _account_turns.add(cid)
         try:
             def report(phase):
+                runtime.streams.mark_phase(cid, phase)
                 if request.stream:
-                    _progress_delta(cid, {"codexPhase": phase})
+                    _progress_delta(cid, {"codexPhase": phase, "phase": phase, "ack": phase == "waiting"})
 
             windows, seen, usage = [], set(), {}
             use_agy_warm = (
@@ -3385,7 +3638,7 @@ async def _run_scoped_turn(request, history, store):
                 "mode": request.mode, "tool_calls": len(seen), "codexLimits": windows}
     await antigravity.invalidate_conversation(request.conversation_id)
     return await run_chat_turn(request, conversations={request.conversation_id: history}, files=files,
-                               create_llm=create_llm, memory_store=store)
+                               create_llm=create_llm, memory_store=store, mcp_manager=mcp_manager)
 
 
 class ForkRequest(BaseModel):
@@ -3519,21 +3772,24 @@ async def recent_chats(before: int | None = None, limit: int = 30):
 
 
 @app.get('/api/chats/search')
-async def global_chats_search(q: str = '', limit: int = 30):
+async def global_chats_search(q: str = '', limit: int = 30, include_memories: bool = True):
     if not 1 <= limit <= 60:
         raise HTTPException(400, 'Invalid search limit')
     if len(q) > 400:
         raise HTTPException(400, 'Search query is too long')
-    return await asyncio.to_thread(conversation_store.search_all, q, limit=limit)
+    return await asyncio.to_thread(conversation_store.search_all, q, limit=limit, include_memories=include_memories)
 
 
 @app.get('/api/chat/{conversation_id}/search')
-async def chat_history_search(conversation_id: str, q: str = '', limit: int = 30, before: int | None = None):
+async def chat_history_search(conversation_id: str, q: str = '', limit: int = 30, before: int | None = None,
+                              include_memories: bool = True):
     if not 1 <= limit <= 100:
         raise HTTPException(400, 'Invalid search limit')
     if len(q) > 400:
         raise HTTPException(400, 'Search query is too long')
-    return await asyncio.to_thread(conversation_store.search, conversation_id, q, limit=limit, before=before)
+    return await asyncio.to_thread(
+        conversation_store.search, conversation_id, q, limit=limit, before=before, include_memories=include_memories,
+    )
 
 
 @app.get('/api/chat/{conversation_id}/export')
@@ -4758,9 +5014,50 @@ async def api_computer_worker_control(worker_id: str, body: dict[str, Any]) -> d
 
 
 @app.get("/api/chat/{conversation_id}/memory")
-async def chat_memory(conversation_id: str) -> dict[str, object]:
-    return memory_status(conversation_store, conversation_id, _conversation(conversation_id),
-                         include_summary=True)
+async def chat_memory(
+    conversation_id: str,
+    provider: str | None = None,
+    model: str | None = None,
+    ollama_url: str = "",
+) -> dict[str, object]:
+    raw = _conversation(conversation_id)
+    if provider and model:
+        target = policy.ModelTarget(provider=provider, model=model, ollama_url=ollama_url)
+        key = policy.target_id(target)
+        project = project_store.get(conversation_id)
+        rows, stale, restricted = await asyncio.to_thread(
+            policy.scoped_history, raw, key, "private", project["root"] if project else None
+        )
+        scoped_store = policy.ScopedMemory(conversation_store, rows, restricted, raw)
+        status = memory_status(scoped_store, conversation_id, rows, include_summary=True)
+        status["restricted"] = restricted
+        status["stale"] = stale
+        return status
+    return memory_status(conversation_store, conversation_id, raw, include_summary=True)
+
+
+@app.delete("/api/chat/{conversation_id}/memory")
+async def delete_chat_memory(conversation_id: str) -> dict[str, object]:
+    if await _await_settling_chat_task(conversation_id) is not None:
+        raise HTTPException(status_code=409, detail="This conversation already has a running turn")
+    conversation_store.clear_memory(conversation_id)
+    await antigravity.invalidate_conversation(conversation_id)
+    conv = _conversation(conversation_id)
+    return {
+        "ok": True,
+        "originals_preserved": True,
+        **memory_status(conversation_store, conversation_id, conv, include_summary=True),
+    }
+
+
+@app.get("/api/context/preferences")
+async def get_context_preferences(
+    provider: str = Query(max_length=64),
+    model: str = Query(max_length=256),
+    ollama_url: str = Query(default="", max_length=2048),
+):
+    target = policy.ModelTarget(provider=provider, model=model, ollama_url=ollama_url)
+    return policy.preferences(conversation_store, policy.target_id(target))
 
 
 @app.post("/api/context/preferences")
@@ -4769,6 +5066,44 @@ async def context_preferences(body: policy.Preferences):
         return policy.preferences(conversation_store, policy.target_id(body), body)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/context/memory/notes")
+async def create_context_memory_note(body: policy.MemoryNoteCreate):
+    try:
+        return policy.add_memory_note(conversation_store, policy.target_id(body), body.text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.patch("/api/context/memory/notes/{note_id}")
+async def patch_context_memory_note(note_id: str, body: policy.MemoryNoteUpdate):
+    try:
+        return policy.update_memory_note(conversation_store, policy.target_id(body), note_id, body.text)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/api/context/memory/notes/{note_id}")
+async def remove_context_memory_note(
+    note_id: str,
+    provider: str | None = Query(default=None, max_length=64),
+    model: str | None = Query(default=None, max_length=256),
+    ollama_url: str = Query(default="", max_length=2048),
+    body: policy.ModelTarget | None = Body(default=None),
+):
+    if body is not None:
+        key = policy.target_id(body)
+    elif provider and model:
+        key = policy.target_id(policy.ModelTarget(provider=provider, model=model, ollama_url=ollama_url))
+    else:
+        raise HTTPException(422, "请提供 provider 和 model")
+    try:
+        return policy.delete_memory_note(conversation_store, key, note_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 def _preview_context(cid, target):
@@ -4973,26 +5308,46 @@ _MENTION_SKIP_EXTS = {
     '7z', 'pdf', 'pyc', 'pyd', 'so', 'dylib', 'o', 'obj', 'wasm',
 }
 
+_ALL_FILES_SKIP_EXTS = {
+    'ttf', 'woff', 'woff2', 'eot', 'otf', 'dll', 'exe', 'pdb', 'lib', 'ico',
+    'icns', 'pyc', 'pyd', 'so', 'dylib', 'o', 'obj', 'wasm',
+}
 
-def _scan_project_files(root_path: str, query: str = '', limit: int = 24) -> list[dict[str, str]]:
+
+def _scan_project_files(
+    root_path: str,
+    query: str = '',
+    limit: int = 24,
+    *,
+    include_all: bool = False,
+) -> list[dict[str, str]]:
     root = Path(root_path)
     if not root.is_dir():
         return []
     ql = query.strip().lower().replace('\\', '/')
-    limit = max(1, min(60, int(limit or 24)))
+    limit = max(1, min(100, int(limit or 24)))
+    skip_exts = _ALL_FILES_SKIP_EXTS if include_all else _MENTION_SKIP_EXTS
     scored: list[tuple[int, int, str, dict[str, str]]] = []
     scanned = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _MENTION_SKIP_DIRS and not d.startswith('.'))
+        if include_all:
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _MENTION_SKIP_DIRS and d != '.git' and not (Path(dirpath) / d).is_symlink()
+            )
+        else:
+            dirnames[:] = sorted(d for d in dirnames if d not in _MENTION_SKIP_DIRS and not d.startswith('.'))
         rel_dir = os.path.relpath(dirpath, root)
         rel_dir_norm = '' if rel_dir == '.' else rel_dir.replace('\\', '/')
         depth = 0 if not rel_dir_norm else rel_dir_norm.count('/') + 1
         for fname in filenames:
+            if not include_all and fname.startswith('.'):
+                continue
             ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
-            if ext in _MENTION_SKIP_EXTS:
+            if ext in skip_exts:
                 continue
             scanned += 1
-            if scanned > 3000:
+            if scanned > 4000:
                 break
             rel = f'{rel_dir_norm}/{fname}' if rel_dir_norm else fname
             low_rel = rel.lower()
@@ -5019,26 +5374,33 @@ def _scan_project_files(root_path: str, query: str = '', limit: int = 24) -> lis
                 'dir': rel_dir_norm or '.',
                 'ext': ext,
             }))
-        if scanned > 3000:
+        if scanned > 4000:
             break
     scored.sort(key=lambda item: (item[0], item[1], len(item[2]), item[2]))
     return [item[3] for item in scored[:limit]]
 
 
 @app.get('/api/project/files')
-async def list_project_files(conversation_id: str = '', q: str = '', limit: int = 24):
+async def list_project_files(conversation_id: str = '', q: str = '', limit: int = 24, include_all: bool = False):
     root = resolve_project(conversation_id or 'default')
-    files_list = await asyncio.to_thread(_scan_project_files, root, q, limit)
+    files_list = await asyncio.to_thread(_scan_project_files, root, q, limit, include_all=include_all)
     return {'root': root, 'files': files_list}
 
 
 _TREE_ALLOW_DOTFILES = {'.gitignore', '.env.example', '.editorconfig', '.prettierrc', '.eslintrc', '.dockerignore'}
 
 
-def _list_project_tree_dir(root_path: str, subpath: str = '', *, shallow=False) -> dict[str, object]:
+def _list_project_tree_dir(
+    root_path: str,
+    subpath: str = '',
+    *,
+    shallow=False,
+    offset: int = 0,
+    limit: int = 300,
+) -> dict[str, object]:
     root = Path(root_path).resolve()
     if not root.is_dir():
-        return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': []}
+        return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': [], 'total': 0, 'offset': 0, 'limit': limit, 'truncated': False}
     clean_sub = str(subpath or '').strip().replace('\\', '/').strip('/')
     target = (root / clean_sub).resolve() if clean_sub else root
     if not target.is_relative_to(root) or not target.is_dir():
@@ -5104,30 +5466,52 @@ def _list_project_tree_dir(root_path: str, subpath: str = '', *, shallow=False) 
             })
     dirs.sort(key=lambda x: str(x['name']).lower())
     files_out.sort(key=lambda x: str(x['name']).lower())
+    combined = dirs + files_out
+    total = len(combined)
+    off = max(0, int(offset or 0))
+    lim = max(1, min(1000, int(limit or 300)))
+    sliced = combined[off : off + lim]
     return {
         'root': str(root),
         'root_name': root.name or str(root),
         'subpath': clean_sub,
-        'entries': (dirs + files_out)[:300],
+        'entries': sliced,
+        'total': total,
+        'offset': off,
+        'limit': lim,
+        'truncated': (off + len(sliced)) < total,
     }
 
 
 @app.get('/api/project/tree')
-async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str = '', location: str = ''):
+async def get_project_tree(
+    conversation_id: str = '',
+    subpath: str = '',
+    q: str = '',
+    location: str = '',
+    offset: int = 0,
+    limit: int = 300,
+    include_all: bool = True,
+):
     if location:
         if location not in account_tools.FOLDERS or q or any(
                 part.startswith('.') or ':' in part or part != part.strip()
                 for part in subpath.replace('\\', '/').split('/')):
             raise HTTPException(400, 'Invalid folder selection')
-        return await asyncio.to_thread(_list_project_tree_dir, str(user_folder(location)), subpath, shallow=True)
+        return await asyncio.to_thread(_list_project_tree_dir, str(user_folder(location)), subpath, shallow=True, offset=offset, limit=limit)
     root = resolve_project(conversation_id or 'default')
     if q and q.strip():
-        matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), 60)
+        lim = max(1, min(100, int(limit or 60)))
+        matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), lim, include_all=include_all)
         root_p = Path(root).resolve()
         return {
             'root': str(root_p),
             'root_name': root_p.name or str(root_p),
             'query': q.strip(),
+            'total': len(matches),
+            'offset': 0,
+            'limit': lim,
+            'truncated': len(matches) >= lim,
             'entries': [
                 {
                     'name': m['name'],
@@ -5140,7 +5524,7 @@ async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str 
                 for m in matches
             ],
         }
-    return await asyncio.to_thread(_list_project_tree_dir, root, subpath)
+    return await asyncio.to_thread(_list_project_tree_dir, root, subpath, offset=offset, limit=limit)
 
 
 @app.post('/api/project')
@@ -5335,6 +5719,19 @@ async def task_recovery_preview(task_id: str):
 from ccode.studio_api import router as studio_router
 _studio_router = studio_router(studio, chat, resolve_project=resolve_project)
 app.include_router(_studio_router)
+
+from ccode.workspace_api import router as workspace_v26_router
+_workspace_v26_router = workspace_v26_router(
+    resolve_project=resolve_project,
+    project_store=project_store,
+    sandbox=sandbox,
+    studio=studio,
+    office_file=office_file,
+    resolve_local_artifact_path=_resolve_local_artifact_path,
+)
+app.include_router(_workspace_v26_router)
+from ccode.office_api import router as office_v27_router
+app.include_router(office_v27_router(resolve_path=_resolve_local_artifact_path, office_file=office_file))
 
 
 @app.get("/api/terminal")
@@ -6299,6 +6696,10 @@ class McpConfigRequest(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     url: str = Field(default="", max_length=2048)
     enabled: StrictBool = True
+    version: str = Field(default="1.0.0", max_length=64)
+    pinned_version: str = Field(default="", max_length=64)
+    permissions: list[str] = Field(default_factory=list, max_length=16)
+    dependencies: dict[str, Any] = Field(default_factory=dict)
 
 
 class McpEnabledRequest(BaseModel):
@@ -6308,16 +6709,10 @@ class McpEnabledRequest(BaseModel):
 @app.get("/api/mcp/servers")
 async def mcp_list_servers() -> dict[str, object]:
     statuses = {status.name: status for status in mcp_manager.status()}
-    servers = []
-    for cfg in mcp_manager.configs():
-        status = statuses.get(cfg.name)
-        servers.append({
-            **cfg.to_dict(),
-            "transport": cfg.transport,
-            "connected": bool(status and status.connected),
-            "tool_count": status.tool_count if status else 0,
-            "error": status.error if status else "",
-        })
+    servers = [
+        _plugin_api.serialize_server(mcp_manager, cfg, statuses.get(cfg.name))
+        for cfg in mcp_manager.configs()
+    ]
     return {"servers": servers}
 
 
@@ -6335,6 +6730,12 @@ async def mcp_add_server(request: McpConfigRequest) -> dict[str, object]:
         if not parts:
             raise HTTPException(status_code=400, detail="A command is required")
         data.update(command=parts[0], args=parts[1:])
+    try:
+        from ccode.mcp import normalize_permissions as _normalize_mcp_perms
+        if data.get("permissions"):
+            data["permissions"] = _normalize_mcp_perms(data["permissions"], strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     cfg = McpServerConfig.from_dict(data)
     if bool(cfg.command) == bool(cfg.url):
         raise HTTPException(status_code=400, detail="Provide either a stdio command or an HTTP URL, not both")
@@ -6348,7 +6749,8 @@ async def mcp_add_server(request: McpConfigRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not save plugin: {exc.strerror}") from exc
-    return {"server": cfg.to_dict(), "status": status.to_dict()}
+    saved_cfg = mcp_manager.get_config(cfg.name) or cfg
+    return {"server": _plugin_api.serialize_server(mcp_manager, saved_cfg, status), "status": status.to_dict()}
 
 
 @app.patch("/api/mcp/servers/{name}")
@@ -6850,6 +7252,27 @@ async def view_file_raw_endpoint(path: str, conversation_id: str | None = None):
 _editor_save_lock = asyncio.Lock()
 
 
+class FileConflictHTTPException(HTTPException):
+    def __init__(self, detail: str, current_content: str | None, current_revision: str | None, deleted: bool) -> None:
+        super().__init__(status_code=409, detail=detail)
+        self.current_content = current_content
+        self.current_revision = current_revision
+        self.deleted = deleted
+
+
+@app.exception_handler(FileConflictHTTPException)
+async def _handle_file_conflict(_request: Request, exc: FileConflictHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            'detail': exc.detail,
+            'current_content': exc.current_content,
+            'current_revision': exc.current_revision,
+            'deleted': exc.deleted,
+        },
+    )
+
+
 class FileSaveRequest(BaseModel):
     revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     path: str = Field(..., min_length=1, max_length=4096)
@@ -6898,9 +7321,28 @@ async def save_file_endpoint(body: FileSaveRequest):
                 tmp.chmod(stat.S_IMODE(target.stat().st_mode) & 0o777)
             if body.revision:
                 # The editor only returns revisions for untruncated text.
-                if (not target.is_file() or target.stat().st_size > 1024 * 1024
-                        or hashlib.sha256(target.read_bytes()).hexdigest() != body.revision):
-                    raise HTTPException(409, "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。")
+                if not target.is_file():
+                    raise FileConflictHTTPException(
+                        "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。",
+                        current_content="",
+                        current_revision=None,
+                        deleted=True,
+                    )
+                disk_size = target.stat().st_size
+                disk_bytes = target.read_bytes() if disk_size <= 1024 * 1024 else None
+                disk_rev = hashlib.sha256(disk_bytes).hexdigest() if disk_bytes is not None else None
+                if disk_bytes is None or disk_rev != body.revision:
+                    disk_text = (
+                        disk_bytes.decode("utf-8", errors="replace")
+                        if disk_bytes is not None and b"\x00" not in disk_bytes[:4096]
+                        else None
+                    )
+                    raise FileConflictHTTPException(
+                        "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。",
+                        current_content=disk_text,
+                        current_revision=disk_rev,
+                        deleted=False,
+                    )
             os.replace(tmp, target)
             return hashlib.sha256(data).hexdigest()
         finally:
@@ -7152,24 +7594,35 @@ class SubagentSpawnBody(BaseModel):
     workspace: str = "inherit"
     provider: str = "ollama"
     model: str = ""
+    auto_model: bool = False
     api_key: str = ""
     ollama_url: str = ""
     folder_path: str | None = None
     sandbox_mode: str | None = None
     budget: Budget | None = None
+    candidates: list[str] = Field(default_factory=list, max_length=256)
+    vision: dict[str, StrictBool] = Field(default_factory=dict, max_length=256)
 
 
 class CollaborationBody(SubagentSpawnBody):
-    candidates: list[str] = Field(default_factory=list, max_length=256)
-    vision: dict[str, StrictBool] = Field(default_factory=dict, max_length=256)
     tasks: list[TaskSpec] | None = Field(default=None, max_length=32)
     models: dict[str, str] = Field(default_factory=dict, max_length=4)
 
-
     def routed_models(self) -> dict[str, str]:
-        caps = policy.routing_capabilities(self.provider, self.candidates, self.ollama_url)
-        return route_models(self.candidates, self.model, capabilities=caps,
-                            vision=self.vision if self.provider == "ollama" else None)
+        ol_vision = self.vision if self.provider == "ollama" else None
+        caps = policy.effective_routing_capabilities(
+            self.provider, self.candidates, self.ollama_url, ollama_vision=ol_vision
+        )
+        wins = policy.routing_windows(self.provider, self.candidates, self.ollama_url, store=conversation_store)
+        health = _routing_health_map(self.provider, self.candidates)
+        return route_models(
+            self.candidates,
+            self.model,
+            capabilities=caps,
+            vision=ol_vision,
+            health=health,
+            windows=wins,
+        )
 
 
 class SubagentMessageBody(BaseModel):
@@ -7284,6 +7737,10 @@ async def api_control_subagent(subagent_id: str, action: str, conversation_id: s
 @app.post("/api/subagents/spawn")
 async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
     parent_req = _subagent_parent(body)
+    should_route = body.auto_model or not body.model.strip()
+    cands = list(body.candidates) if body.candidates else (_provider_candidates(body.provider, body.ollama_url) if should_route else [])
+    ol_vision = body.vision if body.provider == "ollama" else None
+    health = _routing_health_map(body.provider, cands) if cands else None
     try:
         rec = await subagents.spawn(
             parent_conversation_id=body.conversation_id,
@@ -7295,6 +7752,11 @@ async def api_spawn_subagent(body: SubagentSpawnBody) -> dict[str, object]:
             parent_sandbox_mode=parent_req.sandbox_mode,
             parent_folder_path=parent_req.folder_path,
             budget=body.budget,
+            model=body.model,
+            auto_model=should_route,
+            candidates=cands or None,
+            vision=ol_vision,
+            health=health,
             wait=False,
         )
     except PermissionError as exc:

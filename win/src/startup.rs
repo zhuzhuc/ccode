@@ -69,8 +69,7 @@ pub fn render_html(dark: bool) -> String {
     --err-border: {err_border};
     --brand-a: {brand_a};
     --brand-b: {brand_b};
-    --accent: #4d6bfe;
-    --accent-2: #6366f1;
+    --accent: #3655d6;
   }}
   * {{ box-sizing: border-box; }}
   html, body {{
@@ -152,6 +151,23 @@ pub fn render_html(dark: bool) -> String {
   @media (prefers-reduced-motion: reduce) {{
     .brand i {{ animation: none; }}
   }}
+  .boot-stage {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 20px;
+  }}
+  .boot-stage::before {{
+    content: "";
+    width: 7px;
+    height: 7px;
+    background: var(--brand-a);
+    border-radius: 50%;
+  }}
+  .boot-stage.is-error::before {{ background: #d34b49; }}
+  button:focus-visible {{ outline: 2px solid var(--brand-a); outline-offset: 3px; }}
   .error-box {{
     width: 100%;
     padding: 18px;
@@ -187,7 +203,7 @@ pub fn render_html(dark: bool) -> String {
   }}
   button:active {{ transform: scale(0.98); }}
   .btn-primary {{
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    background: var(--accent);
     color: #fff;
     box-shadow: 0 4px 12px rgba(77, 107, 254, 0.28);
   }}
@@ -260,6 +276,7 @@ pub fn render_html(dark: bool) -> String {
         <i style="clip-path:inset(0 36.3px 0 150.0px);animation-delay:315ms"></i>
         <i style="clip-path:inset(0 0.0px 0 185.1px);animation-delay:420ms"></i>
       </div>
+      <div id="bootStage" class="boot-stage" role="status">准备工作区</div>
       <div class="error-box" id="errorBox">
         <div class="error-msg" id="errorMsg"></div>
         <div class="actions">
@@ -344,6 +361,10 @@ pub fn render_html(dark: bool) -> String {
         root.setProperty('--brand-b', state.dark ? '#d1dbff' : '#878da5');
       }}
       const hasFailure = Boolean(state.failure);
+      const stage = document.getElementById('bootStage');
+      const caption = state.caption || '准备工作区';
+      if (stage.textContent !== caption) stage.textContent = caption;
+      stage.classList.toggle('is-error', hasFailure);
       errorBox.classList.toggle('show', hasFailure);
       if (hasFailure) {{
         errorMsg.textContent = state.failure;

@@ -38,19 +38,25 @@ struct DesktopControlView: View {
 
     var body: some View {
         NavigationSplitView {
-            VStack(spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("控制中心")
+                    .font(.headline)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 ForEach(Page.allCases.filter { $0 != .service || workspace != nil }) { item in
                     Button { page = item } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: item.icon).frame(width: 17)
+                            Image(systemName: item.icon)
+                                .foregroundStyle(page == item ? Color.accentColor : Color.secondary)
+                                .frame(width: 18)
                             Text(item.rawValue)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .foregroundStyle(page == item ? Color.accentColor : .primary)
+                        .padding(.vertical, 9)
+                        .fontWeight(page == item ? .semibold : .regular)
                         .background(page == item ? Color.accentColor.opacity(0.15) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

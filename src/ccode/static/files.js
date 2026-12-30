@@ -839,6 +839,7 @@ function openImageLightbox(src, caption, opts = {}) {
     : [{ src, rawSrc: opts.rawSrc || src, caption: caption || '', composerFileId: opts.composerFileId || '' }];
   let idx = Math.max(0, Math.min(Number(opts.index || 0), items.length - 1));
   let zoom = 1;
+  let rotation = 0;
   let annotating = false;
   let tool = 'rect'; // rect | arrow | mosaic
   let ops = [];
@@ -918,6 +919,9 @@ function openImageLightbox(src, caption, opts = {}) {
             <button type="button" class="lb-btn" data-lb-zoom="-0.25" title="${zh ? '缩小' : 'Zoom out'}">−</button>
             <button type="button" class="lb-btn" data-lb-zoom="reset" title="${zh ? '重置缩放' : 'Reset zoom'}">${Math.round(zoom * 100)}%</button>
             <button type="button" class="lb-btn" data-lb-zoom="0.25" title="${zh ? '放大' : 'Zoom in'}">+</button>
+            <button type="button" class="lb-btn" data-lb-rotate="-90" title="${zh ? '逆时针旋转 90°' : 'Rotate left (-90°)'}">↺</button>
+            <button type="button" class="lb-btn" data-lb-rotate="reset" title="${zh ? '重置旋转 0°' : 'Reset rotation (0°)'}">${rotation}°</button>
+            <button type="button" class="lb-btn" data-lb-rotate="90" title="${zh ? '顺时针旋转 90°' : 'Rotate right (+90°)'}">↻</button>
             <button type="button" class="lb-btn${annotating ? ' is-on' : ''}" data-lb-annotate="1">${zh ? '标注' : 'Annotate'}</button>
             <button type="button" class="lb-btn" data-lb-copy="1">${zh ? '复制' : 'Copy'}</button>
             <a class="lb-btn" href="${esc(cur.rawSrc || cur.src)}" download="${esc(cur.caption || 'image.png')}">${zh ? '下载' : 'Download'}</a>
@@ -927,20 +931,25 @@ function openImageLightbox(src, caption, opts = {}) {
         ${annotateBar}
         <div class="lb-stage">
           ${navBtns}
-          <img class="lb-img" src="${esc(cur.src)}" alt="${esc(cur.caption || '')}" style="transform:scale(${zoom})"${annotating ? ' hidden' : ''}>
+          <img class="lb-img" src="${esc(cur.src)}" alt="${esc(cur.caption || '')}" style="transform:scale(${zoom}) rotate(${rotation}deg)"${annotating ? ' hidden' : ''}>
           ${annotating ? '<canvas class="lb-anno-canvas"></canvas>' : ''}
         </div>
       </div>`;
 
     const imgEl = ov.querySelector('.lb-img');
     const stage = ov.querySelector('.lb-stage');
+    const applyLbTransform = () => {
+      if (imgEl) imgEl.style.transform = `scale(${zoom}) rotate(${rotation}deg)`;
+      const resetBtn = ov.querySelector('[data-lb-zoom="reset"]');
+      if (resetBtn) resetBtn.textContent = `${Math.round(zoom * 100)}%`;
+      const rotResetBtn = ov.querySelector('[data-lb-rotate="reset"]');
+      if (rotResetBtn) rotResetBtn.textContent = `${rotation}°`;
+    };
     if (stage && !annotating) {
       stage.addEventListener('wheel', (we) => {
         we.preventDefault();
         zoom = Math.max(0.5, Math.min(3.0, zoom + (we.deltaY < 0 ? 0.15 : -0.15)));
-        if (imgEl) imgEl.style.transform = `scale(${zoom})`;
-        const resetBtn = ov.querySelector('[data-lb-zoom="reset"]');
-        if (resetBtn) resetBtn.textContent = `${Math.round(zoom * 100)}%`;
+        applyLbTransform();
       }, { passive: false });
     }
 
@@ -991,14 +1000,20 @@ function openImageLightbox(src, caption, opts = {}) {
       btn.addEventListener('click', () => {
         const v = btn.dataset.lbZoom;
         zoom = v === 'reset' ? 1 : Math.max(0.5, Math.min(3.0, zoom + Number(v)));
-        if (imgEl) imgEl.style.transform = `scale(${zoom})`;
-        const resetBtn = ov.querySelector('[data-lb-zoom="reset"]');
-        if (resetBtn) resetBtn.textContent = `${Math.round(zoom * 100)}%`;
+        applyLbTransform();
+      });
+    });
+    ov.querySelectorAll('[data-lb-rotate]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = btn.dataset.lbRotate;
+        rotation = v === 'reset' ? 0 : ((rotation + Number(v)) % 360 + 360) % 360;
+        applyLbTransform();
       });
     });
     ov.querySelector('[data-lb-annotate]')?.addEventListener('click', () => {
       annotating = !annotating;
       zoom = 1;
+      rotation = 0;
       ops = [];
       renderSlide();
     });
@@ -1062,6 +1077,7 @@ function openImageLightbox(src, caption, opts = {}) {
     if (items.length <= 1) return;
     idx = (idx + delta + items.length) % items.length;
     zoom = 1;
+    rotation = 0;
     annotating = false;
     ops = [];
     renderSlide();

@@ -42,11 +42,13 @@
 
 ![Ccode 账号额度与 Token 统计仪表盘](docs/screenshots/settings-usage-dark.png)
 
-### 外观设置 · 10 套精选开源代码配色主题
+### 外观设置与配色预览
 
-> 统一「跟随系统 / 浅色 / 深色」主题与「标准 / 紧凑」界面密度，内置 10 套开源 IDE 代码配色，支持设置页实时预览与代码查看器状态栏一键热切。
+> 在「设置 → 外观与语言」中选择工作区配色。8 套自适应配色会跟随明暗模式变化，展开「固定明暗的配色」还能选择原有的 14 套预设。
 
-![Ccode 外观设置与 10 套开源代码配色主题](docs/screenshots/settings-appearance.png)
+![潟湖配色的深色模式](docs/screenshots/settings-appearance.png)
+
+[浅色工作区](docs/screenshots/ui-workspace.png) · [深色插件管理页](docs/screenshots/ui-plugins.png) · [查看代码主题预览](docs/screenshots/settings-code-themes.png)
 
 ### 原生图片预览与分屏文件浏览器
 
@@ -66,8 +68,8 @@
   - 每个账号型提供商均支持 **3 个独立账号槽位（`#1 / #2 / #3`）** 及本机代理自动同步（Clash / v2rayN / 系统代理）。
 - **极速首字响应（TTFT 优化）与跨模型上下文延续**
   - 应用启动后台预热、会话亲和热池、账号状态 TTL 缓存，显著降低首字等待时间；同一对话内随时切换模型可自动保留完整对话与项目文件读取上下文。
-- **分屏代码编辑器、10 套开源配色与内置 Office 全家桶**
-  - 内置 **10 套开源代码配色**：`跟随外观`、`GitHub Light`、`GitHub Dark`、`Tokyo Night`、`One Dark Pro`、`Catppuccin Latte`、`Catppuccin Mocha`、`Nord`、`Dracula`、`Solarized Light`，同时作用于文件树代码查看器与对话代码块。
+- **分屏代码编辑器、代码配色与内置 Office 全家桶**
+  - 代码查看器和对话代码块共用 **15 套代码主题**，也可以选择「跟随外观」。在设置中预览，或在查看器状态栏直接切换，不影响工作区配色。
   - 内置 **`office-suite` 办公套件 MCP & Skills**，支持 Word（`.docx`）、Excel（`.xlsx`/`.xls`）、PowerPoint（`.pptx`）与 PDF 读写生成，右侧面板支持 Office / PDF / 网页链接 / 二进制文件与图片预览。
 - **账号额度与 Token 用量统计**
   - 本地 SQLite 持久化记录输入 / 输出 / 缓存命中 Token 与耗时，在 **设置 → 额度与用量** 中提供 KPI 概览卡、365 天热力图、周柱状图、累计曲线与多账号额度监控。

@@ -49,3 +49,6 @@
 #officeReader [data-related] label {display:block; overflow-wrap:anywhere; line-height:1.8}
 #officeReader [data-related] input {min-width:0; vertical-align:middle; margin-right:8px}
 #officeReader [data-chart] input {width:145px}
+#officeReader .office-pdf-search {display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap}
+#officeReader .office-pdf-search input {min-width:130px; max-width:220px}
+#officeReader [data-pdf-hits] {font-size:12px; color:var(--secondary); font-variant-numeric:tabular-nums}

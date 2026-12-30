@@ -62,7 +62,18 @@ struct StartupScreen: View {
     }
 
     private var accentStart: Color { Color(red: 77.0 / 255, green: 107.0 / 255, blue: 254.0 / 255) }
-    private var accentEnd: Color { Color(red: 99.0 / 255, green: 102.0 / 255, blue: 241.0 / 255) }
+
+    private var stageTitle: String {
+        if retriesPage { return "工作区页面暂未就绪" }
+        switch phase {
+        case .idle: return "准备工作区"
+        case .locatingPython: return "检查本地环境"
+        case .installingDependencies: return "安装运行依赖"
+        case .startingServer: return "启动本地服务"
+        case .running: return "载入工作区"
+        case .failed: return "本地服务启动失败"
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -127,6 +138,15 @@ struct StartupScreen: View {
                 .accessibilityLabel("Ccode")
             } else {
                 Text("Ccode").font(.system(size: 44, weight: .bold))
+            }
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(failureMessage == nil ? Color.accentColor : Color.red)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(stageTitle)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
             if let message = failureMessage {
                 failure(message)

@@ -47,6 +47,7 @@ _RUNTIME_SERVICES: dict[str, Any] = {
     "computer_use": None,
     "sandbox": None,
     "active_request_var": None,
+    "mcp_manager": None,
 }
 
 
@@ -57,6 +58,7 @@ def register_runtime_services(
     computer_use: Any = None,
     sandbox: Any = None,
     active_request_var: Any = None,
+    mcp_manager: Any = None,
 ) -> None:
     if browser is not None:
         _RUNTIME_SERVICES["browser"] = browser
@@ -68,6 +70,8 @@ def register_runtime_services(
         _RUNTIME_SERVICES["sandbox"] = sandbox
     if active_request_var is not None:
         _RUNTIME_SERVICES["active_request_var"] = active_request_var
+    if mcp_manager is not None:
+        _RUNTIME_SERVICES["mcp_manager"] = mcp_manager
 
 
 def get_runtime_services() -> dict[str, Any]:
@@ -321,11 +325,27 @@ class Action(BaseModel):
     page_size: str | None = None
     append_to_existing: bool = False
     metadata: dict[str, str] | None = None
+    paths: list[str] | None = None
+    mode: str | None = None
+    focus: str | None = None
+    max_chars_per_doc: int | None = None
+    expected_rows: dict[str, int] | None = None
+    overwrite: bool = False
+    dry_run: bool = False
+    ranges: list[str] | None = None
+    chunk_size: int | None = None
+    lang: str | None = None
+    output_format: str | None = None
+    encoding: str | None = None
+    line_ending: str | None = None
+    delimiter: str | None = None
+    format: str | None = None
     # Background terminal, Subagents & Built-in Browser arguments
     daemon: bool = False
     subagent_type: str | None = None
     subagent_id: str | None = None
     role: str | None = None
+    model: str | None = None
     prompt: str | None = None
     workspace: str | None = None
     wait: bool = True
@@ -365,13 +385,21 @@ PROJECT_TOOL_ARGS = {
     'host_info': (set(), set()),
     'mac_system_info': (set(), set()),
     'win_system_info': (set(), set()),
-    'office_word_create': ({'path', 'title', 'subtitle', 'content', 'sections', 'header', 'footer', 'also_pdf'}, {'path'}),
-    'office_word_edit': ({'path', 'output_path', 'operations'}, {'path', 'operations'}),
-    'office_excel_create': ({'path', 'title', 'headers', 'rows', 'sheets', 'append_to_existing'}, {'path'}),
-    'office_ppt_create': ({'path', 'title', 'subtitle', 'slides', 'theme'}, {'path', 'slides'}),
-    'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size'}, {'path'}),
-    'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata'}, {'operation'}),
+    'office_word_create': ({'path', 'title', 'subtitle', 'content', 'sections', 'header', 'footer', 'also_pdf', 'overwrite'}, {'path'}),
+    'office_word_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run'}, {'path', 'operations'}),
+    'office_excel_create': ({'path', 'title', 'headers', 'rows', 'sheets', 'append_to_existing', 'overwrite', 'expected_rows'}, {'path'}),
+    'office_excel_analyze': ({'path', 'sheet', 'expected_rows'}, {'path'}),
+    'office_excel_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run', 'expected_rows'}, {'path', 'operations'}),
+    'office_ppt_create': ({'path', 'title', 'subtitle', 'slides', 'theme', 'overwrite'}, {'path', 'slides'}),
+    'office_ppt_edit': ({'path', 'output_path', 'operations', 'overwrite', 'dry_run'}, {'path', 'operations'}),
+    'office_pdf_create': ({'path', 'title', 'subtitle', 'content', 'html', 'sections', 'source_docx', 'page_size', 'overwrite'}, {'path'}),
+    'office_pdf_edit': ({'path', 'operation', 'output_path', 'input_paths', 'pages', 'ranges', 'chunk_size', 'text', 'new_text', 'angle', 'x', 'y', 'font_size', 'color', 'page', 'metadata', 'overwrite', 'dry_run'}, {'operation'}),
     'office_read': ({'path', 'page', 'sheet'}, {'path'}),
+    'office_batch_compare': ({'paths', 'mode', 'focus', 'max_chars_per_doc'}, {'paths'}),
+    'office_batch_ocr': ({'paths', 'pages', 'lang', 'output_format', 'output_path', 'overwrite'}, {'paths'}),
+    'office_text_export': ({'path', 'content', 'output_path', 'encoding', 'line_ending', 'delimiter', 'overwrite', 'dry_run'}, set()),
+    'office_image_edit': ({'path', 'output_path', 'output_format', 'operations', 'overwrite', 'dry_run'}, {'operations'}),
+    'office_preview_diff': ({'path', 'format', 'operation', 'operations', 'output_path', 'overwrite', 'input_paths', 'pages', 'ranges', 'chunk_size', 'text', 'new_text', 'angle', 'page', 'metadata', 'content', 'encoding', 'line_ending', 'delimiter', 'output_format'}, set()),
     # Subagents (isolated child agents)
     'invoke_subagent': ({'subagent_type', 'role', 'prompt', 'workspace', 'wait', 'timeout'}, {'subagent_type', 'prompt'}),
     'subagent_status': ({'subagent_id'}, set()),
@@ -433,6 +461,8 @@ def project_tool_schemas(descriptions: list[dict]) -> list[dict]:
     schemas = _tool_schemas(descriptions)
     for schema in schemas:
         fn = schema['function']
+        if fn['name'] not in PROJECT_TOOL_ARGS:
+            continue
         allowed, required = PROJECT_TOOL_ARGS[fn['name']]
         params = fn['parameters']
         params['required'] = ['reason', *sorted(required)]
@@ -845,13 +875,15 @@ from ccode.windows_tools import WindowsToolsMixin
 class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def __init__(self, target: str, scope: Scope,
                  proxy_url: str = "", rate_limit_ms: int = 0,
-                 mcp: Any = None, terminal_session_id: str | None = None) -> None:
+                 mcp: Any = None, terminal_session_id: str | None = None,
+                 sandbox_mode: str | None = None) -> None:
         self.target = target.rstrip("/") + "/"
         self.scope = scope
         self.proxy_url = proxy_url
         self.rate_limit_ms = rate_limit_ms
         self.terminal_session_id = terminal_session_id
-        self.mcp = mcp  # optional McpManager: external MCP tools join the loop
+        self.mcp = mcp  # optional McpManager / McpToolSelection: external MCP tools join the loop
+        self.sandbox_mode = sandbox_mode
         self._last_request_time = 0.0
         self._rate_lock = asyncio.Lock()
         self._timing_baselines: dict[tuple[str, str, str], float] = {}
@@ -897,6 +929,39 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         ]
         self._weak_users = ["admin", "test", "user", "root", "administrator"]
         self._weak_passwords = ["admin", "password", "123456", "admin123", "test", "root", "qwerty", "12345678"]
+
+    def _office_suite_enabled(self) -> bool:
+        """Respect disable status of the built-in 'office-suite' plugin across MCP & runtime."""
+        mgr = None
+        if self.mcp is not None:
+            mgr = getattr(self.mcp, "manager", self.mcp)
+        if mgr is None:
+            mgr = _RUNTIME_SERVICES.get("mcp_manager")
+        if mgr is not None:
+            cfgs = getattr(mgr, "_configs", None)
+            if isinstance(cfgs, dict) and "office-suite" in cfgs:
+                return bool(cfgs["office-suite"].enabled)
+        return True
+
+    def _effective_sandbox_mode(self) -> str | None:
+        if self.sandbox_mode:
+            return str(self.sandbox_mode)
+        req_var = _RUNTIME_SERVICES.get("active_request_var")
+        if req_var is not None:
+            try:
+                req = req_var.get()
+                if req is not None:
+                    sb_mode = getattr(req, "sandbox_mode", None)
+                    if sb_mode:
+                        return str(sb_mode)
+                    chat_mode = getattr(req, "mode", None)
+                    if chat_mode == "ask":
+                        return "chat_only"
+                    if chat_mode == "plan":
+                        return "read_only"
+            except Exception:
+                pass
+        return None
 
     # ---- Tool Descriptions ----
 
@@ -970,11 +1035,12 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             {"tool": "note", "description": "Record observation.", "args": {"message": "text"}},
             {"tool": "finish", "description": "Stop the scan.", "args": {"message": "summary"}},
         ]
-        try:
-            from ccode.office_suite import OFFICE_TOOL_DEFS
-            base.extend({"tool": d["tool"], "description": d["description"], "args": dict(d["args"])} for d in OFFICE_TOOL_DEFS)
-        except Exception:
-            pass
+        if self._office_suite_enabled():
+            try:
+                from ccode.office_suite import OFFICE_TOOL_DEFS
+                base.extend({"tool": d["tool"], "description": d["description"], "args": dict(d["args"])} for d in OFFICE_TOOL_DEFS)
+            except Exception:
+                pass
         if os.name == "nt":
             base.extend([
                 {"tool": "win_system_info", "description": "Get live Windows system telemetry: OS, uptime, CPU cores & usage %, RAM used/total, disk drives, IPv4 addresses.", "args": {}},
@@ -1026,6 +1092,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         return ToolResult(ok=ok, output=text, metadata=res)
 
     def _office_tool(self, action: Action) -> ToolResult:
+        if not self._office_suite_enabled():
+            return ToolResult(ok=False, output="Office Suite plugin ('office-suite') is disabled.")
         from ccode.office_suite import execute_office_tool
         payload = action.model_dump(exclude_none=True)
         payload.pop("tool", None)
@@ -1061,11 +1129,39 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def _office_read(self, action: Action) -> ToolResult:
         return self._office_tool(action)
 
+    def _office_excel_analyze(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_excel_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_ppt_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_compare(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_ocr(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_text_export(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_image_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_preview_diff(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
     async def execute(self, action: Action) -> ToolResult:
         from ccode.subagents.control import checkpoint
         await checkpoint(before_action=True)
         from ccode.project_files import project_root
-        if project_root.get():
+        is_mcp_tool = action.tool.startswith("mcp__") and self.mcp is not None and (
+            self.mcp.has_tool(action.tool)
+            or (hasattr(self.mcp, "known_elsewhere") and self.mcp.known_elsewhere(action.tool))
+        )
+        if project_root.get() and not is_mcp_tool:
             try:
                 action = validate_project_action(action.model_dump(exclude_unset=True))
             except ValueError as exc:
@@ -1150,10 +1246,18 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "office_word_create": self._office_tool,
             "office_word_edit": self._office_tool,
             "office_excel_create": self._office_tool,
+            "office_excel_analyze": self._office_tool,
+            "office_excel_edit": self._office_tool,
             "office_ppt_create": self._office_tool,
+            "office_ppt_edit": self._office_tool,
             "office_pdf_create": self._office_tool,
             "office_pdf_edit": self._office_tool,
             "office_read": self._office_tool,
+            "office_batch_compare": self._office_tool,
+            "office_batch_ocr": self._office_tool,
+            "office_text_export": self._office_tool,
+            "office_image_edit": self._office_tool,
+            "office_preview_diff": self._office_tool,
             "invoke_subagent": self._invoke_subagent,
             "subagent_status": self._subagent_status,
             "send_subagent_message": self._send_subagent_message,
@@ -1175,8 +1279,22 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 # MCP scan tools take the target in their arguments (the Action
                 # model carries path/params, not target); inject ours.
                 mcp_args["target"] = self.target
-                mcp_result = await self.mcp.call_tool(action.tool, mcp_args)
-                return self._archive_output(action, ToolResult(ok=mcp_result.get("ok", False), output=mcp_result.get("output", ""), metadata=mcp_result.get("metadata", {})))
+                eff_sandbox = self._effective_sandbox_mode()
+                try:
+                    sig = inspect.signature(self.mcp.call_tool)
+                    if "sandbox_mode" in sig.parameters:
+                        mcp_result = await self.mcp.call_tool(action.tool, mcp_args, sandbox_mode=eff_sandbox)
+                    else:
+                        mcp_result = await self.mcp.call_tool(action.tool, mcp_args)
+                except Exception as exc:
+                    return ToolResult(
+                        ok=False,
+                        output=f"MCP plugin error ({action.tool}): {_err_text(exc)}",
+                        metadata={"mcp_error": True},
+                    )
+                if not isinstance(mcp_result, dict):
+                    return ToolResult(ok=False, output=f"MCP plugin returned invalid payload for {action.tool}")
+                return self._archive_output(action, ToolResult(ok=bool(mcp_result.get("ok", False)), output=str(mcp_result.get("output", "")), metadata=mcp_result.get("metadata", {}) if isinstance(mcp_result.get("metadata"), dict) else {}))
             if action.tool == "finish":
                 return ToolResult(ok=True, output=action.message or "finished")
             # The tool exists on a connected plugin that this run did not
@@ -3894,10 +4012,13 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             data = target.read_bytes()
         except Exception as exc:
             return ToolResult(ok=False, output=f"Cannot read {target}: {exc}", metadata={})
+        from ccode.context_policy import remember_file
+        digest = hashlib.sha256(data).hexdigest()
+        remember_file(target, digest)
         if b"\x00" in data[:4096]:
             return ToolResult(ok=True,
                               output=f"[binary file] {target} — {len(data)} bytes, "
-                                     f"sha256={hashlib.sha256(data).hexdigest()}",
+                                     f"sha256={digest}",
                               metadata={"binary": True, "size": len(data)})
         text = data.decode("utf-8", "replace")
         preview = text[:20000]
@@ -3978,11 +4099,18 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             return ToolResult(ok=False, output=str(exc))
 
     def _host_folder_read(self, action: Action) -> ToolResult:
+        from ccode.context_policy import remember_file
         from ccode.folders import read_folder
         from ccode.project_files import project_root, target_path
         try:
             path = str(target_path(action.path or '.')) if project_root.get() else action.path or '.'
             result = read_folder(path, cwd=self.terminal.cwd, offset=action.offset)
+            base_dir = Path(result["path"])
+            page_files = re.findall(r"--- FILE: (.+?) ---", result.get("output") or "")
+            if not page_files:
+                page_files = [e["path"] for e in (result.get("entries") or []) if e.get("kind") == "file"][:64]
+            for rel in page_files[:128]:
+                remember_file(base_dir / rel)
             return ToolResult(ok=True, output=result['output'],
                               metadata={k:v for k,v in result.items() if k not in {'output', 'entries'}})
         except (ValueError, OSError) as exc:
@@ -4103,6 +4231,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         if ctx["chat_mode"] == "plan" and stype not in {"research", "reviewer"}:
             return ToolResult(ok=False, output=f"规划模式（只读）仅允许启动 research / reviewer 子代理，不允许 {stype}。")
         try:
+            pinned_model = (action.model or "").strip()
             rec = await mgr.spawn(
                 parent_conversation_id=ctx["conversation_id"],
                 subagent_type=stype,
@@ -4114,6 +4243,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 parent_folder_path=ctx["folder_path"],
                 wait=bool(action.wait),
                 timeout=float(action.timeout or 180),
+                model=pinned_model,
+                auto_model=not bool(pinned_model),
             )
         except Exception as exc:
             return ToolResult(ok=False, output=f"启动子代理失败：{_err_text(exc)}")
@@ -4121,6 +4252,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             "subagent_id": rec.subagent_id,
             "subagent_type": rec.subagent_type,
             "role": rec.role,
+            "model": rec.model,
             "status": rec.status,
             "workspace_mode": rec.workspace_mode,
             "workspace_root": rec.workspace_root,
@@ -4378,6 +4510,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                     parent_folder_path=ctx["folder_path"],
                     wait=True,
                     timeout=float(action.timeout or 240),
+                    auto_model=True,
                 )
             except Exception as exc:
                 return ToolResult(ok=False, output=f"浏览器子代理启动失败：{_err_text(exc)}")

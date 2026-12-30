@@ -7,6 +7,15 @@ from ccode import __version__
 from ccode.runtime.capabilities import CORE_PROVIDERS, CapabilityRegistry, ModelHealth
 from ccode.runtime.errors import ErrorCategory, ErrorManager, RuntimeErrorInfo
 from ccode.runtime.events import EventBus, RuntimeEvent, StreamManager, StreamTurnState
+from ccode.runtime.retry import (
+    RETRYABLE_HTTP_STATUS,
+    RetryBudget,
+    RetryPolicy,
+    SideEffectGuard,
+    is_mutating_tool,
+    is_transient_network_error,
+    run_with_retry,
+)
 from ccode.runtime.providers import (
     AdapterRequest,
     AdapterResponse,
@@ -74,6 +83,13 @@ __all__ = [
     "RuntimeEvent",
     "StreamManager",
     "StreamTurnState",
+    "RETRYABLE_HTTP_STATUS",
+    "RetryBudget",
+    "RetryPolicy",
+    "SideEffectGuard",
+    "is_mutating_tool",
+    "is_transient_network_error",
+    "run_with_retry",
     "AdapterRequest",
     "AdapterResponse",
     "CallableModelAdapter",

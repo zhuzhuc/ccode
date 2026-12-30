@@ -100,8 +100,11 @@ _HOST_CORE_TOOLS = {
     "mac_screenshot", "mac_notify", "mac_network_services",
     "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
-    "office_word_create", "office_word_edit", "office_excel_create", "office_ppt_create",
+    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_analyze",
+    "office_excel_edit", "office_ppt_create", "office_ppt_edit",
     "office_pdf_create", "office_pdf_edit", "office_read",
+    "office_batch_compare", "office_batch_ocr", "office_text_export",
+    "office_image_edit", "office_preview_diff",
     "invoke_subagent", "subagent_status", "send_subagent_message", "kill_subagent",
     "browser_open", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_screenshot", "browser_delegate",
@@ -298,9 +301,8 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if host_machine_query:
         selected.update({sys_tool, "host_info", "terminal_run"})
     if wants_office:
-        selected.update({
-            "office_word_create", "office_word_edit", "office_excel_create",
-            "office_ppt_create", "office_pdf_create", "office_pdf_edit", "office_read",
+        from ccode.office_suite import OFFICE_TOOL_NAMES
+        selected.update(set(OFFICE_TOOL_NAMES) | {
             "host_folder_read", "host_file_read", "host_file_list", "terminal_run",
         })
     if wants_process and os_prefix:
@@ -377,14 +379,14 @@ def _find_named_project_file(root_p: Path, message: str) -> str | None:
 
 
 async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dict, create_llm,
-                        memory_store=None) -> dict[str, object]:
+                        memory_store=None, mcp_manager=None) -> dict[str, object]:
     """
     Agentic chat: the model can call real tools (including the shared
     terminal) to perform tasks, observe results, then answer. Falls back
     to plain chat when tools are unavailable or the model never calls one.
     """
     from ccode.scope import Scope
-    from ccode.tools import Action, ToolRegistry, PROJECT_TOOL_ARGS, validate_project_action, project_tool_schemas
+    from ccode.tools import Action, ToolRegistry, PROJECT_TOOL_ARGS, validate_project_action, project_tool_schemas, get_runtime_services
     from ccode.project_validation import ProjectVerification, MAX_REPAIRS, project_revision
 
     conversation_id = request.conversation_id or uuid.uuid4().hex[:12]
@@ -415,6 +417,13 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         req_max_tokens = getattr(request, "max_output_tokens", None)
         if req_max_tokens is not None and int(req_max_tokens) > 0 and hasattr(client, "max_tokens"):
             client.max_tokens = int(req_max_tokens)
+        if hasattr(client, "set_phase_sink"):
+            def _on_llm_phase(phase_name: str) -> None:
+                from ccode.runtime.events import mark_active_phase
+                mark_active_phase(conversation_id, phase_name)
+                if request.stream:
+                    _progress_delta(conversation_id, {"phase": phase_name, "ack": phase_name == "waiting"})
+            client.set_phase_sink(_on_llm_phase)
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
@@ -431,15 +440,50 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
             and not office_task
             and not re.search(r"终端|命令|文件|目录|浏览器|子代理|https?://|\b(?:run|terminal|shell|browser|subagent)\b", request.message or "", re.I)
         )
+        rt_services = get_runtime_services()
+        active_mcp_manager = mcp_manager if mcp_manager is not None else rt_services.get("mcp_manager")
+        mcp_selection = None
+        has_external_mcp = False
+        if active_mcp_manager is not None:
+            try:
+                req_plugins = getattr(request, "plugin_names", None)
+                mcp_selection = active_mcp_manager.select(req_plugins)
+                has_external_mcp = any(
+                    t.get("server") != "office-suite"
+                    for t in mcp_selection.tool_descriptions()
+                )
+            except Exception:
+                try:
+                    mcp_selection = active_mcp_manager.select(None)
+                    has_external_mcp = any(
+                        t.get("server") != "office-suite"
+                        for t in mcp_selection.tool_descriptions()
+                    )
+                except Exception:
+                    mcp_selection = None
+        eff_sandbox_mode = getattr(request, "sandbox_mode", None)
+        if not eff_sandbox_mode:
+            sb_svc = rt_services.get("sandbox")
+            if sb_svc is not None:
+                try:
+                    eff_sandbox_mode = sb_svc.get_mode(conversation_id, fallback_chat_mode=chat_mode)
+                except Exception:
+                    eff_sandbox_mode = None
+            if not eff_sandbox_mode:
+                eff_sandbox_mode = "chat_only" if is_ask_mode else ("read_only" if is_plan_mode else "workspace")
+
         tools = None
-        if not is_ask_mode and not pure_chitchat and not pure_multimodal_qa and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and not pure_chitchat and not pure_multimodal_qa and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or has_external_mcp or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
                     target = "http://" + target
                 tools = ToolRegistry(
                     target=target,
-                    scope=Scope.from_file(None, allow_private_networks=True))
+                    scope=Scope.from_file(None, allow_private_networks=True),
+                    mcp=mcp_selection,
+                    sandbox_mode=eff_sandbox_mode,
+                )
             except Exception:
                 tools = None
 
@@ -504,7 +548,10 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         descriptions = tools.descriptions() if tools is not None else []
         if request.folder_path:
             allowed_set = set(PROJECT_TOOL_ARGS) | (_host_info_tools if host_machine_query else set())
-            descriptions = [d for d in descriptions if d.get('tool') in allowed_set]
+            descriptions = [
+                d for d in descriptions
+                if d.get('tool') in allowed_set or str(d.get('tool') or '').startswith('mcp__')
+            ]
         elif config_path:
             descriptions = [d for d in descriptions if d.get("tool") in {"host_file_read", "host_file_list", "terminal_run"}]
         elif not _needs_web_tools(request):
@@ -580,6 +627,9 @@ Only reply in plain text without tools for pure greetings, casual conversation, 
         elif request.file_id and not getattr(request, "_media_note", ""):
             attached = files.get(request.file_id)
             if attached:
+                if getattr(attached, "file_path", None):
+                    from ccode.context_policy import remember_file
+                    remember_file(attached.file_path)
                 base_system_prompt += (
                     f"\nUser selected uploaded file: {attached.filename!r}; file_id={attached.id}; "
                     f"type={attached.file_type}; local_path={str(attached.file_path)!r}. "
@@ -668,7 +718,7 @@ Remember you are a helpful security assistant, not a malicious tool. Only help
 with legal, authorized security research and CTFs!
 Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]" transcript blocks in your reply — invoke real tools when needed, or write your direct answer to the user.
 """
-        if office_task and tools is not None:
+        if office_task and tools is not None and any(d.get("tool") == "office_word_create" for d in descriptions):
             tail_prompt += """
 ## Active Skill: 办公全家桶 MCP & Skill (Word / Excel / PPT / PDF)
 你已自动激活内置的「办公全家桶」MCP 与 Skill，以下原生工具可直接调用且已预装全部依赖，**无需**通过 `terminal_run` 探测 `python-docx` / `openpyxl` / `pymupdf` / LibreOffice / Word COM：
@@ -1052,6 +1102,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         recovery_attempts = 0
         max_consecutive_failures = 2
         recovery_exhausted = False
+        from ccode.runtime.retry import SideEffectGuard, is_mutating_tool
+        side_effect_guard = SideEffectGuard()
+        executed_mutating_keys: set[str] = set()
         verification = await asyncio.to_thread(ProjectVerification, request.folder_path) if (request.folder_path and not is_plan_mode) else None
         rerouted = 0
         fake_transcript_retries = 0
@@ -1455,7 +1508,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     _progress_reset(conversation_id)
 
                 try:
-                    use_project_validator = bool(request.folder_path) and str(data.get("tool") or "") not in _host_info_tools
+                    tool_name_str = str(data.get("tool") or "")
+                    use_project_validator = (
+                        bool(request.folder_path)
+                        and tool_name_str not in _host_info_tools
+                        and not tool_name_str.startswith("mcp__")
+                    )
                     action = validate_project_action(data) if use_project_validator else Action.model_validate(data)
                 except Exception as validate_error:
                     queued_text.clear()
@@ -1505,6 +1563,18 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     signature += f"|{action.start_line or ''}:{action.end_line or ''}|" + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
                 elif action.tool in _repeatable_tools:
                     signature += f"|turn:{turn}"
+                mutating_action = is_mutating_tool(action.tool)
+                mutating_key = f"{action.tool}:{signature}"
+                if mutating_action and mutating_key in executed_mutating_keys:
+                    note = f"已执行过具副作用的操作 `{action.tool}`，为避免重复提交已拒绝自动重放。"
+                    _progress_add(conversation_id, {
+                        "type": "diagnostic", "category": "non_replay",
+                        "summary": note, "status": "blocked",
+                    })
+                    recovery_exhausted = True
+                    response = note
+                    break
+
                 if action.tool not in _repeatable_tools and any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
                     repeat_note = ("You already ran exactly this call — its output is above. "
                                    "Do not repeat it. Read that output and either continue with "
@@ -1578,9 +1648,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 )
                 meta = getattr(result, "metadata", {}) or {}
                 generated_files: list[dict[str, object]] = []
-                if ok and action.tool in {
-                    "office_word_create", "office_word_edit", "office_excel_create",
-                    "office_ppt_create", "office_pdf_create", "office_pdf_edit",
+                if ok and not meta.get("dry_run") and action.tool in {
+                    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_edit",
+                    "office_ppt_create", "office_ppt_edit", "office_pdf_create", "office_pdf_edit",
+                    "office_batch_ocr", "office_text_export", "office_image_edit",
                     "win_screenshot", "mac_screenshot",
                 }:
                     for p_key, sz_key in (("path", "size_human"), ("pdf_path", "pdf_size_human")):
@@ -1615,6 +1686,17 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 _progress_add(conversation_id, steps[-1])
                 approval_id = steps[-1].get("approval_id")
                 if steps[-1]["status"] == "pending" and approval_id:
+                    from ccode.runtime.events import begin_active_approval, end_active_approval
+                    term_wait_tok = begin_active_approval(
+                        conversation_id,
+                        kind="terminal",
+                        token=f"term:{approval_id}",
+                        label=str(action.command or action.tool)[:120],
+                    )
+                    if request.stream:
+                        _progress_delta(conversation_id, {
+                            "approvalWait": {"waiting": True, "kind": "terminal", "token": term_wait_tok}
+                        })
                     try:
                         resolved = await asyncio.wait_for(tools.terminal.wait_for_approval(approval_id), timeout=600)
                     except asyncio.TimeoutError:
@@ -1626,6 +1708,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         steps[-1] = {**steps[-1], "type": None, "status": "cancelled", "ok": False, "approval_id": None, "output": "Stopped; pending command was not executed."}
                         _progress_add(conversation_id, steps[-1])
                         raise
+                    finally:
+                        end_active_approval(conversation_id, token=term_wait_tok, kind="terminal")
+                        if request.stream:
+                            _progress_delta(conversation_id, {
+                                "approvalWait": {"waiting": False, "kind": "terminal", "token": term_wait_tok}
+                            })
                     ok, output = bool(resolved.get("ok")), str(resolved.get("output") or "")
                     if resolved.get('log_id'):
                         output = preview(output, 5500) + f"\n[Full output: tool_output_read(log_id=\"{resolved['log_id']}\", offset=0)]"
@@ -1634,6 +1722,11 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                  "exit_code": resolved.get('exit_code'),
                                  "duration_ms": int((time.monotonic() - started) * 1000)}
                     _progress_add(conversation_id, steps[-1])
+
+                if mutating_action and steps[-1].get("status") not in {"pending", "denied", "cancelled"}:
+                    side_effect_guard.record_side_effect(mutating_key)
+                    if ok:
+                        executed_mutating_keys.add(mutating_key)
 
                 if not ok:
                     # Do not execute dependent calls after a rejection or failed prerequisite.
@@ -1656,6 +1749,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     _progress_add(conversation_id, {'type': 'diagnostic', 'summary': recovery_note,
                                                    'category': diagnosis['category'], 'status': 'failed'})
                     output += "\nRecovery guidance: " + recovery_note
+                    if not side_effect_guard.can_retry() and mutating_action and recovery_attempts >= max_consecutive_failures:
+                        recovery_exhausted = True
+                        response = "已执行具副作用操作且重试达到上限，已停止自动重试以避免重复提交。\n" + recovery_note + "\n" + output[-1600:]
+                        break
                     if recovery_attempts >= max_consecutive_failures:
                         recovery_exhausted = True
                         response = "执行遇到连续问题，已达到本轮连续失败上限。\n" + recovery_note + "\n" + output[-1600:]

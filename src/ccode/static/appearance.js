@@ -48,6 +48,8 @@
         if (!root || !root.querySelector) return;
         const lang = localStorage.getItem('cyberfox_lang') || 'zh';
         const zh = lang !== 'en';
+        const newChatKey = root.querySelector('#newChatShortcut');
+        if (newChatKey) newChatKey.textContent = this.newChat;
         const steerEl = root.querySelector('#composerSteerText');
         if (steerEl) steerEl.textContent = this.steerBanner(zh);
         const palBtn = root.querySelector('#cpPaletteBtn');
@@ -112,16 +114,22 @@
   }
 
   const CODE_THEMES = [
-    { id: 'auto', name: '跟随外观', nameEn: 'Auto', kind: 'auto', dots: ['#8250df', '#0969da', '#9ece6a', '#ff9e64'] },
-    { id: 'github-light', name: 'GitHub Light', nameEn: 'GitHub Light', kind: 'light', bg: '#ffffff', dots: ['#8250df', '#0a3069', '#0550ae', '#cf222e'] },
-    { id: 'github-dark', name: 'GitHub Dark', nameEn: 'GitHub Dark', kind: 'dark', bg: '#0d1117', dots: ['#ff7b72', '#a5d6ff', '#d2a8ff', '#ffa657'] },
-    { id: 'tokyo-night', name: 'Tokyo Night', nameEn: 'Tokyo Night', kind: 'dark', bg: '#1a1b26', dots: ['#bb9af7', '#9ece6a', '#7aa2f7', '#ff9e64'] },
-    { id: 'one-dark-pro', name: 'One Dark Pro', nameEn: 'One Dark Pro', kind: 'dark', bg: '#282c34', dots: ['#c678dd', '#98c379', '#61afef', '#e5c07b'] },
-    { id: 'catppuccin-latte', name: 'Catppuccin Latte', nameEn: 'Catppuccin Latte', kind: 'light', bg: '#eff1f5', dots: ['#8839ef', '#40a02b', '#1e66f5', '#fe640b'] },
-    { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', nameEn: 'Catppuccin Mocha', kind: 'dark', bg: '#1e1e2e', dots: ['#cba6f7', '#a6e3a1', '#89b4fa', '#fab387'] },
-    { id: 'nord', name: 'Nord', nameEn: 'Nord', kind: 'dark', bg: '#2e3440', dots: ['#81a1c1', '#a3be8c', '#88c0d0', '#ebcb8b'] },
-    { id: 'dracula', name: 'Dracula', nameEn: 'Dracula', kind: 'dark', bg: '#282a36', dots: ['#ff79c6', '#f1fa8c', '#50fa7b', '#bd93f9'] },
-    { id: 'solarized-light', name: 'Solarized Light', nameEn: 'Solarized Light', kind: 'light', bg: '#fdf6e3', dots: ['#859900', '#2aa198', '#268bd2', '#cb4b16'] },
+    { id: 'auto', name: '跟随外观', nameEn: 'Auto', kind: 'auto' },
+    { id: 'github-light', name: 'GitHub Light', nameEn: 'GitHub Light', kind: 'light' },
+    { id: 'github-dark', name: 'GitHub Dark', nameEn: 'GitHub Dark', kind: 'dark' },
+    { id: 'tokyo-night', name: 'Tokyo Night', nameEn: 'Tokyo Night', kind: 'dark' },
+    { id: 'one-dark-pro', name: 'One Dark Pro', nameEn: 'One Dark Pro', kind: 'dark' },
+    { id: 'catppuccin-latte', name: 'Catppuccin Latte', nameEn: 'Catppuccin Latte', kind: 'light' },
+    { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', nameEn: 'Catppuccin Mocha', kind: 'dark' },
+    { id: 'nord', name: 'Nord', nameEn: 'Nord', kind: 'dark' },
+    { id: 'dracula', name: 'Dracula', nameEn: 'Dracula', kind: 'dark' },
+    { id: 'solarized-light', name: 'Solarized Light', nameEn: 'Solarized Light', kind: 'light' },
+    { id: 'linen', name: 'Linen', nameEn: 'Linen', kind: 'light' },
+    { id: 'mint-paper', name: 'Mint Paper', nameEn: 'Mint Paper', kind: 'light' },
+    { id: 'glacier', name: 'Glacier', nameEn: 'Glacier', kind: 'light' },
+    { id: 'abyss', name: 'Abyss', nameEn: 'Abyss', kind: 'dark' },
+    { id: 'ember', name: 'Ember', nameEn: 'Ember', kind: 'dark' },
+    { id: 'inkstone', name: 'Inkstone', nameEn: 'Inkstone', kind: 'dark' },
   ];
   const VALID_CODE_THEME_IDS = new Set(CODE_THEMES.map(t => t.id));
 
@@ -150,11 +158,15 @@
       btn.className = 'ct-card' + (theme.id === current ? ' is-active' : '');
       btn.dataset.codeThemeId = theme.id;
       btn.setAttribute('aria-pressed', String(theme.id === current));
-      const dots = theme.dots.map(c => `<i style="background:${c}"></i>`).join('');
-      const swatchStyle = theme.bg ? `style="background:${theme.bg}"` : '';
-      btn.innerHTML =
-        `<span class="ct-swatch is-${theme.kind}" ${swatchStyle}>${dots}</span>` +
-        `<span class="ct-name">${isZh ? theme.name : theme.nameEn}</span>`;
+      const sample = document.createElement('span');
+      sample.className = 'ct-swatch';
+      sample.dataset.codeTheme = theme.id;
+      sample.setAttribute('aria-hidden', 'true');
+      sample.innerHTML = '<b>let</b> x = <i>"Aa"</i>';
+      const label = document.createElement('span');
+      label.className = 'ct-name';
+      label.textContent = isZh ? theme.name : theme.nameEn;
+      btn.append(sample, label);
       btn.addEventListener('click', () => applyCodeTheme(theme.id));
       return btn;
     }));

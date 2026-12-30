@@ -111,7 +111,10 @@ async function refreshClaudeUsage() {
   if (result && Array.isArray(result.limits)) {
     account.limits = result.limits;
     account.blocked = Boolean(result.blocked);
+    account.stale = false;
     if (result.notice) account.notice = result.notice;
+  } else {
+    account.stale = true;
   }
   renderClaudeLimits();
   updateConnectionStatus?.();
@@ -167,14 +170,47 @@ async function loadClaudeAccount(current) {
   const tokenToggle = $('claudeTokenToggle');
   const tokenRow = $('claudeTokenRow');
   refreshClaudeLabels();
-  selectedModel = '';
-  select.disabled = refresh.disabled = logout.hidden = login.hidden = true;
-  if (importCli) importCli.hidden = true;
-  if (tokenToggle) tokenToggle.hidden = true;
-  if (tokenRow) tokenRow.hidden = true;
-  select.replaceChildren(new Option(pendingModelLabel('claude', preferred), ''));
-  claudeAccountData = null;
-  renderClaudeLimits();
+  const prevData = claudeAccountData;
+  const prevModel = selectedModel || preferred || '';
+  const cachedModels = typeof cachedCatalog === 'function' ? cachedCatalog('claude') : [];
+  const warmModels = (prevData?.loggedIn && Array.isArray(prevData.models) && prevData.models.length)
+    ? prevData.models
+    : cachedModels;
+  const hasWarm = !claudeBusy && warmModels.length > 0 && Boolean(prevModel || warmModels[0]?.name);
+
+  if (hasWarm) {
+    // Stale-While-Revalidate: keep existing selection & controls interactive while refreshing in background.
+    if (!prevData?.loggedIn) {
+      claudeAccountData = { ...(prevData || {}), loggedIn: true, models: warmModels, pending: false, stale: true, refreshing: true };
+    } else {
+      claudeAccountData = { ...prevData, refreshing: true };
+    }
+    const chosenWarm = warmModels.find(m => m.name === prevModel) || warmModels.find(m => m.default) || warmModels[0];
+    if (!select.options.length || !Array.from(select.options).some(o => o.value === chosenWarm.name)) {
+      select.replaceChildren(...warmModels.map(m => new Option(m.label || claudeModelLabel(m.name), m.name)));
+    }
+    selectedModel = select.value = chosenWarm.name;
+    select.disabled = false;
+    refresh.disabled = false;
+    login.hidden = true;
+    logout.hidden = false;
+    if (importCli) importCli.hidden = true;
+    if (tokenToggle) tokenToggle.hidden = true;
+    if (tokenRow) tokenRow.hidden = true;
+    status.textContent = claudeSignedInText(claudeAccountData) + codexText(' · 后台刷新中…', ' · Refreshing…');
+    renderClaudeLimits();
+    updateModelBadge();
+    window.ccodeSyncCodexPicker?.();
+  } else {
+    selectedModel = '';
+    select.disabled = refresh.disabled = logout.hidden = login.hidden = true;
+    if (importCli) importCli.hidden = true;
+    if (tokenToggle) tokenToggle.hidden = true;
+    if (tokenRow) tokenRow.hidden = true;
+    select.replaceChildren(new Option(pendingModelLabel('claude', preferred), ''));
+    claudeAccountData = null;
+    renderClaudeLimits();
+  }
 
   if (claudeBusy) {
     login.hidden = claudeBusy !== 'login';
@@ -188,21 +224,25 @@ async function loadClaudeAccount(current) {
   }
 
   login.textContent = codexText('使用 Claude 登录', 'Sign in with Claude');
-  status.textContent = codexText('正在检查 Claude 登录…', 'Checking Claude sign-in…');
+  if (!hasWarm) status.textContent = codexText('正在检查 Claude 登录…', 'Checking Claude sign-in…');
   try {
     const data = await accountBootstrap('claude', (stage, info) => {
       if (!current()) return;
       if (stage === 'identity') {
         status.textContent = claudeSignedInText(info) + codexText(' · 正在检测模型与额度…', ' · Checking models & limits…');
         logout.hidden = false;
-        showCatalog('claude', info, preferred, true);
+        if (!hasWarm) showCatalog('claude', info, preferred, true);
+        else {
+          if (claudeAccountData && info) claudeAccountData = { ...claudeAccountData, ...info, models: claudeAccountData.models, limits: claudeAccountData.limits };
+          bootstraps.get('claude')?.markReady();
+        }
       } else if (stage === 'models') {
         showCatalog('claude', info, preferred, false);
       }
     });
     if (!current()) return;
     rememberCatalog('claude', data);
-    claudeAccountData = data;
+    claudeAccountData = { ...data, stale: false, refreshing: false };
     claudeCheckedAt = Date.now();
     login.hidden = data.loggedIn;
     logout.hidden = !data.loggedIn;
@@ -226,7 +266,9 @@ async function loadClaudeAccount(current) {
   } catch (error) {
     if (!current()) return;
     if (claudeAccountData?.loggedIn && selectedModel) {
-      status.textContent = claudeSignedInText(claudeAccountData) + codexText(' · 使用上次列表', ' · Using previous catalog');
+      claudeAccountData.stale = true;
+      claudeAccountData.refreshing = false;
+      status.textContent = claudeSignedInText(claudeAccountData) + codexText(' · 沿用上次列表（缓存）', ' · Using cached catalog');
       return;
     }
     select.replaceChildren(new Option(codexText('加载失败，请刷新', 'Load failed. Refresh to retry.'), ''));
@@ -293,7 +335,13 @@ async function claudeImport(payload) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  if ($('claudeRefresh')) $('claudeRefresh').onclick = () => { invalidateBootstrap('claude'); loadModels(); };
+  if ($('claudeRefresh')) $('claudeRefresh').onclick = () => {
+    if (typeof bootstraps !== 'undefined') {
+      bootstraps.get('claude')?.controller.abort();
+      bootstraps.delete('claude');
+    }
+    loadModels();
+  };
   if ($('claudeLogin')) $('claudeLogin').onclick = () => claudeAction('login');
   if ($('claudeLogout')) $('claudeLogout').onclick = () => claudeAction('logout');
   if ($('claudeImportCli')) $('claudeImportCli').onclick = () => claudeImport({ source: 'cli' });

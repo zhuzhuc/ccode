@@ -19,11 +19,15 @@ _PROP_TYPES = {
     "approved": "boolean", "also_pdf": "boolean", "append_to_existing": "boolean",
     "edits": "array", "wordlist": "array", "ports": "array",
     "sections": "array", "sheets": "array", "slides": "array", "rows": "array",
-    "operations": "array", "input_paths": "array",
+    "operations": "array", "input_paths": "array", "paths": "array", "ranges": "array",
     "subtitle": "string", "header": "string", "footer": "string", "output_path": "string",
     "source_docx": "string", "operation": "string", "pages": "string", "text": "string",
     "new_text": "string", "color": "string", "sheet": "string", "theme": "string",
     "html": "string", "page_size": "string",
+    "mode": "string", "focus": "string", "lang": "string", "output_format": "string",
+    "encoding": "string", "line_ending": "string", "delimiter": "string", "format": "string",
+    "max_chars_per_doc": "integer", "chunk_size": "integer",
+    "expected_rows": "object", "overwrite": "boolean", "dry_run": "boolean",
     "subagent_type": "string", "subagent_id": "string", "role": "string",
     "prompt": "string", "workspace": "string", "wait": "boolean",
     "ref": "integer", "selector": "string", "clear": "boolean", "submit": "boolean",
@@ -118,9 +122,14 @@ def set_runtime_stream_sink(sink) -> None:
     """Attach an optional runtime StreamManager so deltas/steps also publish sequenced runtime events."""
     global _runtime_stream_sink
     _runtime_stream_sink = sink
+    try:
+        from ccode.runtime.events import set_active_stream_manager
+        set_active_stream_manager(sink)
+    except Exception:
+        pass
 
 
-def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
+def _progress_delta(cid: str, text: str | dict[str, Any]) -> None:
     entry = _chat_progress.setdefault(cid, {"steps": [], "ts": time.time()})
     entry.setdefault("deltas", []).append(text)
     sink = _runtime_stream_sink
@@ -129,6 +138,10 @@ def _progress_delta(cid: str, text: str | dict[str, str]) -> None:
             if isinstance(text, dict):
                 if "codexPhase" in text:
                     sink.mark_phase(cid, str(text["codexPhase"]))
+                elif "phase" in text:
+                    sink.mark_phase(cid, str(text["phase"]))
+                elif text.get("ack"):
+                    sink.mark_phase(cid, "waiting")
                 elif "text" in text and not text.get("reset"):
                     sink.emit_delta(cid, str(text["text"]))
             elif isinstance(text, str) and text:
@@ -264,16 +277,19 @@ def _progress_add(cid: str, step: dict) -> None:
     entry["steps"].append(step)
     entry["ts"] = time.time()
     sink = _runtime_stream_sink
-    if sink is not None and cid and sink.active_state(cid) is not None:
+    if sink is not None and cid:
         try:
-            if step.get("type") in {"think", "reasoning"}:
-                sink.emit_reasoning(
-                    cid,
-                    str(step.get("output") or step.get("summary") or ""),
-                    key=str(step.get("id") or "thought"),
-                )
-            else:
-                sink.emit_step(cid, step)
+            if step.get("type") == "context" and hasattr(sink, "emit_context"):
+                sink.emit_context(cid, step)
+            elif sink.active_state(cid) is not None:
+                if step.get("type") in {"think", "reasoning"}:
+                    sink.emit_reasoning(
+                        cid,
+                        str(step.get("output") or step.get("summary") or ""),
+                        key=str(step.get("id") or "thought"),
+                    )
+                else:
+                    sink.emit_step(cid, step)
         except Exception:
             pass
     _notify_progress(cid)

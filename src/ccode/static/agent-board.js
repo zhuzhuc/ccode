@@ -508,42 +508,47 @@
     const html = `<div class="ab-shell">
       <header class="ab-header">
         <div class="ab-hdr-left">
-          <h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
-          <p>${t('实时掌握每个 Agent 与并行鼠标在做什么、每一步执行过程、预览落点与多 API Key 健康状态', 'Live visibility into every Agent and parallel cursor worker, step-by-step timelines, previews, and multi-key pool health')}</p>
+          <span class="ui-symbol">${window.CCodeUI.icon('board')}</span>
+          <div><h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
+          <p>${t('查看并行任务、执行轨迹和待审批操作。', 'Track parallel tasks, inspect individual steps and review pending approvals.')}</p></div>
         </div>
         <div class="ab-hdr-actions">
-          <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">+ ${t('新建并行鼠标', 'New Cursor Worker')}</button>
-          <button type="button" class="ab-btn" data-ab-drawer="keys">${t('多 Key 池与快慢通道', 'Key Pool & Routing')} (${Number(sum.healthy_keys || 0)}/${Number(sum.total_keys || 0)})</button>
+          <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">${window.CCodeUI.icon('plus')}${t('新建并行鼠标', 'New Cursor Worker')}</button>
+          <button type="button" class="ab-btn" data-ab-drawer="keys">${t('密钥与路由', 'Key Pool & Routing')} (${Number(sum.healthy_keys || 0)}/${Number(sum.total_keys || 0)})</button>
           <button type="button" class="ab-btn" data-ab-drawer="nodes">${t('远程节点', 'Remote Nodes')} (${remoteNodes.length})</button>
-          <button type="button" class="ab-btn" data-ab-refresh="1">${t('刷新', 'Refresh')}</button>
+          <button type="button" class="ab-btn" data-ab-refresh="1">${window.CCodeUI.icon('refresh')}${t('刷新', 'Refresh')}</button>
           <button type="button" class="ab-btn is-danger" data-ab-estop="${snap.emergency_stopped ? 'reset' : 'stop'}">${snap.emergency_stopped ? t('解除急停', 'Reset E-Stop') : t('全局急停', 'E-Stop All')}</button>
         </div>
       </header>
 
       <div class="ab-kpi-row">
-        <div class="ab-kpi"><span>${t('活跃鼠标 Worker', 'Active Cursors')}</span><strong>${Number(sum.active_workers || 0)} <small>/ ${Number(sum.total_workers || 0)}</small></strong></div>
-        <div class="ab-kpi"><span>${t('活跃子代理', 'Active Subagents')}</span><strong>${Number(sum.active_subagents || 0)} <small>/ ${Number(sum.total_subagents || 0)}</small></strong></div>
-        <div class="ab-kpi${Number(sum.pending_approvals || 0) > 0 ? ' is-warn' : ''}"><span>${t('待审批', 'Pending Approvals')}</span><strong>${Number(sum.pending_approvals || 0)}</strong></div>
-        <div class="ab-kpi${Number(sum.cooling_keys || 0) > 0 ? ' is-warn' : ''}"><span>${t('API Key 池', 'API Key Pool')}</span><strong>${Number(sum.healthy_keys || 0)} ${t('健康', 'OK')} <small>· ${Number(sum.cooling_keys || 0)} ${t('冷却', 'cool')} · ${Number(sum.failovers || 0)} ${t('切换', 'sw')}</small></strong></div>
+        <div class="ab-kpi"><span>${window.CCodeUI.icon('cursor')}${t('活跃鼠标', 'Active Cursors')}</span><strong>${Number(sum.active_workers || 0)} <small>/ ${Number(sum.total_workers || 0)}</small></strong></div>
+        <div class="ab-kpi"><span>${window.CCodeUI.icon('branch')}${t('活跃子代理', 'Active Subagents')}</span><strong>${Number(sum.active_subagents || 0)} <small>/ ${Number(sum.total_subagents || 0)}</small></strong></div>
+        <div class="ab-kpi${Number(sum.pending_approvals || 0) > 0 ? ' is-warn' : ''}"><span>${window.CCodeUI.icon('clock')}${t('待审批', 'Pending Approvals')}</span><strong>${Number(sum.pending_approvals || 0)}</strong></div>
+        <div class="ab-kpi${Number(sum.cooling_keys || 0) > 0 ? ' is-warn' : ''}"><span>${window.CCodeUI.icon('key')}${t('API Key 池', 'API Key Pool')}</span><strong>${Number(sum.healthy_keys || 0)} ${t('健康', 'OK')} <small>· ${Number(sum.cooling_keys || 0)} ${t('冷却', 'cool')} · ${Number(sum.failovers || 0)} ${t('切换', 'sw')}</small></strong></div>
       </div>
 
       ${drawerHtml}
       ${state.error ? `<div class="ab-error">${escHtml(state.error)}</div>` : ''}
 
-      <div class="ab-filters" role="tablist">
-        ${filterDefs.map(([k, lbl]) => `<button type="button" class="ab-filter${state.filter === k ? ' is-active' : ''}" data-ab-filter="${k}">${escHtml(lbl)}</button>`).join('')}
+      <div class="ab-filters" role="group" aria-label="${t('筛选任务', 'Filter tasks')}">
+        ${filterDefs.map(([k, lbl]) => `<button type="button" class="ab-filter${state.filter === k ? ' is-active' : ''}" data-ab-filter="${k}" aria-pressed="${state.filter === k}">${escHtml(lbl)}</button>`).join('')}
       </div>
 
       <div class="ab-split">
         <div class="ab-grid">
           ${agents.length
             ? agents.map((a) => renderCard(a, selected && a.id === selected.id)).join('')
-            : `<div class="ab-grid-empty">
-                <strong>${t('当前还没有运行中的 Agent 或鼠标 Worker', 'No active Agents or Cursor Workers yet')}</strong>
-                <p>${t('你可以点击右上角「+ 新建并行鼠标」同时操控多个桌面窗口，或在对话中直接下发桌面/子代理任务，看板会自动实时同步。', 'Click "+ New Cursor Worker" to drive multiple windows in parallel, or run any desktop/subagent task from Chat.')}</p>
+            : `<div class="ab-grid-empty ui-empty">
+                <span class="ui-symbol">${window.CCodeUI.icon(all.length ? 'search' : 'branch')}</span>
+                <strong>${all.length ? t('没有匹配的任务', 'No matching tasks') : t('暂无运行中的任务', 'No active tasks')}</strong>
+                <p>${all.length
+                  ? t('切换到「全部」查看其他任务。', 'Select All to see other tasks.')
+                  : t('新建并行鼠标，或在对话中启动子代理。任务的进度和审批请求会显示在这里。', 'Create a cursor worker or start a subagent in chat. Progress and approval requests will appear here.')}</p>
+                ${all.length ? `<button class="ab-btn" data-ab-filter="all">${t('查看全部任务', 'View all tasks')}</button>` : ''}
               </div>`}
         </div>
-        <aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>
+        ${selected ? `<aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>` : ''}
       </div>
     </div>`;
     // Leave the actual open form mounted: polling must not reset focus, IME or drafts.
@@ -604,6 +609,11 @@
     }
   }
 
+  function isBoardHidden() {
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    return Boolean(globalThis.CCodeIdleManager?.isHidden?.());
+  }
+
   function stopPoll() {
     if (state.pollTimer && typeof clearTimeout === 'function') clearTimeout(state.pollTimer);
     state.pollTimer = null;
@@ -612,12 +622,28 @@
   function schedulePoll() {
     stopPoll();
     if (typeof setTimeout !== 'function') return;
+    if (isBoardHidden()) return;
     const sum = state.snapshot?.summary || {};
     const activeWorkers = Number(sum.active_workers || 0);
     const busy = activeWorkers + Number(sum.active_subagents || 0) + Number(sum.pending_approvals || 0) > 0;
     if (!state.active && !activeWorkers) return;
     const delay = state.error ? 3500 : !state.active ? 800 : activeWorkers ? 650 : busy ? 1200 : 3500;
     state.pollTimer = setTimeout(() => void refresh(false, true), delay);
+  }
+
+  function handleBoardVisibilityChange() {
+    if (isBoardHidden()) {
+      stopPoll();
+      return;
+    }
+    const activeWorkers = Number(state.snapshot?.summary?.active_workers || 0);
+    if (state.active || activeWorkers > 0) {
+      void refresh(false, true);
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleBoardVisibilityChange);
   }
 
   function setActive(active) {
