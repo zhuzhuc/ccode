@@ -182,79 +182,101 @@ body.theme-dark #settingsPanel select {
 #restoreConfirm button {color:inherit; background:var(--wash); border:1px solid var(--edge); border-radius:8px; padding:7px 14px}
 #settingsPanel .appearance-options>p {color:var(--secondary); font-size:12px; line-height:1.65; overflow-wrap:anywhere}
 
-/* ─── Settings -> Appearance: Open-Source Code Syntax Theme Picker (.ct-*) ─── */
+/* Workspace and syntax palettes share selection, keyboard and pointer states. */
 #settingsPanel .ct-section {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--edge);
+  padding: 16px 0;
+  border-bottom: 1px solid var(--edge);
 }
-#settingsPanel .ct-head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-bottom: 12px;
-}
-#settingsPanel .ct-head .set-label {
-  font-size: 13px;
-  font-weight: 560;
-  color: var(--ink);
-}
-#settingsPanel .ct-sub {
-  font-size: 12px;
-  color: var(--secondary);
-}
+#settingsPanel .ct-head { display: grid; gap: 4px; margin-bottom: 12px; }
+#settingsPanel .ct-section .set-label { font-weight: 600; color: var(--ink); }
+#settingsPanel .ct-sub { font-size: 12px; color: var(--secondary); }
 #settingsPanel .ct-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 #settingsPanel .ct-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 8px 9px;
-  border-radius: 10px;
+  align-items: stretch;
+  gap: 7px;
+  min-width: 0;
+  padding: 5px;
   border: 1px solid var(--edge);
-  background: var(--wash);
+  background: var(--canvas);
   color: var(--ink);
+  font: inherit;
+  text-align: start;
   cursor: pointer;
-  text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
-#settingsPanel .ct-card:hover {
-  border-color: color-mix(in srgb, var(--link) 45%, var(--edge));
-}
-#settingsPanel .ct-card.is-active {
+#settingsPanel .ct-card:hover { border-color: var(--link); background: var(--wash); }
+#settingsPanel .ct-card[aria-pressed=true] {
   border-color: var(--link);
-  background: color-mix(in srgb, var(--link) 10%, var(--canvas));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--link) 28%, transparent);
+  background: var(--win-accent-soft);
+  box-shadow: 0 0 0 1px var(--link);
+}
+#settingsPanel .ct-card:focus-visible { outline-offset: 3px; }
+#settingsPanel .ct-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  gap: 3px;
+  padding: 0 4px 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+#settingsPanel .ct-card[aria-pressed=true] .ct-name::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 9px;
+  margin-inline: 4px;
+  border: solid var(--link);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
 }
 #settingsPanel .ct-swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: 100%;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-  background: linear-gradient(135deg, #ffffff 50%, #1a1b26 50%);
-}
-#settingsPanel .ct-swatch i {
   display: block;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
+  background: var(--syn-bg);
+  color: var(--syn-ink);
+  border: 1px solid var(--edge);
+  border-radius: var(--r-seg-item);
+  padding: 8px 4px;
+  text-align: center;
+  font: 12px/1.5 var(--win-mono, monospace);
 }
-#settingsPanel .ct-name {
-  font-size: 11.5px;
-  font-weight: 540;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  width: 100%;
+#settingsPanel .ct-swatch b { color: var(--syn-kw); }
+#settingsPanel .ct-swatch i { color: var(--syn-str); font-style: normal; }
+#settingsPanel #settings-appearance .row button[aria-pressed=true] {
+  background: var(--field) !important;
+  box-shadow: 0 1px 3px #0001, inset 0 0 0 1px var(--edge) !important;
+  font-weight: 600;
+}
+#settingsPanel #settings-appearance .row button[aria-pressed=false]:hover {
+  background: var(--win-accent-soft) !important;
+  color: var(--ink) !important;
+}
+#settingsPanel #settings-appearance .row button {
+  min-height: 34px;
+  height: auto;
+  white-space: normal;
+  min-width: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #settingsPanel :is(.ct-card, .settings-nav button, #settings-appearance .row button) {
+    transition: background-color .16s, border-color .16s, box-shadow .16s, scale .16s;
+  }
+  #settingsPanel :is(.ct-card, #settings-appearance .row button):active { scale: .97; }
+}
+@media (max-width: 820px), (pointer: coarse) {
+  #settingsPanel #settings-appearance .row button,
+  #settingsPanel #resetPalette { min-height: 44px; }
+}
+@media (min-width: 721px) and (max-width: 820px) {
+  #settingsPanel .ct-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 #settingsPanel .ct-preview {
   margin-top: 12px;

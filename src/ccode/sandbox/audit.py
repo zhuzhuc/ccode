@@ -1,6 +1,7 @@
 """S08 SQLite Sandbox Audit Log with sensitive redaction & S09 Pre-Write File Backup/Restore."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
@@ -280,6 +281,8 @@ class FileBackupManager:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sandbox_backups_cid_ts
                     ON sandbox_backups(conversation_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_sandbox_backups_path_ts
+                    ON sandbox_backups(original_path, created_at DESC);
                 """
             )
             conn.commit()
@@ -413,6 +416,118 @@ class FileBackupManager:
             for r in rows
         ]
 
+    def list_backups_for_path(
+        self,
+        target_path: str | Path,
+        *,
+        conversation_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        self._ensure()
+        resolved = str(Path(target_path).expanduser().resolve(strict=False))
+        bound = max(1, min(200, int(limit or 50)))
+        conn = connect_sqlite(self.db_path)
+        try:
+            if os.name == "nt":
+                if conversation_id:
+                    rows = conn.execute(
+                        """
+                        SELECT backup_id, conversation_id, task_id, original_path, existed, sha256_before, size_bytes, backup_file, created_at, restored_at
+                        FROM sandbox_backups
+                        WHERE LOWER(original_path) = LOWER(?) AND (conversation_id = ? OR conversation_id = '')
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                        """,
+                        (resolved, conversation_id, bound),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT backup_id, conversation_id, task_id, original_path, existed, sha256_before, size_bytes, backup_file, created_at, restored_at
+                        FROM sandbox_backups
+                        WHERE LOWER(original_path) = LOWER(?)
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                        """,
+                        (resolved, bound),
+                    ).fetchall()
+            else:
+                if conversation_id:
+                    rows = conn.execute(
+                        """
+                        SELECT backup_id, conversation_id, task_id, original_path, existed, sha256_before, size_bytes, backup_file, created_at, restored_at
+                        FROM sandbox_backups
+                        WHERE original_path = ? AND (conversation_id = ? OR conversation_id = '')
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                        """,
+                        (resolved, conversation_id, bound),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT backup_id, conversation_id, task_id, original_path, existed, sha256_before, size_bytes, backup_file, created_at, restored_at
+                        FROM sandbox_backups
+                        WHERE original_path = ?
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                        """,
+                        (resolved, bound),
+                    ).fetchall()
+        finally:
+            conn.close()
+        return [
+            BackupRecord(
+                backup_id=r[0],
+                conversation_id=r[1],
+                task_id=r[2],
+                original_path=r[3],
+                existed=bool(r[4]),
+                sha256_before=r[5],
+                size_bytes=int(r[6]),
+                backup_file=r[7],
+                created_at=float(r[8]),
+                restored_at=float(r[9]) if r[9] is not None else None,
+            ).to_dict()
+            for r in rows
+        ]
+
+    def read_backup_text(self, backup_id: str, *, max_bytes: int = 1024 * 1024) -> str | None:
+        rec = self.get(backup_id)
+        if rec is None:
+            return None
+        if not rec.existed:
+            return ""
+        bak = Path(rec.backup_file)
+        if not bak.is_file() or bak.stat().st_size > max_bytes:
+            return None
+        raw = bak.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return None
+        return raw.decode("utf-8", errors="replace")
+
+    def diff_backup_against_current(self, backup_id: str) -> str:
+        rec = self.get(backup_id)
+        if rec is None:
+            return ""
+        backup_text = self.read_backup_text(backup_id)
+        if backup_text is None:
+            return ""
+        target = Path(rec.original_path)
+        current_text = ""
+        if target.is_file() and not target.is_symlink() and target.stat().st_size <= 1024 * 1024:
+            raw = target.read_bytes()
+            if b"\x00" not in raw[:4096]:
+                current_text = raw.decode("utf-8", errors="replace")
+        name = target.name or rec.original_path
+        diff_lines = difflib.unified_diff(
+            current_text.splitlines(True),
+            backup_text.splitlines(True),
+            fromfile=f"current/{name}",
+            tofile=f"backup/{name}@{backup_id[:8]}",
+        )
+        return "".join(diff_lines)
+
     def get(self, backup_id: str) -> BackupRecord | None:
         self._ensure()
         conn = connect_sqlite(self.db_path)
@@ -441,7 +556,13 @@ class FileBackupManager:
             restored_at=float(r[9]) if r[9] is not None else None,
         )
 
-    def restore(self, backup_id: str, *, conversation_id: str | None = None) -> dict[str, Any]:
+    def restore(
+        self,
+        backup_id: str,
+        *,
+        conversation_id: str | None = None,
+        create_pre_restore_backup: bool = False,
+    ) -> dict[str, Any]:
         rec = self.get(backup_id)
         if rec is None:
             raise KeyError(f"备份记录 {backup_id} 不存在。")
@@ -451,6 +572,18 @@ class FileBackupManager:
         target = Path(rec.original_path)
         if target.is_symlink():
             raise PermissionError("目标路径为符号链接，已阻止恢复。")
+
+        pre_backup_id = None
+        if create_pre_restore_backup:
+            try:
+                pre_rec = self.snapshot_before_modify(
+                    target,
+                    conversation_id=conversation_id or rec.conversation_id,
+                    task_id="pre-rollback",
+                )
+                pre_backup_id = pre_rec.backup_id
+            except Exception:
+                pass
 
         if rec.existed:
             bak_path = Path(rec.backup_file)
@@ -487,6 +620,13 @@ class FileBackupManager:
             action=action,
             decision="allowed",
             target=rec.original_path,
-            details={"backup_id": backup_id},
+            details={"backup_id": backup_id, "pre_backup_id": pre_backup_id},
         )
-        return {"ok": True, "backup_id": backup_id, "original_path": rec.original_path, "action": action, "restored_at": now}
+        return {
+            "ok": True,
+            "backup_id": backup_id,
+            "pre_backup_id": pre_backup_id,
+            "original_path": rec.original_path,
+            "action": action,
+            "restored_at": now,
+        }

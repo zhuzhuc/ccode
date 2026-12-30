@@ -31,8 +31,12 @@ class UsageTracker:
                         "completion_tokens INTEGER NOT NULL, "
                         "cached_tokens INTEGER NOT NULL, "
                         "duration_ms INTEGER NOT NULL, "
-                        "conversation_id TEXT NOT NULL)"
+                        "conversation_id TEXT NOT NULL, "
+                        "estimated INTEGER NOT NULL DEFAULT 0)"
                     )
+                    cols = {row[1] for row in db.execute("PRAGMA table_info(usage_events)").fetchall()}
+                    if "estimated" not in cols:
+                        db.execute("ALTER TABLE usage_events ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0")
                     db.execute("CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)")
                     self._ready = True
                 yield db
@@ -50,12 +54,13 @@ class UsageTracker:
         duration_ms: int = 0,
         conversation_id: str = "",
         ts: float | None = None,
+        estimated: bool = False,
     ) -> None:
         now = float(ts if ts is not None else time.time())
         with self._connect() as db:
             db.execute(
-                "INSERT INTO usage_events(ts, provider, model, prompt_tokens, completion_tokens, cached_tokens, duration_ms, conversation_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO usage_events(ts, provider, model, prompt_tokens, completion_tokens, cached_tokens, duration_ms, conversation_id, estimated) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     now,
                     str(provider or "ollama"),
@@ -65,6 +70,7 @@ class UsageTracker:
                     max(0, int(cached_tokens)),
                     max(0, int(duration_ms)),
                     str(conversation_id or ""),
+                    1 if estimated else 0,
                 ),
             )
 
@@ -80,18 +86,20 @@ class UsageTracker:
                 if until is None:
                     row = db.execute(
                         "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
-                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0) "
+                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0), "
+                        "COALESCE(SUM(CASE WHEN estimated != 0 THEN 1 ELSE 0 END), 0) "
                         "FROM usage_events WHERE ts >= ?",
                         (since,),
                     ).fetchone()
                 else:
                     row = db.execute(
                         "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
-                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0) "
+                        "COALESCE(SUM(cached_tokens),0), COALESCE(SUM(duration_ms),0), "
+                        "COALESCE(SUM(CASE WHEN estimated != 0 THEN 1 ELSE 0 END), 0) "
                         "FROM usage_events WHERE ts >= ? AND ts < ?",
                         (since, until),
                     ).fetchone()
-                turns, inp, out, cache, dur = (int(x or 0) for x in row)
+                turns, inp, out, cache, dur, est_turns = (int(x or 0) for x in row)
                 total = inp + out
                 hit = min(99, round((cache / inp) * 100)) if inp > 0 else 0
                 return {
@@ -102,6 +110,9 @@ class UsageTracker:
                     "total_tokens": total,
                     "cache_hit_rate": hit,
                     "duration_ms": dur,
+                    "estimated_turns": est_turns,
+                    "provider_reported_turns": max(0, turns - est_turns),
+                    "has_estimated": est_turns > 0,
                 }
 
             yesterday_start = day_start - 86400
@@ -208,5 +219,8 @@ class UsageTracker:
             "hourly": hourly,
             "models": models,
             "providers": providers,
+            "estimated_turns": lifetime["estimated_turns"],
+            "provider_reported_turns": lifetime["provider_reported_turns"],
+            "has_estimated": lifetime["has_estimated"],
             "updated_at": ts_now,
         }

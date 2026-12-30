@@ -16,6 +16,12 @@ class Review(BaseModel):
     paths: list[str] | None = Field(default=None, min_length=1, max_length=10000)
 
 
+class ReviewHunk(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    hunk_index: int = Field(ge=0)
+    action: Literal['accept', 'reject', 'revert']
+
+
 class MemoryInput(BaseModel):
     source: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=4000)
@@ -61,6 +67,15 @@ def router(studio, chat, resolve_project=None):
     async def review(tid: str, body: Review):
         try:
             return await asyncio.to_thread(studio.review, tid, body.action, body.paths)
+        except KeyError:
+            raise HTTPException(404, 'Task not found')
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc))
+
+    @api.post('/tasks/{tid}/review-hunk')
+    async def review_hunk(tid: str, body: ReviewHunk):
+        try:
+            return await asyncio.to_thread(studio.review_hunk, tid, body.path, body.hunk_index, body.action)
         except KeyError:
             raise HTTPException(404, 'Task not found')
         except (ValueError, OSError) as exc:

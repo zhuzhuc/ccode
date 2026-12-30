@@ -153,9 +153,30 @@ def gaps(task: TaskSpec, output: str) -> list[str]:
     return missing[:32]
 
 
-def route_models(candidates: list[str], fallback: str, *,
-                 vision: dict[str, bool] | None = None,
-                 capabilities: dict[str, dict[str, bool]] | None = None) -> dict[str, str]:
+def _health_rank(model: str, health: dict[str, dict] | None) -> int:
+    info = (health or {}).get(model)
+    if not isinstance(info, dict):
+        return 1
+    status = str(info.get("status") or "").strip().lower()
+    if status in {"healthy", "ok"} or info.get("ok") is True:
+        return 2
+    if status in {"offline", "unauthenticated", "error", "failed"} or info.get("ok") is False:
+        return -1
+    if status == "degraded" or info.get("degraded") is True or int(info.get("consecutive_failures") or 0) > 0:
+        return 0
+    return 1
+
+
+def route_models(
+    candidates: list[str],
+    fallback: str,
+    *,
+    vision: dict[str, bool] | None = None,
+    capabilities: dict[str, dict[str, bool]] | None = None,
+    health: dict[str, dict] | None = None,
+    windows: dict[str, int] | None = None,
+    return_reasons: bool = False,
+) -> dict[str, str] | tuple[dict[str, str], dict[str, dict[str, object]]]:
     """Only choose among the current provider's explicitly offered models."""
     patterns = {
         "research": r"mini|flash|haiku|fast|lite",
@@ -163,25 +184,111 @@ def route_models(candidates: list[str], fallback: str, *,
         "browser": r"vision|multimodal|(?:^|[-_])vl(?:$|[-_])",
         "reviewer": r"reason|thinking|opus|(?:^|[-_])(?:pro|o3|r1)(?:$|[-_])",
     }
-    pool = [name for name in candidates if name and len(name) <= 160]
-    chosen = {}
+    pool = list(dict.fromkeys(name for name in candidates if name and len(name) <= 160))
+    pool_index = {name: idx for idx, name in enumerate(pool)}
+    chosen: dict[str, str] = {}
+    reasons: dict[str, dict[str, object]] = {}
     priorities = {"browser": ("vision",), "coder": ("coding", "tools"),
                   "research": ("search", "tools"), "reviewer": ("reasoning", "thinking")}
+
+    def pick_best(subset: list[str]) -> str:
+        return max(
+            subset,
+            key=lambda m: (
+                _health_rank(m, health),
+                int((windows or {}).get(m) or 0),
+                1 if m == fallback else 0,
+                -pool_index.get(m, len(pool_index)),
+            ),
+        )
+
     for role, pattern in patterns.items():
-        def score(model):
+        def score_with_feature(model: str) -> tuple[int, str | None]:
+            if not model:
+                return -1, None
             flags = (capabilities or {}).get(model, {})
+            explicit_false = False
             for rank, feature in enumerate(priorities[role]):
                 supported = flags.get(feature)
                 if feature == "vision" and supported is None:
                     supported = (vision or {}).get(model)
-                if supported is not None:
-                    return (2 - rank) if supported else -1
-            return 0
-        scores = {model: score(model) for model in pool}
-        top = max(scores.values(), default=0)
+                if supported is True:
+                    return (2 - rank), feature
+                if supported is False:
+                    explicit_false = True
+            return (-1, None) if explicit_false else (0, None)
+
+        scored = {model: score_with_feature(model) for model in pool}
+        scores = {model: scored[model][0] for model in pool}
+        fb_score, fb_feature = score_with_feature(fallback) if fallback else (-1, None)
+        top = max(scores.values(), default=-1)
+        neutral = [m for m in pool if scores[m] == 0]
+        matched_cap: str | None = None
+        unsupported = False
+        source = "fallback"
+
         if top > 0:
             best = [m for m in pool if scores[m] == top]
-            chosen[role] = fallback if fallback in best else best[0]
+            selected = pick_best(best)
+            matched_cap = scored[selected][1]
+            source = "capability"
+        elif neutral:
+            heuristic_hits = [m for m in neutral if re.search(pattern, m, re.I)]
+            if heuristic_hits:
+                selected = pick_best(heuristic_hits)
+                source = "heuristic"
+            elif fallback and fb_score >= 0:
+                if fallback in neutral:
+                    selected = pick_best(neutral)
+                    source = "fallback" if selected == fallback else "neutral_tiebreak"
+                else:
+                    fb_health = _health_rank(fallback, health)
+                    best_neutral_health = max(_health_rank(m, health) for m in neutral)
+                    if fb_health <= 0 and best_neutral_health > fb_health:
+                        selected = pick_best(neutral)
+                        source = "health_fallback"
+                    else:
+                        selected = fallback
+                        source = "fallback"
+            else:
+                # Never return fallback when it is explicitly known to lack required capability
+                # and at least one non-negative candidate exists in the pool.
+                selected = pick_best(neutral)
+                source = "neutral_avoiding_unsupported"
+        elif fallback and fb_score >= 0:
+            selected = fallback
+            matched_cap = fb_feature
+            source = "fallback"
         else:
-            chosen[role] = next((m for m in pool if scores[m] == 0 and re.search(pattern, m, re.I)), fallback)
-    return chosen
+            all_pool = list(pool)
+            if fallback and fallback not in pool:
+                all_pool.append(fallback)
+            selected = pick_best(all_pool) if all_pool else fallback
+            source = "unsupported_fallback"
+            unsupported = True
+
+        chosen[role] = selected
+        sel_score = scores.get(selected, fb_score if selected == fallback else 0)
+        sel_health = _health_rank(selected, health)
+        sel_window = int((windows or {}).get(selected) or 0) or None
+        if unsupported:
+            reason_text = f"所有候选模型均不支持 {role} 所需能力（{'/'.join(priorities[role])}），已回退至 {selected}"
+        elif source == "capability":
+            reason_text = f"按能力匹配 {matched_cap} 选择 {selected}"
+        elif source == "heuristic":
+            reason_text = f"无显式能力元数据，按名称特征选择 {selected}"
+        elif source == "neutral_avoiding_unsupported":
+            reason_text = f"默认模型缺少 {role} 所需能力，已改选 {selected}"
+        else:
+            reason_text = f"使用默认/健康优先模型 {selected}"
+        reasons[role] = {
+            "model": selected,
+            "source": source,
+            "score": sel_score,
+            "matched_capability": matched_cap,
+            "healthy": True if sel_health == 2 else False if sel_health <= 0 else None,
+            "window_tokens": sel_window,
+            "unsupported": unsupported,
+            "reason": reason_text,
+        }
+    return (chosen, reasons) if return_reasons else chosen

@@ -524,6 +524,45 @@ class HarnessTurn {
       if (!this.finished) scrollDown();
       return;
     }
+    if (step.type === 'context') {
+      const zh = typeof lang === 'undefined' || lang === 'zh';
+      const hasRange = step.start != null && step.end != null;
+      const rangeText = hasRange
+        ? (zh ? `第 ${step.start}–${step.end} 条` : `Messages ${step.start}–${step.end}`)
+        : '';
+      const releaseNum = Number(step.estimated_release_chars || 0);
+      const releaseText = releaseNum > 0
+        ? (zh ? `预计释放 ${releaseNum.toLocaleString()} 字符` : `Est. release ${releaseNum.toLocaleString()} chars`)
+        : '';
+      const keepText = Number(step.keep || 0) > 0
+        ? (zh ? `保留最近 ${Number(step.keep)} 条` : `Keep ${Number(step.keep)} recent`)
+        : '';
+      const fallbackText = [rangeText, keepText, releaseText, step.originals_preserved ? (zh ? '原文保留' : 'Originals preserved') : ''].filter(Boolean).join(' · ');
+      const text = String(step.summary || fallbackText || '').trim();
+      if (!text) return;
+      const item = document.createElement('li');
+      item.className = 'harness-context-notice';
+      item.dataset.contextNotice = '1';
+      if (step.start != null) item.dataset.start = String(step.start);
+      if (step.end != null) item.dataset.end = String(step.end);
+      if (releaseNum > 0) item.dataset.releaseChars = String(releaseNum);
+      const metaText = [rangeText, releaseText].filter(Boolean).join(' · ');
+      item.innerHTML =
+        '<span class="hcn-badge">' + (zh ? '上下文压缩' : 'Context') + '</span>' +
+        '<span class="hcn-text"></span>' +
+        (metaText ? '<span class="hcn-meta"></span>' : '');
+      const textEl = item.querySelector('.hcn-text');
+      if (textEl) textEl.textContent = text;
+      const metaEl = item.querySelector('.hcn-meta');
+      if (metaEl) metaEl.textContent = metaText;
+      this.root.querySelector('.harness-steps')?.append(item);
+      this.events.push({...step});
+      this.pending.hidden = true;
+      this.activity.hidden = false;
+      this.updateHeading();
+      if (!this.finished) scrollDown();
+      return;
+    }
     if (step.type === 'think') {
       this.lastPlan = step.summary || step.reason || '';
       const proseText = step.prose || step.text || '';
@@ -1561,17 +1600,25 @@ class HarnessTurn {
       if (waitMs > 0) metaBits.push((zh ? '审批等待 ' : 'Approval ') + fmtCompactMs(waitMs));
       const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
       const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
+      const isEstimated = tel.tokens_estimated === true || tel.usage_source === 'estimated';
+      const isProvider = tel.usage_source === 'provider' || (tel.tokens_estimated === false && outTok > 0);
       if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
       if (tps > 0) metaBits.push(Math.round(tps) + ' tok/s');
+      if (isEstimated) metaBits.push(zh ? '估算' : 'Est.');
+      else if (isProvider) metaBits.push(zh ? '服务商上报' : 'Provider');
       if (metaBits.length) {
         const pill = document.createElement('span');
         pill.className = 'turn-meta-pill';
+        if (isEstimated) pill.dataset.usageSource = 'estimated';
+        else if (isProvider) pill.dataset.usageSource = 'provider';
         pill.textContent = metaBits.join(' · ');
         const tipParts = [];
         if (ackMs != null) tipParts.push((zh ? '发送至确认 ' : 'Send→Ack ') + fmtCompactMs(ackMs));
         if (Number.isFinite(tel.after_accept_ms)) tipParts.push((zh ? '确认至首字 ' : 'Ack→First ') + fmtCompactMs(tel.after_accept_ms));
         if (ttftMs != null) tipParts.push((zh ? '首字耗时 ' : 'TTFT ') + fmtCompactMs(ttftMs));
         if (waitMs > 0) tipParts.push((zh ? '审批等待 ' : 'Approval wait ') + fmtCompactMs(waitMs));
+        if (isEstimated) tipParts.push(zh ? '服务商未返回 Token 用量，当前为字符估算值' : 'Provider did not report tokens; showing character estimate');
+        else if (isProvider) tipParts.push(zh ? '服务商接口真实上报用量' : 'Provider-reported token usage');
         if (tipParts.length) pill.title = tipParts.join(' · ');
         tools.prepend(pill);
       }
@@ -2216,9 +2263,12 @@ function highlightCodeLine(line, ext) {
   }
 
   let restoredUsage, usageRequest, usageScope;
+  const _ALL_USAGE_PROVIDERS = ['codex','antigravity','claude','ollama','openai','deepseek','gemini','groq','custom'];
   function accountUsageKey() {
-    if (!conversationId || !['codex','antigravity','claude'].includes(selectedProvider)) return null;
-    return JSON.stringify([conversationId, selectedProvider, getModel() || '', accountSlot(selectedProvider)]);
+    if (!conversationId || typeof selectedProvider === 'undefined' || !_ALL_USAGE_PROVIDERS.includes(selectedProvider)) return null;
+    const slot = typeof accountSlot === 'function' ? accountSlot(selectedProvider) : '1';
+    const base = ['ollama','custom'].includes(selectedProvider) && typeof getBaseUrl === 'function' ? (getBaseUrl() || '') : '';
+    return JSON.stringify([conversationId, selectedProvider, getModel() || '', slot, base]);
   }
   window.ccodeRestoreUsage = async (onlyIfChanged = false) => {
     const key = accountUsageKey();
@@ -2230,9 +2280,14 @@ function highlightCodeLine(line, ext) {
     if (!key) return;
     const request = usageRequest = new AbortController();
     const params = new URLSearchParams({provider:selectedProvider, model:getModel() || ''});
+    if (['ollama','custom'].includes(selectedProvider) && typeof getBaseUrl === 'function') {
+      const base = getBaseUrl() || '';
+      if (base) params.set('ollama_url', base);
+    }
     try {
+      const hdrs = typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {};
       const usage = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/history-usage?' + params,
-        {signal:request.signal, headers:profileHeaders(selectedProvider)});
+        {signal:request.signal, headers:hdrs});
       if (request.signal.aborted || accountUsageKey() !== key) return;
       restoredUsage = {key,usage};
       renderTelemetry();
@@ -2247,8 +2302,10 @@ function highlightCodeLine(line, ext) {
       // A saved turn belongs to its original account, not necessarily the active one.
       metrics = restoredUsage && restoredUsage.key === accountUsageKey()
         ? {...metrics,...restoredUsage.usage} : undefined;
+    } else if (restoredUsage && restoredUsage.key === accountUsageKey()) {
+      metrics = {...metrics,...restoredUsage.usage};
     }
-    const compatible = !metrics || account === (metrics.context_scope === 'history');
+    const compatible = !metrics || account === (metrics.context_scope === 'history') || !account;
     if (!compatible) metrics = undefined;
     const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
     const cache = metrics?.reported_cache_hit_rate ?? metrics?.cache_hit_rate;
@@ -2260,17 +2317,24 @@ function highlightCodeLine(line, ext) {
       : metrics?.context_pct ?? (history.length ? undefined : 0);
     const nearLimit = context >= 90 || metrics?.context_messages >= Math.ceil((metrics?.context_message_limit || 16) * 0.9) || metrics?.context_compacted;
     const zh = lang === 'zh';
+    const isEst = metrics?.tokens_estimated === true || metrics?.usage_source === 'estimated';
+    const isProv = metrics?.usage_source === 'provider' || (metrics?.tokens_estimated === false);
     const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
-    const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
+    const cacheText = cache != null && Number.isFinite(Number(cache)) ? `${cache}%` : '—';
     const contextText = Number.isFinite(Number(context)) ? `≈${context}%` : '—';
     if (ring) {
       ring.setAttribute('data-usage',contextText);
-      ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
+      if (isEst) ring.setAttribute('data-usage-source', 'estimated');
+      else if (isProv) ring.setAttribute('data-usage-source', 'provider');
+      else ring.setAttribute('data-usage-source', '');
+      ring.querySelector('.cir-speed').textContent = `${speedText} tok/s` + (isEst ? (zh ? ' · 估算' : ' · Est.') : '');
       ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
       ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
       ring.title = zh
         ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
         : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
+      if (isEst) ring.title += zh ? ' [用量：估算]' : ' [Usage: Est.]';
+      else if (isProv) ring.title += zh ? ' [用量：服务商上报]' : ' [Usage: Provider]';
       if (metrics?.context_tokens) ring.title += ' · ' + Number(metrics.context_tokens).toLocaleString() + ' tokens · ' + metrics.context_source;
       else if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
       if (budget) ring.title += zh ? ' 含当前草稿，按字符估算。' : ' Character estimate including draft.';
@@ -2290,7 +2354,7 @@ function highlightCodeLine(line, ext) {
         if (m.type === 'agent') {
           turns++;
           const st = Array.isArray(m.activity?.steps) ? m.activity.steps : [];
-          steps += st.filter(s => s && s.tool && !INTERNAL_NON_TOOLS.has(s.tool) && !['think', 'reasoning', 'steer'].includes(s.type)).length;
+          steps += st.filter(s => s && s.tool && !INTERNAL_NON_TOOLS.has(s.tool) && !['think', 'reasoning', 'steer', 'context'].includes(s.type)).length;
           const tel = m.activity?.telemetry;
           if (tel) {
             totalTok += Number(tel.total_tokens || (Number(tel.input_tokens || 0) + Number(tel.output_tokens || 0)) || 0);
@@ -2539,10 +2603,13 @@ function highlightCodeLine(line, ext) {
         return actions + thinkHtml + `<pre class="ti-pre">${escapeStepHtml(ev.detail || '')}</pre>`;
       }
       // Default: Summary tab (DeepSeek Harness parity)
+      const usageTag = (tel.tokens_estimated === true || tel.usage_source === 'estimated')
+        ? (zh ? ' (估算)' : ' (Est.)')
+        : (tel.usage_source === 'provider' ? (zh ? ' (服务商上报)' : ' (Provider)') : '');
       const rows = [
         ['Source', ev.track === 'tool' ? (ev.rawTool || ev.tool || 'tool') : `Turn #${ev.turnIndex}`],
         ['Status', `<span class="ti-status ${ev.ok === false ? 'is-err' : 'is-ok'}">${escapeStepHtml(statusLabel)}</span>`],
-        [totalTok > 0 ? 'Tokens' : 'Size', totalTok > 0 ? `${totalTok.toLocaleString()} tok${outTok ? ` (out ${outTok.toLocaleString()})` : ''}` : sizeStr],
+        [totalTok > 0 ? 'Tokens' : 'Size', totalTok > 0 ? `${totalTok.toLocaleString()} tok${outTok ? ` (out ${outTok.toLocaleString()})` : ''}${usageTag}` : sizeStr],
       ];
       if (ev.path) {
         rows.push(['File', `<button type="button" class="ti-link" data-ti-open-file="${escapeStepHtml(ev.path)}">${escapeStepHtml(ev.path)}</button>`]);
@@ -2730,10 +2797,14 @@ function highlightCodeLine(line, ext) {
     }
     if (feedEl) {
       if (!visible.length) {
-        const emptyText = all.length
-          ? (lang === 'zh' ? '当前筛选条件下没有匹配的轨迹事件。' : 'No trace events match the active filters.')
-          : (lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.');
-        feedEl.innerHTML = `<div class="trace-empty">${emptyText}</div>`;
+        const zh = lang === 'zh';
+        const empty = all.length
+          ? window.CCodeUI.emptyState('search', zh ? '没有匹配的事件' : 'No matching events',
+            zh ? '尝试其他关键词，或调整上方的事件筛选。' : 'Try a different search or change the event filters.')
+          : window.CCodeUI.emptyState('activity', zh ? '暂无执行轨迹' : 'No events yet',
+            zh ? '发送消息后，模型回复和工具调用会按时间排列在这里。' : 'Send a message to see model responses and tool calls in order.');
+        empty.classList.add('trace-empty');
+        feedEl.replaceChildren(empty);
         renderTraceInspector(host, null);
         return;
       }
@@ -2785,6 +2856,7 @@ function highlightCodeLine(line, ext) {
     if (tabs) {
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         const on = btn.dataset.chatSubview === activeView;
+        btn.tabIndex = on ? 0 : -1;
         btn.classList.toggle('is-active', on);
         btn.setAttribute('aria-selected', String(on));
       });
@@ -2818,11 +2890,12 @@ function highlightCodeLine(line, ext) {
       tabs.setAttribute('role', 'tablist');
       tabs.setAttribute('aria-label', lang === 'zh' ? '会话视图切换' : 'Conversation view');
       tabs.innerHTML =
-        `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}">Chat</button>` +
-        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}">Trajectory</button>`;
+        `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}"><span data-i18n="view_chat">${lang === 'zh' ? '对话' : 'Chat'}</span></button>` +
+        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}"><span data-i18n="view_trace">${lang === 'zh' ? '执行轨迹' : 'Trajectory'}</span></button>`;
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         btn.addEventListener('click', () => setChatSubView(btn.dataset.chatSubview));
       });
+      if (typeof setupViewTabs === 'function') setupViewTabs(tabs);
       if (subbar) subbar.prepend(tabs);
       else main.insertBefore(tabs, chatScroll);
 
@@ -2834,12 +2907,12 @@ function highlightCodeLine(line, ext) {
       trace.innerHTML =
         `<div class="trace-bar">` +
           `<div class="trace-filters">` +
-            `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span>Duration</span></button>` +
-            `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span>Turns</span></button>` +
-            `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span>Calls</span></button>` +
-            `<button type="button" class="tf-btn" data-tf-cat="subcalls" aria-pressed="false" title="${lang === 'zh' ? '展开/隐藏独立 Thinking 子步骤（点击任意回复即可在右侧查看 Thinking）' : 'Toggle standalone Thinking subcalls'}">${TRACE_ICONS.subcalls}<span>Subcalls</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span data-i18n="trace_duration">${lang === 'zh' ? '耗时' : 'Duration'}</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span data-i18n="trace_turns">${lang === 'zh' ? '对话' : 'Turns'}</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span data-i18n="trace_calls">${lang === 'zh' ? '工具' : 'Calls'}</span></button>` +
+            `<button type="button" class="tf-btn" data-tf-cat="subcalls" aria-pressed="false" title="${lang === 'zh' ? '展开/隐藏独立 Thinking 子步骤（点击任意回复即可在右侧查看 Thinking）' : 'Toggle standalone Thinking subcalls'}">${TRACE_ICONS.subcalls}<span data-i18n="trace_subcalls">${lang === 'zh' ? '子步骤' : 'Subcalls'}</span></button>` +
           `</div>` +
-          `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="Search" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
+          `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="${lang === 'zh' ? '搜索轨迹' : 'Search'}" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
         `</div>` +
         `<div class="trace-lanes" id="traceLanes"></div>` +
         `<div class="trace-workspace" id="traceWorkspace">` +

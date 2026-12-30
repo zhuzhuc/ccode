@@ -288,6 +288,9 @@ class TaskStudio:
         explicit_folder = bool(getattr(request, 'folder_path', None))
         # Account chat supports approved reads only. Never diff the implicit home/root directory
         # or read-only modes (ask/plan) — scanning ~ takes 1+ second before the first LLM token.
+        _parts_lower = {part.casefold() for part in resolved_path.parts}
+        _in_temp = resolved_path.is_relative_to(Path(tempfile.gettempdir()).resolve())
+        _in_appdata = bool({'appdata', 'application support'} & _parts_lower)
         track_changes = (
             bool(request.use_tools)
             and request.provider not in {"codex", "antigravity", "claude"}
@@ -295,8 +298,8 @@ class TaskStudio:
             and explicit_folder
             and resolved_path not in {Path.home().resolve(), resolved_path.parent}
             and not (env('DATA_DIR') and resolved_path.is_relative_to(data_dir().resolve()))
-            and not {'appdata', 'application support', '.ccode'}.intersection(
-                part.casefold() for part in resolved_path.parts)
+            and '.ccode' not in _parts_lower
+            and (not _in_appdata or _in_temp)
             and getattr(request, 'sandbox_mode', None) != 'computer_use'
         )
         before, skipped = snapshot(root) if track_changes else ({}, [])
@@ -574,6 +577,169 @@ class TaskStudio:
         self.save(task)
         self.event(tid, {'type': 'review', 'status': review_status, 'paths': [c['path'] for c in changes]})
         return self.public(task)
+
+    def review_hunk(self, tid: str, path: str, hunk_index: int, action: str):
+        """Accept or reject/revert a single unified-diff hunk of an agent-generated file change."""
+        from ccode.git_scm import apply_hunk_to_text, parse_unified_hunks
+
+        act = str(action or '').strip().lower()
+        if act not in {'accept', 'reject', 'revert'}:
+            raise ValueError('不支持的分块审阅操作')
+        is_reject = act in {'reject', 'revert'}
+
+        task = self.get(tid)
+        if task['status'] == 'running':
+            raise ValueError('任务未结束，不能审阅')
+        with self.db() as db:
+            running_in_root = db.execute(
+                "SELECT 1 FROM tasks WHERE status='running' AND root=? LIMIT 1",
+                (task['root'],),
+            ).fetchone()
+        if running_in_root:
+            raise ValueError('工作区正在执行任务，请结束后再审阅')
+        if is_reject and task.get('overlap'):
+            raise ValueError('执行期间有其他任务同时访问工作区，无法确定变更归属；请手动审阅')
+
+        norm_path = str(path or '').strip().replace('\\', '/')
+        change = next(
+            (c for c in task['changes'] if c['path'] == norm_path and c.get('review', task['review']) == 'pending'),
+            None,
+        )
+        if not change:
+            raise ValueError('选择的文件不存在或已审阅')
+
+        parsed = parse_unified_hunks(change.get('diff') or '')
+        hunks = [h for f in parsed for h in f['hunks']]
+        if hunk_index < 0 or hunk_index >= len(hunks):
+            raise ValueError(f'变更块索引无效：{hunk_index}')
+        hunk = hunks[hunk_index]
+
+        before_state = change.get('before')
+        after_state = change.get('after')
+        before_text = base64.b64decode(before_state['data']).decode('utf-8') if before_state else ''
+        after_text = base64.b64decode(after_state['data']).decode('utf-8') if after_state else ''
+        mode = (after_state or before_state or {}).get('mode', 0o644)
+
+        root = Path(task['root']).resolve()
+        relative = Path(change['path'])
+        full_path = root / relative
+        if relative.is_absolute() or '..' in relative.parts or full_path.is_symlink() or not full_path.resolve().is_relative_to(root):
+            raise ValueError('路径已变化：' + change['path'])
+
+        if is_reject:
+            if after_state is None:
+                matches = not full_path.exists()
+            else:
+                matches = full_path.is_file() and digest(full_path.read_bytes()) == after_state['hash']
+            if not matches:
+                raise ValueError('检测到任务之后的修改，未撤销变更块：' + change['path'])
+
+            updated_text = apply_hunk_to_text(after_text, hunk, reverse=True)
+            updated_bytes = updated_text.encode('utf-8')
+            if before_state is None and updated_text == '':
+                if full_path.is_file():
+                    full_path.unlink()
+                change['after'] = None
+            else:
+                atomic_restore(full_path, updated_bytes, mode)
+                change['after'] = file_state(updated_bytes, mode)
+            change['_hunks_rejected'] = int(change.get('_hunks_rejected') or 0) + 1
+            after_text = updated_text
+        else:
+            # Accept this hunk by advancing the pending baseline (`before`) forward with this hunk
+            updated_before = apply_hunk_to_text(before_text, hunk, reverse=False)
+            updated_before_bytes = updated_before.encode('utf-8')
+            change['before'] = file_state(updated_before_bytes, mode)
+            change['_hunks_accepted'] = int(change.get('_hunks_accepted') or 0) + 1
+            before_text = updated_before
+
+        diff_lines = list(
+            difflib.unified_diff(
+                before_text.splitlines(True),
+                after_text.splitlines(True),
+                fromfile='a/' + change['path'],
+                tofile='b/' + change['path'],
+            )
+        )
+        change['diff'] = ''.join(diff_lines)
+        change['added'] = sum(1 for line in diff_lines if line.startswith('+') and not line.startswith('+++'))
+        change['removed'] = sum(1 for line in diff_lines if line.startswith('-') and not line.startswith('---'))
+
+        if not change['diff']:
+            acc = int(change.get('_hunks_accepted') or 0)
+            rej = int(change.get('_hunks_rejected') or 0)
+            if acc > 0 and rej > 0:
+                change['review'] = 'mixed'
+            elif rej > 0:
+                change['review'] = 'reverted'
+            else:
+                change['review'] = 'accepted'
+
+        states = {c.get('review', 'pending') for c in task['changes']}
+        task['review'] = 'pending' if 'pending' in states else next(iter(states)) if len(states) == 1 else 'mixed'
+        self.save(task)
+        self.event(tid, {'type': 'review_hunk', 'action': act, 'path': change['path'], 'hunk_index': hunk_index})
+        return self.public(task)
+
+    def list_file_revisions(self, root: str | Path, rel_path: str, *, limit: int = 30) -> list[dict]:
+        """List historical TaskStudio file revisions for a given file inside `root`."""
+        resolved_root = str(Path(root).resolve())
+        norm_rel = str(rel_path or '').strip().replace('\\', '/')
+        bound = max(1, min(100, int(limit or 30)))
+        with self.db() as db:
+            rows = db.execute(
+                '''
+                SELECT r.task_id, r.seq, r.path, r.body, t.body
+                FROM revisions r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE t.root = ? AND r.path = ?
+                ORDER BY r.rowid DESC
+                LIMIT ?
+                ''',
+                (resolved_root, norm_rel, bound),
+            ).fetchall()
+        out = []
+        for task_id, seq, p, raw_rev, raw_task in rows:
+            try:
+                rev = json.loads(raw_rev)
+                tmeta = json.loads(raw_task)
+            except Exception:
+                continue
+            out.append({
+                'id': f'rev:{task_id}:{seq}',
+                'task_id': task_id,
+                'seq': int(seq),
+                'path': p,
+                'task_title': tmeta.get('title', ''),
+                'timestamp': float(rev.get('timestamp') or tmeta.get('ended') or tmeta.get('started') or 0),
+                'before': rev.get('before'),
+                'after': rev.get('after'),
+            })
+        return out
+
+    def get_file_revision(self, task_id: str, seq: int) -> dict | None:
+        with self.db() as db:
+            row = db.execute(
+                '''
+                SELECT r.task_id, r.seq, r.path, r.body, t.root
+                FROM revisions r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.task_id = ? AND r.seq = ?
+                ''',
+                (task_id, int(seq)),
+            ).fetchone()
+        if not row:
+            return None
+        rev = json.loads(row[3])
+        return {
+            'task_id': row[0],
+            'seq': int(row[1]),
+            'path': row[2],
+            'root': row[4],
+            'timestamp': float(rev.get('timestamp') or 0),
+            'before': rev.get('before'),
+            'after': rev.get('after'),
+        }
 
     def forget(self, root, mid):
         resolved_root = str(Path(root).resolve())

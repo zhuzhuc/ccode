@@ -261,8 +261,35 @@ async def failure_reason(*args, timeout=25):
 
 
 def parse_models(text):
+    stripped = (text or "").strip()
+    if stripped.startswith(("[", "{")):
+        try:
+            raw = json.loads(stripped)
+            items = raw if isinstance(raw, list) else (raw.get("models") or raw.get("data") or [])
+            if isinstance(items, list):
+                parsed = []
+                seen = set()
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    mid = str(item.get("name") or item.get("id") or item.get("slug") or "").strip()
+                    if not mid or mid in seen:
+                        continue
+                    seen.add(mid)
+                    entry = {"name": mid, "label": str(item.get("label") or item.get("displayName") or mid)}
+                    for extra in ("context_window", "contextWindow", "context_length", "inputTokenLimit",
+                                  "max_input_tokens", "capabilities", "inputModalities", "input_modalities",
+                                  "supportedReasoningEfforts", "efforts", "thinking", "supports_tools",
+                                  "supports_vision", "supports_reasoning", "supports_coding", "supports_search"):
+                        if extra in item:
+                            entry[extra] = item[extra]
+                    parsed.append(entry)
+                if parsed:
+                    return parsed
+        except ValueError:
+            pass
     models = {}
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         match = re.fullmatch(r"\s*(?:[*✓]\s*)?([a-z0-9][a-z0-9._/-]{1,127})\s+(.+?)\s*", line)
         if match and match[1] not in {"id", "model", "slug"}:
             models[match[1]] = match[2]
@@ -384,7 +411,20 @@ async def inspect_account(publish=None):
     if publish:
         publish("identity", {"loggedIn": True, **ident})
     code, output = await command("models")
-    models = [] if code else parse_models(output)
+    raw_models = [] if code else parse_models(output)
+    from ccode import context_policy as policy
+    models = []
+    for item in raw_models:
+        mid = str(item.get("name") or "").strip()
+        if not mid:
+            continue
+        sig = dict(item)
+        if "supports_tools" not in sig and "capabilities" not in sig:
+            sig["supports_tools"] = True
+        if _MODEL_EFFORT_SUFFIX_RE.search(mid):
+            sig.setdefault("supports_reasoning", True)
+        lim = policy.record_limit("antigravity", mid, sig, "antigravity/models")
+        models.append({"name": mid, "label": item.get("label") or mid, **lim})
     if models and prewarm_enabled:
         prepare_next(models[0]["name"])
     result = {"loggedIn": True, "models": models, "limits": [], **ident}

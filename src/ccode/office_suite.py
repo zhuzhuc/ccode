@@ -410,6 +410,26 @@ def _style_docx_table(table, font_name: str) -> None:
                     )
 
 
+from ccode.office_advanced import (
+    _build_openpyxl_chart,
+    _build_unified_diff,
+    _publish_verified,
+    _replace_text_in_paragraph_preserve_runs,
+    _sha256_file,
+    _verify_reopen,
+    analyze_excel,
+    batch_ocr,
+    batch_summarize_and_compare,
+    edit_excel,
+    edit_image,
+    edit_ppt,
+    export_text_document,
+    preview_office_diff,
+    safe_copy_output_path,
+    validate_and_evaluate_workbook,
+)
+
+
 def create_word(
     path: str | None = None,
     *,
@@ -420,6 +440,7 @@ def create_word(
     header: str = "",
     footer: str = "",
     also_pdf: bool = False,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Create a styled Word (.docx) document (and optionally a companion .pdf)."""
     try:
@@ -432,7 +453,8 @@ def create_word(
         raise RuntimeError("未安装 python-docx，无法生成 Word 文档。") from exc
 
     font_name = _default_cjk_font_name()
-    target = resolve_output_path(path, ".docx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "report"))
+    raw_target = resolve_output_path(path, ".docx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "report"))
+    target = safe_copy_output_path(None, raw_target, ".docx", overwrite=overwrite)
     doc = Document()
 
     for sec in doc.sections:
@@ -555,7 +577,7 @@ def create_word(
             sp = doc.add_paragraph()
             sp.paragraph_format.space_after = Pt(4)
 
-    doc.save(str(target))
+    reopen = _publish_verified(target, lambda s: doc.save(str(s)))
     size = target.stat().st_size
     result: dict[str, Any] = {
         "path": str(target),
@@ -563,9 +585,11 @@ def create_word(
         "size_human": _fmt_size(size),
         "paragraphs": len(doc.paragraphs),
         "tables": len(doc.tables),
+        "original_preserved": True,
+        "reopen_verified": reopen["verified"],
     }
     if also_pdf:
-        pdf_res = create_pdf(str(target.with_suffix(".pdf")), source_docx=str(target))
+        pdf_res = create_pdf(str(target.with_suffix(".pdf")), source_docx=str(target), overwrite=overwrite)
         result["pdf_path"] = pdf_res["path"]
         result["pdf_size"] = pdf_res["size"]
         result["pdf_size_human"] = pdf_res["size_human"]
@@ -594,44 +618,95 @@ def _publish_checked(target: Path, save, verify, *, copy_only=False) -> Path:
         raise FileExistsError("请指定其他导出文件名")
 
 
+def _snapshot_docx_lines(doc) -> tuple[dict[str, Any], list[str]]:
+    lines: list[str] = []
+    for i, p in enumerate(doc.paragraphs):
+        lines.append(f"P{i}: {p.text}")
+    for ti, tbl in enumerate(doc.tables):
+        for ri, row in enumerate(tbl.rows):
+            lines.append(f"T{ti}R{ri}: " + " | ".join(c.text.strip() for c in row.cells))
+    sec0 = doc.sections[0] if doc.sections else None
+    header_txt = " ".join(p.text.strip() for p in sec0.header.paragraphs if p.text.strip()) if sec0 else ""
+    footer_txt = " ".join(p.text.strip() for p in sec0.footer.paragraphs if p.text.strip()) if sec0 else ""
+    if header_txt:
+        lines.append(f"[Header] {header_txt}")
+    if footer_txt:
+        lines.append(f"[Footer] {footer_txt}")
+    summary = {
+        "paragraphs": len(doc.paragraphs),
+        "tables": len(doc.tables),
+        "header": header_txt,
+        "footer": footer_txt,
+        "orientation": "landscape" if (sec0 and sec0.page_width > sec0.page_height) else "portrait",
+    }
+    return summary, lines
+
+
 def edit_word(
     path: str,
     *,
     operations: list[dict[str, Any]],
     output_path: str | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Modify an existing Word (.docx) document (replace text, append sections/tables, delete paragraphs)."""
+    """Modify an existing Word (.docx) document with run-preserving replace, layout/style controls,
+    copy-by-default safety, dry-run diff preview, and universal reopen verification.
+    """
     try:
         from docx import Document
+        from docx.enum.section import WD_ORIENT
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Cm, Pt, RGBColor
     except ImportError as exc:
         raise RuntimeError("未安装 python-docx，无法编辑 Word 文档。") from exc
 
     src = resolve_input_path(path)
-    dst = resolve_output_path(output_path, ".docx") if output_path else src
+    orig_sha = _sha256_file(src)
+    dst = safe_copy_output_path(
+        src,
+        output_path,
+        ".docx",
+        overwrite=overwrite,
+        create_parent=not dry_run,
+    )
     font_name = _default_cjk_font_name()
     doc = Document(str(src))
+    before_summary, before_lines = _snapshot_docx_lines(doc)
+    changes: list[dict[str, Any]] = []
     applied = 0
 
     for op in operations or []:
         if not isinstance(op, dict):
             continue
         kind = str(op.get("op") or op.get("operation") or op.get("type") or "").strip().lower()
+
         if kind == "replace_text":
             old = str(op.get("old_text") or op.get("old") or "")
             new = str(op.get("new_text") or op.get("new") or "")
             if not old:
                 continue
+            hits = 0
             for p in doc.paragraphs:
                 if old in p.text:
-                    p.text = p.text.replace(old, new)
-                    applied += 1
+                    hits += _replace_text_in_paragraph_preserve_runs(p, old, new)
             for tbl in doc.tables:
                 for row in tbl.rows:
                     for cell in row.cells:
                         for p in cell.paragraphs:
                             if old in p.text:
-                                p.text = p.text.replace(old, new)
-                                applied += 1
+                                hits += _replace_text_in_paragraph_preserve_runs(p, old, new)
+            for sec in doc.sections:
+                for p in sec.header.paragraphs:
+                    if old in p.text:
+                        hits += _replace_text_in_paragraph_preserve_runs(p, old, new)
+                for p in sec.footer.paragraphs:
+                    if old in p.text:
+                        hits += _replace_text_in_paragraph_preserve_runs(p, old, new)
+            if hits:
+                applied += hits
+                changes.append({"op": "replace_text", "old_text": old, "new_text": new, "replacements": hits})
+
         elif kind == "append_heading":
             txt = str(op.get("text") or op.get("heading") or "").strip()
             if txt:
@@ -640,18 +715,27 @@ def edit_word(
                 lvl = max(1, min(6, int(op.get("level") or 1)))
                 _set_run_font(r, font_name, size_pt=15.0 if lvl == 1 else 12.5, bold=True, rgb=(30, 58, 95))
                 applied += 1
+                changes.append({"op": "append_heading", "level": lvl, "text": txt})
+
         elif kind == "append_paragraph":
             txt = str(op.get("text") or "").strip()
             if txt:
                 p = doc.add_paragraph()
                 _add_formatted_runs(p, txt, font_name)
                 applied += 1
+                changes.append({"op": "append_paragraph", "text": txt[:120]})
+
         elif kind == "append_bullets":
+            added = 0
             for item in op.get("items") or []:
                 if str(item).strip():
                     p = doc.add_paragraph(style="List Bullet")
                     _add_formatted_runs(p, str(item).strip(), font_name, size_pt=10.0)
                     applied += 1
+                    added += 1
+            if added:
+                changes.append({"op": "append_bullets", "count": added})
+
         elif kind == "append_table":
             headers = [str(h) for h in (op.get("headers") or [])]
             rows = [[str(c) for c in row] for row in (op.get("rows") or [])]
@@ -668,17 +752,201 @@ def edit_word(
                         table.cell(off + ri, ci).text = row[ci] if ci < len(row) else ""
                 _style_docx_table(table, font_name)
                 applied += 1
+                changes.append({"op": "append_table", "rows": len(rows), "cols": cols})
+
         elif kind == "delete_paragraph":
             needle = str(op.get("match") or op.get("text") or "").strip()
             if needle:
+                removed = 0
                 for p in list(doc.paragraphs):
                     if needle in p.text:
                         p._element.getparent().remove(p._element)
                         applied += 1
+                        removed += 1
+                if removed:
+                    changes.append({"op": "delete_paragraph", "match": needle, "removed": removed})
 
-    dst = _publish_checked(dst, doc.save, Document, copy_only=not output_path)
+        elif kind == "page_setup":
+            margins = op.get("margins_cm") if isinstance(op.get("margins_cm"), dict) else {}
+            orient = str(op.get("orientation") or "").strip().lower()
+            for sec in doc.sections:
+                if orient == "landscape":
+                    sec.orientation = WD_ORIENT.LANDSCAPE
+                    if sec.page_width < sec.page_height:
+                        sec.page_width, sec.page_height = sec.page_height, sec.page_width
+                elif orient == "portrait":
+                    sec.orientation = WD_ORIENT.PORTRAIT
+                    if sec.page_width > sec.page_height:
+                        sec.page_width, sec.page_height = sec.page_height, sec.page_width
+                if margins.get("top") is not None:
+                    sec.top_margin = Cm(float(margins["top"]))
+                if margins.get("bottom") is not None:
+                    sec.bottom_margin = Cm(float(margins["bottom"]))
+                if margins.get("left") is not None:
+                    sec.left_margin = Cm(float(margins["left"]))
+                if margins.get("right") is not None:
+                    sec.right_margin = Cm(float(margins["right"]))
+            applied += 1
+            changes.append({"op": "page_setup", "orientation": orient or None, "margins_cm": margins})
+
+        elif kind == "line_spacing":
+            spacing = float(op.get("value") if op.get("value") is not None else (op.get("line_spacing") or 1.25))
+            doc.styles["Normal"].paragraph_format.line_spacing = spacing
+            for p in doc.paragraphs:
+                p.paragraph_format.line_spacing = spacing
+            applied += 1
+            changes.append({"op": "line_spacing", "value": spacing})
+
+        elif kind == "paragraph_spacing":
+            before_pt = op.get("space_before_pt") if op.get("space_before_pt") is not None else op.get("before_pt")
+            after_pt = op.get("space_after_pt") if op.get("space_after_pt") is not None else op.get("after_pt")
+            for p in doc.paragraphs:
+                if before_pt is not None:
+                    p.paragraph_format.space_before = Pt(float(before_pt))
+                if after_pt is not None:
+                    p.paragraph_format.space_after = Pt(float(after_pt))
+            applied += 1
+            changes.append({"op": "paragraph_spacing", "space_before_pt": before_pt, "space_after_pt": after_pt})
+
+        elif kind == "header_text":
+            txt = str(op.get("text") or "")
+            align_map = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT}
+            align = align_map.get(str(op.get("alignment") or "right").lower(), WD_ALIGN_PARAGRAPH.RIGHT)
+            for sec in doc.sections:
+                sec.header.is_linked_to_previous = False
+                hp = sec.header.paragraphs[0] if sec.header.paragraphs else sec.header.add_paragraph()
+                hp.text = ""
+                hp.alignment = align
+                hr = hp.add_run(txt)
+                _set_run_font(hr, font_name, size_pt=9.0, rgb=(100, 116, 139))
+            applied += 1
+            changes.append({"op": "header_text", "text": txt})
+
+        elif kind == "footer_text":
+            txt = str(op.get("text") or "")
+            align_map = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT}
+            align = align_map.get(str(op.get("alignment") or "center").lower(), WD_ALIGN_PARAGRAPH.CENTER)
+            for sec in doc.sections:
+                sec.footer.is_linked_to_previous = False
+                fp = sec.footer.paragraphs[0] if sec.footer.paragraphs else sec.footer.add_paragraph()
+                fp.text = ""
+                fp.alignment = align
+                fr = fp.add_run(txt)
+                _set_run_font(fr, font_name, size_pt=9.0, rgb=(100, 116, 139))
+            applied += 1
+            changes.append({"op": "footer_text", "text": txt})
+
+        elif kind == "insert_at":
+            idx = max(0, int(op.get("index") or 0))
+            elem_kind = str(op.get("kind") or op.get("element") or "paragraph").strip().lower()
+            ref_p = doc.paragraphs[idx] if idx < len(doc.paragraphs) else None
+            if elem_kind == "heading":
+                txt = str(op.get("text") or op.get("heading") or "").strip()
+                lvl = max(1, min(6, int(op.get("level") or 2)))
+                p = ref_p.insert_paragraph_before() if ref_p is not None else doc.add_paragraph()
+                r = p.add_run(txt)
+                _set_run_font(r, font_name, size_pt=15.0 if lvl == 1 else 12.5, bold=True, rgb=(30, 58, 95))
+                changes.append({"op": "insert_at", "kind": "heading", "index": idx, "text": txt})
+                applied += 1
+            elif elem_kind == "table":
+                headers = [str(h) for h in (op.get("headers") or [])]
+                rows = [[str(c) for c in row] for row in (op.get("rows") or [])]
+                cols = max(len(headers), max((len(r) for r in rows), default=0))
+                if cols > 0:
+                    table = doc.add_table(rows=(1 if headers else 0) + len(rows), cols=cols)
+                    off = 0
+                    if headers:
+                        for ci, h_text in enumerate(headers):
+                            table.cell(0, ci).text = h_text
+                        off = 1
+                    for ri, row in enumerate(rows):
+                        for ci in range(cols):
+                            table.cell(off + ri, ci).text = row[ci] if ci < len(row) else ""
+                    _style_docx_table(table, font_name)
+                    if ref_p is not None:
+                        ref_p._p.addprevious(table._tbl)
+                    changes.append({"op": "insert_at", "kind": "table", "index": idx, "rows": len(rows), "cols": cols})
+                    applied += 1
+            else:
+                txt = str(op.get("text") or "").strip()
+                p = ref_p.insert_paragraph_before() if ref_p is not None else doc.add_paragraph()
+                _add_formatted_runs(p, txt, font_name)
+                changes.append({"op": "insert_at", "kind": "paragraph", "index": idx, "text": txt[:120]})
+                applied += 1
+
+        elif kind == "insert_image":
+            img_raw = str(op.get("image_path") or op.get("path") or "").strip()
+            img_p = resolve_input_path(img_raw)
+            width_cm = float(op.get("width_cm") or 12.0)
+            idx_opt = op.get("index")
+            if idx_opt is not None and 0 <= int(idx_opt) < len(doc.paragraphs):
+                p = doc.paragraphs[int(idx_opt)].insert_paragraph_before()
+            else:
+                p = doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.add_run().add_picture(str(img_p), width=Cm(width_cm))
+            applied += 1
+            changes.append({"op": "insert_image", "image_path": str(img_p), "width_cm": width_cm})
+
+        elif kind == "style_preset":
+            preset = str(op.get("preset") or op.get("style_preset") or "clean_report").strip().lower()
+            presets = {
+                "clean_report": {"margin_cm": 2.2, "line_spacing": 1.25, "size_pt": 10.5, "space_after_pt": 6.0, "indent_cm": 0.0, "font": font_name},
+                "academic": {"margin_cm": 2.54, "line_spacing": 1.5, "size_pt": 12.0, "space_after_pt": 4.0, "indent_cm": 0.75, "font": "SimSun" if os.name == "nt" else font_name},
+                "compact": {"margin_cm": 1.5, "line_spacing": 1.08, "size_pt": 9.5, "space_after_pt": 3.0, "indent_cm": 0.0, "font": font_name},
+            }
+            if preset not in presets:
+                raise ValueError(f"不支持的排版预设：{preset}（支持 clean_report / academic / compact）")
+            cfg = presets[preset]
+            for sec in doc.sections:
+                sec.top_margin = Cm(cfg["margin_cm"])
+                sec.bottom_margin = Cm(cfg["margin_cm"])
+                sec.left_margin = Cm(cfg["margin_cm"])
+                sec.right_margin = Cm(cfg["margin_cm"])
+            normal = doc.styles["Normal"]
+            normal.font.name = cfg["font"]
+            normal.font.size = Pt(cfg["size_pt"])
+            normal.font.color.rgb = RGBColor(30, 41, 59)
+            normal.paragraph_format.line_spacing = cfg["line_spacing"]
+            normal.paragraph_format.space_after = Pt(cfg["space_after_pt"])
+            for p in doc.paragraphs:
+                p.paragraph_format.line_spacing = cfg["line_spacing"]
+                p.paragraph_format.space_after = Pt(cfg["space_after_pt"])
+                if cfg["indent_cm"] > 0 and p.text.strip():
+                    p.paragraph_format.first_line_indent = Cm(cfg["indent_cm"])
+            applied += 1
+            changes.append({"op": "style_preset", "preset": preset})
+
+    after_summary, after_lines = _snapshot_docx_lines(doc)
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "format": ".docx",
+            "source_path": str(src),
+            "planned_output_path": str(dst),
+            "original_preserved": not overwrite or dst != src,
+            "original_sha256": orig_sha,
+            "applied_operations": applied,
+            "before_summary": before_summary,
+            "after_summary": after_summary,
+            "changes": changes,
+            "unified_diff": _build_unified_diff(before_lines, after_lines, fromfile=src.name, tofile=dst.name),
+        }
+
+    reopen = _publish_verified(dst, lambda s: doc.save(str(s)))
     size = dst.stat().st_size
-    return {"path": str(dst), "size": size, "size_human": _fmt_size(size), "applied_operations": applied}
+    return {
+        "path": str(dst),
+        "source_path": str(src),
+        "size": size,
+        "size_human": _fmt_size(size),
+        "applied_operations": applied,
+        "changes": changes,
+        "original_preserved": dst != src,
+        "original_sha256": orig_sha,
+        "reopen_verified": reopen["verified"],
+    }
 
 
 # ─── 2. Excel (.xlsx) Creation & Editing ──────────────────────────────────────
@@ -698,8 +966,10 @@ def create_excel(
     headers: list[str] | None = None,
     rows: list[list[Any]] | None = None,
     append_to_existing: bool = False,
+    overwrite: bool = False,
+    expected_rows: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Create or update a styled Excel (.xlsx) workbook with auto-widths, headers, borders, and formulas."""
+    """Create or update a styled Excel (.xlsx) workbook with auto-widths, headers, borders, charts, and formula verification."""
     try:
         from openpyxl import Workbook, load_workbook
         from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -708,10 +978,12 @@ def create_excel(
         raise RuntimeError("未安装 openpyxl，无法生成 Excel 表格。") from exc
 
     font_name = _default_cjk_font_name()
-    target = resolve_output_path(path, ".xlsx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "workbook"))
-    if append_to_existing and target.is_file():
+    raw_target = resolve_output_path(path, ".xlsx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "workbook"))
+    if append_to_existing and raw_target.is_file():
+        target = raw_target
         wb = load_workbook(str(target))
     else:
+        target = safe_copy_output_path(None, raw_target, ".xlsx", overwrite=overwrite)
         wb = Workbook()
         # Remove initial default sheet once we add ours
         if sheets:
@@ -819,35 +1091,33 @@ def create_excel(
 
         chart_spec = sh.get("chart")
         if chart_spec:
-            from openpyxl.chart import BarChart, LineChart, Reference
             if not isinstance(chart_spec, dict) or not header_row_idx or not sh_rows:
                 raise ValueError("图表需要列名和数据行")
-            chart_type = {"bar": BarChart, "line": LineChart}.get(chart_spec.get("type", "bar"))
-            category = chart_spec.get("category", 1)
-            values = chart_spec.get("values", [2])
-            if (not chart_type or not isinstance(values, list) or not values or len(values) > 32
-                    or any(type(c) is not int or not 1 <= c <= len(sh_headers) for c in [category, *values])
-                    or category in values or len(set(values)) != len(values)):
-                raise ValueError("图表类型或数据列无效，列号从 1 开始")
-            chart = chart_type()
-            chart.title = str(chart_spec.get("title") or sh_title or safe_name)
-            for column in values:
-                chart.add_data(Reference(ws, min_col=column, min_row=header_row_idx,
-                                         max_row=cur_row - 1), titles_from_data=True)
-            chart.set_categories(Reference(ws, min_col=category, min_row=header_row_idx + 1,
-                                           max_row=cur_row - 1))
-            ws.add_chart(chart, "A" + str(cur_row + 1))
+            chart = _build_openpyxl_chart(
+                ws,
+                chart_spec,
+                header_row_idx=header_row_idx,
+                data_start_row=header_row_idx + 1,
+                data_end_row=cur_row - 1,
+                num_headers=len(sh_headers),
+                default_title=sh_title or safe_name,
+            )
+            ws.add_chart(chart, str(chart_spec.get("position") or f"A{cur_row + 1}"))
 
-    def verify_book(path):
-        check = load_workbook(path, read_only=True, data_only=False)
-        try:
-            for name in created_names:
-                if check[name].max_row != wb[name].max_row:
-                    raise ValueError("Excel 导出行数不一致")
-        finally:
-            check.close()
+    expected_map = {name: int(wb[name].max_row or 0) for name in created_names}
+    if expected_rows:
+        expected_map.update(expected_rows)
 
-    _publish_checked(target, wb.save, verify_book)
+    audit_holder: dict[str, Any] = {}
+
+    def verify_book(staged_path: Path) -> None:
+        audit = validate_and_evaluate_workbook(staged_path, expected_rows=expected_map)
+        audit_holder["audit"] = audit
+        if audit["row_count_mismatches"]:
+            raise ValueError("Excel 导出行数不一致：" + "; ".join(m["message"] for m in audit["row_count_mismatches"]))
+
+    reopen = _publish_verified(target, lambda s: wb.save(str(s)), extra_verify=verify_book)
+    audit = audit_holder["audit"]
     size = target.stat().st_size
     return {
         "path": str(target),
@@ -855,6 +1125,10 @@ def create_excel(
         "size_human": _fmt_size(size),
         "sheets": created_names,
         "total_rows": total_rows,
+        "original_preserved": True,
+        "reopen_verified": reopen["verified"],
+        "verification": audit,
+        "formula_audit": audit,
     }
 
 
@@ -874,6 +1148,7 @@ def create_ppt(
     subtitle: str = "",
     slides: list[dict[str, Any]] | None = None,
     theme: str = "modern_blue",
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Create a widescreen 16:9 PowerPoint (.pptx) presentation with cover, bullets, tables, and notes."""
     try:
@@ -887,7 +1162,8 @@ def create_ppt(
 
     font_name = _default_cjk_font_name()
     pal = _PPT_THEMES.get(str(theme or "modern_blue").lower(), _PPT_THEMES["modern_blue"])
-    target = resolve_output_path(path, ".pptx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "presentation"))
+    raw_target = resolve_output_path(path, ".pptx", fallback_stem=(re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or "presentation"))
+    target = safe_copy_output_path(None, raw_target, ".pptx", overwrite=overwrite)
 
     prs = Presentation()
     prs.slide_width = Inches(13.333)
@@ -1065,13 +1341,15 @@ def create_ppt(
         if spec.get("notes"):
             sl.notes_slide.notes_text_frame.text = str(spec["notes"])
 
-    prs.save(str(target))
+    reopen = _publish_verified(target, lambda s: prs.save(str(s)))
     size = target.stat().st_size
     return {
         "path": str(target),
         "size": size,
         "size_human": _fmt_size(size),
         "slides": len(prs.slides),
+        "original_preserved": True,
+        "reopen_verified": reopen["verified"],
     }
 
 
@@ -1357,6 +1635,7 @@ def create_pdf(
     sections: list[dict[str, Any]] | None = None,
     source_docx: str = "",
     page_size: str = "A4",
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Create a polished PDF from Markdown/sections/HTML, or convert an existing .docx to PDF."""
     try:
@@ -1365,7 +1644,8 @@ def create_pdf(
         raise RuntimeError("未安装 pymupdf，无法生成 PDF。") from exc
 
     stem = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title)[:40] or (Path(source_docx).stem if source_docx else "document")
-    target = resolve_output_path(path, ".pdf", fallback_stem=stem)
+    raw_target = resolve_output_path(path, ".pdf", fallback_stem=stem)
+    target = safe_copy_output_path(None, raw_target, ".pdf", overwrite=overwrite)
 
     if source_docx:
         src = resolve_input_path(source_docx)
@@ -1379,8 +1659,8 @@ def create_pdf(
             body_html = _blocks_to_html(doc_blocks, title=title or doc_title, subtitle=subtitle)
             _render_html_to_pdf_pymupdf(body_html, target, page_size=page_size)
             engine = "pymupdf-story"
-        with pymupdf.open(str(target)) as doc:
-            pages = len(doc)
+        reopen = _verify_reopen(target)
+        pages = reopen["pages"]
         size = target.stat().st_size
         return {
             "path": str(target),
@@ -1389,6 +1669,8 @@ def create_pdf(
             "pages": pages,
             "engine": engine,
             "source_docx": str(src),
+            "original_preserved": True,
+            "reopen_verified": reopen["verified"],
         }
 
     if html:
@@ -1402,6 +1684,7 @@ def create_pdf(
         body_html = _blocks_to_html(blocks, title=title, subtitle=subtitle)
 
     pages = _render_html_to_pdf_pymupdf(body_html, target, page_size=page_size)
+    reopen = _verify_reopen(target)
     size = target.stat().st_size
     return {
         "path": str(target),
@@ -1409,6 +1692,8 @@ def create_pdf(
         "size_human": _fmt_size(size),
         "pages": pages,
         "engine": "pymupdf-story",
+        "original_preserved": True,
+        "reopen_verified": reopen["verified"],
     }
 
 
@@ -1421,6 +1706,8 @@ def edit_pdf(
     output_path: str | None = None,
     input_paths: list[str] | None = None,
     pages: str | list[int] | None = None,
+    ranges: list[str] | None = None,
+    chunk_size: int | None = None,
     text: str = "",
     new_text: str = "",
     angle: int = 90,
@@ -1430,8 +1717,10 @@ def edit_pdf(
     color: str = "#1E293B",
     page: int | None = None,
     metadata: dict[str, str] | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Edit PDFs: merge, split/extract_pages, delete_pages, rotate_pages, watermark, add_text, replace_text/redact, set_metadata, compress, extract_images."""
+    """Edit PDFs with strict copy-by-default, multi-file split (ranges / chunk_size), dry-run preview, and reopen verification."""
     try:
         import pymupdf
     except ImportError as exc:
@@ -1443,21 +1732,22 @@ def edit_pdf(
 
     font_file = _find_cjk_font_file()
 
-    def _save_safe(doc, dst: Path) -> Path:
+    def _save_safe(doc, dst_path: Path) -> tuple[Path, dict[str, Any]]:
         pages_expected = len(doc)
 
-        def save(path):
+        def save(staged: Path) -> None:
             try:
-                doc.save(path, garbage=4, deflate=True)
+                doc.save(str(staged), garbage=4, deflate=True)
             finally:
                 doc.close()
 
-        def verify(path):
-            with pymupdf.open(path) as check:
+        def verify(staged: Path) -> None:
+            with pymupdf.open(str(staged)) as check:
                 if len(check) != pages_expected:
                     raise ValueError("PDF 导出页数不一致")
 
-        return _publish_checked(dst, save, verify, copy_only=not output_path)
+        reopen = _publish_verified(dst_path, save, extra_verify=verify)
+        return dst_path, reopen
 
     if op == "merge":
         sources: list[Path] = []
@@ -1469,23 +1759,76 @@ def edit_pdf(
                 sources.append(p)
         if len(sources) < 2:
             raise ValueError("合并 PDF 至少需要 2 个输入文件 (input_paths)")
-        dst = resolve_output_path(output_path, ".pdf", fallback_stem="merged")
+        orig_sha = _sha256_file(sources[0])
+        raw_dst = _resolve_merge_dst = resolve_output_path(output_path, ".pdf", fallback_stem="merged") if not dry_run else safe_copy_output_path(
+            sources[0], output_path or str(sources[0].parent / "merged.pdf"), ".pdf", overwrite=overwrite, create_parent=False
+        )
+        dst = raw_dst if dry_run else safe_copy_output_path(sources[0], raw_dst, ".pdf", overwrite=overwrite)
+        per_file_pages: list[dict[str, Any]] = []
+        total_pages = 0
+        for src_p in sources:
+            with pymupdf.open(str(src_p)) as part:
+                cnt = len(part)
+                per_file_pages.append({"file": src_p.name, "pages": cnt})
+                total_pages += cnt
+        if dry_run:
+            before_lines = [f"{item['file']}: {item['pages']} pages" for item in per_file_pages]
+            after_lines = [f"{dst.name}: {total_pages} pages (merged from {len(sources)} files)"]
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": "merge",
+                "source_path": str(sources[0]),
+                "planned_output_path": str(dst),
+                "original_preserved": True,
+                "original_sha256": orig_sha,
+                "before_summary": {"files": per_file_pages, "total_pages": total_pages},
+                "after_summary": {"merged_files": len(sources), "pages": total_pages},
+                "changes": [{"op": "merge", "input_files": [str(s) for s in sources], "total_pages": total_pages}],
+                "unified_diff": _build_unified_diff(before_lines, after_lines, fromfile="inputs", tofile=dst.name),
+            }
         out = pymupdf.open()
         for src_p in sources:
             with pymupdf.open(str(src_p)) as part:
                 out.insert_pdf(part)
-        total_pages = len(out)
-        dst = _save_safe(out, dst)
+        dst, reopen = _save_safe(out, dst)
         size = dst.stat().st_size
-        return {"operation": "merge", "path": str(dst), "pages": total_pages, "merged_files": len(sources), "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": "merge",
+            "path": str(dst),
+            "pages": total_pages,
+            "merged_files": len(sources),
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst not in sources,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     src = resolve_input_path(path or "")
+    orig_sha = _sha256_file(src)
+
     if op == "extract_images":
         out_dir = Path(os.path.expandvars(output_path)).expanduser().resolve() if output_path else (src.parent / f"{src.stem}_images")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        extracted: list[str] = []
         with pymupdf.open(str(src)) as doc:
             target_indices = _parse_page_spec(pages, len(doc))
+            if dry_run:
+                img_total = sum(len(doc[p_idx].get_images(full=True)) for p_idx in target_indices)
+                return {
+                    "dry_run": True,
+                    "format": ".pdf",
+                    "operation": op,
+                    "source_path": str(src),
+                    "planned_output_path": str(out_dir),
+                    "original_preserved": True,
+                    "original_sha256": orig_sha,
+                    "before_summary": {"pages": len(doc)},
+                    "after_summary": {"images_to_extract": img_total, "output_dir": str(out_dir)},
+                    "changes": [{"op": "extract_images", "pages": [i + 1 for i in target_indices], "count": img_total}],
+                    "unified_diff": _build_unified_diff([f"pages={len(doc)}"], [f"extract {img_total} image(s) -> {out_dir.name}"], fromfile=src.name, tofile=out_dir.name),
+                }
+            out_dir.mkdir(parents=True, exist_ok=True)
+            extracted: list[str] = []
             for p_idx in target_indices:
                 for img_i, img in enumerate(doc[p_idx].get_images(full=True), 1):
                     xref = img[0]
@@ -1494,52 +1837,269 @@ def edit_pdf(
                     fname = out_dir / f"page{p_idx + 1}_img{img_i}.{ext}"
                     fname.write_bytes(base["image"])
                     extracted.append(str(fname))
-        return {"operation": "extract_images", "output_dir": str(out_dir), "count": len(extracted), "files": extracted[:50]}
+        return {
+            "operation": "extract_images",
+            "output_dir": str(out_dir),
+            "count": len(extracted),
+            "files": extracted[:50],
+            "original_preserved": True,
+            "original_sha256": orig_sha,
+        }
 
-    dst = resolve_output_path(output_path, ".pdf") if output_path else src
+    dst = safe_copy_output_path(
+        src,
+        output_path,
+        ".pdf",
+        overwrite=overwrite,
+        create_parent=not dry_run,
+    )
     doc = pymupdf.open(str(src))
+    orig_pages = len(doc)
 
     if op in {"split", "extract_pages"}:
-        indices = _parse_page_spec(pages, len(doc))
+        # Multi-file split when ranges or chunk_size is provided
+        if ranges or (chunk_size is not None and int(chunk_size) > 0):
+            groups: list[tuple[str, list[int]]] = []
+            if ranges:
+                for r_spec in ranges:
+                    idxs = _parse_page_spec(str(r_spec), orig_pages)
+                    if not idxs:
+                        doc.close()
+                        raise ValueError(f"拆分范围无效：{r_spec}")
+                    groups.append((str(r_spec).strip(), idxs))
+            else:
+                cs = max(1, int(chunk_size or 1))
+                for start_i in range(0, orig_pages, cs):
+                    end_i = min(orig_pages, start_i + cs)
+                    idxs = list(range(start_i, end_i))
+                    label = f"{start_i + 1}" if len(idxs) == 1 else f"{start_i + 1}-{end_i}"
+                    groups.append((label, idxs))
+
+            if output_path:
+                out_p = Path(os.path.expandvars(output_path)).expanduser().resolve()
+                if out_p.suffix.lower() == ".pdf":
+                    out_dir, base_stem = out_p.parent, out_p.stem
+                else:
+                    out_dir, base_stem = out_p, src.stem
+            else:
+                out_dir, base_stem = src.parent, src.stem
+
+            planned: list[dict[str, Any]] = []
+            for part_no, (label, idxs) in enumerate(groups, 1):
+                safe_label = re.sub(r"[^\w-]+", "_", label)
+                cand = safe_copy_output_path(
+                    src,
+                    out_dir / f"{base_stem}_part{part_no}_p{safe_label}.pdf",
+                    ".pdf",
+                    overwrite=overwrite,
+                    create_parent=not dry_run,
+                )
+                planned.append({"path": str(cand), "page_range": label, "pages": len(idxs), "indices": idxs})
+
+            if dry_run:
+                doc.close()
+                before_lines = [f"{src.name}: {orig_pages} pages"]
+                after_lines = [f"{Path(it['path']).name}: pages {it['page_range']} ({it['pages']}p)" for it in planned]
+                return {
+                    "dry_run": True,
+                    "format": ".pdf",
+                    "operation": op,
+                    "source_path": str(src),
+                    "planned_output_path": planned[0]["path"],
+                    "planned_output_files": [{k: v for k, v in it.items() if k != "indices"} for it in planned],
+                    "original_preserved": True,
+                    "original_sha256": orig_sha,
+                    "before_summary": {"pages": orig_pages},
+                    "after_summary": {"split_count": len(planned), "total_pages": sum(it["pages"] for it in planned)},
+                    "changes": [{"op": "split", "parts": [{k: v for k, v in it.items() if k != "indices"} for it in planned]}],
+                    "unified_diff": _build_unified_diff(before_lines, after_lines, fromfile=src.name, tofile="split_parts"),
+                }
+
+            output_files: list[dict[str, Any]] = []
+            try:
+                for it in planned:
+                    part_doc = pymupdf.open()
+                    for p_idx in it["indices"]:
+                        part_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+                    part_path, reopen = _save_safe(part_doc, Path(it["path"]))
+                    sz = part_path.stat().st_size
+                    output_files.append({
+                        "path": str(part_path),
+                        "page_range": it["page_range"],
+                        "pages": reopen["pages"],
+                        "size": sz,
+                        "size_human": _fmt_size(sz),
+                        "reopen_verified": reopen["verified"],
+                    })
+            finally:
+                doc.close()
+
+            return {
+                "operation": op,
+                "path": output_files[0]["path"],
+                "output_files": output_files,
+                "split_count": len(output_files),
+                "pages": sum(f["pages"] for f in output_files),
+                "size": sum(f["size"] for f in output_files),
+                "size_human": _fmt_size(sum(f["size"] for f in output_files)),
+                "original_preserved": True,
+                "original_sha256": orig_sha,
+                "reopen_verified": all(f["reopen_verified"] for f in output_files),
+            }
+
+        indices = _parse_page_spec(pages, orig_pages)
         if not indices:
             doc.close()
             raise ValueError(f"页码范围无效：{pages}")
+        single_dst = safe_copy_output_path(
+            src,
+            output_path or (src.parent / f"{src.stem}_pages.pdf"),
+            ".pdf",
+            overwrite=overwrite,
+            create_parent=not dry_run,
+        )
+        if dry_run:
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(single_dst),
+                "original_preserved": not overwrite or single_dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages},
+                "after_summary": {"pages": len(indices), "selected_pages": [i + 1 for i in indices]},
+                "changes": [{"op": op, "selected_pages": [i + 1 for i in indices]}],
+                "unified_diff": _build_unified_diff(
+                    [f"pages=1..{orig_pages}"],
+                    [f"extracted_pages={[i + 1 for i in indices]}"],
+                    fromfile=src.name,
+                    tofile=single_dst.name,
+                ),
+            }
         out = pymupdf.open()
         for p_idx in indices:
             out.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
         doc.close()
-        dst = resolve_output_path(output_path, ".pdf", fallback_stem=f"{src.stem}_pages")
         total_pages = len(out)
-        dst = _save_safe(out, dst)
-        size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        single_dst, reopen = _save_safe(out, single_dst)
+        size = single_dst.stat().st_size
+        return {
+            "operation": op,
+            "path": str(single_dst),
+            "output_files": [{
+                "path": str(single_dst),
+                "page_range": str(pages or "all"),
+                "pages": total_pages,
+                "size": size,
+                "size_human": _fmt_size(size),
+                "reopen_verified": reopen["verified"],
+            }],
+            "split_count": 1,
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": single_dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "delete_pages":
-        to_del = sorted(_parse_page_spec(pages, len(doc)), reverse=True)
-        if not to_del or len(to_del) >= len(doc):
+        to_del = sorted(_parse_page_spec(pages, orig_pages), reverse=True)
+        if not to_del or len(to_del) >= orig_pages:
             doc.close()
             raise ValueError("删除页码无效，或不能删除全部页面。")
+        if dry_run:
+            doc.close()
+            del_1b = sorted(i + 1 for i in to_del)
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages},
+                "after_summary": {"pages": orig_pages - len(to_del), "deleted_pages": del_1b},
+                "changes": [{"op": "delete_pages", "deleted_pages": del_1b}],
+                "unified_diff": _build_unified_diff([f"pages={orig_pages}"], [f"pages={orig_pages - len(to_del)} (deleted {del_1b})"], fromfile=src.name, tofile=dst.name),
+            }
         for p_idx in to_del:
             doc.delete_page(p_idx)
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "deleted_count": len(to_del), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "deleted_count": len(to_del),
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "rotate_pages":
-        indices = _parse_page_spec(pages, len(doc))
+        indices = _parse_page_spec(pages, orig_pages)
         rot = int(angle or 90) % 360
+        if dry_run:
+            rotations_before = [f"p.{i + 1}: {doc[i].rotation}deg" for i in indices]
+            rotations_after = [f"p.{i + 1}: {(doc[i].rotation + rot) % 360}deg" for i in indices]
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages, "rotations": rotations_before},
+                "after_summary": {"pages": orig_pages, "rotations": rotations_after},
+                "changes": [{"op": "rotate_pages", "pages": [i + 1 for i in indices], "angle": rot}],
+                "unified_diff": _build_unified_diff(rotations_before, rotations_after, fromfile=src.name, tofile=dst.name),
+            }
         for p_idx in indices:
             pg = doc[p_idx]
             pg.set_rotation((pg.rotation + rot) % 360)
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "rotated_pages": len(indices), "angle": rot, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "rotated_pages": len(indices),
+            "angle": rot,
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "watermark":
         wm_text = str(text or "CONFIDENTIAL").strip()
-        indices = _parse_page_spec(pages, len(doc))
+        indices = _parse_page_spec(pages, orig_pages)
+        if dry_run:
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages, "watermark": None},
+                "after_summary": {"pages": orig_pages, "watermark": wm_text, "affected_pages": len(indices)},
+                "changes": [{"op": "watermark", "text": wm_text, "pages": [i + 1 for i in indices]}],
+                "unified_diff": _build_unified_diff([f"pages={orig_pages}", "watermark=none"], [f"pages={orig_pages}", f"watermark={wm_text} on {len(indices)} page(s)"], fromfile=src.name, tofile=dst.name),
+            }
         rgb = _hex_to_rgb01(color, default=(0.55, 0.58, 0.65))
         wm_size = max(12.0, float(font_size or 42.0))
         font_kw: dict[str, Any] = {"fontname": "cjk_wm", "fontfile": str(font_file)} if font_file else {"fontname": "china-s"}
@@ -1558,32 +2118,99 @@ def edit_pdf(
                 **font_kw,
             )
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "watermark": wm_text, "affected_pages": len(indices), "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "watermark": wm_text,
+            "affected_pages": len(indices),
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "add_text":
         ins_text = str(text or "").strip()
         if not ins_text:
             doc.close()
             raise ValueError("add_text 需要提供 text 内容")
-        p_idx = max(0, min(len(doc) - 1, (int(page) - 1) if page else 0))
+        p_idx = max(0, min(orig_pages - 1, (int(page) - 1) if page else 0))
+        if dry_run:
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages},
+                "after_summary": {"pages": orig_pages, "added_text_page": p_idx + 1, "text": ins_text},
+                "changes": [{"op": "add_text", "page": p_idx + 1, "text": ins_text}],
+                "unified_diff": _build_unified_diff([f"p.{p_idx + 1}: (original)"], [f"p.{p_idx + 1}: + {ins_text}"], fromfile=src.name, tofile=dst.name),
+            }
         rgb = _hex_to_rgb01(color, default=(0.1, 0.1, 0.1))
         font_kw = {"fontname": "cjk_ins", "fontfile": str(font_file)} if font_file else {"fontname": "china-s"}
         pg = doc[p_idx]
         rect = pymupdf.Rect(float(x or 72), float(y or 72), pg.rect.width - 36, pg.rect.height - 36)
         pg.insert_textbox(rect, ins_text, fontsize=float(font_size or 12.0), color=rgb, **font_kw)
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "page": p_idx + 1, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "page": p_idx + 1,
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op in {"replace_text", "redact"}:
         needle = str(text or "").strip()
         if not needle:
             doc.close()
             raise ValueError(f"{op} 需要提供要查找的 text")
-        indices = _parse_page_spec(pages, len(doc))
+        indices = _parse_page_spec(pages, orig_pages)
+        if dry_run:
+            before_lines: list[str] = []
+            after_lines: list[str] = []
+            hits = 0
+            hit_pages: list[int] = []
+            for p_idx in indices:
+                pg = doc[p_idx]
+                rects = pg.search_for(needle)
+                if rects:
+                    hits += len(rects)
+                    hit_pages.append(p_idx + 1)
+                    pg_txt = (pg.get_text(sort=True) or "").splitlines()
+                    for ln in pg_txt:
+                        if needle in ln:
+                            before_lines.append(f"p.{p_idx + 1}: {ln}")
+                            rep_val = str(new_text) if op == "replace_text" else "[REDACTED]"
+                            after_lines.append(f"p.{p_idx + 1}: {ln.replace(needle, rep_val)}")
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages, "matches": hits},
+                "after_summary": {"pages": orig_pages, "matches_replaced": hits, "affected_pages": hit_pages},
+                "changes": [{"op": op, "old_text": needle, "new_text": new_text if op == "replace_text" else "", "matches": hits, "pages": hit_pages}],
+                "unified_diff": _build_unified_diff(before_lines, after_lines, fromfile=src.name, tofile=dst.name),
+            }
         hits = 0
         rgb = _hex_to_rgb01(color, default=(0.1, 0.1, 0.1))
         for p_idx in indices:
@@ -1602,25 +2229,78 @@ def edit_pdf(
                     expanded = pymupdf.Rect(r.x0, r.y0 - 1, max(r.x1 + 120, pg.rect.width - 36), r.y1 + 4)
                     pg.insert_textbox(expanded, str(new_text), fontsize=est_size, color=rgb, **font_kw)
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "matches": hits, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "matches": hits,
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "set_metadata":
-        meta = dict(doc.metadata or {})
+        meta_before = dict(doc.metadata or {})
+        meta_after = dict(meta_before)
         for k, v in (metadata or {}).items():
             if k in {"title", "author", "subject", "keywords", "creator", "producer"}:
-                meta[k] = str(v)
-        doc.set_metadata(meta)
+                meta_after[k] = str(v)
+        if dry_run:
+            doc.close()
+            b_lines = [f"{k}={meta_before.get(k, '')}" for k in sorted(meta_after)]
+            a_lines = [f"{k}={meta_after.get(k, '')}" for k in sorted(meta_after)]
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"metadata": meta_before},
+                "after_summary": {"metadata": meta_after},
+                "changes": [{"op": "set_metadata", "metadata": metadata or {}}],
+                "unified_diff": _build_unified_diff(b_lines, a_lines, fromfile=src.name, tofile=dst.name),
+            }
+        doc.set_metadata(meta_after)
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         size = dst.stat().st_size
-        return {"operation": op, "path": str(dst), "metadata": meta, "pages": total_pages, "size": size, "size_human": _fmt_size(size)}
+        return {
+            "operation": op,
+            "path": str(dst),
+            "metadata": meta_after,
+            "pages": total_pages,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
+        }
 
     if op == "compress":
         before = src.stat().st_size
+        if dry_run:
+            doc.close()
+            return {
+                "dry_run": True,
+                "format": ".pdf",
+                "operation": op,
+                "source_path": str(src),
+                "planned_output_path": str(dst),
+                "original_preserved": not overwrite or dst != src,
+                "original_sha256": orig_sha,
+                "before_summary": {"pages": orig_pages, "size": before, "size_human": _fmt_size(before)},
+                "after_summary": {"pages": orig_pages, "action": "deflate + garbage=4"},
+                "changes": [{"op": "compress", "pages": orig_pages}],
+                "unified_diff": _build_unified_diff([f"size={_fmt_size(before)}"], ["compressed copy (garbage=4, deflate=True)"], fromfile=src.name, tofile=dst.name),
+            }
         total_pages = len(doc)
-        dst = _save_safe(doc, dst)
+        dst, reopen = _save_safe(doc, dst)
         after = dst.stat().st_size
         return {
             "operation": op,
@@ -1630,6 +2310,9 @@ def edit_pdf(
             "after_size": _fmt_size(after),
             "size": after,
             "size_human": _fmt_size(after),
+            "original_preserved": dst != src,
+            "original_sha256": orig_sha,
+            "reopen_verified": reopen["verified"],
         }
 
     doc.close()
@@ -1653,6 +2336,8 @@ def read_office_file(
     from ccode import office as _office
 
     src = resolve_input_path(path)
+    from ccode.context_policy import remember_file
+    remember_file(src)
     info = SimpleNamespace(filename=src.name, file_path=src, size=src.stat().st_size)
     ext = _office.validate(info)
     page_idx = (int(page) - 1) if (page is not None and int(page) >= 1) else None
@@ -1707,19 +2392,23 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "header": "",
             "footer": "",
             "also_pdf": False,
+            "overwrite": False,
         },
         "required": ["path"],
     },
     {
         "tool": "office_word_edit",
         "description": (
-            "Edit an existing Word (.docx) file: replace_text, append_heading, append_paragraph, "
-            "append_bullets, append_table, or delete_paragraph. Omit output_path to save a new copy."
+            "Edit an existing Word (.docx) file with run-preserving replace_text, layout controls "
+            "(page_setup, line_spacing, paragraph_spacing, header_text, footer_text, insert_at, insert_image, style_preset), "
+            "append_heading/paragraph/bullets/table, and delete_paragraph. Copy-by-default unless overwrite=true; set dry_run=true to preview diff."
         ),
         "args": {
             "path": "~/Downloads/report.docx",
             "output_path": "",
             "operations": [{"op": "replace_text", "old_text": "旧文本", "new_text": "新文本"}],
+            "overwrite": False,
+            "dry_run": False,
         },
         "required": ["path", "operations"],
     },
@@ -1727,7 +2416,8 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
         "tool": "office_excel_create",
         "description": (
             "Create or update a styled Excel (.xlsx) workbook with multiple sheets, styled headers, "
-            "zebra rows, formulas (=SUM(...)), CJK auto-fitted column widths, freeze panes, and auto-filters. Optional sheets[].chart: {type: bar or line, category: 1, values: [2]} (1-based columns)."
+            "zebra rows, formulas (=SUM(...)) with automatic syntax/ref/cycle verification & recalculation, "
+            "CJK auto-fitted column widths, freeze panes, auto-filters, and charts (bar/line/pie/scatter/area)."
         ),
         "args": {
             "path": "~/Downloads/data.xlsx",
@@ -1735,8 +2425,40 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "headers": ["名称", "数量", "备注"],
             "rows": [],
             "sheets": [],
+            "overwrite": False,
+            "expected_rows": {},
         },
         "required": ["path"],
+    },
+    {
+        "tool": "office_excel_analyze",
+        "description": (
+            "Analyze an Excel (.xlsx) workbook: return sheet summaries, per-column numeric/null stats, "
+            "full formula syntax/reference/cycle/error audit, row counts, and recalculated formula values."
+        ),
+        "args": {
+            "path": "~/Downloads/data.xlsx",
+            "sheet": "",
+            "expected_rows": {},
+        },
+        "required": ["path"],
+    },
+    {
+        "tool": "office_excel_edit",
+        "description": (
+            "Non-destructively edit an existing Excel (.xlsx) workbook without disturbing untouched sheets: "
+            "set_cells, append_rows, add_formulas, filter_rows, add_chart (bar/line/pie/scatter/area), add_sheet, rename_sheet. "
+            "Copy-by-default with formula verification; set dry_run=true to preview changes."
+        ),
+        "args": {
+            "path": "~/Downloads/data.xlsx",
+            "output_path": "",
+            "operations": [{"op": "set_cells", "sheet": "Sheet1", "cells": {"B2": 100}}],
+            "overwrite": False,
+            "dry_run": False,
+            "expected_rows": {},
+        },
+        "required": ["path", "operations"],
     },
     {
         "tool": "office_ppt_create",
@@ -1750,8 +2472,25 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "subtitle": "核心成果与下一步规划",
             "theme": "modern_blue",
             "slides": [{"title": "概览", "bullets": ["要点一", "要点二"]}],
+            "overwrite": False,
         },
         "required": ["path", "slides"],
+    },
+    {
+        "tool": "office_ppt_edit",
+        "description": (
+            "Edit an existing PowerPoint (.pptx) presentation at slide level: add_slide, delete_slide, "
+            "duplicate_slide, reorder_slides, update_title, update_bullets, replace_text (run-preserving), "
+            "set_notes, add_table. Copy-by-default; set dry_run=true to preview diff."
+        ),
+        "args": {
+            "path": "~/Downloads/deck.pptx",
+            "output_path": "",
+            "operations": [{"op": "update_title", "slide": 1, "title": "新标题"}],
+            "overwrite": False,
+            "dry_run": False,
+        },
+        "required": ["path", "operations"],
     },
     {
         "tool": "office_pdf_create",
@@ -1768,14 +2507,16 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "sections": [],
             "source_docx": "",
             "page_size": "A4",
+            "overwrite": False,
         },
         "required": ["path"],
     },
     {
         "tool": "office_pdf_edit",
         "description": (
-            "Edit PDF files (omit output_path for a new copy): operation='merge'|'split'|'extract_pages'|'delete_pages'|'rotate_pages'|"
-            "'watermark'|'add_text'|'replace_text'|'redact'|'set_metadata'|'compress'|'extract_images'."
+            "Edit PDF files (copy-by-default unless overwrite=true; supports dry_run=true): operation='merge'|'split'|"
+            "'extract_pages'|'delete_pages'|'rotate_pages'|'watermark'|'add_text'|'replace_text'|'redact'|'set_metadata'|"
+            "'compress'|'extract_images'. For multi-file split, pass ranges=['1-2','3-5'] or chunk_size=N."
         ),
         "args": {
             "path": "~/Downloads/doc.pdf",
@@ -1783,6 +2524,8 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "output_path": "",
             "input_paths": [],
             "pages": "all",
+            "ranges": [],
+            "chunk_size": 0,
             "text": "",
             "new_text": "",
             "angle": 90,
@@ -1791,6 +2534,8 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "y": 72,
             "font_size": 14,
             "color": "#1E293B",
+            "overwrite": False,
+            "dry_run": False,
         },
         "required": ["operation"],
     },
@@ -1798,7 +2543,7 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
         "tool": "office_read",
         "description": (
             "Read and inspect any local Word (.docx), Excel (.xlsx/.xls), PowerPoint (.pptx), PDF (.pdf), "
-            "or CSV/TSV file directly by path, returning metadata, page/sheet/slide count, and extracted text/tables."
+            "CSV/TSV, Markdown (.md), or TXT file directly by path, returning metadata and extracted text/tables."
         ),
         "args": {
             "path": "~/Downloads/doc.pdf",
@@ -1806,6 +2551,86 @@ OFFICE_TOOL_DEFS: list[dict[str, Any]] = [
             "sheet": "",
         },
         "required": ["path"],
+    },
+    {
+        "tool": "office_batch_compare",
+        "description": (
+            "Batch-summarize and compare an arbitrary number of documents (no 5-file cap) across .docx, .xlsx, .pptx, "
+            ".pdf, .csv, .md, and .txt with explicit provenance citations ([file · p.3] / [sheet!row]), agreements, "
+            "numeric/content differences, missing coverage, and a Markdown comparison report."
+        ),
+        "args": {
+            "paths": ["~/Downloads/a.docx", "~/Downloads/b.pdf"],
+            "mode": "compare",
+            "focus": "",
+            "max_chars_per_doc": 8000,
+        },
+        "required": ["paths"],
+    },
+    {
+        "tool": "office_batch_ocr",
+        "description": (
+            "Run batch OCR across multiple images and/or multi-page PDFs (pages='1-3,5' or 'all'), explicitly reporting "
+            "source ('ocr'|'embedded_text'|'unavailable') and optionally exporting results with page provenance to txt/docx/pdf."
+        ),
+        "args": {
+            "paths": ["~/Downloads/scan.pdf"],
+            "pages": "all",
+            "lang": "chi_sim+eng",
+            "output_format": "json",
+            "output_path": "",
+            "overwrite": False,
+        },
+        "required": ["paths"],
+    },
+    {
+        "tool": "office_text_export",
+        "description": (
+            "Export CSV, TSV, Markdown, or TXT with explicit character encoding (utf-8, utf-8-sig, gb18030, gbk, utf-16, latin-1), "
+            "line endings (lf/crlf/cr), optional CSV delimiter conversion, copy-by-default safety, dry_run preview, and round-trip verification."
+        ),
+        "args": {
+            "path": "~/Downloads/data.csv",
+            "content": "",
+            "output_path": "",
+            "encoding": "utf-8-sig",
+            "line_ending": "lf",
+            "delimiter": "",
+            "overwrite": False,
+            "dry_run": False,
+        },
+        "required": [],
+    },
+    {
+        "tool": "office_image_edit",
+        "description": (
+            "Create or edit images (PNG/JPEG/WEBP) via Pillow: create, rotate, resize/zoom, crop, flip, annotate_text, convert. "
+            "Copy-by-default with reopen verification; set dry_run=true to preview changes."
+        ),
+        "args": {
+            "path": "",
+            "output_path": "",
+            "output_format": "",
+            "operations": [{"op": "resize", "scale": 0.5}],
+            "overwrite": False,
+            "dry_run": False,
+        },
+        "required": ["operations"],
+    },
+    {
+        "tool": "office_preview_diff",
+        "description": (
+            "Preview before/after changes and unified diff across any Office format (.docx, .xlsx, .pptx, .pdf, .csv/.md/.txt, images) "
+            "WITHOUT writing to disk."
+        ),
+        "args": {
+            "path": "~/Downloads/report.docx",
+            "format": "",
+            "operation": "",
+            "operations": [],
+            "output_path": "",
+        },
+        "required": [],
     },
 ]
 
@@ -1830,11 +2655,20 @@ def _delegated_office(agent, name: str, args: dict[str, Any]) -> dict[str, Any]:
     root = project_root.get()
     if not root or not agent.workspace_root or Path(root).resolve() != Path(agent.workspace_root).resolve():
         raise PermissionError("子任务需要已授权的项目目录")
-    if name == "office_read":
+    if name in {"office_read", "office_excel_analyze"}:
         path = target_path(args.get("path"))
         if os.path.expandvars(str(path)) != str(path):
             raise ValueError("输入路径不可包含环境变量")
         args["path"] = str(path)
+        return _office_dispatch(name, args)
+    if name == "office_batch_compare":
+        safe_paths = []
+        for raw_p in args.get("paths") or []:
+            p = target_path(raw_p)
+            if os.path.expandvars(str(p)) != str(p):
+                raise ValueError("输入路径不可包含环境变量")
+            safe_paths.append(str(p))
+        args["paths"] = safe_paths
         return _office_dispatch(name, args)
     extensions = {"office_excel_create": ".xlsx", "office_word_create": ".docx",
                   "office_ppt_create": ".pptx", "office_pdf_create": ".pdf"}
@@ -1876,6 +2710,7 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             header=str(args.get("header") or ""),
             footer=str(args.get("footer") or ""),
             also_pdf=bool(args.get("also_pdf")),
+            overwrite=bool(args.get("overwrite")),
         )
         lines = [f"已成功生成 Word 文档：{res['path']}（{res['size_human']}，{res['paragraphs']} 段，{res['tables']} 个表格）"]
         if res.get("pdf_path"):
@@ -1887,7 +2722,15 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             path=str(args.get("path") or ""),
             operations=args.get("operations") if isinstance(args.get("operations"), list) else [],
             output_path=args.get("output_path") or None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
         )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] 计划输出：{res['planned_output_path']}（{len(res.get('changes', []))} 项变更）\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
         return {
             "ok": True,
             "output": f"已更新 Word 文档：{res['path']}（{res['size_human']}，共应用 {res['applied_operations']} 项修改）",
@@ -1902,10 +2745,56 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             headers=args.get("headers") if isinstance(args.get("headers"), list) else None,
             rows=args.get("rows") if isinstance(args.get("rows"), list) else None,
             append_to_existing=bool(args.get("append_to_existing")),
+            overwrite=bool(args.get("overwrite")),
+            expected_rows=args.get("expected_rows") if isinstance(args.get("expected_rows"), dict) and args.get("expected_rows") else None,
+        )
+        audit = res.get("verification") or {}
+        audit_note = (
+            f"公式核验通过（{audit.get('formula_count', 0)} 个公式已重算）"
+            if audit.get("ok", True)
+            else f"公式核验发现 {len(audit.get('errors', []))} 项告警"
         )
         return {
             "ok": True,
-            "output": f"已成功生成 Excel 工作簿：{res['path']}（{res['size_human']}，工作表：{', '.join(res['sheets'])}，共 {res['total_rows']} 行数据）",
+            "output": f"已成功生成 Excel 工作簿：{res['path']}（{res['size_human']}，工作表：{', '.join(res['sheets'])}，共 {res['total_rows']} 行数据；{audit_note}）",
+            "metadata": res,
+        }
+
+    if tool_name == "office_excel_analyze":
+        res = analyze_excel(
+            path=str(args.get("path") or ""),
+            sheet=str(args.get("sheet") or "") or None,
+            expected_rows=args.get("expected_rows") if isinstance(args.get("expected_rows"), dict) and args.get("expected_rows") else None,
+        )
+        audit = res["formula_audit"]
+        err_cnt = len(audit["errors"])
+        audit_status = "通过" if audit["ok"] else f"发现 {err_cnt} 项问题"
+        lines = [
+            f"Excel 分析完成：{res['path']}（{res['size_human']}，{res['sheet_count']} 个工作表，{audit['formula_count']} 个公式）",
+            f"公式与引用校验：{audit_status}（引擎：{audit['recalc_engine']}）",
+        ]
+        for sh in res["sheets"]:
+            lines.append(f"- 工作表 `{sh['name']}`：{sh['data_rows']} 行数据，{sh['max_column']} 列，{sh['charts_count']} 个图表")
+        return {"ok": True, "output": "\n".join(lines), "metadata": res}
+
+    if tool_name == "office_excel_edit":
+        res = edit_excel(
+            path=str(args.get("path") or ""),
+            operations=args.get("operations") if isinstance(args.get("operations"), list) else [],
+            output_path=args.get("output_path") or None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
+            expected_rows=args.get("expected_rows") if isinstance(args.get("expected_rows"), dict) and args.get("expected_rows") else None,
+        )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] 计划输出：{res['planned_output_path']}（{len(res.get('changes', []))} 项变更）\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
+        return {
+            "ok": True,
+            "output": f"已更新 Excel 工作簿：{res['path']}（{res['size_human']}，共应用 {res['applied_operations']} 项修改）",
             "metadata": res,
         }
 
@@ -1916,10 +2805,31 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             subtitle=str(args.get("subtitle") or ""),
             slides=args.get("slides") if isinstance(args.get("slides"), list) else [],
             theme=str(args.get("theme") or "modern_blue"),
+            overwrite=bool(args.get("overwrite")),
         )
         return {
             "ok": True,
             "output": f"已成功生成 PowerPoint 演示文稿：{res['path']}（{res['size_human']}，共 {res['slides']} 页）",
+            "metadata": res,
+        }
+
+    if tool_name == "office_ppt_edit":
+        res = edit_ppt(
+            path=str(args.get("path") or ""),
+            operations=args.get("operations") if isinstance(args.get("operations"), list) else [],
+            output_path=args.get("output_path") or None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
+        )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] 计划输出：{res['planned_output_path']}（{len(res.get('changes', []))} 项变更）\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
+        return {
+            "ok": True,
+            "output": f"已更新 PowerPoint 演示文稿：{res['path']}（{res['size_human']}，共 {res['slides']} 页，应用 {res['applied_operations']} 项修改）",
             "metadata": res,
         }
 
@@ -1933,6 +2843,7 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             sections=args.get("sections") if isinstance(args.get("sections"), list) else None,
             source_docx=str(args.get("source_docx") or ""),
             page_size=str(args.get("page_size") or "A4"),
+            overwrite=bool(args.get("overwrite")),
         )
         return {
             "ok": True,
@@ -1941,12 +2852,15 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         }
 
     if tool_name == "office_pdf_edit":
+        cs_val = args.get("chunk_size")
         res = edit_pdf(
             path=args.get("path") or None,
             operation=str(args.get("operation") or ""),
             output_path=args.get("output_path") or None,
             input_paths=args.get("input_paths") if isinstance(args.get("input_paths"), list) else None,
             pages=args.get("pages"),
+            ranges=args.get("ranges") if isinstance(args.get("ranges"), list) and args.get("ranges") else None,
+            chunk_size=int(cs_val) if cs_val not in (None, "", 0) else None,
             text=str(args.get("text") or ""),
             new_text=str(args.get("new_text") or ""),
             angle=int(args.get("angle") or 90),
@@ -1956,9 +2870,22 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             color=str(args.get("color") or "#1E293B"),
             page=int(args["page"]) if args.get("page") not in (None, "", 0) else None,
             metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
         )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] PDF `{res['operation']}` 计划输出：{res['planned_output_path']}\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
         summary_path = res.get("path") or res.get("output_dir") or ""
-        extra = f"（{res['size_human']}，{res['pages']} 页）" if res.get("size_human") else f"（提取 {res.get('count', 0)} 张图片）"
+        if res.get("split_count", 0) > 1:
+            extra = f"（共拆分生成 {res['split_count']} 个文件，合计 {res['pages']} 页）"
+        elif res.get("size_human"):
+            extra = f"（{res['size_human']}，{res['pages']} 页）"
+        else:
+            extra = f"（提取 {res.get('count', 0)} 张图片）"
         return {
             "ok": True,
             "output": f"PDF 操作 `{res['operation']}` 已完成：{summary_path}{extra}",
@@ -1983,6 +2910,102 @@ def _office_dispatch(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             "ok": True,
             "output": f"{head}\n\n{res.get('text') or ''}",
             "metadata": {k: v for k, v in res.items() if k != "text"},
+        }
+
+    if tool_name == "office_batch_compare":
+        res = batch_summarize_and_compare(
+            paths=list(args.get("paths") or []),
+            mode=str(args.get("mode") or "compare"),
+            focus=str(args.get("focus") or ""),
+            max_chars_per_doc=int(args.get("max_chars_per_doc") or 8000),
+        )
+        return {"ok": True, "output": res["markdown_report"], "metadata": res}
+
+    if tool_name == "office_batch_ocr":
+        res = batch_ocr(
+            paths=list(args.get("paths") or []),
+            pages=args.get("pages") or "all",
+            lang=str(args.get("lang") or "chi_sim+eng"),
+            output_format=str(args.get("output_format") or "json"),
+            output_path=args.get("output_path") or None,
+            overwrite=bool(args.get("overwrite")),
+        )
+        head = f"批量 OCR 完成：共处理 {res['total_files']} 个文件、{res['total_pages_processed']} 页（来源统计：{res['sources_summary']}）"
+        if res.get("output_path"):
+            head += f"\n已导出至：{res['output_path']}（{res['size_human']}）"
+        return {"ok": True, "output": f"{head}\n\n{res['combined_text']}", "metadata": res}
+
+    if tool_name == "office_text_export":
+        res = export_text_document(
+            path=args.get("path") or None,
+            content=args.get("content") if (args.get("content") not in (None, "") or not args.get("path")) else None,
+            output_path=args.get("output_path") or None,
+            encoding=str(args.get("encoding") or "utf-8"),
+            line_ending=str(args.get("line_ending") or "lf"),
+            delimiter=str(args["delimiter"]) if args.get("delimiter") not in (None, "") else None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
+        )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] 计划导出：{res['planned_output_path']}（编码：{res['after_summary']['encoding']}）\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
+        return {
+            "ok": True,
+            "output": f"已导出文本文件：{res['path']}（{res['size_human']}，编码：{res['encoding']}，换行：{res['line_ending']}，已回读校验）",
+            "metadata": res,
+        }
+
+    if tool_name == "office_image_edit":
+        res = edit_image(
+            path=args.get("path") or None,
+            operations=args.get("operations") if isinstance(args.get("operations"), list) else [],
+            output_path=args.get("output_path") or None,
+            output_format=args.get("output_format") or None,
+            overwrite=bool(args.get("overwrite")),
+            dry_run=bool(args.get("dry_run")),
+        )
+        if res.get("dry_run"):
+            return {
+                "ok": True,
+                "output": f"[预览模式 · 未写入磁盘] 计划输出图片：{res['planned_output_path']}\n{res.get('unified_diff', '')}",
+                "metadata": res,
+            }
+        return {
+            "ok": True,
+            "output": f"已生成图片副本：{res['path']}（{res['width']}x{res['height']} {res['image_format']}，{res['size_human']}）",
+            "metadata": res,
+        }
+
+    if tool_name == "office_preview_diff":
+        res = preview_office_diff(
+            path=args.get("path") or None,
+            format=args.get("format") or None,
+            operation=args.get("operation") or None,
+            operations=args.get("operations") if isinstance(args.get("operations"), list) else None,
+            output_path=args.get("output_path") or None,
+            overwrite=bool(args.get("overwrite")),
+            input_paths=args.get("input_paths") if isinstance(args.get("input_paths"), list) else None,
+            pages=args.get("pages"),
+            ranges=args.get("ranges") if isinstance(args.get("ranges"), list) else None,
+            chunk_size=int(args["chunk_size"]) if args.get("chunk_size") not in (None, "", 0) else None,
+            text=str(args.get("text") or ""),
+            new_text=str(args.get("new_text") or ""),
+            angle=int(args.get("angle") or 90),
+            page=int(args["page"]) if args.get("page") not in (None, "", 0) else None,
+            metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else None,
+            content=args.get("content"),
+            encoding=str(args.get("encoding") or "utf-8"),
+            line_ending=str(args.get("line_ending") or "lf"),
+            delimiter=str(args["delimiter"]) if args.get("delimiter") not in (None, "") else None,
+            output_format=args.get("output_format") or None,
+        )
+        return {
+            "ok": True,
+            "output": f"[修改前后预览 · 未写入磁盘] 目标：{res['planned_output_path']}\n{res.get('unified_diff', '')}",
+            "metadata": res,
         }
 
     return {"ok": False, "output": f"未知的办公工具：{tool_name}", "metadata": {}}
