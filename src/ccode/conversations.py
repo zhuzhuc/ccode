@@ -857,7 +857,8 @@ async def _generate_summary(client, previous, batch, model, provider, timeout):
 
 async def refresh_memory(store: ConversationStore | None, cid: str,
                          messages: list[dict[str, str]], client, *,
-                         timeout: float = 45.0, model: str | None = None, provider: str | None = None) -> dict | None:
+                         timeout: float = 45.0, model: str | None = None, provider: str | None = None,
+                         on_compact=None) -> dict | None:
     """Fold messages that left the context window into the rolling summary."""
     if store is None or not cid:
         return None
@@ -880,6 +881,13 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
                 extractive_summary('', messages[memory["covers"]:dropped]),
                 "covers": dropped}
     batch = messages[memory["covers"]:dropped]
+    if on_compact:
+        # The preview uses the same range as the write, never the default manual range.
+        plan, _ = _compaction(store, cid, messages, model=model, provider=provider, end=dropped)
+        released = max(0, plan["net_chars"])
+        on_compact({"type": "context", "ok": True, "start": plan["start"], "end": dropped,
+                    "estimated_release_chars": released,
+                    "summary": f"即将压缩第 {plan['start']}–{dropped} 条消息，预计释放 {released} 字符，原文保留。"})
     summary = await _generate_summary(client, memory["summary"], batch, model, provider, timeout)
     # Keep source excerpts independently of the model's rewrite. A fluent
     # summary must not silently delete the user's original constraints.

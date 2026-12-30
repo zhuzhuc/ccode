@@ -212,3 +212,33 @@ test('Agent & Multi-Cursor Cluster Board markup, nav wiring, live cards, process
   assert.match(els.agentBoardView.innerHTML, /data-ab-node-probe="xvfb-1"/);
   assert.match(els.agentBoardView.innerHTML, /abAddNodeForm/);
 });
+
+test('Board retries failed reads without enumerating windows on each tick', async () => {
+  let timer, attempts = 0, lists = 0;
+  const root = {dataset:{}, addEventListener() {}};
+  const ctx = {lang:'zh', window:{}, document:{
+    getElementById:id => id === 'agentBoardView' ? root : null, addEventListener() {},
+  }, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = null; },
+  fetch:async url => {
+    if (url.endsWith('/windows')) { lists++; return {ok:true,json:async()=>({windows:[]})}; }
+    if (++attempts === 1) return {ok:false,status:503};
+    return {ok:true,json:async()=>({summary:{active_workers:1},workers:[],subagents:[]})};
+  }};
+  vm.runInNewContext(boardSrc, ctx);
+  const board = ctx.ccodeAgentBoard;
+  board.setActive(true);
+  await new Promise(setImmediate);
+  assert.match(board.getState().error, /503/);
+  assert.equal(typeof timer, 'function');
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(board.getState().error, '');
+  assert.equal(lists, 0);
+  board.openDrawer('spawn');
+  await board.refresh(true);
+  timer();
+  await new Promise(setImmediate);
+  assert.equal(attempts, 4);
+  assert.equal(lists, 1);
+  assert.equal(board.getState().error, '');
+});

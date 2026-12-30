@@ -2539,6 +2539,7 @@ function highlightCodeLine(line, ext) {
         timingRows.push([lang === 'zh' ? '发送至接收确认' : 'Send to acceptance', tel.preparation_ms + ' ms']);
         timingRows.push([lang === 'zh' ? '接收确认至首字' : 'Acceptance to first text', tel.after_accept_ms + ' ms']);
       }
+      if (Number.isFinite(tel.read_approval_ms)) timingRows.push([lang === 'zh' ? '其中：本机读取审批等待' : 'Local read approval wait', tel.read_approval_ms + ' ms']);
       if (Number.isFinite(tel.first_text_ms)) timingRows.push(['First text', tel.first_text_ms + ' ms']);
       if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
       if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);

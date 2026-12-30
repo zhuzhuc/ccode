@@ -421,3 +421,51 @@ def test_mcp_server_requires_target_and_rejects_unknown() -> None:
 def test_jsonrpc_error_shape() -> None:
     err = _jsonrpc_error(7, -32601, "nope")
     assert err == {"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "nope"}}
+
+
+def test_reconnecting_does_not_restore_a_run_grant(monkeypatch):
+    from ccode import mcp
+    cfg = _stdio_cfg()
+    clients = [FakeClient(cfg, tools=[{"name":"probe"}]) for _ in range(2)]
+    monkeypatch.setattr(mcp, "make_client", lambda config: clients.pop())
+    manager = McpManager([cfg])
+    asyncio.run(manager.connect_all())
+    selection = manager.select(["srv"])
+    assert selection.has_tool("mcp__srv__probe")
+    asyncio.run(manager.reconnect("srv"))
+    assert not selection.has_tool("mcp__srv__probe")
+    assert selection.tool_descriptions() == []
+    assert not asyncio.run(selection.call_tool("mcp__srv__probe", {}))["ok"]
+    assert manager.select(["srv"]).has_tool("mcp__srv__probe")
+
+
+def test_factory_failure_is_isolated(monkeypatch):
+    from ccode import mcp
+    a, b = _stdio_cfg("bad"), _stdio_cfg("good")
+
+    def build(config):
+        if config is a:
+            raise OSError("missing dependency")
+        return FakeClient(config, tools=[{"name":"probe"}])
+
+    monkeypatch.setattr(mcp, "make_client", build)
+    manager = McpManager([a, b])
+    bad, good = asyncio.run(manager.connect_all())
+    assert not bad.connected and good.connected
+    assert manager.has_tool("mcp__good__probe")
+
+
+def test_staged_plugin_update_preserves_working_config_on_failure(tmp_path, monkeypatch):
+    from ccode import mcp
+    monkeypatch.setenv("CYBERFOX_MCP", str(tmp_path / "mcp.json"))
+    manager = McpManager()
+    monkeypatch.setattr(mcp, "make_client", lambda cfg: FakeClient(cfg, fail=cfg.command == "broken"))
+    asyncio.run(manager.add_server(McpServerConfig(name="fixture", command="old")))
+    previous = manager.select(["fixture"])
+    with pytest.raises(ValueError, match="保留原配置"):
+        asyncio.run(manager.add_server(McpServerConfig(name="fixture", command="broken")))
+    assert previous.has_tool("mcp__fixture__probe")
+    assert load_mcp_config()[0].command == "old"
+    asyncio.run(manager.add_server(McpServerConfig(name="fixture", command="new")))
+    assert not previous.has_tool("mcp__fixture__probe")
+    assert load_mcp_config()[0].command == "new"

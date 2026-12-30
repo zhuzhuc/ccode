@@ -90,6 +90,15 @@ class ComputerSession:
     timeline: list[TimelineEntry] = field(default_factory=list)
     updated_at: float = field(default_factory=time.time)
 
+    def revoke_window(self) -> None:
+        """Invalidate in-flight work and drop all live window data, not the audit trail."""
+        self.generation += 1
+        self.task_active = False
+        self.checkpoint = self.last_cursor = self.last_verified_at = None
+        self.owner = self.authorized_app = self.authorized_title = ""
+        self.authorized_hwnd = self.authorized_pid = 0
+        self.identity_fingerprint = self.last_foreground_fingerprint = ""
+
     def to_dict(self) -> dict[str, Any]:
         if self.checkpoint and self.checkpoint.expires <= time.monotonic():
             self.checkpoint = None
@@ -527,17 +536,9 @@ class ComputerUseController:
 
     def stop(self, conversation_id: str, reason: str = "用户停止 Computer Use 任务") -> dict[str, Any]:
         sess = self._session(conversation_id)
-        sess.generation += 1
-        sess.checkpoint = None
-        sess.owner = ""
+        sess.revoke_window()
         sess.state = "emergency_stopped" if self._emergency_stopped_global else "idle"
         sess.pause_reason = reason
-        sess.authorized_hwnd = 0
-        sess.authorized_app = ""
-        sess.authorized_pid = 0
-        sess.authorized_title = ""
-        sess.identity_fingerprint = ""
-        sess.last_cursor = None
         sess.updated_at = time.time()
         cancelled = self.approvals.cancel_conversation(conversation_id)
         wiped = self.screenshots.wipe_conversation(conversation_id)
@@ -550,12 +551,8 @@ class ComputerUseController:
         self._emergency_stopped_at = time.time()
         affected = 0
         for sess in self._sessions.values():
-            sess.generation += 1
+            sess.revoke_window()
             sess.state = "emergency_stopped"
-            sess.checkpoint = sess.last_cursor = None
-            sess.owner = ""
-            sess.authorized_title = sess.authorized_app = ""
-            sess.authorized_pid = 0
             sess.pause_reason = reason
             sess.updated_at = self._emergency_stopped_at
             affected += 1

@@ -297,7 +297,7 @@
       const value = document.getElementById(id)?.value;
       if (value) budget[field] = Number(value);
     }
-    const scope = {conversation_id:cid, prompt, workspace, provider, model, folder_path, sandbox_mode, candidates, vision, budget};
+    const scope = {conversation_id:cid, prompt, workspace, provider, model, folder_path, sandbox_mode, candidates, vision, budget, ollama_url};
     const stamp = JSON.stringify([scope, typeof accountSlot === 'function' ? accountSlot(provider) : '']);
     if (btn) btn.disabled = true;
     try {

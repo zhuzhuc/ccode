@@ -478,24 +478,44 @@ class McpManager:
         if not cfg.enabled:
             status.error = "disabled"
             return status
-        client = make_client(cfg)
+        client = None
         try:
+            client = make_client(cfg)
             await asyncio.wait_for(client.initialize(), timeout=20)
             tools = await asyncio.wait_for(client.list_tools(), timeout=20)
-        except Exception as e:
-            status.error = str(e) or "Connection timed out"
-            await client.close()
+            if not isinstance(tools, list):
+                raise ValueError("Invalid MCP tool list")
+            # Publish atomically. A malformed entry cannot leave partial tool grants.
+            staged = {}
+            for tool in tools:
+                if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
+                    raise ValueError("Invalid MCP tool name")
+                prefixed = f"mcp__{_sanitize(cfg.name)}__{_sanitize(tool['name'])}"
+                if prefixed in staged or prefixed in self._tools:
+                    raise ValueError("Duplicate MCP tool name")
+                staged[prefixed] = (cfg.name, tool["name"], tool)
+            status.server_info = client.server_info
+        except (Exception, asyncio.CancelledError) as exc:
+            status.error = str(exc) or "Connection timed out"
+            if client is not None:
+                await self._close_client(client)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return status
         self._clients[cfg.name] = client
-        for tool in tools:
-            if not isinstance(tool, dict) or not tool.get("name"):
-                continue
-            prefixed = f"mcp__{_sanitize(cfg.name)}__{_sanitize(str(tool['name']))}"
-            self._tools[prefixed] = (cfg.name, str(tool["name"]), tool)
+        self._tools.update(staged)
         status.connected = True
-        status.tool_count = len(tools)
-        status.server_info = client.server_info
+        status.tool_count = len(staged)
         return status
+
+    @staticmethod
+    async def _close_client(client):
+        try:
+            await asyncio.wait_for(client.close(), timeout=5)
+        except Exception:
+            # The manager has already revoked this connection. Cleanup failure
+            # must not prevent other plugins from disconnecting.
+            pass
 
     async def _disconnect(self, name: str) -> None:
         client = self._clients.pop(name, None)
@@ -503,7 +523,7 @@ class McpManager:
             if server == name:
                 del self._tools[prefixed]
         if client:
-            await client.close()
+            await self._close_client(client)
 
     def configs(self) -> list[McpServerConfig]:
         return list(self._configs.values())
@@ -515,6 +535,29 @@ class McpManager:
                 if name != cfg.name and _sanitize(name) == _sanitize(cfg.name):
                     raise ValueError(f"Server name conflicts with '{name}'")
             updated = {**self._configs, cfg.name: cfg}
+            if cfg.enabled and cfg.name in self._configs:
+                # Prepare upgrades separately; a failed launch must not break the
+                # current configuration, invalidate its grants, or publish tools.
+                candidate = McpManager([cfg])
+                status = await candidate._connect_one(cfg)
+                if not status.connected:
+                    raise ValueError("插件更新失败，已保留原配置和连接：" + status.error)
+                try:
+                    if any(self._tools[key][0] != cfg.name for key in candidate._tools if key in self._tools):
+                        raise ValueError("Duplicate MCP tool name")
+                    save_mcp_config(list(updated.values()))
+                except Exception:
+                    await candidate.close_all()
+                    raise
+                old = self._clients.get(cfg.name)
+                self._tools = {key: value for key, value in self._tools.items() if value[0] != cfg.name}
+                self._tools.update(candidate._tools)
+                self._clients.update(candidate._clients)
+                self._configs = updated
+                self._statuses[cfg.name] = status
+                if old:
+                    await self._close_client(old)
+                return status
             save_mcp_config(list(updated.values()))
             self._configs = updated
             return await self._connect_one(cfg)
@@ -608,6 +651,8 @@ class McpManager:
             result = await client.call_tool(tool_name, arguments or {})
         except Exception as e:
             return {"ok": False, "output": f"MCP call failed: {e}", "metadata": {}}
+        if self._clients.get(server_name) is not client:
+            return {"ok": False, "output": "Plugin connection was revoked", "metadata": {}}
         return _normalize_call_result(result, server_name, tool_name)
 
 
@@ -617,18 +662,24 @@ class McpToolSelection:
     def __init__(self, manager: McpManager, names: frozenset[str]) -> None:
         self.manager = manager
         self.names = names
+        # A server name can be reused after disable, upgrade, or reconnect.
+        self._grants = {name: manager._clients.get(name) for name in names}
+
+    def _granted(self, server):
+        current = self.manager._clients.get(server)
+        return current is not None and current is self._grants.get(server)
 
     def has_tool(self, name: str) -> bool:
         entry = self.manager._tools.get(name)
-        return bool(entry and entry[0] in self.names)
+        return bool(entry and self._granted(entry[0]))
 
     def known_elsewhere(self, name: str) -> bool:
         """True when the tool exists on a connected plugin that was not selected."""
         entry = self.manager._tools.get(name)
-        return bool(entry and entry[0] not in self.names)
+        return bool(entry and not self._granted(entry[0]))
 
     def tool_descriptions(self) -> list[dict[str, Any]]:
-        return [tool for tool in self.manager.tool_descriptions() if tool["server"] in self.names]
+        return [tool for tool in self.manager.tool_descriptions() if self._granted(tool["server"])]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not self.has_tool(name):

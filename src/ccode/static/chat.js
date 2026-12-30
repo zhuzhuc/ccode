@@ -1598,12 +1598,23 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   queueMicrotask(() => { try { saveChatHistory(); } catch {} });
   let completed = false;
   const approvals = new AbortController();
+  // Count wall time once even when two read requests overlap. Exclude the
+  // decision POST, background denials and reads automatically approved.
+  let approvalMs = 0, approvalDepth = 0, approvalStart = 0;
   async function decideRead(event) {
     const visible = view.pending && !view.pending.hidden;
     if (visible) view.pending.hidden = true;
-    const decision = conversationId === cid
-      ? await confirmLocalApp(null, event, approvals.signal, view.root, { returnDetail: true })
-      : { allow: false, remember: false };
+    let decision = { allow: false, remember: false };
+    if (conversationId === cid) {
+      if (approvalDepth++ === 0) approvalStart = performance.now();
+      try {
+        decision = await confirmLocalApp(null, event, approvals.signal, view.root, { returnDetail: true });
+      } catch {
+        // If a dialog is lost, explicitly deny instead of leaving a request waiting.
+      } finally {
+        if (--approvalDepth === 0) approvalMs += performance.now() - approvalStart;
+      }
+    }
     if (visible && !approvals.signal.aborted) view.pending.hidden = false;
     if (approvals.signal.aborted) return;
     try {
@@ -1638,6 +1649,9 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       const d409 = await readResponseJson(response);
       if (/already has a running turn/i.test(String(d409.detail || ''))) {
         await new Promise(r => setTimeout(r, 450));
+        if (conversationId !== cid || reqInit.signal?.aborted || turnCancelledByUser) {
+          throw new DOMException('Turn cancelled before retry', 'AbortError');
+        }
         response = await fetch('/api/chat/stream', reqInit);
       } else {
         throw Error(d409.detail || ('HTTP ' + response.status));
@@ -1718,6 +1732,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
             event.telemetry.after_accept_ms = firstTextMs - acceptedMs;
           }
         }
+        if (approvalMs > 0) event.telemetry = {...event.telemetry, read_approval_ms: Math.round(approvalMs)};
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);

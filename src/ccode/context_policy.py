@@ -28,6 +28,7 @@ class Preferences(ModelTarget):
 
 
 _limits = {}
+_capabilities = {}
 # Exact public API model IDs only. See https://developers.openai.com/api/docs/models/{id}
 _openai_spec = {"gpt-4o": 128000, "gpt-4o-mini": 128000, "gpt-4.1": 1047576,
                 "gpt-4.1-mini": 1047576, "gpt-5": 400000, "o3": 200000, "o4-mini": 200000}
@@ -49,10 +50,52 @@ def target_id(request):
     return owner(request.provider, request.model, request.ollama_url)
 
 
+def _record_capabilities(provider, model, info, url):
+    """Cache only explicit catalog signals, never infer from a name or usage count."""
+    flags = {}
+    modes = info.get("inputModalities", info.get("input_modalities"))
+    if isinstance(modes, list) and modes and all(isinstance(v, str) for v in modes):
+        flags["vision"] = "image" in modes
+    caps = info.get("capabilities")
+    if isinstance(caps, list):
+        for key in ("vision", "tools", "thinking"):
+            if key in caps:
+                flags[key] = True
+    if isinstance(caps, dict):
+        for key in ("vision", "tools", "thinking", "reasoning", "coding", "search"):
+            value = caps.get(key)
+            if isinstance(value, dict):
+                value = value.get("supported")
+            if type(value) is bool:
+                flags[key] = value
+    if info.get("supportedReasoningEfforts"):
+        flags["reasoning"] = True
+    for field, capability in (("supports_tools", "tools"), ("supports_vision", "vision"),
+                              ("supports_reasoning", "reasoning"), ("supports_search", "search")):
+        if type(info.get(field)) is bool:
+            flags[capability] = info[field]
+    if flags:
+        if len(_capabilities) >= 2048:
+            _capabilities.pop(next(iter(_capabilities)), None)
+        _capabilities[owner(provider, model, url)] = time.monotonic() + 300, flags
+
+
+def routing_capabilities(provider, candidates, url=""):
+    now = time.monotonic()
+    result = {}
+    for model in candidates:
+        expires, flags = _capabilities.get(owner(provider, model, url), (0, {}))
+        if expires > now:
+            result[model] = dict(flags)
+    return result
+
+
 def record_limit(provider, model, info, source, url=""):
     """Cache only a declared token count. A completion cap isn't a context window."""
     if not isinstance(info, dict) or not model:
         return {}
+    if not source.endswith("/usage"):
+        _record_capabilities(provider, model, info, url)
     metadata = info.get("model_info") or {}
     if not isinstance(metadata, dict):
         metadata = {}

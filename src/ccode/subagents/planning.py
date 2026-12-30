@@ -154,7 +154,8 @@ def gaps(task: TaskSpec, output: str) -> list[str]:
 
 
 def route_models(candidates: list[str], fallback: str, *,
-                 vision: dict[str, bool] | None = None) -> dict[str, str]:
+                 vision: dict[str, bool] | None = None,
+                 capabilities: dict[str, dict[str, bool]] | None = None) -> dict[str, str]:
     """Only choose among the current provider's explicitly offered models."""
     patterns = {
         "research": r"mini|flash|haiku|fast|lite",
@@ -164,15 +165,23 @@ def route_models(candidates: list[str], fallback: str, *,
     }
     pool = [name for name in candidates if name and len(name) <= 160]
     chosen = {}
+    priorities = {"browser": ("vision",), "coder": ("coding", "tools"),
+                  "research": ("search", "tools"), "reviewer": ("reasoning", "thinking")}
     for role, pattern in patterns.items():
-        eligible = pool
-        if role == "browser" and vision:
-            # Prefer reported capabilities over name hints. Never add a model
-            # from a stale catalog or a different provider through metadata.
-            supported = [m for m in pool if vision.get(m) is True]
-            if supported:
-                chosen[role] = fallback if fallback in supported else supported[0]
-                continue
-            eligible = [m for m in pool if vision.get(m) is not False]
-        chosen[role] = next((name for name in eligible if re.search(pattern, name, re.I)), fallback)
+        def score(model):
+            flags = (capabilities or {}).get(model, {})
+            for rank, feature in enumerate(priorities[role]):
+                supported = flags.get(feature)
+                if feature == "vision" and supported is None:
+                    supported = (vision or {}).get(model)
+                if supported is not None:
+                    return (2 - rank) if supported else -1
+            return 0
+        scores = {model: score(model) for model in pool}
+        top = max(scores.values(), default=0)
+        if top > 0:
+            best = [m for m in pool if scores[m] == top]
+            chosen[role] = fallback if fallback in best else best[0]
+        else:
+            chosen[role] = next((m for m in pool if scores[m] == 0 and re.search(pattern, m, re.I)), fallback)
     return chosen
