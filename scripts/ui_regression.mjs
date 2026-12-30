@@ -91,8 +91,25 @@ async function checkWorkspaceViews() {
     assert.ok(await evaluate(`document.activeElement.matches('#${strip} [aria-selected=true][tabindex="0"][${expected}]')`), key);
     assert.equal(await evaluate(`document.querySelectorAll('#${strip} [tabindex="0"]').length`), 1);
   }
+  async function checkWelcome() {
+    await waitFor(() => evaluate("document.querySelector('.home-title')?.offsetHeight > 0"), 'new conversation');
+    assert.ok(await evaluate(`(() => {
+      const field = document.querySelector('#composerMain').getBoundingClientRect();
+      const actions = document.querySelectorAll('#homeTools .start-actions button');
+      return document.querySelector('.home-title').getBoundingClientRect().bottom < field.top &&
+        actions.length === 4 && Array.from(actions).every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.top > field.bottom && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+        });
+    })()`), 'greeting, input and shortcuts do not overlap');
+  }
+  await checkWelcome();
+  await click('.home-examples summary');
+  assert.ok(await evaluate("document.querySelector('.home-prompt-chip').offsetHeight > 0"));
+  await click('.home-examples summary');
   await switchTab('chatViewTabs', 'ArrowRight', 39, 'data-chat-subview=trace');
   assert.equal(await evaluate('document.body.dataset.chatSubview'), 'trace');
+  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
   await switchTab('chatViewTabs', 'ArrowLeft', 37, 'data-chat-subview=chat');
   await evaluate('openRightbar()');
   await switchTab('rightbarTabs', 'End', 35, 'data-rb-tab=computer');
@@ -103,6 +120,14 @@ async function checkWorkspaceViews() {
 
   await cdp('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:false});
   try {
+    await checkWelcome();
+    await click('#composerSandboxBtn');
+    await waitFor(() => evaluate(`(() => {
+      const menu = document.querySelector('#composerSandboxPop').getBoundingClientRect();
+      const bounds = document.querySelector('.main').getBoundingClientRect();
+      return menu.height > 0 && menu.top >= bounds.top && menu.left >= bounds.left && menu.right <= bounds.right;
+    })()`), 'sandbox options stay within the workspace');
+    await click('#composerSandboxBtn');
     for (const view of ['plugins', 'skills']) {
       await evaluate(`CCodeWorkspace.show('${view}')`);
       await waitFor(() => evaluate(`document.querySelector('#extensionView .extension-header')?.offsetHeight > 0`), view);
@@ -260,6 +285,8 @@ try {
   await configure();
   await send('hello'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.startsWith('Hello!')"));
+  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.ok(await evaluate("document.querySelector('#composerMain').getBoundingClientRect().bottom > innerHeight * 0.85"));
   assert.equal(await evaluate("document.querySelectorAll('.turn-foot,.turn-detail,.chat-steps,.task-done,.working').length"), 0);
   assert.equal(await evaluate("document.querySelectorAll('.harness-activity:not([hidden])').length"), 0);
   let shot = await cdp('Page.captureScreenshot', {format:'png'});

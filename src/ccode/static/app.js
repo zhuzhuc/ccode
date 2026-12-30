@@ -9,6 +9,8 @@ const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
+    nav_history:'全部历史', nav_studio:'任务工作台', ws_code:'代码', ws_find:'搜索', ws_compact:'压缩', ws_export:'导出', ws_keys:'快捷键',
+    nav_chat:'对话', nav_tools:'工具', nav_plugins:'插件', nav_skills:'技能', nav_board:'看板', nav_browser:'浏览器', nav_settings:'设置', nav_desktop:'桌面',
     view_chat:'对话', view_trace:'执行轨迹', trace_duration:'耗时', trace_turns:'对话', trace_calls:'工具', trace_subcalls:'子步骤',
     panel_artifacts:'产物', panel_outputs:'输出', panel_sources:'来源', panel_tools:'工具', panel_agents:'子代理', panel_computer:'桌面',
     palette_label:'工作区配色', palette_fixed:'固定明暗的配色', palette_reset:'恢复默认配色',
@@ -175,6 +177,8 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
+    nav_history:'All chats', nav_studio:'Task studio', ws_code:'Code', ws_find:'Find', ws_compact:'Compact', ws_export:'Export', ws_keys:'Shortcuts',
+    nav_chat:'Chat', nav_tools:'Tools', nav_plugins:'Plugins', nav_skills:'Skills', nav_board:'Board', nav_browser:'Browser', nav_settings:'Settings', nav_desktop:'Desktop',
     view_chat:'Chat', view_trace:'Trajectory', trace_duration:'Duration', trace_turns:'Turns', trace_calls:'Calls', trace_subcalls:'Subcalls',
     panel_artifacts:'Artifacts', panel_outputs:'Outputs', panel_sources:'Sources', panel_tools:'Tools', panel_agents:'Agents', panel_computer:'Desktop',
     palette_label:'Workspace palette', palette_fixed:'Fixed light and dark palettes', palette_reset:'Default palette',
@@ -365,6 +369,11 @@ function updateLang(initial = false) {
     el.placeholder = t(el.dataset.i18nPlaceholder);
   });
   $('userInput')?.setAttribute('aria-label', t('input_placeholder'));
+  if (!initial) {
+    document.dispatchEvent(new CustomEvent('ccode:language'));
+    if (typeof updateSandboxButton === 'function') updateSandboxButton();
+    if (typeof renderChatMode === 'function') renderChatMode(true);
+  }
   // Update custom provider option text
   var customOpt = document.querySelector('#providerSelect option[data-i18n="custom_provider"]');
   if (customOpt) customOpt.textContent = t('custom_provider');
@@ -1039,16 +1048,6 @@ function renameThread(id) {
   requestAnimationFrame(() => { inp.focus(); inp.select(); });
 }
 
-// Scan history is folded away under its own header so the thread list stays
-// visible; Codex keeps the sidebar dominated by conversations, not job logs.
-function setupRecentsHeader() {
-  const btn = $('recentsNewBtn');
-  if (!btn) return;
-  const go = () => { if ($('newThreadBtn')) $('newThreadBtn').click(); };
-  btn.addEventListener('click', go);
-  btn.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
-}
-
 // The rail component owns its DOM, event lifecycle and animation state.
 function positionChatRail() { window.CcodeHistoryRail.position(); }
 function navigateToMessage(el) { window.CcodeHistoryRail.navigate(el); }
@@ -1345,7 +1344,6 @@ addEventListener('DOMContentLoaded', () => {
   setupRightbar();
   setupIconRail();
   setupTopbar();
-  setupRecentsHeader();
   setupMoreMenu();
   setupToolControls();
   setupEvents();
@@ -3511,6 +3509,22 @@ function observeComposerSize() {
     autosizeComposer(false);
   });
   observer.observe(input);
+  // Centered drafts, multi-line input and split views all change the room above the composer.
+  const wrap = input.closest('.input-wrap');
+  const main = input.closest('.main');
+  if (wrap && main) {
+    const fitMenus = new ResizeObserver(() => {
+      if (!wrap.clientWidth) return;
+      const top = main.getBoundingClientRect().top + 8;
+      const edge = wrap.getBoundingClientRect().top - 8;
+      const bottom = Math.min(innerHeight - 8, Math.max(edge, top + 144));
+      wrap.style.setProperty('--menu-room', Math.max(0, bottom - top) + 'px');
+      wrap.style.setProperty('--menu-overlap', (bottom - edge) + 'px');
+    });
+    for (const element of [main, wrap, $('inputArea'), $('chatScroll'), $('terminalDrawer')]) {
+      if (element) fitMenus.observe(element);
+    }
+  }
   window.addEventListener('resize', () => autosizeComposer(false));
   document.fonts.ready.then(() => autosizeComposer(false));
 }
@@ -3644,24 +3658,20 @@ function drawGreeting(threads = readThreads()) {
     office: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
     upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
     search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    arrow: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>',
   };
 
-  const bentoCards = [
+  const actions = [
     {
       kind: 'folder',
-      primary: true,
       icon: ICONS.folder,
-      badge: project ? (zh ? '已挂载' : 'Active') : (zh ? '代码工程' : 'Codebase'),
-      title: project ? (zh ? '切换项目文件夹' : 'Switch project folder') : (zh ? '打开项目文件夹' : 'Open project folder'),
+      title: project ? (zh ? '切换项目' : 'Switch project') : (zh ? '打开项目' : 'Open project'),
       desc: project ? project : (zh ? '浏览、编辑和重构本地代码' : 'Browse, edit and refactor local code'),
       onClick: () => $('attachFolderBtn')?.click(),
     },
     {
       kind: 'office',
       icon: ICONS.office,
-      badge: 'Word · Excel · PDF',
-      title: zh ? '办公文档工坊' : 'Office Doc Studio',
+      title: zh ? '撰写报告' : 'Write report',
       desc: zh ? '创建和编辑文档，在侧栏实时预览' : 'Edit documents with a live preview',
       onClick: () => {
         const tmpl = zh
@@ -3674,57 +3684,62 @@ function drawGreeting(threads = readThreads()) {
     {
       kind: 'file',
       icon: ICONS.upload,
-      badge: zh ? '多格式解析' : 'Analyze',
-      title: zh ? '上传文件分析' : 'Attach & analyze files',
+      title: zh ? '分析文件' : 'Analyze files',
       desc: zh ? '解读文档、表格、截图或日志' : 'Review documents, screenshots or logs',
       onClick: () => $('attachBtn')?.click(),
     },
     {
       kind: 'search',
       icon: ICONS.search,
-      badge: sc.palette,
-      title: zh ? '全局命令与检索' : 'Command palette',
-      desc: zh ? '查找对话、切换模型或运行命令' : 'Find chats, switch models or run commands',
+      title: zh ? '搜索命令' : 'Commands',
+      desc: (zh ? '查找对话、切换模型或运行命令' : 'Find chats, switch models or run commands') + ' · ' + sc.palette,
       popup: true,
       onClick: () => openPalette(),
     },
   ];
 
+  const projectName = project.split(/[\\/]/).filter(Boolean).pop() || project;
+  const heading = project
+    ? (zh ? '继续处理 ' : 'Continue with ') + projectName
+    : (zh ? '今天想做什么？' : 'What would you like to do?');
   msgs.innerHTML =
     '<section class="empty-thread project-start home-redesign">' +
       '<div class="empty-inner">' +
-        '<h1 class="home-title">' + (project
-          ? (zh ? '继续项目' : 'Continue your project')
-          : (zh ? '从哪里开始？' : 'Where would you like to start?')) + '</h1>' +
-        '<div class="project-start-actions home-bento"></div>' +
-        '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
-        '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
+        '<svg class="home-mark" width="72" height="64" viewBox="0 0 72 64" aria-hidden="true">' +
+          '<defs><linearGradient id="fold" x1="0" x2="1" y1="0" y2="1">' +
+            '<stop stop-color="var(--link)"/><stop offset="1" stop-color="var(--action)"/></linearGradient></defs>' +
+          '<g fill="none" stroke="url(#fold)" stroke-width="9" stroke-linecap="round">' +
+            '<path opacity=".24" d="M56 13a21 21 0 1 0 0 38"/>' +
+            '<path opacity=".52" d="M46 13a21 21 0 1 0 0 38"/>' +
+            '<path d="M36 13a21 21 0 1 0 0 38"/>' +
+          '</g></svg>' +
+        '<h1 class="home-title">' + esc(heading) + '</h1>' +
       '</div>' +
     '</section>';
+  msgs.querySelector('.project-start').dataset.project = project;
 
-  const group = msgs.querySelector('.project-start-actions');
-  group.dataset.project = project;
-  for (const card of bentoCards) {
+  // Keep the actual composer mounted so drafts, attachments and IME focus survive layout changes.
+  const tools = $('homeTools');
+  tools.innerHTML =
+    '<div class="start-actions"></div>' +
+    '<details class="home-examples"><summary>' + (zh ? '任务示例' : 'Task examples') + '</summary>' +
+      '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
+      '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
+    '</details>';
+  const group = tools.querySelector('.start-actions');
+  for (const action of actions) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.dataset.cardKind = card.kind;
-    if (card.primary) button.classList.add('project-start-primary');
-    if (card.popup) button.setAttribute('aria-haspopup', 'dialog');
-    button.innerHTML =
-      '<div class="bento-top">' +
-        '<span class="project-start-icon" aria-hidden="true">' + card.icon + '</span>' +
-        '<span class="bento-badge">' + esc(card.badge) + '</span>' +
-        '<span class="bento-arrow" aria-hidden="true">' + ICONS.arrow + '</span>' +
-      '</div>' +
-      '<div class="project-start-copy">' +
-        '<span class="project-start-title">' + esc(card.title) + '</span>' +
-        '<span class="project-start-desc">' + esc(card.desc) + '</span>' +
-      '</div>';
-    button.addEventListener('click', card.onClick);
+    button.dataset.cardKind = action.kind;
+    button.title = action.desc;
+    if (action.popup) button.setAttribute('aria-haspopup', 'dialog');
+    button.innerHTML = action.icon + '<span>' + esc(action.title) + '</span>';
+    button.querySelector('svg').setAttribute('aria-hidden', 'true');
+    button.addEventListener('click', action.onClick);
     group.appendChild(button);
   }
 
-  const promptHost = msgs.querySelector('.home-prompts');
+  const promptHost = tools.querySelector('.home-prompts');
   if (promptHost) {
     const starters = project
       ? [
@@ -3777,7 +3792,7 @@ function drawGreeting(threads = readThreads()) {
     }
     group.parentNode.append(row);
   }
-  const quickRow = msgs.querySelector('.home-quick-modes');
+  const quickRow = tools.querySelector('.home-quick-modes');
   if (quickRow) {
     const quickItems = [
       {

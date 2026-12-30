@@ -4,6 +4,9 @@
   'use strict';
   const text = (zh, en) => lang === 'zh' ? zh : en;
   const icons = {
+    branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8v8m12-7c0 6-12 2-12 7"/>',
+    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/>',
+    layers: '<path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
     puzzle: '<path d="M9 3H4v6a3 3 0 1 1 0 6v5h6a3 3 0 1 1 6 0h4v-6a3 3 0 1 0 0-6V3h-5a3 3 0 1 0-6 0Z"/>',
     sparkles: '<path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/><path d="m20 2 .6 1.4L22 4l-1.4.6L20 6l-.6-1.4L18 4l1.4-.6L20 2Z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -175,19 +178,19 @@
   }
 
   const PLUGIN_PRESETS = [
-    { name: 'filesystem', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件' },
-    { name: 'fetch', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络' },
-    { name: 'github', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发' },
-    { name: 'memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆' },
-    { name: 'sqlite', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据' },
-    { name: 'local-http', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP' },
+    { name: 'filesystem', mark: 'folder', tagEn: 'Files', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件' },
+    { name: 'fetch', mark: 'globe', tagEn: 'Web', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络' },
+    { name: 'github', mark: 'branch', tagEn: 'Code', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发' },
+    { name: 'memory', mark: 'layers', tagEn: 'Memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆' },
+    { name: 'sqlite', mark: 'database', tagEn: 'Data', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据' },
+    { name: 'local-http', mark: 'terminal', tagEn: 'HTTP', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP' },
   ];
 
   function presetsSection() {
     const installed = new Set(state.plugins.map(p => p.name));
     return `<div class="plugin-presets-wrap"><div class="extension-results-label">${text('推荐插件模板', 'Recommended Plugin Templates')} <span>${PLUGIN_PRESETS.length}</span></div><div class="plugin-presets-grid">${PLUGIN_PRESETS.map(p => {
       const has = installed.has(p.name);
-      return `<article class="extension-card preset-card"><div class="extension-card-top"><span class="extension-mark">${icon(p.transport === 'http' ? 'globe' : 'terminal')}</span><span class="extension-tag">${esc(p.tag)}</span></div><h3>${esc(p.title)}</h3><p class="preset-desc">${esc(text(p.desc.zh, p.desc.en))}</p><div class="extension-card-bottom"><span class="preset-transport">${p.transport.toUpperCase()}</span><button class="wx-button ${has ? 'selected-button' : ''}" data-w-action="usePreset" data-preset="${esc(p.name)}" ${has ? 'disabled' : ''}>${has ? icon('check') + text('已添加', 'Added') : icon('plus') + text('一键配置', 'Configure')}</button></div></article>`;
+      return `<article class="extension-card preset-card" data-mark="${p.mark}"><div class="extension-card-top"><span class="extension-mark">${icon(p.mark)}</span><span class="extension-tag">${esc(text(p.tag, p.tagEn))}</span></div><h3>${esc(p.title)}</h3><p class="preset-desc">${esc(text(p.desc.zh, p.desc.en))}</p><div class="extension-card-bottom"><span class="preset-transport">${p.transport.toUpperCase()}</span><button class="wx-button ${has ? 'selected-button' : ''}" data-w-action="usePreset" data-preset="${esc(p.name)}" ${has ? 'disabled' : ''}>${has ? icon('check') + text('已添加', 'Added') : icon('plus') + text('一键配置', 'Configure')}</button></div></article>`;
     }).join('')}</div></div>`;
   }
 
@@ -528,9 +531,12 @@
       }
     });
     new MutationObserver(updateTitle).observe($('threadList'), {childList: true});
-    document.querySelectorAll('#langSwitch [data-lang], [data-more-lang]').forEach(button => button.addEventListener('click', () => {
-      fillLabels(); if (state.view !== 'chat') renderPage(); updateSelection(); updateTitle();
-    }));
+    document.addEventListener('ccode:language', () => {
+      fillLabels();
+      if (state.view === 'plugins' || state.view === 'skills') renderPage();
+      updateSelection();
+      updateTitle();
+    });
     fillLabels();
     state.skills = SKILLS_LIST || [];
     if (state.skills.length) updateSelection();

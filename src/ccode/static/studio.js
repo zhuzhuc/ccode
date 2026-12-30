@@ -254,7 +254,8 @@
   for (const [id, label] of [['tasks', '执行与审阅'], ['memory', '项目记忆'], ['eval', '评测实验室'], ['settings', '项目设置']]) {
     nav.append(button(label, async () => { tab = id; externalTask = null; epoch++; stopReplay(); await render(); }));
   }
-  const launch = button('任务工作台', async () => { dialog.showModal(); await render(); }, 'studio-launch');
+  const launch = button(lang === 'en' ? 'Task studio' : '任务工作台', async () => { dialog.showModal(); await render(); }, 'studio-launch');
+  launch.dataset.i18n = 'nav_studio';
   launch.id = 'openTaskStudio'; document.querySelector('.agent-actions').prepend(launch);
   let reviewPath = null;
   window.ccodeOpenTaskReview = async (taskId, path = null) => {

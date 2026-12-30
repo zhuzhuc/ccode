@@ -101,7 +101,7 @@
   // Keep the desktop tools together in Control Center.
   function enhanceEmptyThread() {
     if (!isDesktopPlatform) return;
-    const inner = document.querySelector('.empty-thread .empty-inner');
+    const inner = document.querySelector('#homeTools .home-examples');
     if (!inner || inner.querySelector('.win-starters-wrap')) return;
 
     const wrap = h('div', 'win-starters-wrap');
@@ -2311,6 +2311,9 @@
       btn.title = `${OS_NAME} 操控中心 (${MOD_SHIFT_LABEL}D)`;
       btn.setAttribute('aria-label', `${OS_NAME} 操控中心`);
       btn.innerHTML = SVG.platformLogo;
+      const label = h('span', 'rail-label', lang === 'en' ? 'Desktop' : '桌面');
+      label.dataset.i18n = 'nav_desktop';
+      btn.append(label);
       btn.addEventListener('click', () => openControlCenter());
       railSpacer.before(btn);
     }

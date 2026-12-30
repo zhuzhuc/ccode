@@ -3971,7 +3971,6 @@ body .app #inputArea #composerMain :is(#sendBtn,#composerStopBtn) {
 }
 
 /* 4. Primary Cards, Popovers & Code Blocks (--r-card) */
-body .app .project-start-actions button,
 body .app .es-card,
 body .app .home-card,
 body .app .home-action-card,
@@ -4017,6 +4016,7 @@ body #settingsPanel .ct-card {
 }
 
 /* 6. Controls: Inputs, Selects, Buttons, Nav Items, Thread Rows (--r-control) */
+body .app .start-actions button,
 body .app .sidebar .new-chat-btn,
 body .app .sidebar .thread-item,
 body .app .sidebar .rail-btn,
@@ -4045,7 +4045,6 @@ body .app .rightbar .rb-tab {
 body .app .tb-btn,
 body .app .cu-btn,
 body .app .sb-mini-btn,
-body .app .project-start-actions .project-start-icon,
 body .app .chat-consent .cc-btn,
 body .app .chat-consent .cc-meta-grid,
 body .app .cc-dock-cmd,
