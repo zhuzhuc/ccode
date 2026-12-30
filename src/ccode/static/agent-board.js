@@ -509,7 +509,7 @@
       <header class="ab-header">
         <div class="ab-hdr-left">
           <h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
-          <p>${t('实时掌握每个 Agent 与并行鼠标在做什么、每一步执行过程、预览落点与多 API Key 健康状态', 'Live visibility into every Agent and parallel cursor worker, step-by-step timelines, previews, and multi-key pool health')}</p>
+          <p>${t('查看并行任务、执行轨迹和待审批操作。', 'Track parallel tasks, inspect individual steps and review pending approvals.')}</p>
         </div>
         <div class="ab-hdr-actions">
           <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">+ ${t('新建并行鼠标', 'New Cursor Worker')}</button>
@@ -530,8 +530,8 @@
       ${drawerHtml}
       ${state.error ? `<div class="ab-error">${escHtml(state.error)}</div>` : ''}
 
-      <div class="ab-filters" role="tablist">
-        ${filterDefs.map(([k, lbl]) => `<button type="button" class="ab-filter${state.filter === k ? ' is-active' : ''}" data-ab-filter="${k}">${escHtml(lbl)}</button>`).join('')}
+      <div class="ab-filters" role="group" aria-label="${t('筛选任务', 'Filter tasks')}">
+        ${filterDefs.map(([k, lbl]) => `<button type="button" class="ab-filter${state.filter === k ? ' is-active' : ''}" data-ab-filter="${k}" aria-pressed="${state.filter === k}">${escHtml(lbl)}</button>`).join('')}
       </div>
 
       <div class="ab-split">
@@ -539,11 +539,13 @@
           ${agents.length
             ? agents.map((a) => renderCard(a, selected && a.id === selected.id)).join('')
             : `<div class="ab-grid-empty">
-                <strong>${t('当前还没有运行中的 Agent 或鼠标 Worker', 'No active Agents or Cursor Workers yet')}</strong>
-                <p>${t('你可以点击右上角「+ 新建并行鼠标」同时操控多个桌面窗口，或在对话中直接下发桌面/子代理任务，看板会自动实时同步。', 'Click "+ New Cursor Worker" to drive multiple windows in parallel, or run any desktop/subagent task from Chat.')}</p>
+                <strong>${all.length ? t('没有匹配的任务', 'No matching tasks') : t('暂无运行中的任务', 'No active tasks')}</strong>
+                <p>${all.length
+                  ? t('切换到「全部」查看其他任务。', 'Select All to see other tasks.')
+                  : t('新建并行鼠标，或在对话中启动子代理。任务的进度和审批请求会显示在这里。', 'Create a cursor worker or start a subagent in chat. Progress and approval requests will appear here.')}</p>
               </div>`}
         </div>
-        <aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>
+        ${selected ? `<aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>` : ''}
       </div>
     </div>`;
     // Leave the actual open form mounted: polling must not reset focus, IME or drafts.

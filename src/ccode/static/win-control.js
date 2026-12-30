@@ -912,8 +912,8 @@
     const mem = sys.memory || {};
     const cpuPct = Number(sys.cpu_percent || 0);
     const memPct = Number(mem.percent || 0);
-    const cpuColor = cpuPct >= 88 ? '#f85149' : cpuPct >= 72 ? '#d29922' : '#4d6bfe';
-    const memColor = memPct >= 88 ? '#f85149' : memPct >= 72 ? '#d29922' : '#2dd4bf';
+    const cpuColor = cpuPct >= 88 ? 'var(--danger)' : cpuPct >= 72 ? 'var(--warning)' : 'var(--link)';
+    const memColor = memPct >= 88 ? 'var(--danger)' : memPct >= 72 ? 'var(--warning)' : 'var(--success)';
     const setText = (k, v) => {
       const el = body.querySelector(`[data-wcc-field="${k}"]`);
       if (el) el.textContent = v;
@@ -935,7 +935,7 @@
     setText('net-val', `↓ ${formatNetRate(net.rx_kbps)}`);
     setText('net-sub', `↑ ${formatNetRate(net.tx_kbps)} · ${(cachedOverview.windows || []).length} 窗口 · ${(cachedOverview.processes || []).length}+ 进程`);
     const netSpark = body.querySelector('[data-wcc-field="net-spark"]');
-    if (netSpark) netSpark.innerHTML = buildScaledSparklineSvg(netHistory, '#a78bfa', 'wccNetGrad');
+    if (netSpark) netSpark.innerHTML = buildScaledSparklineSvg(netHistory, 'var(--secondary)', 'wccNetGrad');
 
     const drives = Array.isArray(sys.drives) ? sys.drives : [];
     const existingDrives = body.querySelectorAll('[data-wcc-drive-idx]');
@@ -980,8 +980,8 @@
         const sparkWrap = h('div', 'wcc-spark-wrap');
         if (opts.sparkKey) sparkWrap.dataset.wccField = opts.sparkKey;
         sparkWrap.innerHTML = opts.scaledSpark
-          ? buildScaledSparklineSvg(opts.spark, opts.sparkColor || '#a78bfa', opts.gradId || 'wccNetGrad')
-          : buildSparklineSvg(opts.spark, opts.sparkColor || '#4d6bfe', opts.gradId || 'wccSpark');
+          ? buildScaledSparklineSvg(opts.spark, opts.sparkColor || 'var(--secondary)', opts.gradId || 'wccNetGrad')
+          : buildSparklineSvg(opts.spark, opts.sparkColor || 'var(--link)', opts.gradId || 'wccSpark');
         card.append(sparkWrap);
       } else if (typeof pct === 'number') {
         const bar = h('div', 'wcc-bar' + (pct >= 88 ? ' is-danger' : pct >= 72 ? ' is-warn' : ''));
@@ -1004,8 +1004,8 @@
     const primaryIp = (sys.ipv4 || [])[0] || '127.0.0.1';
     const cpuPct = Number(sys.cpu_percent || 0);
     const memPct = Number(mem.percent || 0);
-    const cpuColor = cpuPct >= 88 ? '#f85149' : cpuPct >= 72 ? '#d29922' : '#4d6bfe';
-    const memColor = memPct >= 88 ? '#f85149' : memPct >= 72 ? '#d29922' : '#2dd4bf';
+    const cpuColor = cpuPct >= 88 ? 'var(--danger)' : cpuPct >= 72 ? 'var(--warning)' : 'var(--link)';
+    const memColor = memPct >= 88 ? 'var(--danger)' : memPct >= 72 ? 'var(--warning)' : 'var(--success)';
     const osTag = (sys.os || OS_NAME)
       .replace(/\s*\([^)]*\)/g, '')
       .replace(/^Windows\s+/i, 'Win ')
@@ -1037,7 +1037,7 @@
         sparkKey: 'net-spark',
         spark: netHistory.length ? netHistory : [0],
         scaledSpark: true,
-        sparkColor: '#a78bfa',
+        sparkColor: 'var(--secondary)',
         gradId: 'wccNetGrad',
         tag: 'NET',
       }),

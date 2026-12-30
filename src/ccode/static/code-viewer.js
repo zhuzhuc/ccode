@@ -1417,7 +1417,12 @@
       pane.querySelector('#cvFilesBtn')?.classList.add('is-on');
       const linesEl = pane.querySelector('#cvLines');
       if (linesEl) {
-        linesEl.innerHTML = '<div class="cv-empty-editor"><span>' + (lang === 'zh' ? '从左侧文件树选择任意文件开始阅读或编辑' : 'Select any file from the Explorer tree to inspect or edit') + '</span></div>';
+        linesEl.innerHTML = '<div class="cv-empty-editor">' +
+          '<strong>' + (lang === 'zh' ? '打开项目文件' : 'Open a project file') + '</strong>' +
+          '<span>' + (lang === 'zh' ? '从文件树中选择文件，或按文件名搜索。' : 'Choose a file in the tree or search by name.') + '</span>' +
+          '<button type="button" class="cv-pill-btn">' + (lang === 'zh' ? '搜索文件' : 'Find files') +
+          '<kbd>' + (window.CCodeShortcuts?.quickOpen || 'Ctrl+P') + '</kbd></button></div>';
+        linesEl.querySelector('.cv-empty-editor button').onclick = () => window.ccodeOpenFileQuickOpen();
       }
       pane._loadFileBrowser?.();
     }

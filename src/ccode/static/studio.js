@@ -243,7 +243,7 @@
   const header = el('header', undefined, 'studio-header');
   const brand = el('div');
   const title = el('h1', '任务工作台'); title.id = 'studioTitle';
-  brand.append(el('span', 'ccode / WORKBENCH', 'studio-eyebrow'), title);
+  brand.append(title);
   header.append(brand, button('关闭 ×', () => dialog.close(), 'studio-close'));
   const nav = el('nav', undefined, 'studio-nav'); nav.setAttribute('aria-label', '工作台视图');
   const notice = el('p', '', 'studio-notice'); notice.setAttribute('role', 'status');
@@ -251,7 +251,7 @@
   dialog.append(header, nav, notice, content); document.body.append(dialog);
   let taskQuery = '', taskFilter = 'all', taskScope = null, reviewOpen = false, narrowPane = 'detail';
   let tab = 'tasks', selected = null, externalTask = null, timer = null, replayTimer = null, epoch = 0;
-  for (const [id, label] of [['tasks', '01  执行与审阅'], ['memory', '02  项目记忆'], ['eval', '03  评测实验室'], ['settings', '04  项目设置']]) {
+  for (const [id, label] of [['tasks', '执行与审阅'], ['memory', '项目记忆'], ['eval', '评测实验室'], ['settings', '项目设置']]) {
     nav.append(button(label, async () => { tab = id; externalTask = null; epoch++; stopReplay(); await render(); }));
   }
   const launch = button('任务工作台', async () => { dialog.showModal(); await render(); }, 'studio-launch');

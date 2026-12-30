@@ -82,6 +82,43 @@ async function field(selector, value, event = 'input') {
 async function send(message) { await field('#userInput', message); await click('#sendBtn'); }
 async function idle() { await waitFor(() => evaluate('!isChatBusy()'), 'turn settled'); }
 function pass(label) { console.log('PASS ' + label); }
+async function checkWorkspaceViews() {
+  async function switchTab(strip, key, keyCode, expected) {
+    await evaluate(`document.querySelector('#${strip} [aria-selected=true]').focus()`);
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp('Input.dispatchKeyEvent', {type, key, code:key, windowsVirtualKeyCode:keyCode});
+    }
+    assert.ok(await evaluate(`document.activeElement.matches('#${strip} [aria-selected=true][tabindex="0"][${expected}]')`), key);
+    assert.equal(await evaluate(`document.querySelectorAll('#${strip} [tabindex="0"]').length`), 1);
+  }
+  await switchTab('chatViewTabs', 'ArrowRight', 39, 'data-chat-subview=trace');
+  assert.equal(await evaluate('document.body.dataset.chatSubview'), 'trace');
+  await switchTab('chatViewTabs', 'ArrowLeft', 37, 'data-chat-subview=chat');
+  await evaluate('openRightbar()');
+  await switchTab('rightbarTabs', 'End', 35, 'data-rb-tab=computer');
+  await waitFor(() => evaluate(`Array.from(document.querySelectorAll('#rightbarTabs, .rb-tab'))
+    .every(el => el.clientWidth && el.scrollWidth <= el.clientWidth + 1)`), 'right panel labels fit');
+  await switchTab('rightbarTabs', 'Home', 36, 'data-rb-tab=artifacts');
+  await evaluate('closeRightbar()');
+
+  await cdp('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:false});
+  try {
+    for (const view of ['plugins', 'skills']) {
+      await evaluate(`CCodeWorkspace.show('${view}')`);
+      await waitFor(() => evaluate(`document.querySelector('#extensionView .extension-header')?.offsetHeight > 0`), view);
+      assert.ok(await evaluate(`document.querySelector('#extensionView .extension-header').offsetHeight < 200`), view);
+    }
+    await evaluate("CCodeWorkspace.show('chat');openSettings();selectSettingsSection('usage')");
+    await waitFor(() => evaluate("document.querySelector('.qd-quota-head')?.offsetWidth > 0"), 'usage dashboard');
+    assert.ok(await evaluate(`Array.from(document.querySelectorAll('#settingsPanel .settings-body, .qd-panel'))
+      .every(el => el.scrollWidth <= el.clientWidth + 1)`), 'usage fits narrow screens');
+  } finally {
+    await evaluate('closeSettings()');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+  }
+  pass('keyboard navigation, right panel labels and narrow workspace layouts');
+}
+
 async function checkAppearance() {
   await click('#irSettings');
   await click('[data-settings-section="appearance"]');
@@ -218,6 +255,7 @@ try {
   await cdp('Runtime.enable'); await cdp('Page.enable'); await cdp('Network.enable');
   await cdp('Page.navigate', {url:base});
   await waitFor(() => evaluate("!!document.querySelector('#userInput') && typeof sendMessage === 'function' && document.readyState === 'complete'"), 'UI ready');
+  await checkWorkspaceViews();
   await checkAppearance();
   await configure();
   await send('hello'); await idle();

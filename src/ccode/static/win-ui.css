@@ -313,7 +313,7 @@ body .app .sidebar {
   border-right: 1px solid var(--h-line);
 }
 
-/* Hide redundant second pencil icon right above the full-width "新建对话" button */
+/* Primary sidebar action */
 body .app .sidebar #newThreadBtn {
   display: inline-flex !important;
   align-items:center; justify-content:center;
@@ -8039,6 +8039,7 @@ body[data-chat-subview="trace"] .app .jump-latest {
   display: none !important;
 }
 
+body[data-workspace-view="board"] .app #workspaceSubbar,
 body[data-workspace-view="plugins"] .app #workspaceSubbar,
 body[data-workspace-view="skills"] .app #workspaceSubbar {
   display: none !important;
@@ -10387,11 +10388,6 @@ body.theme-dark .app #sidebar :is(.thread-title, .new-chat-btn, .thread-item, .p
 body.theme-dark .app #iconRail button,
 body.theme-dark .app #rightbar .rb-tabs-hdr button {
   color:var(--nav-ink)!important;
-}
-body.theme-dark .app #sidebar #newThreadBtn:not(:hover) {
-  background:transparent!important;
-  border-color:transparent!important;
-  box-shadow:none!important;
 }
 body.theme-dark .app #sidebar .thread-item:is(.active, .on) {
   background:var(--workspace-selection)!important;

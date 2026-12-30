@@ -48,7 +48,7 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 ![Lagoon workspace palette in dark mode](docs/screenshots/settings-appearance.png)
 
-[Preview the syntax themes](docs/screenshots/settings-code-themes.png)
+[Light workspace](docs/screenshots/ui-workspace.png) · [Dark plugin manager](docs/screenshots/ui-plugins.png) · [Preview the syntax themes](docs/screenshots/settings-code-themes.png)
 
 ### Native Image, Office & File Explorer Preview
 

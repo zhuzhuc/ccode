@@ -3854,10 +3854,10 @@ body[data-radius="sharp"] {
   }
   html body .app .rightbar .artifact-card-title.rb-tabs-hdr,
   html.mac-client body .app .rightbar .artifact-card-title.rb-tabs-hdr {
-    height: 42px !important;
+    height: auto !important;
     min-height: 42px !important;
     box-sizing: border-box !important;
-    padding: 0 10px 0 12px !important;
+    padding: 4px 10px 4px 12px !important;
     background: var(--canvas) !important;
     border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
   }

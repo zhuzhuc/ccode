@@ -48,6 +48,8 @@
         if (!root || !root.querySelector) return;
         const lang = localStorage.getItem('cyberfox_lang') || 'zh';
         const zh = lang !== 'en';
+        const newChatKey = root.querySelector('#newChatShortcut');
+        if (newChatKey) newChatKey.textContent = this.newChat;
         const steerEl = root.querySelector('#composerSteerText');
         if (steerEl) steerEl.textContent = this.steerBanner(zh);
         const palBtn = root.querySelector('#cpPaletteBtn');

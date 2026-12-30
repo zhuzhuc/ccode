@@ -48,7 +48,7 @@
 
 ![潟湖配色的深色模式](docs/screenshots/settings-appearance.png)
 
-[查看代码主题预览](docs/screenshots/settings-code-themes.png)
+[浅色工作区](docs/screenshots/ui-workspace.png) · [深色插件管理页](docs/screenshots/ui-plugins.png) · [查看代码主题预览](docs/screenshots/settings-code-themes.png)
 
 ### 原生图片预览与分屏文件浏览器
 

@@ -151,18 +151,24 @@
     const title = plugins ? text('插件', 'Plugins') : 'Skills';
     $('extensionView').innerHTML = `
       <div class="extension-page">
-        <div class="extension-breadcrumb">ccode <span>/</span> ${text('工作区', 'Workspace')}</div>
         <header class="extension-header">
-          <div><div class="extension-eyebrow">${plugins ? 'CONNECTIONS' : 'CAPABILITIES'}</div><h1>${title}</h1><p>${plugins ? text('连接你的工具，让工作流更进一步。', 'Connect your tools. Bring more to your workflow.') : text('把专业流程，变成随时可用的能力。', 'Turn expert workflows into reusable capabilities.')}</p></div>
+          <div class="extension-identity">
+            <span class="extension-symbol" aria-hidden="true">${icon(plugins ? 'puzzle' : 'sparkles')}</span>
+            <div><h1>${title}</h1><p>${plugins
+              ? text('管理 MCP 连接，在对话中选择要用的工具。', 'Manage MCP connections and choose tools for each chat.')
+              : text('查看执行步骤，选择或创建可复用的工作流程。', 'Inspect the steps, choose a workflow or create your own.')}</p></div>
+          </div>
           <div class="extension-header-actions">${plugins ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加插件', 'Add plugin')}</button>` : `<button class="wx-button" data-w-action="importSkills">${icon('upload')}${text('导入', 'Import')}</button><button class="wx-button primary" data-w-action="newSkill">${icon('plus')}${text('新建 Skill', 'New Skill')}</button>`}</div>
         </header>
-        <div class="extension-note">${icon(plugins ? 'puzzle' : 'sparkles')}<div><strong>${plugins ? text('你的工具，由你掌控', 'Your tools, your control') : text('可复用的内置与自定义能力', 'Built-in & custom capabilities')}</strong><p>${plugins ? text('通过 MCP 连接本地或远程服务，内置办公全家桶 MCP 默认就绪。外部插件可在输入框中按需启用，不会自动安装任何软件。', 'Connect local or remote services over MCP; built-in Office Suite MCP is ready automatically. External plugins can be selected in the composer.') : text('内置办公全家桶 Skill 会在对话涉及 Word / Excel / PPT / PDF 时自动激活；扫描类 Skill 可在下方选择并用于任务执行。', 'Built-in Office Suite Skills activate automatically for Word, Excel, PPT & PDF tasks; scan Skills can be selected below for targeted workflows.')}</p></div></div>
         <div class="extension-toolbar"><div class="extension-tabs" role="group" aria-label="${text('筛选', 'Filter')}">
-          <button type="button" class="is-active" data-w-filter="all">${text('全部', 'All')}</button>
-          <button type="button" data-w-filter="${plugins ? 'enabled' : 'builtin'}">${plugins ? text('已启用', 'Enabled') : text('内置', 'Built-in')}</button>
-          <button type="button" data-w-filter="${plugins ? 'selected' : 'user'}">${plugins ? text('已选择', 'Selected') : text('自定义', 'Custom')}</button>
+          <button type="button" class="is-active" aria-pressed="true" data-w-filter="all">${text('全部', 'All')}</button>
+          <button type="button" aria-pressed="false" data-w-filter="${plugins ? 'enabled' : 'builtin'}">${plugins ? text('已启用', 'Enabled') : text('内置', 'Built-in')}</button>
+          <button type="button" aria-pressed="false" data-w-filter="${plugins ? 'selected' : 'user'}">${plugins ? text('已选择', 'Selected') : text('自定义', 'Custom')}</button>
         </div><label class="extension-search">${icon('search')}<input id="extensionSearch" type="search" placeholder="${plugins ? text('搜索插件…', 'Search plugins…') : text('搜索 Skills…', 'Search Skills…')}" aria-label="${text('搜索扩展', 'Search extensions')}"></label></div>
         <div id="extensionResults" aria-live="polite"></div>
+        <p class="extension-hint">${plugins
+          ? text('内置办公工具可直接使用。添加外部插件前，请确认服务来源可信。', 'Office tools are built in. Check that you trust a service before adding it.')
+          : text('处理 Word、Excel、PPT 或 PDF 时，会自动启用内置办公技能。', 'Office skills activate automatically for Word, Excel, PPT and PDF tasks.')}</p>
         <footer class="extension-page-footer"><span class="local-dot"></span>${text('配置保存在本机', 'Configuration stays on this device')}<span>·</span>${plugins ? 'Model Context Protocol' : text('仅用于已获授权的目标', 'For authorized targets only')}<button class="wx-text-button" data-w-action="refresh">${text('刷新', 'Refresh')}</button></footer>
       </div>`;
     renderResults();
@@ -203,7 +209,7 @@
       results.innerHTML = `<div class="extension-empty">${icon(plugins ? 'puzzle' : 'search')}<h2>${empty ? text('连接你的第一个插件', 'Connect your first plugin') : text('没有找到匹配结果', 'No matching results')}</h2><p>${empty ? text('支持 HTTP 和本地 stdio。从下方模板一键配置，或手动添加信任的 MCP 服务器。', 'Supports HTTP and local stdio. Pick a template below or add a trusted MCP server.') : text('试试其他关键词，或切换筛选条件。', 'Try another search or change your filters.')}</p>${empty ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加 MCP 插件', 'Add MCP plugin')}</button>` : ''}</div>${plugins ? presetsSection() : ''}`;
       return;
     }
-    results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
+    results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid${plugins ? ' plugin-list' : ''}">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
   }
 
   function pluginCard(server) {
@@ -563,7 +569,10 @@
     const filter = event.target.closest('[data-w-filter]');
     if (filter) {
       state.filter = filter.dataset.wFilter;
-      document.querySelectorAll('[data-w-filter]').forEach(button => button.classList.toggle('is-active', button === filter));
+      document.querySelectorAll('[data-w-filter]').forEach(button => {
+        button.classList.toggle('is-active', button === filter);
+        button.setAttribute('aria-pressed', String(button === filter));
+      });
       renderResults(); return;
     }
     const button = event.target.closest('[data-w-action]');

@@ -9,6 +9,8 @@ const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
+    view_chat:'对话', view_trace:'执行轨迹', trace_duration:'耗时', trace_turns:'对话', trace_calls:'工具', trace_subcalls:'子步骤',
+    panel_artifacts:'产物', panel_outputs:'输出', panel_sources:'来源', panel_tools:'工具', panel_agents:'子代理', panel_computer:'桌面',
     palette_label:'工作区配色', palette_fixed:'固定明暗的配色', palette_reset:'恢复默认配色',
     code_palette:'代码配色主题', code_palette_hint:'用于代码查看器和对话中的代码块',
     clear_replies:'清晰回复', clear_hint:'优先给出结论，简短回答简单问题，区分实测与估算。', language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', radius_style:'圆角风格', radius_standard:'标准', radius_soft:'圆润', radius_sharp:'利落', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
@@ -173,6 +175,8 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
+    view_chat:'Chat', view_trace:'Trajectory', trace_duration:'Duration', trace_turns:'Turns', trace_calls:'Calls', trace_subcalls:'Subcalls',
+    panel_artifacts:'Artifacts', panel_outputs:'Outputs', panel_sources:'Sources', panel_tools:'Tools', panel_agents:'Agents', panel_computer:'Desktop',
     palette_label:'Workspace palette', palette_fixed:'Fixed light and dark palettes', palette_reset:'Default palette',
     code_palette:'Code theme', code_palette_hint:'Used in the code viewer and chat code blocks',
     clear_replies:'Clear replies', clear_hint:'Lead with the answer, keep simple replies short and distinguish results from estimates.', language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', radius_style:'Corner Radius', radius_standard:'Standard', radius_soft:'Soft', radius_sharp:'Sharp', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
@@ -1973,6 +1977,7 @@ function activateRightbarTab(tab) {
     bar.dataset.activeTab = sec;
     bar.querySelectorAll('#rightbarTabs [data-rb-tab]').forEach(btn => {
       const on = btn.dataset.rbTab === sec;
+      btn.tabIndex = on ? 0 : -1;
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', String(on));
     });
@@ -2053,9 +2058,29 @@ function handleRightbarAdd(sec) {
   openRightbar();
 }
 
+// Keep a single tab stop per strip, including in the narrow two-row layout.
+function setupViewTabs(strip) {
+  if (!strip) return;
+  const tabs = [...strip.querySelectorAll('[role="tab"]')];
+  for (const tab of tabs) tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+  strip.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const i = tabs.indexOf(event.target);
+    if (i < 0) return;
+    const next = { ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:tabs.length-1 }[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = tabs[(next + tabs.length) % tabs.length];
+    target.focus();
+    target.click();
+  });
+}
+
 function setupRightbar() {
   const bar = $('rightbar');
   if (!bar) return;
+  setupViewTabs($('rightbarTabs'));
   try {
     const savedW = localStorage.getItem('ccode.rb.width');
     if (savedW) bar.style.setProperty('--rb-w', savedW);
@@ -3668,6 +3693,9 @@ function drawGreeting(threads = readThreads()) {
   msgs.innerHTML =
     '<section class="empty-thread project-start home-redesign">' +
       '<div class="empty-inner">' +
+        '<h1 class="home-title">' + (project
+          ? (zh ? '继续项目' : 'Continue your project')
+          : (zh ? '从哪里开始？' : 'Where would you like to start?')) + '</h1>' +
         '<div class="project-start-actions home-bento"></div>' +
         '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
         '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +

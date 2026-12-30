@@ -15,14 +15,15 @@
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/win-ui.css?v=palette1">
-<link rel="stylesheet" href="/static/tokens.css?v=palette1">
+<link rel="stylesheet" href="/static/win-ui.css?v=workspace2">
+<link rel="stylesheet" href="/static/tokens.css?v=workspace2">
 <link rel="stylesheet" href="/static/settings.css?v=palette1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=palette1">
+<link rel="stylesheet" href="/static/components.css?v=workspace2">
 </head>
 <body>
-<script src="/static/appearance.js?v=palette1"></script>
+<script src="/static/appearance.js?v=workspace2"></script>
 <script src="/static/personalize.js?v=palette1"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
@@ -115,12 +116,13 @@
         <button class="ws-icon" id="wsSearch" type="button" aria-controls="threadSearchBox" aria-expanded="false" title="搜索" aria-label="搜索">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </button>
-        <button class="ws-icon" id="newThreadBtn" type="button" title="新建对话" aria-label="新建对话">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-        </button>
       </div>
     </div>
 
+    <button class="new-chat-btn" id="newThreadBtn" type="button">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span data-i18n="cmd_new">新建对话</span><kbd id="newChatShortcut"></kbd>
+    </button>
     <div class="thread-search" id="threadSearchBox" hidden><input id="threadSearchInput" type="search" placeholder="搜索对话…" aria-label="搜索对话"><button id="threadSearchClose" type="button" aria-label="关闭搜索">×</button></div>
     <div class="sidebar-scroll">
       <!-- Pinned conversations sit above recents (Codex sidebar parity). -->
@@ -396,12 +398,12 @@
     <div class="rb-resizer-x" id="rbResizerX" title="拖动调整右侧栏宽度" aria-hidden="true"></div>
     <div class="artifact-card-title rb-tabs-hdr">
       <div class="rb-tabs" id="rightbarTabs" role="tablist" aria-label="右侧栏视图">
-        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span>产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span>子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span>Computer</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
+        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span data-i18n="panel_artifacts">产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span data-i18n="panel_outputs">输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span data-i18n="panel_sources">来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span data-i18n="panel_tools">工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span data-i18n="panel_agents">子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span data-i18n="panel_computer">桌面</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
       </div>
       <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
     </div>
@@ -990,11 +992,11 @@
 <script src="/static/intent.js?v=20261215-cu2"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261216-md1"></script>
-<script src="/static/harness.js?v=20261230-wait"></script>
-<script src="/static/code-viewer.js?v=20261230-drafts"></script>
+<script src="/static/harness.js?v=workspace2"></script>
+<script src="/static/code-viewer.js?v=workspace2"></script>
 <script src="/static/chat.js?v=20261230-wait"></script>
 <script src="/static/computer-use.js?v=20261229-cu14"></script>
-<script src="/static/agent-board.js?v=20261229-b2"></script>
+<script src="/static/agent-board.js?v=workspace2"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
 <script src="/static/subagents-pane.js?v=20261230-a24"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
@@ -1005,11 +1007,11 @@
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=palette1"></script>
+<script src="/static/app.js?v=workspace2"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>
-<script src="/static/workspace.js?v=20261214-workspace4"></script>
+<script src="/static/workspace.js?v=workspace2"></script>
   <!-- File drop overlay -->
   <div class="file-drop-overlay" id="fileDropOverlay">
     <div class="file-drop-hint">
@@ -1020,9 +1022,9 @@
       <div class="drop-sub" data-i18n="drop_sub">支持图片、视频、文档、代码等</div>
     </div>
   </div>
-<script src="/static/studio.js?v=20261216-closefix"></script>
+<script src="/static/studio.js?v=workspace2"></script>
 <script src="/static/folders.js?v=20261216-pill1"></script>
-<script src="/static/win-control.js?v=20261214-workspace4"></script>
+<script src="/static/win-control.js?v=workspace2"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
 <script src="/static/settings-select.js?v=20261214-workspace4"></script>
 <script src="/static/prompt-library.js?v=20261215-clear"></script>
