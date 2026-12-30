@@ -259,6 +259,10 @@ function setChatMode(next, silent = false) {
   if (!['agent', 'plan', 'ask'].includes(next)) return;
   chatMode = next;
   try { localStorage.setItem('ccode.chat_mode', chatMode); } catch {}
+  renderChatMode(silent);
+}
+
+function renderChatMode(silent) {
   const btn = typeof $ === 'function' ? $('composerMode') : null;
   const lbl = typeof $ === 'function' ? $('composerModeLabel') : null;
   const inp = typeof $ === 'function' ? $('userInput') : null;
@@ -270,7 +274,7 @@ function setChatMode(next, silent = false) {
     ask: zh ? '问答' : 'Ask',
   };
   const placeholders = {
-    agent: zh ? '向 ccode 发送消息…（@ 引用文件 · / 命令 · Shift+Tab 切模式）' : 'Message ccode… (@ files · / commands · Shift+Tab mode)',
+    agent: zh ? '描述任务，输入 @ 引用文件，/ 查看命令' : 'Describe a task, @ a file or type / for commands',
     plan: zh ? '规划模式：描述需求，ccode 先只读调研并输出方案，批准后再执行…' : 'Plan mode: describe your task for a read-only plan before editing…',
     ask: zh ? '快速问答：直接交流与解释，不调用本地工具…' : 'Ask mode: fast direct chat without tool calls…',
   };
@@ -1682,6 +1686,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
           window.ccodeBrowserProgress?.(event, cid);
         } else if (event.type === 'subagent' || event.tool === 'invoke_subagent' || event.tool === 'kill_subagent') {
           window.ccodeSubagentProgress?.(event, cid);
+        } else if (event.type === 'context') {
+          window.ccodeContextNotice?.(event, cid);
         }
         view.step(event);
       }

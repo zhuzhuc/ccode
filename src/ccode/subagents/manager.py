@@ -14,7 +14,7 @@ from typing import Any, Callable
 from ccode.account_profile import profile
 
 from . import control
-from .planning import Budget, TaskSpec, evidence_lines, gaps, validate_graph
+from .planning import Budget, TaskSpec, evidence_lines, gaps, route_models, validate_graph
 
 MAX_CONCURRENT_SUBAGENTS = 3
 
@@ -94,6 +94,7 @@ class SubagentRecord:
     dependencies: list[str] = field(default_factory=list)
     source: str | None = None
     model: str = ""
+    routing_reason: dict[str, Any] | None = None
     budget: Budget = field(default_factory=Budget)
     attempts: int = 0
     tokens: int | None = None
@@ -215,6 +216,8 @@ class SubagentRecord:
             "step_count": len(self.steps),
             "steps": self.steps[-12:],
         }
+        if self.routing_reason:
+            d["routing_reason"] = dict(self.routing_reason)
         if include_output:
             d["output"] = self.output[:12000]
         return d
@@ -231,12 +234,14 @@ class SubagentManager:
         browser: Any = None,
         progress_cb: Callable[[str, dict[str, Any]], None] | None = None,
         runner_cb: Callable[..., Any] | None = None,
+        model_resolver: Callable[..., tuple[str, dict[str, Any] | None]] | None = None,
     ) -> None:
         self.sandbox = sandbox
         self.workspaces = workspaces
         self.browser = browser
         self._progress_cb = progress_cb
         self._runner_cb = runner_cb
+        self._model_resolver = model_resolver
         self._records: dict[str, SubagentRecord] = {}
         self._browser_lock = asyncio.Lock()
         self._claims_lock = threading.Lock()
@@ -248,6 +253,7 @@ class SubagentManager:
         progress_cb: Callable[[str, dict[str, Any]], None] | None = None,
         runner_cb: Callable[..., Any] | None = None,
         browser: Any = None,
+        model_resolver: Callable[..., tuple[str, dict[str, Any] | None]] | None = None,
     ) -> None:
         if progress_cb is not None:
             self._progress_cb = progress_cb
@@ -255,6 +261,8 @@ class SubagentManager:
             self._runner_cb = runner_cb
         if browser is not None:
             self.browser = browser
+        if model_resolver is not None:
+            self._model_resolver = model_resolver
 
     def _emit_parent_progress(self, rec: SubagentRecord, *, detail: str = "") -> None:
         # Store transitions even without a chat listener. Never copy credentials,
@@ -318,7 +326,7 @@ class SubagentManager:
             owners.add(rec.subagent_id)
 
     def _new(self, cid, kind, prompt, role, workspace, request, mode, root, budget,
-             *, plan_id="", spec=None, model=""):
+             *, plan_id="", spec=None, model="", routing_reason=None):
         self._assert_permitted(cid, kind, mode)
         if self.sandbox and hasattr(self.sandbox, "get_mode"):
             self._assert_permitted(cid, kind, self.sandbox.get_mode(cid))
@@ -347,7 +355,7 @@ class SubagentManager:
             workspace_mode="worktree" if workspace == "worktree" and kind == "coder" else "inherit",
             workspace_root=root, source=root, _parent_mode=mode,
             sandbox_mode="read_only" if SUBAGENT_SPECS[kind]["read_only"] else mode,
-            model=selected, plan_id=plan_id, spec=spec, budget=budget or Budget(),
+            model=selected, routing_reason=routing_reason, plan_id=plan_id, spec=spec, budget=budget or Budget(),
             _request=request, _owner=self,
         )
 
@@ -375,11 +383,53 @@ class SubagentManager:
     async def spawn(self, *, parent_conversation_id: str, subagent_type: str, prompt: str,
                     role: str = "", workspace: str = "inherit", parent_request=None,
                     parent_sandbox_mode="workspace", parent_folder_path=None,
-                    wait=False, timeout=180.0, budget: Budget | None = None) -> SubagentRecord:
+                    wait=False, timeout=180.0, budget: Budget | None = None,
+                    model: str = "", auto_model: bool = False,
+                    candidates: list[str] | None = None,
+                    capabilities: dict[str, dict[str, bool]] | None = None,
+                    vision: dict[str, bool] | None = None,
+                    health: dict[str, dict[str, Any]] | None = None,
+                    windows: dict[str, int] | None = None) -> SubagentRecord:
         if control.active.get() is not None:
             raise PermissionError("禁止子代理递归派发任务")
-        rec = self._new(parent_conversation_id, (subagent_type or "research").strip().lower(),
-                        prompt, role, workspace, parent_request, parent_sandbox_mode, parent_folder_path, budget)
+        kind = (subagent_type or "research").strip().lower()
+        selected_model = (model or "").strip()
+        routing_reason: dict[str, Any] | None = None
+        if auto_model or (not selected_model and (candidates or capabilities or self._model_resolver)):
+            fallback = selected_model or getattr(parent_request, "model", "")
+            if candidates:
+                eff_caps = capabilities
+                eff_wins = windows
+                if parent_request is not None:
+                    from ccode import context_policy as policy
+                    prov = getattr(parent_request, "provider", "")
+                    url = getattr(parent_request, "ollama_url", "")
+                    if eff_caps is None and prov:
+                        eff_caps = policy.effective_routing_capabilities(
+                            prov, candidates, url, ollama_vision=vision if prov == "ollama" else None
+                        )
+                    if eff_wins is None and prov:
+                        eff_wins = policy.routing_windows(prov, candidates, url)
+                routed, reasons = route_models(
+                    candidates,
+                    fallback,
+                    vision=vision,
+                    capabilities=eff_caps,
+                    health=health,
+                    windows=eff_wins,
+                    return_reasons=True,
+                )
+                selected_model = routed.get(kind, fallback)
+                routing_reason = reasons.get(kind)
+            elif self._model_resolver is not None and parent_request is not None:
+                resolved_model, routing_reason = self._model_resolver(
+                    kind, parent_request, candidates=candidates, vision=vision
+                )
+                if resolved_model:
+                    selected_model = resolved_model
+        rec = self._new(parent_conversation_id, kind,
+                        prompt, role, workspace, parent_request, parent_sandbox_mode, parent_folder_path, budget,
+                        model=selected_model, routing_reason=routing_reason)
         self._admit([rec])
         if wait:
             await self.wait_for(rec.subagent_id, timeout=timeout)

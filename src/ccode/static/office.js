@@ -27,6 +27,9 @@
     <div data-edit hidden><select aria-label="修改方式"><option value="highlight">高亮本页文字</option><option value="note">添加批注</option><option value="rotate">顺时针旋转 90°</option><option value="extract">提取本页</option><option value="delete">删除本页</option></select><input maxlength="1500" aria-label="修改内容"><button data-save>另存为副本</button></div>
     <div data-replace hidden><input aria-label="查找原文" maxlength="1000" placeholder="查找原文"><input aria-label="替换为" maxlength="1500" placeholder="替换为"><button type="button">全文替换并另存</button></div>
     <footer><span role="status"></span><button data-full>默认范围</button><button data-sheet hidden>仅此工作表</button><button data-use>仅此页问答</button></footer>`;
+  dialog.querySelector('header').prepend(window.CCodeUI.symbol('file'));
+  dialog.querySelector('[data-close]').innerHTML = window.CCodeUI.icon('close');
+  dialog.querySelector('a[download]').insertAdjacentHTML('afterbegin', window.CCodeUI.icon('download'));
   document.body.append(dialog);
   const find = selector => dialog.querySelector(selector);
   const sheet = find('nav select'), area = find('section'), status = find('[role=status]');

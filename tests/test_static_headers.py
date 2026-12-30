@@ -34,6 +34,8 @@ def test_index_and_core_static_load() -> None:
         assert client.get("/").status_code == 200
         assert client.get("/static/workspace.css").status_code == 200
         assert client.get("/static/workspace.js").status_code == 200
+        assert client.get("/static/ui-components.js").status_code == 200
+        assert client.get("/static/components.css").status_code == 200
 
 
 def test_index_assets_and_version_share_build_fingerprint():

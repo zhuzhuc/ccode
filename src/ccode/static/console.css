@@ -17,39 +17,90 @@
 #leaveWorkspace:disabled { opacity: .6; cursor: wait; }
 body[data-workspace-view]:not([data-workspace-view="chat"]) #leaveWorkspace { display: none; }
 .workspace-subbar:has(#leaveWorkspace:not([hidden])) { overflow-x: auto; scrollbar-width: thin; }
-#settingsPanel .palette-samples {
-  display: grid;
-  grid-template-columns: repeat(auto-fit,minmax(min(148px,100%),1fr));
+#settingsPanel .palette-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  margin: 8px 0 18px;
+  margin-bottom: 12px;
 }
-#settingsPanel .palette-samples button {
-  position: relative;
-  min-height: 62px;
-  padding: 28px 8px 7px 12px;
-  background: linear-gradient(90deg,var(--swatch-side) 7px,var(--swatch) 7px);
-  color: var(--swatch-text);
-  border: 1px solid var(--win-border-strong);
-  border-radius: 9px;
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
+#settingsPanel #paletteValue { color: var(--secondary); font-size: 12px; }
+#settingsPanel #resetPalette { margin-inline-start: auto; font-size: 12px !important; }
+#workspacePalettes summary {
+  display: list-item;
+  padding-top: 12px;
+  min-height: 36px;
   cursor: pointer;
+  color: var(--secondary);
 }
-.palette-samples button::before {
+#workspacePalettes summary:hover { color: var(--ink); }
+#workspacePalettes summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+#settingsPanel #workspacePalettes h5 { margin: 12px 0 8px; font-size: 13px; }
+.palette-window {
+  display: grid;
+  grid-template-columns: 25% 1fr;
+  grid-template-rows: 1fr 18px;
+  gap: 0 9px;
+  height: 68px;
+  padding: 0 9px 0 0;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: var(--r-seg-item);
+  background: var(--canvas);
+  color: var(--ink);
+  overflow: hidden;
+}
+.palette-rail {
+  grid-row: span 2;
+  background: var(--chrome);
+  padding: 10px 5px;
+}
+.palette-rail::before, .palette-rail::after {
   content: "";
-  position: absolute;
-  inset: 12px auto auto 13px;
-  width: 18px;
-  height: 6px;
+  display: block;
   border-radius: 2px;
-  background: var(--swatch-accent);
-  box-shadow: 23px 0 var(--swatch-text),46px 0 color-mix(in srgb,var(--swatch-text) 50%,var(--swatch));
+  background: var(--link);
+  height: 5px;
 }
-.palette-samples button:is(:hover,[aria-pressed=true]) { outline: 2px solid var(--link); outline-offset: 1px; }
-.palette-samples button[aria-pressed=true]::after {
-  content: ""; position: absolute; right: 10px; top: 10px; width: 5px; height: 9px;
-  border: solid var(--swatch-accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+.palette-rail::after {
+  margin-top: 7px;
+  width: 78%;
+  height: 3px;
+  opacity: .3;
+  background: var(--ink);
+  box-shadow: 0 8px, 0 16px;
+}
+.palette-page {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 19px/1.1 system-ui, sans-serif;
+}
+.palette-page::after {
+  content: "";
+  width: 46%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink);
+  box-shadow: 0 7px color-mix(in srgb, var(--ink) 40%, transparent);
+  transform: translateY(-3px);
+}
+.palette-input {
+  display: flex;
+  justify-content: end;
+  align-items: center;
+  padding: 3px;
+  margin-top: -5px;
+  margin-bottom: 7px;
+  background: var(--field);
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 5px;
+}
+.palette-input::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--link);
 }
 
 /* Keep PTY cell metrics and custom output colors intact. */

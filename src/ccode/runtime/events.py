@@ -15,6 +15,7 @@ EventKind = Literal[
     "delta",
     "reasoning",
     "step",
+    "context",
     "approval_wait",
     "done",
     "interrupted",
@@ -230,6 +231,12 @@ class StreamManager:
         task_id = state.task_id if state else ""
         step_id = str(step.get("call_id") or step.get("id") or f"step-{uuid.uuid4().hex[:6]}")
         return self._emit(conversation_id, "step", step, task_id=task_id, step_id=step_id)
+
+    def emit_context(self, conversation_id: str, notice: dict[str, Any]) -> RuntimeEvent:
+        state = self._active.get(conversation_id)
+        task_id = state.task_id if state else ""
+        step_id = str(notice.get("call_id") or notice.get("id") or f"ctx-{uuid.uuid4().hex[:6]}")
+        return self._emit(conversation_id, "context", notice, task_id=task_id, step_id=step_id)
 
     def complete(self, conversation_id: str, *, response: str = "", usage: dict[str, Any] | None = None) -> dict[str, int | None]:
         state = self._active.pop(conversation_id, None)

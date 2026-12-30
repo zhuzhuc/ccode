@@ -106,7 +106,7 @@ test('editor drafts are scoped by both project and conversation, including ident
 });
 
 test('read approval clock counts overlapping user waits once, excluding background denials',async()=>{
-  const code=readFileSync(new URL('../src/ccode/static/chat.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/ccode/static/chat.js',import.meta.url),'utf8').replace(/\r\n/g, '\n');
   const resolve=[], decisions=[];
   let now=0;
   const ctx=vm.createContext({AbortController, performance:{now:()=>now},cid:'A',conversationId:'A',

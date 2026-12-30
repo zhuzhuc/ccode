@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import {createHash} from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ writeFileSync(resolve(temp, 'mcp.json'), '{"servers":[]}');
 writeFileSync(resolve(temp, 'skills.json'), '{"skills":[]}');
 const runtimeDir = resolve(temp, 'runtime');
 mkdirSync(runtimeDir);
-const env = { ...process.env, CCODE_DATA_DIR:runtimeDir, PYTHONPATH: `${root}/src:${root}/tests`,
+const env = { ...process.env, CCODE_DATA_DIR:runtimeDir, PYTHONPATH: `${root}/src${delimiter}${root}/tests`,
   CYBERFOX_DATA_DIR: runtimeDir, CYBERFOX_TERMINAL_POLICY:'safe', CYBERFOX_MCP: resolve(temp, 'mcp.json'),
   CYBERFOX_SKILLS: resolve(temp, 'skills.json'), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
 async function waitFor(fn, label, timeout = 15000) {
@@ -82,6 +82,118 @@ async function field(selector, value, event = 'input') {
 async function send(message) { await field('#userInput', message); await click('#sendBtn'); }
 async function idle() { await waitFor(() => evaluate('!isChatBusy()'), 'turn settled'); }
 function pass(label) { console.log('PASS ' + label); }
+async function checkWorkspaceViews() {
+  async function switchTab(strip, key, keyCode, expected) {
+    await evaluate(`document.querySelector('#${strip} [aria-selected=true]').focus()`);
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp('Input.dispatchKeyEvent', {type, key, code:key, windowsVirtualKeyCode:keyCode});
+    }
+    assert.ok(await evaluate(`document.activeElement.matches('#${strip} [aria-selected=true][tabindex="0"][${expected}]')`), key);
+    assert.equal(await evaluate(`document.querySelectorAll('#${strip} [tabindex="0"]').length`), 1);
+  }
+  async function checkWelcome() {
+    await waitFor(() => evaluate("document.querySelector('.home-title')?.offsetHeight > 0"), 'new conversation');
+    assert.ok(await evaluate(`(() => {
+      const field = document.querySelector('#composerMain').getBoundingClientRect();
+      const actions = document.querySelectorAll('#homeTools .start-actions button');
+      return document.querySelector('.home-title').getBoundingClientRect().bottom < field.top &&
+        actions.length === 4 && Array.from(actions).every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.top > field.bottom && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+        });
+    })()`), 'greeting, input and shortcuts do not overlap');
+  }
+  await checkWelcome();
+  await click('.home-examples summary');
+  assert.ok(await evaluate("document.querySelector('.home-prompt-chip').offsetHeight > 0"));
+  await click('.home-examples summary');
+  await switchTab('chatViewTabs', 'ArrowRight', 39, 'data-chat-subview=trace');
+  assert.equal(await evaluate('document.body.dataset.chatSubview'), 'trace');
+  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.ok(await evaluate("document.querySelector('#traceFeed .ui-empty')?.offsetWidth > 0"));
+  await switchTab('chatViewTabs', 'ArrowLeft', 37, 'data-chat-subview=chat');
+  await evaluate('openRightbar()');
+  await waitFor(() => evaluate("document.querySelector('#artifactEmpty .ui-icon')?.getBoundingClientRect().width > 0"), 'artifact placeholder');
+  await switchTab('rightbarTabs', 'End', 35, 'data-rb-tab=computer');
+  await waitFor(() => evaluate(`Array.from(document.querySelectorAll('#rightbarTabs, .rb-tab'))
+    .every(el => el.clientWidth && el.scrollWidth <= el.clientWidth + 1)`), 'right panel labels fit');
+  await switchTab('rightbarTabs', 'Home', 36, 'data-rb-tab=artifacts');
+  await evaluate('closeRightbar()');
+
+  await cdp('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:false});
+  try {
+    await checkWelcome();
+    await click('#composerSandboxBtn');
+    await waitFor(() => evaluate(`(() => {
+      const menu = document.querySelector('#composerSandboxPop').getBoundingClientRect();
+      const bounds = document.querySelector('.main').getBoundingClientRect();
+      return menu.height > 0 && menu.top >= bounds.top && menu.left >= bounds.left && menu.right <= bounds.right;
+    })()`), 'sandbox options stay within the workspace');
+    await click('#composerSandboxBtn');
+    for (const view of ['plugins', 'skills']) {
+      await evaluate(`CCodeWorkspace.show('${view}')`);
+      await waitFor(() => evaluate(`document.querySelector('#extensionView .extension-header')?.offsetHeight > 0`), view);
+      assert.ok(await evaluate(`document.querySelector('#extensionView .extension-header').offsetHeight < 200`), view);
+      if (view === 'skills') {
+        await waitFor(() => evaluate("!!document.querySelector('#extensionResults .skill-card')"), 'skills loaded');
+        await field('#extensionSearch', 'no-such-skill-7a991');
+        await click('[data-w-action="clearFilters"]');
+        assert.ok(await evaluate("document.activeElement.id === 'extensionSearch' && !document.activeElement.value && !!document.querySelector('.skill-card')"));
+      }
+    }
+    await evaluate("CCodeWorkspace.show('chat');openSettings();selectSettingsSection('usage')");
+    await waitFor(() => evaluate("document.querySelector('.qd-quota-head')?.offsetWidth > 0"), 'usage dashboard');
+    assert.ok(await evaluate(`Array.from(document.querySelectorAll('#settingsPanel .settings-body, .qd-panel'))
+      .every(el => el.scrollWidth <= el.clientWidth + 1)`), 'usage fits narrow screens');
+    await evaluate("document.querySelector('[data-qd-trend=daily]').focus()");
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp('Input.dispatchKeyEvent', {type, key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
+    }
+    assert.ok(await evaluate("document.activeElement.matches('[data-qd-trend=weekly][aria-selected=true]')"), 'usage selection retains focus after redraw');
+    await click('[data-qd-trend=daily]');
+  } finally {
+    await evaluate('closeSettings()');
+    await cdp('Emulation.clearDeviceMetricsOverride');
+  }
+  await click('#openTaskStudio');
+  await waitFor(() => evaluate("!!document.querySelector('#taskStudio .ui-empty button')"), 'empty task list');
+  await click('#taskStudio .ui-empty button');
+  assert.ok(await evaluate("!document.querySelector('#taskStudio').open && document.activeElement.id === 'userInput'"));
+  pass('keyboard navigation, right panel labels and narrow workspace layouts');
+}
+
+async function checkAppearance() {
+  await click('#irSettings');
+  await click('[data-settings-section="appearance"]');
+  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 22);
+  await click('#themeToggle [data-theme="system"]');
+  await evaluate("document.querySelector('[data-palette=Lagoon]').focus()");
+  for (const type of ['keyDown','keyUp']) {
+    await cdp('Input.dispatchKeyEvent', {type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text:type === 'keyDown' ? '\r' : ''});
+  }
+  assert.equal(await evaluate('document.activeElement.dataset.palette'), 'Lagoon');
+  await click('[data-code-theme-id="linen"]');
+  for (const [mode,canvas] of [['light','#f5fbfb'], ['dark','#0c2027']]) {
+    await cdp('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:mode}]});
+    await waitFor(() => evaluate(`getComputedStyle(document.body).getPropertyValue('--canvas').trim() === '${canvas}'`), mode + ' palette');
+    assert.equal(await evaluate("document.body.dataset.theme"), 'system');
+    assert.equal(await evaluate("document.querySelector('[data-palette][aria-pressed=true]').dataset.palette"), 'Lagoon');
+    await waitFor(() => evaluate("getComputedStyle(document.querySelector('.ct-preview')).backgroundColor === 'rgb(255, 249, 236)'"), 'independent syntax theme');
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('ccode_appearance_v1')).preset"), 'Lagoon');
+  }
+  await click('#workspacePalettes summary');
+  await click('[data-palette="GitHub Light"]');
+  assert.equal(await evaluate('document.body.dataset.theme'), 'light');
+  await click('#resetPalette');
+  assert.equal(await evaluate("document.querySelectorAll('[data-palette][aria-pressed=true]').length"), 0);
+  assert.equal(await evaluate("localStorage.getItem('ccode.code_theme')"), 'linen');
+  await click('[data-code-theme-id="auto"]');
+  await cdp('Emulation.setEmulatedMedia', {features:[]});
+  await click('#themeToggle [data-theme="system"]');
+  await click('#settingsClose');
+  pass('adaptive and fixed workspace palettes, reset and independent code themes');
+}
+
 async function checkChatOverlays() {
   // Resize while the panel stays open, including after the composer grows.
   const draft = Array.from({length: 15}, (_, i) => '草稿 ' + i).join('\n');
@@ -186,9 +298,13 @@ try {
   await cdp('Runtime.enable'); await cdp('Page.enable'); await cdp('Network.enable');
   await cdp('Page.navigate', {url:base});
   await waitFor(() => evaluate("!!document.querySelector('#userInput') && typeof sendMessage === 'function' && document.readyState === 'complete'"), 'UI ready');
+  await checkWorkspaceViews();
+  await checkAppearance();
   await configure();
   await send('hello'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.startsWith('Hello!')"));
+  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.ok(await evaluate("document.querySelector('#composerMain').getBoundingClientRect().bottom > innerHeight * 0.85"));
   assert.equal(await evaluate("document.querySelectorAll('.turn-foot,.turn-detail,.chat-steps,.task-done,.working').length"), 0);
   assert.equal(await evaluate("document.querySelectorAll('.harness-activity:not([hidden])').length"), 0);
   let shot = await cdp('Page.captureScreenshot', {format:'png'});
