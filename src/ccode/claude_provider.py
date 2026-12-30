@@ -405,9 +405,16 @@ def parse_models_payload(payload: object) -> list[dict[str, object]]:
         seen.add(mid)
         thinking = _supports_thinking(mid)
         from ccode.context_policy import record_limit
+        signal = dict(item)
+        signal.setdefault("supports_tools", True)
+        if "thinking" not in signal and "supports_thinking" not in signal:
+            signal["thinking"] = thinking
+        if thinking:
+            signal.setdefault("efforts", list(_THINKING_EFFORTS))
+            signal.setdefault("supports_reasoning", True)
         models.append({
             "name": mid,
-            **record_limit("claude", mid, item, "claude/models"),
+            **record_limit("claude", mid, signal, "claude/models"),
             "label": _friendly_model_label(mid, str(item.get("display_name") or "")),
             "default": False,
             "defaultEffort": "medium" if thinking else None,
@@ -582,7 +589,15 @@ async def fetch_models(creds: dict[str, object], *, reuse: bool = True) -> tuple
                 _catalogs[slot] = (time.monotonic(), models)
                 return models, None, False
         # Some consumer OAuth tokens restrict /v1/models while still supporting /v1/messages & /api/oauth/usage.
-        fallback = [dict(m) for m in _FALLBACK_MODELS]
+        from ccode.context_policy import record_limit
+        fallback = []
+        for m in _FALLBACK_MODELS:
+            entry = dict(m)
+            mid = str(entry["name"])
+            thinking = bool(entry.get("efforts")) or _supports_thinking(mid)
+            record_limit("claude", mid, {"supports_tools": True, "thinking": thinking,
+                                         "efforts": list(entry.get("efforts") or [])}, "claude/models")
+            fallback.append(entry)
         _catalogs[slot] = (time.monotonic(), fallback)
         return fallback, None, False
     except httpx.HTTPError:

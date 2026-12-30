@@ -1686,6 +1686,8 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
           window.ccodeBrowserProgress?.(event, cid);
         } else if (event.type === 'subagent' || event.tool === 'invoke_subagent' || event.tool === 'kill_subagent') {
           window.ccodeSubagentProgress?.(event, cid);
+        } else if (event.type === 'context') {
+          window.ccodeContextNotice?.(event, cid);
         }
         view.step(event);
       }

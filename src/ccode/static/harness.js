@@ -524,6 +524,45 @@ class HarnessTurn {
       if (!this.finished) scrollDown();
       return;
     }
+    if (step.type === 'context') {
+      const zh = typeof lang === 'undefined' || lang === 'zh';
+      const hasRange = step.start != null && step.end != null;
+      const rangeText = hasRange
+        ? (zh ? `第 ${step.start}–${step.end} 条` : `Messages ${step.start}–${step.end}`)
+        : '';
+      const releaseNum = Number(step.estimated_release_chars || 0);
+      const releaseText = releaseNum > 0
+        ? (zh ? `预计释放 ${releaseNum.toLocaleString()} 字符` : `Est. release ${releaseNum.toLocaleString()} chars`)
+        : '';
+      const keepText = Number(step.keep || 0) > 0
+        ? (zh ? `保留最近 ${Number(step.keep)} 条` : `Keep ${Number(step.keep)} recent`)
+        : '';
+      const fallbackText = [rangeText, keepText, releaseText, step.originals_preserved ? (zh ? '原文保留' : 'Originals preserved') : ''].filter(Boolean).join(' · ');
+      const text = String(step.summary || fallbackText || '').trim();
+      if (!text) return;
+      const item = document.createElement('li');
+      item.className = 'harness-context-notice';
+      item.dataset.contextNotice = '1';
+      if (step.start != null) item.dataset.start = String(step.start);
+      if (step.end != null) item.dataset.end = String(step.end);
+      if (releaseNum > 0) item.dataset.releaseChars = String(releaseNum);
+      const metaText = [rangeText, releaseText].filter(Boolean).join(' · ');
+      item.innerHTML =
+        '<span class="hcn-badge">' + (zh ? '上下文压缩' : 'Context') + '</span>' +
+        '<span class="hcn-text"></span>' +
+        (metaText ? '<span class="hcn-meta"></span>' : '');
+      const textEl = item.querySelector('.hcn-text');
+      if (textEl) textEl.textContent = text;
+      const metaEl = item.querySelector('.hcn-meta');
+      if (metaEl) metaEl.textContent = metaText;
+      this.root.querySelector('.harness-steps')?.append(item);
+      this.events.push({...step});
+      this.pending.hidden = true;
+      this.activity.hidden = false;
+      this.updateHeading();
+      if (!this.finished) scrollDown();
+      return;
+    }
     if (step.type === 'think') {
       this.lastPlan = step.summary || step.reason || '';
       const proseText = step.prose || step.text || '';
@@ -1542,15 +1581,25 @@ class HarnessTurn {
       const tel = this.telemetry || {};
       const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
       const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
+      const isEstimated = tel.tokens_estimated === true || tel.usage_source === 'estimated';
+      const isProvider = tel.usage_source === 'provider' || (tel.tokens_estimated === false && outTok > 0);
       if (outTok > 0) metaBits.push((outTok >= 1000 ? (outTok / 1000).toFixed(1) + 'k' : outTok) + ' tok');
       if (tps > 0) metaBits.push(Math.round(tps) + ' tok/s');
+      if (isEstimated) metaBits.push(zh ? '估算' : 'Est.');
+      else if (isProvider) metaBits.push(zh ? '服务商上报' : 'Provider');
       if (metaBits.length) {
         const pill = document.createElement('span');
         pill.className = 'turn-meta-pill';
+        if (isEstimated) pill.dataset.usageSource = 'estimated';
+        else if (isProvider) pill.dataset.usageSource = 'provider';
         pill.textContent = metaBits.join(' · ');
+        const titleParts = [];
         if (Number.isFinite(tel.first_text_ms)) {
-          pill.title = (zh ? '首字耗时 ' : 'TTFT ') + (tel.first_text_ms / 1000).toFixed(2) + 's';
+          titleParts.push((zh ? '首字耗时 ' : 'TTFT ') + (tel.first_text_ms / 1000).toFixed(2) + 's');
         }
+        if (isEstimated) titleParts.push(zh ? '服务商未返回 Token 用量，当前为字符估算值' : 'Provider did not report tokens; showing character estimate');
+        else if (isProvider) titleParts.push(zh ? '服务商接口真实上报用量' : 'Provider-reported token usage');
+        if (titleParts.length) pill.title = titleParts.join(' · ');
         tools.prepend(pill);
       }
     }
@@ -2194,9 +2243,12 @@ function highlightCodeLine(line, ext) {
   }
 
   let restoredUsage, usageRequest, usageScope;
+  const _ALL_USAGE_PROVIDERS = ['codex','antigravity','claude','ollama','openai','deepseek','gemini','groq','custom'];
   function accountUsageKey() {
-    if (!conversationId || !['codex','antigravity','claude'].includes(selectedProvider)) return null;
-    return JSON.stringify([conversationId, selectedProvider, getModel() || '', accountSlot(selectedProvider)]);
+    if (!conversationId || typeof selectedProvider === 'undefined' || !_ALL_USAGE_PROVIDERS.includes(selectedProvider)) return null;
+    const slot = typeof accountSlot === 'function' ? accountSlot(selectedProvider) : '1';
+    const base = ['ollama','custom'].includes(selectedProvider) && typeof getBaseUrl === 'function' ? (getBaseUrl() || '') : '';
+    return JSON.stringify([conversationId, selectedProvider, getModel() || '', slot, base]);
   }
   window.ccodeRestoreUsage = async (onlyIfChanged = false) => {
     const key = accountUsageKey();
@@ -2208,9 +2260,14 @@ function highlightCodeLine(line, ext) {
     if (!key) return;
     const request = usageRequest = new AbortController();
     const params = new URLSearchParams({provider:selectedProvider, model:getModel() || ''});
+    if (['ollama','custom'].includes(selectedProvider) && typeof getBaseUrl === 'function') {
+      const base = getBaseUrl() || '';
+      if (base) params.set('ollama_url', base);
+    }
     try {
+      const hdrs = typeof profileHeaders === 'function' ? profileHeaders(selectedProvider) : {};
       const usage = await apiJson('/api/chat/' + encodeURIComponent(conversationId) + '/history-usage?' + params,
-        {signal:request.signal, headers:profileHeaders(selectedProvider)});
+        {signal:request.signal, headers:hdrs});
       if (request.signal.aborted || accountUsageKey() !== key) return;
       restoredUsage = {key,usage};
       renderTelemetry();
@@ -2225,8 +2282,10 @@ function highlightCodeLine(line, ext) {
       // A saved turn belongs to its original account, not necessarily the active one.
       metrics = restoredUsage && restoredUsage.key === accountUsageKey()
         ? {...metrics,...restoredUsage.usage} : undefined;
+    } else if (restoredUsage && restoredUsage.key === accountUsageKey()) {
+      metrics = {...metrics,...restoredUsage.usage};
     }
-    const compatible = !metrics || account === (metrics.context_scope === 'history');
+    const compatible = !metrics || account === (metrics.context_scope === 'history') || !account;
     if (!compatible) metrics = undefined;
     const speed = metrics?.reported_tok_per_sec ?? metrics?.tok_per_sec ?? metrics?.tok_per_s;
     const cache = metrics?.reported_cache_hit_rate ?? metrics?.cache_hit_rate;
@@ -2238,17 +2297,24 @@ function highlightCodeLine(line, ext) {
       : metrics?.context_pct ?? (history.length ? undefined : 0);
     const nearLimit = context >= 90 || metrics?.context_messages >= Math.ceil((metrics?.context_message_limit || 16) * 0.9) || metrics?.context_compacted;
     const zh = lang === 'zh';
+    const isEst = metrics?.tokens_estimated === true || metrics?.usage_source === 'estimated';
+    const isProv = metrics?.usage_source === 'provider' || (metrics?.tokens_estimated === false);
     const speedText = Number.isFinite(Number(speed)) && Number(speed) > 0 ? Math.round(Number(speed)).toLocaleString(lang) : '—';
-    const cacheText = Number.isFinite(Number(cache)) ? `${cache}%` : '—';
+    const cacheText = cache != null && Number.isFinite(Number(cache)) ? `${cache}%` : '—';
     const contextText = Number.isFinite(Number(context)) ? `≈${context}%` : '—';
     if (ring) {
       ring.setAttribute('data-usage',contextText);
-      ring.querySelector('.cir-speed').textContent = `${speedText} tok/s`;
+      if (isEst) ring.setAttribute('data-usage-source', 'estimated');
+      else if (isProv) ring.setAttribute('data-usage-source', 'provider');
+      else ring.setAttribute('data-usage-source', '');
+      ring.querySelector('.cir-speed').textContent = `${speedText} tok/s` + (isEst ? (zh ? ' · 估算' : ' · Est.') : '');
       ring.querySelector('.cir-cache').textContent = `${zh ? '缓存' : 'Cache'} ${cacheText}`;
       ring.querySelector('.cir-context').textContent = `${zh ? '上下文' : 'Context'} ${contextText}`;
       ring.title = zh
         ? `上一轮平均生成速率 ${speedText} tok/s · 缓存命中 ${cacheText} · 估算上下文占用 ${contextText}。— 表示暂无数据。`
         : `Last turn average ${speedText} tok/s · Cache hit ${cacheText} · Estimated context use ${contextText}. — means unavailable.`;
+      if (isEst) ring.title += zh ? ' [用量：估算]' : ' [Usage: Est.]';
+      else if (isProv) ring.title += zh ? ' [用量：服务商上报]' : ' [Usage: Provider]';
       if (metrics?.context_tokens) ring.title += ' · ' + Number(metrics.context_tokens).toLocaleString() + ' tokens · ' + metrics.context_source;
       else if (metrics?.context_scope === 'history') ring.title += zh ? ' 依据最近 16 条、最多 24,000 字符的会话历史估算。' : ' History estimate: up to 16 messages and 24,000 characters.';
       if (budget) ring.title += zh ? ' 含当前草稿，按字符估算。' : ' Character estimate including draft.';
@@ -2268,7 +2334,7 @@ function highlightCodeLine(line, ext) {
         if (m.type === 'agent') {
           turns++;
           const st = Array.isArray(m.activity?.steps) ? m.activity.steps : [];
-          steps += st.filter(s => s && s.tool && !INTERNAL_NON_TOOLS.has(s.tool) && !['think', 'reasoning', 'steer'].includes(s.type)).length;
+          steps += st.filter(s => s && s.tool && !INTERNAL_NON_TOOLS.has(s.tool) && !['think', 'reasoning', 'steer', 'context'].includes(s.type)).length;
           const tel = m.activity?.telemetry;
           if (tel) {
             totalTok += Number(tel.total_tokens || (Number(tel.input_tokens || 0) + Number(tel.output_tokens || 0)) || 0);
@@ -2517,10 +2583,13 @@ function highlightCodeLine(line, ext) {
         return actions + thinkHtml + `<pre class="ti-pre">${escapeStepHtml(ev.detail || '')}</pre>`;
       }
       // Default: Summary tab (DeepSeek Harness parity)
+      const usageTag = (tel.tokens_estimated === true || tel.usage_source === 'estimated')
+        ? (zh ? ' (估算)' : ' (Est.)')
+        : (tel.usage_source === 'provider' ? (zh ? ' (服务商上报)' : ' (Provider)') : '');
       const rows = [
         ['Source', ev.track === 'tool' ? (ev.rawTool || ev.tool || 'tool') : `Turn #${ev.turnIndex}`],
         ['Status', `<span class="ti-status ${ev.ok === false ? 'is-err' : 'is-ok'}">${escapeStepHtml(statusLabel)}</span>`],
-        [totalTok > 0 ? 'Tokens' : 'Size', totalTok > 0 ? `${totalTok.toLocaleString()} tok${outTok ? ` (out ${outTok.toLocaleString()})` : ''}` : sizeStr],
+        [totalTok > 0 ? 'Tokens' : 'Size', totalTok > 0 ? `${totalTok.toLocaleString()} tok${outTok ? ` (out ${outTok.toLocaleString()})` : ''}${usageTag}` : sizeStr],
       ];
       if (ev.path) {
         rows.push(['File', `<button type="button" class="ti-link" data-ti-open-file="${escapeStepHtml(ev.path)}">${escapeStepHtml(ev.path)}</button>`]);

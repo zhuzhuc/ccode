@@ -381,8 +381,15 @@
       { id: 'claude', lbl: 'Claude' },
     ];
 
+    const estTurns = Number(lifetime.estimated_turns ?? u.estimated_turns ?? 0);
+    const totalTurns = Number(lifetime.turns || 0);
+    const hasEstimated = Boolean(lifetime.has_estimated || u.has_estimated || estTurns > 0);
+    const usageSourceBadge = hasEstimated
+      ? `<span class="qd-est-badge is-estimated" data-usage-source="estimated">${zh ? `含估算 (${estTurns}/${totalTurns || estTurns})` : `Est. (${estTurns}/${totalTurns || estTurns})`}</span>`
+      : (totalTurns > 0 ? `<span class="qd-est-badge is-provider" data-usage-source="provider">${zh ? '服务商上报' : 'Provider'}</span>` : '');
+
     // Updates replace the controls. Keep the active control reachable after a refresh.
-    const active = root.contains(document.activeElement) ? document.activeElement : null;
+    const active = typeof root.contains === 'function' && root.contains(document.activeElement) ? document.activeElement : null;
     const restore = ['data-qd-trend', 'data-qd-prov', 'data-qd-range'].find(key => active?.hasAttribute(key));
     root.innerHTML =
       `<div class="qd-shell">` +
@@ -406,6 +413,7 @@
               `<span>${totalWindows > 0
                 ? (zh ? `${totalWindows} 个活跃额度窗口已追踪` : `${totalWindows} quota windows tracked`)
                 : (zh ? `共记录 ${lifetime.turns || 0} 次本地模型调用` : `${lifetime.turns || 0} local turns recorded`)}</span>` +
+              usageSourceBadge +
             `</span>` +
             `<div class="qd-range-pills" role="group" aria-label="${zh ? '时间范围' : 'Time range'}">` +
               rangePills.map(p => `<button type="button" aria-pressed="${state.range === p.id}" class="qd-pill${state.range === p.id ? ' is-on' : ''}" data-qd-range="${p.id}">${p.lbl}</button>`).join('') +
@@ -444,7 +452,7 @@
     root.querySelectorAll('[data-qd-prov]').forEach(btn => {
       btn.addEventListener('click', () => { state.provider = btn.dataset.qdProv; render(); });
     });
-    root.querySelectorAll('[role="tablist"]').forEach(setupViewTabs);
+    if (typeof setupViewTabs === 'function') root.querySelectorAll('[role="tablist"]').forEach(setupViewTabs);
     if (restore) {
       const match = [...root.querySelectorAll('[' + restore + ']')].find(btn =>
         btn.getAttribute(restore) === active.getAttribute(restore));

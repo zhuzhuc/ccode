@@ -3963,6 +3963,7 @@ function refreshModelFavorites(model) {
 function updateModelBadge() {
   window.ccodeRestoreUsage?.(true);
   window.ccodeSyncSettingsModel?.();
+  window.CcodeLongform?.refresh?.();
   refreshModelFavorites(getModel());
   var model = getModel();
   var badge = $('modelBadge');

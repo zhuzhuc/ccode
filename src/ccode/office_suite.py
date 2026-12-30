@@ -2336,6 +2336,8 @@ def read_office_file(
     from ccode import office as _office
 
     src = resolve_input_path(path)
+    from ccode.context_policy import remember_file
+    remember_file(src)
     info = SimpleNamespace(filename=src.name, file_path=src, size=src.stat().st_size)
     ext = _office.validate(info)
     page_idx = (int(page) - 1) if (page is not None and int(page) >= 1) else None

@@ -262,8 +262,9 @@ class ConversationStore:
     def _fts_phrase(needle: str) -> str:
         return '"' + needle.replace('"', '""') + '"'
 
-    def search(self, cid: str, query: str, *, limit: int = 30, before: int | None = None) -> dict[str, object]:
-        """Search all visible messages in a conversation using FTS5 trigram index when possible."""
+    def search(self, cid: str, query: str, *, limit: int = 30, before: int | None = None,
+               include_memories: bool = True) -> dict[str, object]:
+        """Search all visible messages (and optionally saved memory summaries) in a conversation."""
         needle = str(query or '').strip()
         limit = max(1, min(int(limit), 100))
         if not needle:
@@ -289,6 +290,11 @@ class ConversationStore:
                     'SELECT seq, role, body, ui FROM conversation_messages WHERE cid=? AND visible=1 AND seq<? ORDER BY seq ' + order,
                     (cid, boundary),
                 ).fetchall()
+            mem_row = (
+                db.execute('SELECT summary, covers FROM memories WHERE id=?', (cid,)).fetchone()
+                if include_memories and before is None
+                else None
+            )
         matches = []
         total_matches = 0
         for seq, role, body, ui in rows:
@@ -310,12 +316,31 @@ class ConversationStore:
                 end = min(len(text), pos + len(needle) + 84)
                 snippet = ('…' if start > 0 else '') + ' '.join(text[start:end].split()) + ('…' if end < len(text) else '')
                 matches.append({'seq': int(seq), 'type': msg_type, 'snippet': snippet, 'hits': count})
+        if mem_row and mem_row[0]:
+            mem_text = str(mem_row[0])
+            low_mem = mem_text.lower()
+            pos = low_mem.find(low_needle)
+            if pos >= 0:
+                total_matches += 1
+                if len(matches) < limit:
+                    start = max(0, pos - 48)
+                    end = min(len(mem_text), pos + len(needle) + 84)
+                    snippet = ('…' if start > 0 else '') + ' '.join(mem_text[start:end].split()) + ('…' if end < len(mem_text) else '')
+                    matches.append({
+                        'seq': 0,
+                        'type': 'memory',
+                        'covers': int(mem_row[1] or 0),
+                        'snippet': snippet,
+                        'hits': low_mem.count(low_needle),
+                    })
         return {
             'query': needle,
             'matches': matches,
             'total_matches': total_matches,
             'total_visible': int(total_visible),
         }
+
+    search_messages = search
 
     def recent_page(self, before=None, limit=30):
         """Page by last visible insertion, without materializing message bodies for other pages."""
@@ -339,13 +364,14 @@ class ConversationStore:
                 items.append(dict(cid=cid, title=' '.join(title[:160].split()), count=count))
             return dict(items=items, before=rows[limit-1][1] if len(rows) > limit else None)
 
-    def search_all(self, query: str, *, limit: int = 30) -> dict[str, object]:
-        """Search across all saved conversations in SQLite (FTS5 trigram indexed for >=3 chars)."""
+    def search_all(self, query: str, *, limit: int = 30, include_memories: bool = True) -> dict[str, object]:
+        """Search across all saved conversations (and compacted summaries) in SQLite, including 1-2 char CJK."""
         needle = str(query or '').strip()
         limit = max(1, min(int(limit), 60))
         if not needle:
             return {'query': '', 'matches': [], 'total_matches': 0}
         low_needle = needle.lower()
+        has_cased_unicode = any(ord(ch) > 127 and ch.lower() != ch.upper() for ch in needle)
         with self._connect() as db:
             rows = None
             if self._fts_ready and len(needle) >= 3:
@@ -359,9 +385,18 @@ class ConversationStore:
                 except Exception:
                     rows = None
             if rows is None:
-                rows = db.execute(
-                    'SELECT cid, seq, role, body, ui FROM conversation_messages WHERE visible=1 ORDER BY rowid DESC LIMIT 8000'
-                ).fetchall()
+                if not has_cased_unicode:
+                    # Full-table SQLite substring filter handles 1-2 char CJK & ASCII without an 8000-row cutoff.
+                    rows = db.execute(
+                        'SELECT cid, seq, role, body, ui FROM conversation_messages '
+                        'WHERE visible=1 AND (instr(lower(body), ?) > 0 OR (ui IS NOT NULL AND instr(lower(ui), ?) > 0)) '
+                        'ORDER BY rowid DESC',
+                        (low_needle, low_needle),
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        'SELECT cid, seq, role, body, ui FROM conversation_messages WHERE visible=1 ORDER BY rowid DESC'
+                    ).fetchall()
             matches = []
             seen_cids: set[str] = set()
             total_matches = 0
@@ -391,6 +426,36 @@ class ConversationStore:
                         'hits': low_text.count(low_needle),
                         'title': '',
                     })
+            if include_memories:
+                mem_rows = (
+                    db.execute(
+                        'SELECT id, summary, covers FROM memories WHERE instr(lower(summary), ?) > 0',
+                        (low_needle,),
+                    ).fetchall()
+                    if not has_cased_unicode
+                    else db.execute('SELECT id, summary, covers FROM memories').fetchall()
+                )
+                for mcid, summary, covers in mem_rows:
+                    text = str(summary or '')
+                    low_text = text.lower()
+                    pos = low_text.find(low_needle)
+                    if pos < 0:
+                        continue
+                    total_matches += 1
+                    if len(matches) < limit:
+                        start = max(0, pos - 42)
+                        end = min(len(text), pos + len(needle) + 84)
+                        snippet = ('…' if start > 0 else '') + ' '.join(text[start:end].split()) + ('…' if end < len(text) else '')
+                        seen_cids.add(mcid)
+                        matches.append({
+                            'cid': mcid,
+                            'seq': 0,
+                            'type': 'memory',
+                            'covers': int(covers or 0),
+                            'snippet': snippet,
+                            'hits': low_text.count(low_needle),
+                            'title': '',
+                        })
             if seen_cids:
                 placeholders = ','.join('?' for _ in seen_cids)
                 title_rows = db.execute(
@@ -724,7 +789,8 @@ def _render_memory(sections: dict[str, list[str]]) -> str:
         lines = list(dict.fromkeys(sections[name]))
         pins = [line for line in lines if line.startswith("- [source] ")]
         lines = [line for line in lines if not line.startswith("- [source] ")]
-        budget = 540
+        pins_len = sum(len(p) + 1 for p in pins)
+        budget = max(120, 540 - min(420, pins_len))
         kept = []
         # Keep both the earliest anchor and recent updates when space runs out.
         if lines:
@@ -739,6 +805,12 @@ def _render_memory(sections: dict[str, list[str]]) -> str:
             kept = [anchor, *reversed(recent)]
         chunks.append('## ' + name + '\n' + '\n'.join(pins + kept))
     return '\n'.join(chunks)
+
+
+_CONSTRAINT_PIN_RE = re.compile(
+    r"必须|禁止|不要|不得|约束|严禁|不能|务必|限制|\b(must|must not|never|do not|don't|constraint|require[ds]?|forbid)\b",
+    re.I,
+)
 
 
 def extractive_summary(previous: str, messages: list[dict[str, str]]) -> str:
@@ -762,6 +834,8 @@ def extractive_summary(previous: str, messages: list[dict[str, str]]) -> str:
                     current = MEMORY_SECTIONS[2]
                 elif re.search(r"决定|决策|选定|采用|约定|确定使用|\b(decisions?|decided|agreed|chosen)\b", line, re.I):
                     current = MEMORY_SECTIONS[1]
+                elif _CONSTRAINT_PIN_RE.search(line):
+                    current = MEMORY_SECTIONS[0]
                 elif not re.match(r"^([-*+]|\d+[.)])\s", line):
                     current = None
                 if current:
@@ -783,8 +857,36 @@ def _memory_limit(model=None, provider=None):
     return min(MEMORY_MAX_CHARS, model_context_budget(model, provider)[0] // 2)
 
 
+def _fit_section_excerpt(lines: list[str], size: int) -> str:
+    text = "\n".join(lines)
+    if len(text) <= size:
+        return text
+    pins = [line for line in lines if line.startswith("- [source] ")]
+    others = [line for line in lines if not line.startswith("- [source] ")]
+    if not pins:
+        head = size // 3
+        tail = max(0, size - head - 3)
+        return text[:head] + "\n…\n" + (text[-tail:] if tail else "")
+    pins_text = "\n".join(pins)
+    if len(pins_text) >= size:
+        if size <= 4:
+            return pins_text[:size]
+        head = size // 2
+        tail = max(0, size - head - 3)
+        return pins_text[:head] + "\n…\n" + (pins_text[-tail:] if tail else "")
+    remaining = size - len(pins_text) - 1
+    if remaining <= 4 or not others:
+        return pins_text
+    other_text = "\n".join(others)
+    if len(other_text) <= remaining:
+        return pins_text + "\n" + other_text
+    head = remaining // 3
+    tail = max(0, remaining - head - 3)
+    return pins_text + "\n" + other_text[:head] + "\n…\n" + (other_text[-tail:] if tail else "")
+
+
 def _memory_excerpt(summary: str, limit: int) -> str:
-    """Bound the model view without dropping marked lines from local storage."""
+    """Bound the model view while prioritizing pinned constraints, decisions, and todos."""
     if len(summary) <= limit:
         return summary
     sections = [(name, lines) for name, lines in _memory_sections(summary).items() if lines]
@@ -797,12 +899,7 @@ def _memory_excerpt(summary: str, limit: int) -> str:
         return notice[:max(0, limit)]
     parts = [notice]
     for name, lines in sections:
-        text = "\n".join(lines)
-        if len(text) > size:
-            # Keep an early anchor and recent updates in every populated category.
-            head = size // 3
-            text = text[:head] + "\n…\n" + text[-(size - head - 3):]
-        parts.append(f"## {name}\n{text}")
+        parts.append(f"## {name}\n{_fit_section_excerpt(lines, size)}")
     return "\n".join(parts)
 
 
@@ -858,8 +955,8 @@ async def _generate_summary(client, previous, batch, model, provider, timeout):
 async def refresh_memory(store: ConversationStore | None, cid: str,
                          messages: list[dict[str, str]], client, *,
                          timeout: float = 45.0, model: str | None = None, provider: str | None = None,
-                         on_compact=None) -> dict | None:
-    """Fold messages that left the context window into the rolling summary."""
+                         on_compact=None, threshold_ratio: float = 0.80) -> dict | None:
+    """Fold messages that left the context window (or crossed proactive threshold) into rolling summary."""
     if store is None or not cid:
         return None
     memory = store.load_memory(cid) or {"summary": "", "covers": 0}
@@ -867,11 +964,29 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
         # History was rewritten (fork/truncation); the old summary is stale.
         store.clear_memory(cid)
         memory = {"summary": "", "covers": 0}
+    budget, max_msgs = model_context_budget(model, provider)
     dropped = overflow_count(messages, model=model, provider=provider)
     if dropped or memory["summary"]:
         # Include turns that would otherwise fall in the gap between memory and history.
-        remaining = model_context_budget(model, provider)[0] - _memory_limit(model, provider)
+        remaining = budget - _memory_limit(model, provider)
         dropped = overflow_count(messages, model=model, provider=provider, budget=remaining)
+    proactive = False
+    if dropped <= memory["covers"] and 0.0 < float(threshold_ratio or 0.0) < 1.0:
+        uncovered_visible = [m for m in messages[memory["covers"]:] if not m.get("local_only")]
+        uncovered_msgs = len(uncovered_visible)
+        uncovered_chars = sum(len(str(m.get("content", ""))) for m in uncovered_visible)
+        mem_chars = len(memory_prompt(memory, model=model, provider=provider)) if memory["summary"] else 0
+        char_ratio = (uncovered_chars + mem_chars) / max(1, budget)
+        msg_ratio = uncovered_msgs / max(1, max_msgs)
+        if (char_ratio >= threshold_ratio or msg_ratio >= threshold_ratio) and uncovered_msgs >= MEMORY_BATCH + 2:
+            keep_recent = max(2, min(20, min(uncovered_msgs - MEMORY_BATCH, max(4, max_msgs // 2))))
+            keep_budget = max(1, int((budget - _memory_limit(model, provider)) * 0.65))
+            candidate_end = overflow_count(
+                messages, model=model, provider=provider, budget=keep_budget, keep_recent=keep_recent,
+            )
+            if candidate_end - memory["covers"] >= MEMORY_BATCH:
+                dropped = candidate_end
+                proactive = True
     pending = dropped - memory["covers"]
     if pending <= 0:
         return memory if memory["summary"] else None
@@ -885,9 +1000,17 @@ async def refresh_memory(store: ConversationStore | None, cid: str,
         # The preview uses the same range as the write, never the default manual range.
         plan, _ = _compaction(store, cid, messages, model=model, provider=provider, end=dropped)
         released = max(0, plan["net_chars"])
-        on_compact({"type": "context", "ok": True, "start": plan["start"], "end": dropped,
-                    "estimated_release_chars": released,
-                    "summary": f"即将压缩第 {plan['start']}–{dropped} 条消息，预计释放 {released} 字符，原文保留。"})
+        on_compact({
+            "type": "context",
+            "ok": True,
+            "start": plan["start"],
+            "end": dropped,
+            "keep": plan["keep"],
+            "estimated_release_chars": released,
+            "originals_preserved": True,
+            "proactive": proactive,
+            "summary": f"即将压缩第 {plan['start']}–{dropped} 条消息（保留最近 {plan['keep']} 条），预计释放 {released} 字符，原文保留。",
+        })
     summary = await _generate_summary(client, memory["summary"], batch, model, provider, timeout)
     # Keep source excerpts independently of the model's rewrite. A fluent
     # summary must not silently delete the user's original constraints.
@@ -936,7 +1059,10 @@ async def compact_memory(store: ConversationStore | None, cid: str,
             store.save_memory(cid, archive, plan["end"])
         return store.load_memory(cid)
     total = len(messages)
-    target_covers = overflow_count(messages, model=model, provider=provider, keep_recent=keep_recent)
+    if end is not None:
+        target_covers = max(0, min(int(end), total))
+    else:
+        target_covers = overflow_count(messages, model=model, provider=provider, keep_recent=keep_recent)
     if target_covers <= 0:
         existing = store.load_memory(cid)
         return existing if existing and existing.get("summary") else None
@@ -946,8 +1072,8 @@ async def compact_memory(store: ConversationStore | None, cid: str,
         memory = {"summary": "", "covers": 0}
     start = min(memory["covers"], target_covers)
     batch = list(messages[start:target_covers])
-    if not batch and memory["summary"]:
-        return {"summary": memory["summary"], "covers": memory["covers"]}
+    if not batch:
+        return {"summary": memory["summary"], "covers": memory["covers"]} if memory["summary"] else None
     summary = await _generate_summary(client, memory["summary"], batch, model, provider, timeout)
     evidence = _memory_sections(extractive_summary(memory["summary"], batch))
     if summary and len(summary) >= 8:
