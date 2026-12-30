@@ -1820,10 +1820,11 @@ body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-img { color: #f472b6 !imp
 body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-git { color: #fb923c !important; }
 body.theme-dark .app :is(.hc-icon, .md-file-badge).ext-cfg { color: #94a3b8 !important; }
 
-/* ─── Open-Source Code Syntax Theme Tokens (10 Curated IDE Themes) ─── */
+/* ─── Shared syntax tokens for the editor, chat and theme samples ─── */
 /* Default Auto: Light -> GitHub Light; Dark -> Tokyo Night */
-body:not(.theme-dark),
-body[data-code-theme="github-light"] {
+body:where(:not(.theme-dark)):not([data-code-theme]),
+:where(body:not(.theme-dark)) .ct-swatch[data-code-theme="auto"],
+:is(body, .ct-swatch)[data-code-theme="github-light"] {
   --syn-bg: #ffffff;
   --syn-ink: #1f2328;
   --syn-ln: #8c959f;
@@ -1843,8 +1844,9 @@ body[data-code-theme="github-light"] {
   --syn-link: #0969da;
   --syn-punct: #57606a;
 }
-body.theme-dark,
-body[data-code-theme="tokyo-night"] {
+body:where(.theme-dark):not([data-code-theme]),
+:where(body.theme-dark) .ct-swatch[data-code-theme="auto"],
+:is(body, .ct-swatch)[data-code-theme="tokyo-night"] {
   --syn-bg: #1a1b26;
   --syn-ink: #c0caf5;
   --syn-ln: #565f89;
@@ -1866,10 +1868,10 @@ body[data-code-theme="tokyo-night"] {
 }
 /* Auto keeps canvas seamless with workspace surface */
 body:not([data-code-theme]),
-body[data-code-theme="auto"] {
+body .ct-swatch[data-code-theme="auto"] {
   --syn-bg: var(--canvas);
 }
-body[data-code-theme="github-dark"] {
+:is(body, .ct-swatch)[data-code-theme="github-dark"] {
   --syn-bg: #0d1117;
   --syn-ink: #e6edf3;
   --syn-ln: #6e7681;
@@ -1889,7 +1891,7 @@ body[data-code-theme="github-dark"] {
   --syn-link: #58a6ff;
   --syn-punct: #8b949e;
 }
-body[data-code-theme="one-dark-pro"] {
+:is(body, .ct-swatch)[data-code-theme="one-dark-pro"] {
   --syn-bg: #282c34;
   --syn-ink: #abb2bf;
   --syn-ln: #636d83;
@@ -1909,7 +1911,7 @@ body[data-code-theme="one-dark-pro"] {
   --syn-link: #56b6c2;
   --syn-punct: #848b98;
 }
-body[data-code-theme="catppuccin-latte"] {
+:is(body, .ct-swatch)[data-code-theme="catppuccin-latte"] {
   --syn-bg: #eff1f5;
   --syn-ink: #4c4f69;
   --syn-ln: #8c8fa1;
@@ -1929,7 +1931,7 @@ body[data-code-theme="catppuccin-latte"] {
   --syn-link: #04a5e5;
   --syn-punct: #6c6f85;
 }
-body[data-code-theme="catppuccin-mocha"] {
+:is(body, .ct-swatch)[data-code-theme="catppuccin-mocha"] {
   --syn-bg: #1e1e2e;
   --syn-ink: #cdd6f4;
   --syn-ln: #6c7086;
@@ -1949,7 +1951,7 @@ body[data-code-theme="catppuccin-mocha"] {
   --syn-link: #89dceb;
   --syn-punct: #9399b2;
 }
-body[data-code-theme="nord"] {
+:is(body, .ct-swatch)[data-code-theme="nord"] {
   --syn-bg: #2e3440;
   --syn-ink: #d8dee9;
   --syn-ln: #616e88;
@@ -1969,7 +1971,7 @@ body[data-code-theme="nord"] {
   --syn-link: #81a1c1;
   --syn-punct: #81a1c1;
 }
-body[data-code-theme="dracula"] {
+:is(body, .ct-swatch)[data-code-theme="dracula"] {
   --syn-bg: #282a36;
   --syn-ink: #f8f8f2;
   --syn-ln: #6272a4;
@@ -1989,7 +1991,7 @@ body[data-code-theme="dracula"] {
   --syn-link: #8be9fd;
   --syn-punct: #a6b1d6;
 }
-body[data-code-theme="solarized-light"] {
+:is(body, .ct-swatch)[data-code-theme="solarized-light"] {
   --syn-bg: #fdf6e3;
   --syn-ink: #586e75;
   --syn-ln: #93a1a1;
@@ -2010,7 +2012,94 @@ body[data-code-theme="solarized-light"] {
   --syn-punct: #657b83;
 }
 
+/* The new themes share the same mappings for Markdown and highlighting. */
+:is(body, .ct-swatch):is([data-code-theme="linen"], [data-code-theme="mint-paper"],
+  [data-code-theme="glacier"], [data-code-theme="abyss"], [data-code-theme="ember"],
+  [data-code-theme="inkstone"]) {
+  --syn-hl: color-mix(in srgb, var(--syn-fn) 11%, transparent);
+  --syn-attr: var(--syn-fn);
+  --syn-com: var(--syn-ln);
+  --syn-head: var(--syn-kw);
+  --syn-bold: var(--syn-ink);
+  --syn-code: var(--syn-str);
+  --syn-code-bg: color-mix(in srgb, var(--syn-str) 8%, transparent);
+  --syn-link: var(--syn-fn);
+  --syn-punct: var(--syn-ink);
+}
+:is(body, .ct-swatch)[data-code-theme="linen"] {
+  --syn-bg: #fff9ec;
+  --syn-ink: #382e23;
+  --syn-ln: #765f48;
+  --syn-kw: #902f4c;
+  --syn-str: #316135;
+  --syn-num: #9b400e;
+  --syn-fn: #2f5197;
+  --syn-type: #735311;
+  --syn-meta: #02626c;
+}
+:is(body, .ct-swatch)[data-code-theme="mint-paper"] {
+  --syn-bg: #f1fcf5;
+  --syn-ink: #173a30;
+  --syn-ln: #516d63;
+  --syn-kw: #744292;
+  --syn-str: #016344;
+  --syn-num: #9c4016;
+  --syn-fn: #005c89;
+  --syn-type: #784e13;
+  --syn-meta: #99324c;
+}
+:is(body, .ct-swatch)[data-code-theme="glacier"] {
+  --syn-bg: #f1f7ff;
+  --syn-ink: #182d47;
+  --syn-ln: #506881;
+  --syn-kw: #064ba4;
+  --syn-str: #006652;
+  --syn-num: #ad2d39;
+  --syn-fn: #74369b;
+  --syn-type: #885100;
+  --syn-meta: #096279;
+}
+:is(body, .ct-swatch)[data-code-theme="abyss"] {
+  --syn-bg: #071925;
+  --syn-ink: #d4edff;
+  --syn-ln: #8baebf;
+  --syn-kw: #6dd6ff;
+  --syn-str: #93ebbc;
+  --syn-num: #ffc080;
+  --syn-fn: #b4a4ff;
+  --syn-type: #4fe1d0;
+  --syn-meta: #ff99b3;
+}
+:is(body, .ct-swatch)[data-code-theme="ember"] {
+  --syn-bg: #231815;
+  --syn-ink: #f8deca;
+  --syn-ln: #c69c88;
+  --syn-kw: #ff946f;
+  --syn-str: #d8df94;
+  --syn-num: #f8c36b;
+  --syn-fn: #f8a6c1;
+  --syn-type: #8fdcd9;
+  --syn-meta: #cdb0ff;
+}
+:is(body, .ct-swatch)[data-code-theme="inkstone"] {
+  --syn-bg: #101214;
+  --syn-ink: #f5f5f5;
+  --syn-ln: #a4a9ae;
+  --syn-kw: #f5db79;
+  --syn-str: #a3d8aa;
+  --syn-num: #ffac8b;
+  --syn-fn: #90ccff;
+  --syn-type: #e4bbff;
+  --syn-meta: #ffa1a1;
+}
+
 /* Bind Syntax Tokens to Code Viewer + Chat Code Blocks */
+body .app .text .md-code pre code {
+  color: var(--syn-ink) !important;
+}
+body .app .md-code.has-linenos pre code .md-cl::before {
+  color: var(--syn-ln);
+}
 body .app .code-viewer .cv-code-scroll {
   background: var(--syn-bg) !important;
 }
@@ -3066,7 +3155,17 @@ body .app #inputArea #composerMain {
   border-color: color-mix(in srgb, var(--ink) 14%, transparent) !important;
 }
 body .app #inputArea #composerMain:focus-within {
-  border-color: color-mix(in srgb, var(--link) 55%, var(--field)) !important;
+  border-color: var(--link) !important;
+  box-shadow: 0 0 0 3px var(--win-accent-soft) !important;
+}
+body .app .icon-rail .ir-btn.on,
+body .app .sidebar .thread-item:is(.active,.on) {
+  background: var(--win-accent-soft) !important;
+  color: var(--ink) !important;
+}
+body .app .icon-rail .ir-btn.on svg,
+body .app .sidebar .thread-item:is(.active,.on) svg {
+  color: var(--link);
 }
 body .app #inputArea #composerMain textarea#userInput {
   padding: 12px 14px 8px !important;
@@ -3179,6 +3278,22 @@ body.theme-dark #inputArea #composerMain .composer-foot .folder-badge:hover {
 body .app #inputArea #composerMain :is(#sendBtn:not(:disabled),#composerStopBtn) {
   background: var(--ink) !important;
   color: var(--field) !important;
+}
+body .app #inputArea #composerMain #sendBtn:not(:disabled) {
+  background: var(--action) !important;
+  color: white !important;
+}
+body .app #inputArea #composerMain #sendBtn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--action) 88%, black) !important;
+}
+@media (prefers-reduced-motion: no-preference) {
+  body .app #inputArea #composerMain,
+  body .app #inputArea #composerMain #sendBtn,
+  body .app .icon-rail .ir-btn {
+    transition: background-color .16s, border-color .16s, box-shadow .16s, scale .16s;
+  }
+  body .app #inputArea #composerMain #sendBtn:not(:disabled):active,
+  body .app .icon-rail .ir-btn:active { scale: .94; }
 }
 @container (max-width: 380px) {
   #inputArea #composerMain .composer-foot :is(#attachBtn,#composerMode,#attachFolderBtn,#memoryPill,#composerInlineRing,#composerTarget) {

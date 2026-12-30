@@ -42,11 +42,13 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 ![Ccode Account Quota and 365-Day Token Usage Dashboard](docs/screenshots/settings-usage-dark.png)
 
-### Appearance & 10 Curated Open-Source Code Syntax Themes
+### Appearance and theme previews
 
-> Unified `System / Light / Dark` theme and `Standard / Compact` density settings, plus 10 open-source IDE syntax themes with live preview and instant switching in the code viewer status bar.
+> Open **Settings → Appearance** to choose a workspace palette. Eight palettes adapt to light and dark mode. Expand **Fixed light and dark palettes** for the 14 original presets.
 
-![Ccode Appearance Settings and 10 Open-Source Code Themes](docs/screenshots/settings-appearance.png)
+![Lagoon workspace palette in dark mode](docs/screenshots/settings-appearance.png)
+
+[Preview the syntax themes](docs/screenshots/settings-code-themes.png)
 
 ### Native Image, Office & File Explorer Preview
 
@@ -66,8 +68,8 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
   - Up to **3 isolated account slots (`#1 / #2 / #3`)** per provider with automatic local proxy sync (Clash / v2rayN / system proxy).
 - **Fast Time-To-First-Token (TTFT) & Cross-Model Continuity**
   - Background boot prewarming, conversation-affinity warm session pools, TTL account/auth caching, and seamless conversation + file-read context preservation when switching models mid-thread.
-- **Split-Pane Code Editor, 10 IDE Themes & Built-in Office Suite**
-  - Built-in **10 curated open-source code themes**: `Auto`, `GitHub Light`, `GitHub Dark`, `Tokyo Night`, `One Dark Pro`, `Catppuccin Latte`, `Catppuccin Mocha`, `Nord`, `Dracula`, and `Solarized Light` (synced across both the file explorer and chat code blocks).
+- **Split-Pane Code Editor, Syntax Themes & Built-in Office Suite**
+  - The code viewer and chat blocks share **15 syntax themes** plus **Auto**. Preview them in Settings or switch from the viewer status bar without changing your workspace palette.
   - Built-in **`office-suite` MCP & Skills** for reading and generating Word (`.docx`), Excel (`.xlsx`/`.xls`), PowerPoint (`.pptx`), and PDF files, paired with right-panel previews for Office docs, PDFs, web links, binaries, and images.
 - **Account Quota & Token Analytics**
   - Local SQLite token ledger powering KPI summary cards, 365-day contribution heatmaps, weekly bar charts, cumulative trend curves, and live multi-account quota progress bars with reset countdowns.

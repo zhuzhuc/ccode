@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import {createHash} from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ writeFileSync(resolve(temp, 'mcp.json'), '{"servers":[]}');
 writeFileSync(resolve(temp, 'skills.json'), '{"skills":[]}');
 const runtimeDir = resolve(temp, 'runtime');
 mkdirSync(runtimeDir);
-const env = { ...process.env, CCODE_DATA_DIR:runtimeDir, PYTHONPATH: `${root}/src:${root}/tests`,
+const env = { ...process.env, CCODE_DATA_DIR:runtimeDir, PYTHONPATH: `${root}/src${delimiter}${root}/tests`,
   CYBERFOX_DATA_DIR: runtimeDir, CYBERFOX_TERMINAL_POLICY:'safe', CYBERFOX_MCP: resolve(temp, 'mcp.json'),
   CYBERFOX_SKILLS: resolve(temp, 'skills.json'), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
 async function waitFor(fn, label, timeout = 15000) {
@@ -82,6 +82,38 @@ async function field(selector, value, event = 'input') {
 async function send(message) { await field('#userInput', message); await click('#sendBtn'); }
 async function idle() { await waitFor(() => evaluate('!isChatBusy()'), 'turn settled'); }
 function pass(label) { console.log('PASS ' + label); }
+async function checkAppearance() {
+  await click('#irSettings');
+  await click('[data-settings-section="appearance"]');
+  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 22);
+  await click('#themeToggle [data-theme="system"]');
+  await evaluate("document.querySelector('[data-palette=Lagoon]').focus()");
+  for (const type of ['keyDown','keyUp']) {
+    await cdp('Input.dispatchKeyEvent', {type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text:type === 'keyDown' ? '\r' : ''});
+  }
+  assert.equal(await evaluate('document.activeElement.dataset.palette'), 'Lagoon');
+  await click('[data-code-theme-id="linen"]');
+  for (const [mode,canvas] of [['light','#f5fbfb'], ['dark','#0c2027']]) {
+    await cdp('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:mode}]});
+    await waitFor(() => evaluate(`getComputedStyle(document.body).getPropertyValue('--canvas').trim() === '${canvas}'`), mode + ' palette');
+    assert.equal(await evaluate("document.body.dataset.theme"), 'system');
+    assert.equal(await evaluate("document.querySelector('[data-palette][aria-pressed=true]').dataset.palette"), 'Lagoon');
+    await waitFor(() => evaluate("getComputedStyle(document.querySelector('.ct-preview')).backgroundColor === 'rgb(255, 249, 236)'"), 'independent syntax theme');
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('ccode_appearance_v1')).preset"), 'Lagoon');
+  }
+  await click('#workspacePalettes summary');
+  await click('[data-palette="GitHub Light"]');
+  assert.equal(await evaluate('document.body.dataset.theme'), 'light');
+  await click('#resetPalette');
+  assert.equal(await evaluate("document.querySelectorAll('[data-palette][aria-pressed=true]').length"), 0);
+  assert.equal(await evaluate("localStorage.getItem('ccode.code_theme')"), 'linen');
+  await click('[data-code-theme-id="auto"]');
+  await cdp('Emulation.setEmulatedMedia', {features:[]});
+  await click('#themeToggle [data-theme="system"]');
+  await click('#settingsClose');
+  pass('adaptive and fixed workspace palettes, reset and independent code themes');
+}
+
 async function checkChatOverlays() {
   // Resize while the panel stays open, including after the composer grows.
   const draft = Array.from({length: 15}, (_, i) => '草稿 ' + i).join('\n');
@@ -186,6 +218,7 @@ try {
   await cdp('Runtime.enable'); await cdp('Page.enable'); await cdp('Network.enable');
   await cdp('Page.navigate', {url:base});
   await waitFor(() => evaluate("!!document.querySelector('#userInput') && typeof sendMessage === 'function' && document.readyState === 'complete'"), 'UI ready');
+  await checkAppearance();
   await configure();
   await send('hello'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.startsWith('Hello!')"));

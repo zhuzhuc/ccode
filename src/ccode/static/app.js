@@ -9,6 +9,8 @@ const I = {
   zh: {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
+    palette_label:'工作区配色', palette_fixed:'固定明暗的配色', palette_reset:'恢复默认配色',
+    code_palette:'代码配色主题', code_palette_hint:'用于代码查看器和对话中的代码块',
     clear_replies:'清晰回复', clear_hint:'优先给出结论，简短回答简单问题，区分实测与估算。', language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', radius_style:'圆角风格', radius_standard:'标准', radius_soft:'圆润', radius_sharp:'利落', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
     clear_history:'清空', delete:'删除',
     model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
@@ -171,6 +173,8 @@ const I = {
   en: {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
+    palette_label:'Workspace palette', palette_fixed:'Fixed light and dark palettes', palette_reset:'Default palette',
+    code_palette:'Code theme', code_palette_hint:'Used in the code viewer and chat code blocks',
     clear_replies:'Clear replies', clear_hint:'Lead with the answer, keep simple replies short and distinguish results from estimates.', language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', radius_style:'Corner Radius', radius_standard:'Standard', radius_soft:'Soft', radius_sharp:'Sharp', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
     clear_history:'Clear', delete:'Delete',
     model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
@@ -1407,6 +1411,7 @@ function setupLangSwitch() {
       window.CCodeShortcuts?.syncDom?.(document);
       window.ccodeRefreshDesktopI18n?.();
       window.ccodeRefreshAppearance?.();
+      window.ccodeRenderCodeThemePicker?.();
       refreshModelFavorites(getModel());
       $('settingsClose').setAttribute('aria-label', lang === 'zh' ? '关闭设置' : 'Close settings');
       $('providerSelect').options[0].text = lang === 'zh' ? 'Ollama (本地)' : 'Ollama (Local)';
@@ -3624,7 +3629,7 @@ function drawGreeting(threads = readThreads()) {
       icon: ICONS.folder,
       badge: project ? (zh ? '已挂载' : 'Active') : (zh ? '代码工程' : 'Codebase'),
       title: project ? (zh ? '切换项目文件夹' : 'Switch project folder') : (zh ? '打开项目文件夹' : 'Open project folder'),
-      desc: project ? project : (zh ? '挂载本地代码仓库，浏览文件树并在线编辑重构' : 'Mount a local repository for editing & refactoring'),
+      desc: project ? project : (zh ? '浏览、编辑和重构本地代码' : 'Browse, edit and refactor local code'),
       onClick: () => $('attachFolderBtn')?.click(),
     },
     {
@@ -3632,7 +3637,7 @@ function drawGreeting(threads = readThreads()) {
       icon: ICONS.office,
       badge: 'Word · Excel · PDF',
       title: zh ? '办公文档工坊' : 'Office Doc Studio',
-      desc: zh ? '一键生成或修改 Word、Excel、PPT 与中文 PDF，右侧实时预览' : 'Create & edit Word, Excel, PPT & PDF with live preview',
+      desc: zh ? '创建和编辑文档，在侧栏实时预览' : 'Edit documents with a live preview',
       onClick: () => {
         const tmpl = zh
           ? '帮我生成一份结构化的 Word + PDF 报告，主题是：'
@@ -3646,7 +3651,7 @@ function drawGreeting(threads = readThreads()) {
       icon: ICONS.upload,
       badge: zh ? '多格式解析' : 'Analyze',
       title: zh ? '上传文件分析' : 'Attach & analyze files',
-      desc: zh ? '拖入或选择 PDF、Word、表格、代码截图与日志快速解读' : 'Drop PDFs, Word docs, spreadsheets, screenshots or logs',
+      desc: zh ? '解读文档、表格、截图或日志' : 'Review documents, screenshots or logs',
       onClick: () => $('attachBtn')?.click(),
     },
     {
@@ -3654,7 +3659,7 @@ function drawGreeting(threads = readThreads()) {
       icon: ICONS.search,
       badge: sc.palette,
       title: zh ? '全局命令与检索' : 'Command palette',
-      desc: zh ? '快速搜索历史对话、切换模型提供商与工作区快捷功能' : 'Search chats, switch models, and trigger quick actions',
+      desc: zh ? '查找对话、切换模型或运行命令' : 'Find chats, switch models or run commands',
       popup: true,
       onClick: () => openPalette(),
     },
