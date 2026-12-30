@@ -216,6 +216,7 @@ class SandboxManager:
     ) -> NetworkGrant:
         self.assert_restricted_allowed(conversation_id=conversation_id, action="grant_network")
         grant = self.network.grant(conversation_id, target, purpose=purpose, ttl_s=ttl_s)
+        self.resolve_network_approval_wait(conversation_id, target=grant.host, allowed=True)
         self.audit.record(
             conversation_id=conversation_id,
             event_type="approval",
@@ -228,6 +229,36 @@ class SandboxManager:
             details={"expires_at": grant.expires_at},
         )
         return grant
+
+    def begin_network_approval_wait(self, conversation_id: str, target: str, *, purpose: str = "") -> str:
+        """Track a sandbox network approval wait in the active StreamManager so timing excludes user wait."""
+        from ccode.runtime.events import begin_active_approval
+        host = self.network.extract_host(target)[0] or target
+        tok = f"sandbox:{conversation_id}:{host}"
+        pending = getattr(self, "_pending_network_waits", None)
+        if pending is None:
+            pending = {}
+            self._pending_network_waits = pending
+        pending[(conversation_id, host)] = tok
+        return begin_active_approval(conversation_id, kind="sandbox", token=tok, label=purpose or host)
+
+    def resolve_network_approval_wait(self, conversation_id: str, *, target: str = "", allowed: bool = False) -> int:
+        """Close any active sandbox network approval wait interval for this conversation/target."""
+        from ccode.runtime.events import end_active_approval
+        pending = getattr(self, "_pending_network_waits", None)
+        if not pending:
+            return 0
+        host = self.network.extract_host(target)[0] if target else ""
+        total = 0
+        for key in list(pending.keys()):
+            cid_k, host_k = key
+            if cid_k != conversation_id:
+                continue
+            if host and host_k != host:
+                continue
+            tok = pending.pop(key)
+            total += end_active_approval(conversation_id, token=tok, kind="sandbox")
+        return total
 
     def check_network_access(
         self,

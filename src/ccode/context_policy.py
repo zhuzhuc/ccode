@@ -7,33 +7,71 @@ import time
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Literal
-
-from pydantic import BaseModel, Field
+from typing import TYPE_CHECKING, Literal
 
 from ccode.account_profile import profile
 
+if TYPE_CHECKING:
+    from pydantic import BaseModel, Field
 
-class ModelTarget(BaseModel):
-    provider: str = Field(max_length=64)
-    model: str = Field(max_length=256)
-    ollama_url: str = Field(default="", max_length=2048)
-    keep_recent: int = Field(default=8, ge=2, le=20)
-    preview_id: str | None = None
+    class ModelTarget(BaseModel):
+        provider: str = Field(max_length=64)
+        model: str = Field(max_length=256)
+        ollama_url: str = Field(default="", max_length=2048)
+        keep_recent: int = Field(default=8, ge=2, le=20)
+        preview_id: str | None = None
+
+    class Preferences(ModelTarget):
+        enabled: bool = False
+        notes: list[str] = Field(default_factory=list, max_length=20)
+        window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
+
+    class MemoryNoteCreate(ModelTarget):
+        text: str = Field(min_length=1, max_length=4000)
+
+    class MemoryNoteUpdate(ModelTarget):
+        text: str = Field(min_length=1, max_length=4000)
 
 
-class Preferences(ModelTarget):
-    enabled: bool = False
-    notes: list[str] = Field(default_factory=list, max_length=20)
-    window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
+def _load_pydantic_models() -> dict[str, type]:
+    cached = globals().get("_PYDANTIC_MODELS")
+    if cached is not None:
+        return cached
+    from pydantic import BaseModel, Field
+
+    class ModelTarget(BaseModel):
+        provider: str = Field(max_length=64)
+        model: str = Field(max_length=256)
+        ollama_url: str = Field(default="", max_length=2048)
+        keep_recent: int = Field(default=8, ge=2, le=20)
+        preview_id: str | None = None
+
+    class Preferences(ModelTarget):
+        enabled: bool = False
+        notes: list[str] = Field(default_factory=list, max_length=20)
+        window_tokens: int | None = Field(default=None, ge=512, le=100_000_000)
+
+    class MemoryNoteCreate(ModelTarget):
+        text: str = Field(min_length=1, max_length=4000)
+
+    class MemoryNoteUpdate(ModelTarget):
+        text: str = Field(min_length=1, max_length=4000)
+
+    models = {
+        "ModelTarget": ModelTarget,
+        "Preferences": Preferences,
+        "MemoryNoteCreate": MemoryNoteCreate,
+        "MemoryNoteUpdate": MemoryNoteUpdate,
+    }
+    globals().update(models)
+    globals()["_PYDANTIC_MODELS"] = models
+    return models
 
 
-class MemoryNoteCreate(ModelTarget):
-    text: str = Field(min_length=1, max_length=4000)
-
-
-class MemoryNoteUpdate(ModelTarget):
-    text: str = Field(min_length=1, max_length=4000)
+def __getattr__(name: str):
+    if name in ("ModelTarget", "Preferences", "MemoryNoteCreate", "MemoryNoteUpdate"):
+        return _load_pydantic_models()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _limits = {}

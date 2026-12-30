@@ -120,7 +120,7 @@ async function refreshCodexLimits() {
     const data = await codexStatus();
     if (selectedProvider !== 'codex' || previous !== codexAccountData) return;
     if (!data.loggedIn || JSON.stringify(data.models) !== JSON.stringify(previous.models)) return loadModels();
-    codexAccountData = data;
+    codexAccountData = { ...data, stale: false };
     updateCodexNotice();
     updateConnectionStatus();
     codexQuotaView($('codexQuota'));
@@ -128,7 +128,8 @@ async function refreshCodexLimits() {
   } catch {
     if (previous === codexAccountData && selectedProvider === 'codex') {
       if (previous.blocked) return;
-      codexAccountData = {...previous,limits:[]};
+      // SWR silent error fallback: retain last valid cached limits and mark stale.
+      codexAccountData = { ...previous, stale: true };
       updateCodexNotice();
       codexQuotaView($('codexQuota'));
       window.ccodeRenderUsage?.();
@@ -165,27 +166,64 @@ async function loadCodexAccount(current) {
     login.textContent = codexText('取消登录','Cancel sign-in');
     return;
   }
-  status.textContent = codexText('正在检查 ccode 登录状态…', 'Checking ccode sign-in…');
-  codexAccountData = null;
-  window.ccodeRenderUsage?.();
-  $('codexQuota').textContent = '';
-  login.hidden = logout.hidden = refresh.disabled = select.disabled = true;
-  selectedModel = '';
-  updateCodexNotice();
-  select.replaceChildren(new Option(pendingModelLabel('codex', preferred), ''));
+  const prevData = codexAccountData;
+  const prevModel = selectedModel || preferred || '';
+  const cachedModels = typeof cachedCatalog === 'function' ? cachedCatalog('codex') : [];
+  const warmModels = (prevData?.loggedIn && Array.isArray(prevData.models) && prevData.models.length)
+    ? prevData.models
+    : cachedModels;
+  const hasWarm = warmModels.length > 0 && Boolean(prevModel || warmModels[0]?.name);
+
+  if (hasWarm) {
+    // Stale-While-Revalidate: keep cached model & controls interactive while refreshing in background.
+    if (!prevData?.loggedIn) {
+      codexAccountData = { ...(prevData || {}), loggedIn: true, models: warmModels, pending: false, stale: true, refreshing: true };
+    } else {
+      codexAccountData = { ...prevData, refreshing: true };
+    }
+    const chosenWarm = warmModels.find(m => m.name === prevModel) || warmModels.find(m => m.default) || warmModels[0];
+    if (!select.options.length || !Array.from(select.options).some(o => o.value === chosenWarm.name)) {
+      select.replaceChildren(...warmModels.map(m => new Option(codexModelLabel(m.name), m.name)));
+    }
+    selectedModel = select.value = chosenWarm.name;
+    select.disabled = false;
+    refresh.disabled = false;
+    login.hidden = true;
+    logout.hidden = false;
+    status.textContent = ['ChatGPT', codexAccountData.plan, codexAccountData.email, codexText('已登录 · 后台刷新中…', 'Signed in · Refreshing…')].filter(Boolean).join(' · ');
+    codexQuotaView($('codexQuota'));
+    updateCodexNotice();
+    updateModelBadge();
+    window.ccodeSyncCodexPicker?.();
+    window.ccodeRenderUsage?.();
+  } else {
+    status.textContent = codexText('正在检查 ccode 登录状态…', 'Checking ccode sign-in…');
+    codexAccountData = null;
+    window.ccodeRenderUsage?.();
+    $('codexQuota').textContent = '';
+    login.hidden = logout.hidden = refresh.disabled = select.disabled = true;
+    selectedModel = '';
+    updateCodexNotice();
+    select.replaceChildren(new Option(pendingModelLabel('codex', preferred), ''));
+  }
   try {
     const data = await accountBootstrap('codex', (stage,info) => {
       if (!current()) return;
       logout.hidden = false;
       status.textContent = stage === 'identity' ? codexText('ChatGPT 已登录 · 正在更新模型…','Signed in · Updating models…') :
         codexText('ChatGPT 已登录 · 正在刷新额度…','Signed in · Updating limits…');
-      showCatalog('codex', info, preferred, stage === 'identity');
+      if (stage === 'identity' && hasWarm) {
+        if (codexAccountData && info) codexAccountData = { ...codexAccountData, ...info, models: codexAccountData.models, limits: codexAccountData.limits };
+        bootstraps.get('codex')?.markReady();
+      } else {
+        showCatalog('codex', info, preferred, stage === 'identity');
+      }
       if (stage === 'models') codexCheckedAt = Date.now();
     });
     if (!current()) return;
     codexCheckedAt = Date.now();
     rememberCatalog('codex',data);
-    codexAccountData = data;
+    codexAccountData = { ...data, stale: false, refreshing: false };
     login.hidden = data.loggedIn;
     logout.hidden = !data.loggedIn;
     const models = data.models || [];
@@ -206,7 +244,9 @@ async function loadCodexAccount(current) {
     if (!current()) return;
     if (codexAccountData?.loggedIn && selectedModel) {
       codexAccountData.pending = false;
-      status.textContent = codexText('已登录 · 刷新失败，使用上次列表','Signed in · Using previous catalog');
+      codexAccountData.stale = true;
+      codexAccountData.refreshing = false;
+      status.textContent = codexText('已登录 · 刷新失败，沿用上次列表（缓存）','Signed in · Using cached catalog');
       return;
     }
     codexAccountData = {loggedIn:false,models:[],error:error.message};

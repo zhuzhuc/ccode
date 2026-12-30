@@ -20,8 +20,7 @@ def run_batch(count):
 
     from ccode.computer_use import ComputerUseController
     from ccode.computer_use.agent_loop import DesktopRun
-    from test_computer_agent_loop import CID, request
-    from test_computer_use_v013 import FakeDesktopAdapter
+    from cu_light_fixture import CID, FakeDesktopAdapter, request
 
     async def bench():
         results = []
@@ -44,14 +43,31 @@ def run_batch(count):
     return asyncio.run(bench())
 
 
+def run_benchmark(samples: int = 30) -> dict:
+    cold = [json.loads(subprocess.check_output([sys.executable, __file__, "--child"])) for _ in range(samples)]
+    warm = run_batch(samples + 1)[1:]
+    summary: dict = {}
+    for label, rows in (("cold", cold), ("warm", warm)):
+        summary[label] = {}
+        for metric in rows[0]:
+            values = sorted(row[metric] for row in rows)
+            summary[label][metric] = {
+                "n": len(rows),
+                "median_ms": round(statistics.median(values), 2),
+                "p95_ms": round(values[math.ceil(.95 * len(values)) - 1], 2),
+            }
+    return summary
+
+
 if __name__ == "__main__":
     if "--child" in sys.argv:
         print(json.dumps(run_batch(1)[0]))
     else:
-        cold = [json.loads(subprocess.check_output([sys.executable, __file__, "--child"])) for _ in range(30)]
-        warm = run_batch(31)[1:]
-        for label, rows in (("cold", cold), ("warm", warm)):
-            for metric in rows[0]:
-                values = sorted(row[metric] for row in rows)
-                print(label, metric, "n", len(rows), "median_ms", round(statistics.median(values), 2),
-                      "p95_ms", round(values[math.ceil(.95 * len(values)) - 1], 2))
+        summary = run_benchmark(30)
+        if "--json" in sys.argv:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            for label in ("cold", "warm"):
+                for metric, stats in summary[label].items():
+                    print(label, metric, "n", stats["n"], "median_ms", stats["median_ms"],
+                          "p95_ms", stats["p95_ms"])

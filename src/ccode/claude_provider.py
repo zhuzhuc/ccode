@@ -1204,14 +1204,21 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
     if thinking_cfg:
         body["thinking"] = thinking_cfg
 
+    from ccode.runtime.retry import RETRYABLE_HTTP_STATUS, RetryBudget, RetryPolicy, SideEffectGuard
+
     slot = profile.get()
-    for attempt in range(2):
+    guard = SideEffectGuard()
+    retry_budget = RetryBudget(policy=RetryPolicy(max_retries=3, max_total_elapsed_s=30.0), guard=guard)
+    refreshed_auth = False
+    stripped_thinking = False
+    while True:
         headers = _auth_headers(creds, beta=MESSAGES_BETA_HEADER)
         headers["Content-Type"] = "application/json"
         try:
             async with _http_client(timeout=300.0) as client:
                 async with client.stream("POST", f"{API_BASE_URL}/v1/messages", headers=headers, json=body) as resp:
-                    if resp.status_code == 401 and attempt == 0 and creds.get("refreshToken"):
+                    if resp.status_code == 401 and not refreshed_auth and creds.get("refreshToken"):
+                        refreshed_auth = True
                         refreshed = await ensure_credentials(force_refresh=True)
                         if refreshed:
                             creds = refreshed
@@ -1225,6 +1232,11 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                             _usage_cache[slot] = (time.monotonic(), {"limits": hdr_limits, "blocked": True})
                             if on_limits:
                                 on_limits(hdr_limits)
+                            raise HTTPException(429, "Claude 额度已达当前窗口上限或请求过快，请查看额度重置时间。")
+                        if retry_budget.can_retry_status(429) and await retry_budget.wait_retry(
+                            on_retry=lambda *_: progress("retrying") if progress else None
+                        ):
+                            continue
                         raise HTTPException(429, "Claude 额度已达当前窗口上限或请求过快，请查看额度重置时间。")
                     if resp.status_code in (400, 403):
                         err_raw = (await resp.aread()).decode("utf-8", errors="ignore")
@@ -1233,7 +1245,8 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                             if cli_res is not None:
                                 return cli_res
                         # If thinking caused a 400 on a non-thinking model, retry once without thinking.
-                        if resp.status_code == 400 and "thinking" in body and "thinking" in err_raw.lower() and attempt == 0:
+                        if resp.status_code == 400 and "thinking" in body and "thinking" in err_raw.lower() and not stripped_thinking:
+                            stripped_thinking = True
                             body.pop("thinking", None)
                             continue
                         detail = ""
@@ -1244,6 +1257,9 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                         raise HTTPException(resp.status_code, f"Claude 请求被拒绝：{detail or '请检查模型权限或重新登录。'}")
                     if resp.status_code >= 400:
                         err_raw = (await resp.aread()).decode("utf-8", errors="ignore")
+                        if resp.status_code in RETRYABLE_HTTP_STATUS and retry_budget.can_retry_status(resp.status_code):
+                            if await retry_budget.wait_retry(on_retry=lambda *_: progress("retrying") if progress else None):
+                                continue
                         raise HTTPException(502, f"Claude 接口返回 HTTP {resp.status_code}：{err_raw[:160]}")
 
                     hdr_limits = parse_ratelimit_headers(resp.headers)
@@ -1282,6 +1298,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                             d = evt.get("delta") or {}
                             dtype = d.get("type")
                             if dtype == "thinking_delta" and isinstance(d.get("thinking"), str) and activity:
+                                guard.mark_output()
                                 thought_chunks.append(d["thinking"])
                                 now_ts = time.monotonic()
                                 if now_ts - last_thought_emit >= 0.12 or len(thought_chunks) == 1:
@@ -1290,6 +1307,7 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                                     if text:
                                         activity(text[:6000], "claude-thought")
                             elif dtype == "text_delta" and isinstance(d.get("text"), str) and d["text"]:
+                                guard.mark_output()
                                 chunks.append(d["text"])
                                 delta(d["text"])
                         elif etype == "message_delta":
@@ -1304,9 +1322,19 @@ async def generate(request, context, delta, *, progress=None, on_limits=None, ac
                     if not reply.strip():
                         raise HTTPException(502, "Claude 返回了空回复，请重试或切换模型。")
                     return reply, usage
+        except HTTPException:
+            raise
+        except asyncio.CancelledError:
+            raise
         except httpx.TimeoutException as exc:
+            if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: progress("retrying") if progress else None):
+                continue
             raise HTTPException(504, "Claude 请求超时，请检查账号网络代理后重试。") from exc
         except httpx.HTTPError as exc:
+            if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: progress("retrying") if progress else None):
+                continue
             raise HTTPException(502, "Claude 连接中断，请检查网络代理后重试。") from exc
-
-    raise HTTPException(502, "Claude 未完成回复，请重试。")
+        except Exception as exc:
+            if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: progress("retrying") if progress else None):
+                continue
+            raise HTTPException(502, f"Claude 请求失败：{exc}") from exc

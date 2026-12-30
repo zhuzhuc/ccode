@@ -499,13 +499,24 @@ async function submitMessage(msg, options = {}) {
     if (runSlashText(msg)) return;
   }
   const boot = typeof bootstraps !== 'undefined' && bootstraps.get(selectedProvider);
+  // Non-blocking send: if a cached model is already selected, NEVER wait on account/quota bootstrap.
+  // Only await bootstrap when NO model is known at all, bounded by a short timeout cap.
   if (boot && !getModel() && !msg.startsWith('/') && !isChatBusy()) {
     if (boot.waitingForSend) return;
     const scope = pendingSendScope(), version = modelLoadVersion;
     boot.waitingForSend = true;
     toast(codexText('正在连接账号，模型就绪后发送','Connecting. Sending when ready.'), 'inf');
-    try { await Promise.race([boot.ready, boot.promise.catch(() => {})]); }
-    finally { boot.waitingForSend = false; }
+    let capTimer;
+    try {
+      const racers = [boot.ready, boot.promise.catch(() => {})];
+      if (typeof setTimeout === 'function') {
+        racers.push(new Promise(resolve => { capTimer = setTimeout(resolve, 4000); }));
+      }
+      await Promise.race(racers);
+    } finally {
+      if (capTimer && typeof clearTimeout === 'function') clearTimeout(capTimer);
+      boot.waitingForSend = false;
+    }
     if (version !== modelLoadVersion || scope !== pendingSendScope()) {
       toast(codexText('对话或附件已变化，请重新确认发送','Chat or attachment changed. Review before sending.'), 'inf');
       return;
@@ -514,11 +525,10 @@ async function submitMessage(msg, options = {}) {
   if (typeof selectedProvider !== 'undefined' && selectedProvider === 'codex' && codexAccountData?.blocked) {
     const resetDue = codexAccountData.limits?.some(w => w.resetsAt && w.resetsAt * 1000 <= Date.now());
     if (resetDue || Date.now() - codexCheckedAt > 30000) {
-      const scope = pendingSendScope(), model = getModel(), version = modelLoadVersion;
-      await refreshCodexLimits();
-      if (selectedProvider !== 'codex' || version !== modelLoadVersion || model !== getModel() || scope !== pendingSendScope()) return;
+      // Refresh quota asynchronously in background; never block foreground send.
+      void refreshCodexLimits();
     }
-    if (codexAccountData?.blocked) {
+    if (!resetDue && codexAccountData?.blocked) {
       toast(codexLimitNotice(), 'inf');
       return;
     }
@@ -526,11 +536,10 @@ async function submitMessage(msg, options = {}) {
   if (typeof selectedProvider !== 'undefined' && selectedProvider === 'claude' && typeof claudeAccountData !== 'undefined' && claudeAccountData?.blocked) {
     const resetDue = claudeAccountData.limits?.some(w => w.resetsAt && w.resetsAt * 1000 <= Date.now());
     if (resetDue || Date.now() - claudeCheckedAt > 30000) {
-      const scope = pendingSendScope(), model = getModel(), version = modelLoadVersion;
-      await refreshClaudeUsage();
-      if (selectedProvider !== 'claude' || version !== modelLoadVersion || model !== getModel() || scope !== pendingSendScope()) return;
+      // Refresh quota asynchronously in background; never block foreground send.
+      void refreshClaudeUsage();
     }
-    if (claudeAccountData?.blocked) {
+    if (!resetDue && claudeAccountData?.blocked) {
       toast(claudeLimitNotice(), 'inf');
       return;
     }
@@ -1602,21 +1611,77 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   queueMicrotask(() => { try { saveChatHistory(); } catch {} });
   let completed = false;
   const approvals = new AbortController();
-  // Count wall time once even when two read requests overlap. Exclude the
-  // decision POST, background denials and reads automatically approved.
+  // Unified overlapping approval clock across ALL approval kinds
+  // (read, terminal, computer, browser, sandbox). Counts overlapping user waits ONCE.
+  // Excludes decision POSTs, background denials, and auto-approved grants.
   let approvalMs = 0, approvalDepth = 0, approvalStart = 0;
+  const approvalWaitsByKind = {};
+  const kindClocks = {};
+  const activeApprovalTokens = new Map();
+
+  function beginApprovalClock(kind = 'read', token = null) {
+    const normKind = String(kind || 'read').toLowerCase();
+    const tok = token != null ? String(token) : `${normKind}:${activeApprovalTokens.size + 1}`;
+    if (activeApprovalTokens.has(tok)) return tok;
+    const now = performance.now();
+    activeApprovalTokens.set(tok, { kind: normKind, start: now });
+    if (approvalDepth++ === 0) approvalStart = now;
+    const kc = kindClocks[normKind] || (kindClocks[normKind] = { depth: 0, start: 0 });
+    if (kc.depth++ === 0) kc.start = now;
+    return tok;
+  }
+
+  function endApprovalClock(token, kind = null) {
+    const tok = token != null ? String(token) : '';
+    const rec = activeApprovalTokens.get(tok);
+    if (!rec) return;
+    activeApprovalTokens.delete(tok);
+    const now = performance.now();
+    if (--approvalDepth === 0) approvalMs += Math.max(0, now - approvalStart);
+    else if (approvalDepth < 0) approvalDepth = 0;
+    const normKind = String(kind || rec.kind || 'read').toLowerCase();
+    const kc = kindClocks[normKind];
+    if (kc) {
+      if (--kc.depth === 0) {
+        approvalWaitsByKind[normKind] = (approvalWaitsByKind[normKind] || 0) + Math.max(0, now - kc.start);
+      } else if (kc.depth < 0) {
+        kc.depth = 0;
+      }
+    }
+  }
+
+  function settleApprovalClocks() {
+    for (const [tok, rec] of [...activeApprovalTokens.entries()]) {
+      endApprovalClock(tok, rec.kind);
+    }
+  }
+
+  if (typeof globalThis !== 'undefined') {
+    globalThis.ccodeTrackApprovalWait = {
+      cid,
+      begin: (kind, token) => (conversationId === cid ? beginApprovalClock(kind, token) : null),
+      end: (token, kind) => endApprovalClock(token, kind),
+      snapshot: () => ({
+        totalMs: Math.round(approvalMs + (approvalDepth > 0 ? Math.max(0, performance.now() - approvalStart) : 0)),
+        byKind: Object.fromEntries(
+          Object.entries(approvalWaitsByKind).map(([k, v]) => [k, Math.round(v)])
+        ),
+      }),
+    };
+  }
+
   async function decideRead(event) {
     const visible = view.pending && !view.pending.hidden;
     if (visible) view.pending.hidden = true;
     let decision = { allow: false, remember: false };
     if (conversationId === cid) {
-      if (approvalDepth++ === 0) approvalStart = performance.now();
+      const waitTok = beginApprovalClock('read', 'read:' + String(event.readApproval || ''));
       try {
         decision = await confirmLocalApp(null, event, approvals.signal, view.root, { returnDetail: true });
       } catch {
         // If a dialog is lost, explicitly deny instead of leaving a request waiting.
       } finally {
-        if (--approvalDepth === 0) approvalMs += performance.now() - approvalStart;
+        endApprovalClock(waitTok, 'read');
       }
     }
     if (visible && !approvals.signal.aborted) view.pending.hidden = false;
@@ -1693,16 +1758,25 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       }
       else if (kind === 'delta') {
         if (event.readApproval) { void decideRead(event); return; }
+        if (event.approvalWait && typeof event.approvalWait === 'object') {
+          const aw = event.approvalWait;
+          if (sameConversation && aw.waiting) beginApprovalClock(aw.kind || 'terminal', aw.token || null);
+          else endApprovalClock(aw.token || null, aw.kind || null);
+          return;
+        }
         if (event.readAutoApproved) {
           if (sameConversation) void refreshComposerPermissions(cid);
           return;
         }
-        if (event.codexPhase) {
-          if (event.codexPhase === 'waiting' && acceptedMs == null)
+        const phaseVal = event.codexPhase || event.phase;
+        if (phaseVal || event.ack === true) {
+          if ((phaseVal === 'waiting' || event.ack === true) && acceptedMs == null)
             acceptedMs = Math.round(performance.now() - started);
           if (!sameConversation) return;
-          if (view.pending?.hidden && event.codexPhase === 'retrying') toast(codexText('连接中断，正在重试','Reconnecting'), 'inf');
-          else updatePhase?.(event.codexPhase);
+          if (phaseVal) {
+            if (view.pending?.hidden && phaseVal === 'retrying') toast(codexText('连接中断，正在重试','Reconnecting'), 'inf');
+            else updatePhase?.(phaseVal);
+          }
           return;
         }
         if (!event.reset && event.text?.trim() && firstTextMs == null) {
@@ -1730,15 +1804,40 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);
         if(event.sandbox_mode === 'computer_use') syncAutoSandboxMode('computer_use', false);
         if(event.memory)window.CcodeLongform?.setMemory(event.memory);
+        settleApprovalClocks();
         if (!event.local_only && firstTextMs == null && event.response?.trim()) firstTextMs = Math.round(performance.now() - started);
+        const backendTel = event.telemetry || {};
+        const mergedTel = { ...backendTel };
         if (firstTextMs != null) {
-          event.telemetry = {...event.telemetry, first_text_ms:firstTextMs};
+          mergedTel.first_text_ms = firstTextMs;
           if (acceptedMs != null && acceptedMs <= firstTextMs) {
-            event.telemetry.preparation_ms = acceptedMs;
-            event.telemetry.after_accept_ms = firstTextMs - acceptedMs;
+            mergedTel.preparation_ms = acceptedMs;
+            mergedTel.send_to_ack_ms = acceptedMs;
+            const rawAfter = firstTextMs - acceptedMs;
+            const waitDeduct = Math.max(Number(backendTel.approval_wait_ms || 0), Math.round(approvalMs));
+            mergedTel.after_accept_ms = Number.isFinite(backendTel.ack_to_first_token_ms) ? backendTel.ack_to_first_token_ms : Math.max(0, rawAfter - waitDeduct);
+            mergedTel.ack_to_first_token_ms = mergedTel.after_accept_ms;
+          } else if (Number.isFinite(backendTel.send_to_ack_ms)) {
+            mergedTel.preparation_ms = backendTel.send_to_ack_ms;
+            mergedTel.after_accept_ms = Number.isFinite(backendTel.ack_to_first_token_ms)
+              ? backendTel.ack_to_first_token_ms
+              : Math.max(0, firstTextMs - backendTel.send_to_ack_ms);
           }
         }
-        if (approvalMs > 0) event.telemetry = {...event.telemetry, read_approval_ms: Math.round(approvalMs)};
+        const totalApprovalMs = Math.max(Number(backendTel.approval_wait_ms || 0), Math.round(approvalMs));
+        if (totalApprovalMs > 0) {
+          mergedTel.approval_wait_ms = totalApprovalMs;
+          const byKind = { ...(backendTel.approval_waits_by_kind || {}) };
+          for (const [k, v] of Object.entries(approvalWaitsByKind)) {
+            const rounded = Math.round(v);
+            if (rounded > 0) byKind[k] = Math.max(Number(byKind[k] || 0), rounded);
+          }
+          mergedTel.approval_waits_by_kind = byKind;
+          if (byKind.read > 0 || approvalMs > 0) {
+            mergedTel.read_approval_ms = byKind.read || Math.round(approvalMs);
+          }
+        }
+        event.telemetry = mergedTel;
         if(event.telemetry)window.ccodeUpdateTelemetry?.(event.telemetry);
 
         if (!view.steps.size && !view.events?.length && event.steps?.length) for (const step of event.steps) view.step(step);
@@ -1781,6 +1880,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     if (options.resumeTaskId) throw error;
   } finally {
     if (waitTimer) clearInterval(waitTimer);
+    settleApprovalClocks();
+    if (typeof globalThis !== 'undefined' && globalThis.ccodeTrackApprovalWait?.cid === cid) {
+      globalThis.ccodeTrackApprovalWait = null;
+    }
     approvals.abort();
     chatRequestActive = false;
     activeAccountTurn = false;

@@ -417,6 +417,13 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         req_max_tokens = getattr(request, "max_output_tokens", None)
         if req_max_tokens is not None and int(req_max_tokens) > 0 and hasattr(client, "max_tokens"):
             client.max_tokens = int(req_max_tokens)
+        if hasattr(client, "set_phase_sink"):
+            def _on_llm_phase(phase_name: str) -> None:
+                from ccode.runtime.events import mark_active_phase
+                mark_active_phase(conversation_id, phase_name)
+                if request.stream:
+                    _progress_delta(conversation_id, {"phase": phase_name, "ack": phase_name == "waiting"})
+            client.set_phase_sink(_on_llm_phase)
 
         pure_chitchat = is_conversation_only(request.message) and not request.file_id and not is_plan_mode
         host_machine_query = _is_host_machine_query(request.message)
@@ -1095,6 +1102,9 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
         recovery_attempts = 0
         max_consecutive_failures = 2
         recovery_exhausted = False
+        from ccode.runtime.retry import SideEffectGuard, is_mutating_tool
+        side_effect_guard = SideEffectGuard()
+        executed_mutating_keys: set[str] = set()
         verification = await asyncio.to_thread(ProjectVerification, request.folder_path) if (request.folder_path and not is_plan_mode) else None
         rerouted = 0
         fake_transcript_retries = 0
@@ -1553,6 +1563,18 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     signature += f"|{action.start_line or ''}:{action.end_line or ''}|" + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
                 elif action.tool in _repeatable_tools:
                     signature += f"|turn:{turn}"
+                mutating_action = is_mutating_tool(action.tool)
+                mutating_key = f"{action.tool}:{signature}"
+                if mutating_action and mutating_key in executed_mutating_keys:
+                    note = f"已执行过具副作用的操作 `{action.tool}`，为避免重复提交已拒绝自动重放。"
+                    _progress_add(conversation_id, {
+                        "type": "diagnostic", "category": "non_replay",
+                        "summary": note, "status": "blocked",
+                    })
+                    recovery_exhausted = True
+                    response = note
+                    break
+
                 if action.tool not in _repeatable_tools and any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
                     repeat_note = ("You already ran exactly this call — its output is above. "
                                    "Do not repeat it. Read that output and either continue with "
@@ -1664,6 +1686,17 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 _progress_add(conversation_id, steps[-1])
                 approval_id = steps[-1].get("approval_id")
                 if steps[-1]["status"] == "pending" and approval_id:
+                    from ccode.runtime.events import begin_active_approval, end_active_approval
+                    term_wait_tok = begin_active_approval(
+                        conversation_id,
+                        kind="terminal",
+                        token=f"term:{approval_id}",
+                        label=str(action.command or action.tool)[:120],
+                    )
+                    if request.stream:
+                        _progress_delta(conversation_id, {
+                            "approvalWait": {"waiting": True, "kind": "terminal", "token": term_wait_tok}
+                        })
                     try:
                         resolved = await asyncio.wait_for(tools.terminal.wait_for_approval(approval_id), timeout=600)
                     except asyncio.TimeoutError:
@@ -1675,6 +1708,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         steps[-1] = {**steps[-1], "type": None, "status": "cancelled", "ok": False, "approval_id": None, "output": "Stopped; pending command was not executed."}
                         _progress_add(conversation_id, steps[-1])
                         raise
+                    finally:
+                        end_active_approval(conversation_id, token=term_wait_tok, kind="terminal")
+                        if request.stream:
+                            _progress_delta(conversation_id, {
+                                "approvalWait": {"waiting": False, "kind": "terminal", "token": term_wait_tok}
+                            })
                     ok, output = bool(resolved.get("ok")), str(resolved.get("output") or "")
                     if resolved.get('log_id'):
                         output = preview(output, 5500) + f"\n[Full output: tool_output_read(log_id=\"{resolved['log_id']}\", offset=0)]"
@@ -1683,6 +1722,11 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                                  "exit_code": resolved.get('exit_code'),
                                  "duration_ms": int((time.monotonic() - started) * 1000)}
                     _progress_add(conversation_id, steps[-1])
+
+                if mutating_action and steps[-1].get("status") not in {"pending", "denied", "cancelled"}:
+                    side_effect_guard.record_side_effect(mutating_key)
+                    if ok:
+                        executed_mutating_keys.add(mutating_key)
 
                 if not ok:
                     # Do not execute dependent calls after a rejection or failed prerequisite.
@@ -1705,6 +1749,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     _progress_add(conversation_id, {'type': 'diagnostic', 'summary': recovery_note,
                                                    'category': diagnosis['category'], 'status': 'failed'})
                     output += "\nRecovery guidance: " + recovery_note
+                    if not side_effect_guard.can_retry() and mutating_action and recovery_attempts >= max_consecutive_failures:
+                        recovery_exhausted = True
+                        response = "已执行具副作用操作且重试达到上限，已停止自动重试以避免重复提交。\n" + recovery_note + "\n" + output[-1600:]
+                        break
                     if recovery_attempts >= max_consecutive_failures:
                         recovery_exhausted = True
                         response = "执行遇到连续问题，已达到本轮连续失败上限。\n" + recovery_note + "\n" + output[-1600:]

@@ -105,14 +105,44 @@
     }
   }
 
+  function isSubagentsHidden() {
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    return Boolean(globalThis.CCodeIdleManager?.isHidden?.());
+  }
+
+  function stopSubagentsPolling() {
+    if (pollTimer && typeof clearInterval === 'function') {
+      clearInterval(pollTimer);
+    }
+    pollTimer = null;
+  }
+
   function syncPolling(items) {
     const hasRunning = items.some(i => ['running','queued','pausing'].includes(i.status));
-    if (hasRunning && !pollTimer) {
-      pollTimer = setInterval(() => { void refreshSubagentsPanel(false); }, 2200);
-    } else if (!hasRunning && pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+    if (!hasRunning || isSubagentsHidden()) {
+      stopSubagentsPolling();
+      return;
     }
+    if (!pollTimer && typeof setInterval === 'function') {
+      pollTimer = setInterval(() => {
+        if (isSubagentsHidden()) {
+          stopSubagentsPolling();
+          return;
+        }
+        void refreshSubagentsPanel(false);
+      }, 2200);
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (isSubagentsHidden()) {
+        stopSubagentsPolling();
+      } else if (lastItems.some(i => ['running','queued','pausing'].includes(i.status))) {
+        syncPolling(lastItems);
+        void refreshSubagentsPanel(false);
+      }
+    });
   }
 
   function renderSubagentsList(items) {

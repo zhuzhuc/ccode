@@ -794,7 +794,13 @@ class HarnessTurn {
 
       let deciding = false;
       let dockHandle = null;
+      const termApprovalTok = 'term:' + String(merged.approval_id);
+      globalThis.ccodeTrackApprovalWait?.begin?.('terminal', termApprovalTok);
+      const endTermApprovalTrack = () => {
+        globalThis.ccodeTrackApprovalWait?.end?.(termApprovalTok, 'terminal');
+      };
       const renderApprovalReceipt = (allow) => {
+        endTermApprovalTrack();
         approvals.classList.remove('is-dock-waiting');
         if (allow) {
           // Keep chat stream clean like Codex — step Activity & composer permission pill track execution/grants.
@@ -820,6 +826,7 @@ class HarnessTurn {
       const submitDecision = async (allow, remember = false) => {
         if (deciding || approvals.hidden) return;
         deciding = true;
+        endTermApprovalTrack();
         if (btnGroup) btnGroup.querySelectorAll('button').forEach(b => { b.disabled = true; });
         if (typeof document !== 'undefined') document.removeEventListener?.('keydown', onApprovalKey, true);
         try {
@@ -1579,6 +1586,18 @@ class HarnessTurn {
       else if (this.mode === 'ask') metaBits.push(zh ? '问答模式' : 'Ask');
       if ((this.elapsed || 0) >= 1000) metaBits.push(formatTurnDuration(this.elapsed));
       const tel = this.telemetry || {};
+      const fmtCompactMs = (ms) => {
+        const n = Math.max(0, Math.round(Number(ms)));
+        return n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms';
+      };
+      const ackMs = Number.isFinite(tel.send_to_ack_ms) ? tel.send_to_ack_ms
+        : (Number.isFinite(tel.preparation_ms) ? tel.preparation_ms : (Number.isFinite(tel.prep_ms) ? tel.prep_ms : null));
+      const ttftMs = Number.isFinite(tel.net_first_token_ms) ? tel.net_first_token_ms
+        : (Number.isFinite(tel.first_text_ms) ? tel.first_text_ms : (Number.isFinite(tel.first_token_ms) ? tel.first_token_ms : null));
+      const waitMs = Number(tel.approval_wait_ms || tel.read_approval_ms || 0);
+      if (ackMs != null) metaBits.push((zh ? '确认 ' : 'Ack ') + fmtCompactMs(ackMs));
+      if (ttftMs != null) metaBits.push((zh ? '首字 ' : 'TTFT ') + fmtCompactMs(ttftMs));
+      if (waitMs > 0) metaBits.push((zh ? '审批等待 ' : 'Approval ') + fmtCompactMs(waitMs));
       const outTok = Number(tel.output_tokens || tel.out_tokens || tel.completion_tokens || 0);
       const tps = Number(tel.reported_tok_per_sec || tel.tok_per_sec || tel.tok_per_s || tel.tokens_per_second || 0);
       const isEstimated = tel.tokens_estimated === true || tel.usage_source === 'estimated';
@@ -1593,13 +1612,14 @@ class HarnessTurn {
         if (isEstimated) pill.dataset.usageSource = 'estimated';
         else if (isProvider) pill.dataset.usageSource = 'provider';
         pill.textContent = metaBits.join(' · ');
-        const titleParts = [];
-        if (Number.isFinite(tel.first_text_ms)) {
-          titleParts.push((zh ? '首字耗时 ' : 'TTFT ') + (tel.first_text_ms / 1000).toFixed(2) + 's');
-        }
-        if (isEstimated) titleParts.push(zh ? '服务商未返回 Token 用量，当前为字符估算值' : 'Provider did not report tokens; showing character estimate');
-        else if (isProvider) titleParts.push(zh ? '服务商接口真实上报用量' : 'Provider-reported token usage');
-        if (titleParts.length) pill.title = titleParts.join(' · ');
+        const tipParts = [];
+        if (ackMs != null) tipParts.push((zh ? '发送至确认 ' : 'Send→Ack ') + fmtCompactMs(ackMs));
+        if (Number.isFinite(tel.after_accept_ms)) tipParts.push((zh ? '确认至首字 ' : 'Ack→First ') + fmtCompactMs(tel.after_accept_ms));
+        if (ttftMs != null) tipParts.push((zh ? '首字耗时 ' : 'TTFT ') + fmtCompactMs(ttftMs));
+        if (waitMs > 0) tipParts.push((zh ? '审批等待 ' : 'Approval wait ') + fmtCompactMs(waitMs));
+        if (isEstimated) tipParts.push(zh ? '服务商未返回 Token 用量，当前为字符估算值' : 'Provider did not report tokens; showing character estimate');
+        else if (isProvider) tipParts.push(zh ? '服务商接口真实上报用量' : 'Provider-reported token usage');
+        if (tipParts.length) pill.title = tipParts.join(' · ');
         tools.prepend(pill);
       }
     }
@@ -2604,12 +2624,36 @@ function highlightCodeLine(line, ext) {
       const timingRows = [];
       if (ev.completedAt) timingRows.push(['Finished', fmtTimestamp(ev.completedAt)]);
       if (ev.durationMs) timingRows.push(['Total duration', fmtTraceDur(ev.durationMs)]);
-      if (Number.isFinite(tel.preparation_ms)) {
-        timingRows.push([lang === 'zh' ? '发送至接收确认' : 'Send to acceptance', tel.preparation_ms + ' ms']);
-        timingRows.push([lang === 'zh' ? '接收确认至首字' : 'Acceptance to first text', tel.after_accept_ms + ' ms']);
+      if (Number.isFinite(tel.active_ms)) timingRows.push([lang === 'zh' ? '净活跃耗时（扣除审批）' : 'Active time (excl. approvals)', fmtTraceDur(tel.active_ms)]);
+      const sendAck = Number.isFinite(tel.send_to_ack_ms) ? tel.send_to_ack_ms
+        : (Number.isFinite(tel.preparation_ms) ? tel.preparation_ms : (Number.isFinite(tel.prep_ms) ? tel.prep_ms : null));
+      const ackFirst = Number.isFinite(tel.ack_to_first_token_ms) ? tel.ack_to_first_token_ms
+        : (Number.isFinite(tel.after_accept_ms) ? tel.after_accept_ms : null);
+      if (sendAck != null) {
+        timingRows.push([lang === 'zh' ? '发送至服务确认' : 'Send to server ack', sendAck + ' ms']);
       }
-      if (Number.isFinite(tel.read_approval_ms)) timingRows.push([lang === 'zh' ? '其中：本机读取审批等待' : 'Local read approval wait', tel.read_approval_ms + ' ms']);
-      if (Number.isFinite(tel.first_text_ms)) timingRows.push(['First text', tel.first_text_ms + ' ms']);
+      if (ackFirst != null) {
+        timingRows.push([lang === 'zh' ? '服务确认至首字' : 'Server ack to first token', ackFirst + ' ms']);
+      }
+      if (Number.isFinite(tel.first_text_ms)) timingRows.push([lang === 'zh' ? '首字耗时' : 'First text', tel.first_text_ms + ' ms']);
+      else if (Number.isFinite(tel.first_token_ms)) timingRows.push([lang === 'zh' ? '首字耗时' : 'First token', tel.first_token_ms + ' ms']);
+      if (Number.isFinite(tel.net_first_token_ms)) timingRows.push([lang === 'zh' ? '净首字耗时（扣除审批）' : 'Net first token', tel.net_first_token_ms + ' ms']);
+      if (Number.isFinite(tel.net_generation_ms)) timingRows.push([lang === 'zh' ? '净生成耗时' : 'Net generation', tel.net_generation_ms + ' ms']);
+      const totalWait = Number(tel.approval_wait_ms || 0);
+      if (totalWait > 0) {
+        timingRows.push([lang === 'zh' ? '用户审批等待（总计去重）' : 'Approval wait (deduped total)', fmtTraceDur(totalWait)]);
+      }
+      const kindLabels = lang === 'zh'
+        ? { read: '其中：本机读取审批等待', terminal: '其中：终端命令审批等待', computer_use: '其中：桌面操控审批等待', computer: '其中：桌面操控审批等待', browser: '其中：内建浏览器审批等待', sandbox: '其中：沙箱网络审批等待' }
+        : { read: 'Local read approval wait', terminal: 'Terminal approval wait', computer_use: 'Computer Use approval wait', computer: 'Computer Use approval wait', browser: 'Browser approval wait', sandbox: 'Sandbox network approval wait' };
+      const byKind = tel.approval_waits_by_kind && typeof tel.approval_waits_by_kind === 'object' ? tel.approval_waits_by_kind : null;
+      if (byKind && Object.keys(byKind).length) {
+        for (const [k, msVal] of Object.entries(byKind)) {
+          if (Number(msVal) > 0) timingRows.push([kindLabels[k] || k, Math.round(Number(msVal)) + ' ms']);
+        }
+      } else if (Number.isFinite(tel.read_approval_ms) && tel.read_approval_ms > 0) {
+        timingRows.push([kindLabels.read, tel.read_approval_ms + ' ms']);
+      }
       if (ev.thinkingMs) timingRows.push(['Thinking', fmtTraceDur(ev.thinkingMs)]);
       if (tps > 0) timingRows.push(['Throughput', `${tps.toFixed(1)} tok/s`]);
       const timingHtml = timingRows.length

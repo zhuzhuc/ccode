@@ -298,6 +298,7 @@ class LLMProvider(ABC):
         self.reasoning_effort = effort if effort in {"low", "medium", "high"} else "medium"
         self.max_tokens: int | None = int(max_tokens) if max_tokens and int(max_tokens) > 0 else None
         self._reasoning_sink = None
+        self._phase_sink = None
         self.usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -308,6 +309,17 @@ class LLMProvider(ABC):
 
     def set_reasoning_sink(self, sink) -> None:
         self._reasoning_sink = sink
+
+    def set_phase_sink(self, sink) -> None:
+        self._phase_sink = sink
+
+    def _emit_phase(self, phase: str) -> None:
+        sink = getattr(self, "_phase_sink", None)
+        if callable(sink):
+            try:
+                sink(phase)
+            except Exception:
+                pass
 
     def _ollama_think_param(self) -> bool | None:
         if self.reasoning_effort == "low":
@@ -428,6 +440,8 @@ class LLMProvider(ABC):
 
     async def stream_text(self, prompt: str):
         """Stream public answer text; forward optional thinking tokens to reasoning sink if set."""
+        from ccode.runtime.retry import RetryBudget, RetryPolicy, SideEffectGuard
+
         budget = self._effective_output_budget()
         if self.provider_id == "ollama":
             endpoint = self.base_url + "/api/generate"
@@ -446,69 +460,100 @@ class LLMProvider(ABC):
             if self._supports_openai_reasoning_effort():
                 payload["reasoning_effort"] = self.reasoning_effort
             headers = {"Authorization": "Bearer " + self.api_key} if self.api_key else {}
+        guard = SideEffectGuard()
+        retry_budget = RetryBudget(policy=RetryPolicy(max_retries=3, max_total_elapsed_s=30.0), guard=guard)
+        compat_attempts = 0
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            for retry_attempt in range(3):
-                async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
-                    if response.status_code >= 400:
-                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
-                        if retry_attempt < 2 and self.provider_id == "ollama" and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
-                            payload.pop("think", None)
-                            continue
-                        if retry_attempt < 2 and "reasoning_effort" in payload and response.status_code in {400, 422}:
-                            payload.pop("reasoning_effort", None)
-                            continue
-                        if retry_attempt < 2 and self.provider_id != "ollama" and response.status_code in {400, 422}:
-                            clamped = self._clamp_max_tokens_from_error(payload, raw_err)
-                            if clamped is not None:
-                                budget = clamped
+            while True:
+                try:
+                    async with client.stream("POST", endpoint, json=payload, headers=headers, timeout=TEXT_TIMEOUT) as response:
+                        if response.status_code >= 400:
+                            raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                            if compat_attempts < 2 and self.provider_id == "ollama" and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
+                                payload.pop("think", None)
+                                compat_attempts += 1
                                 continue
-                        try:
-                            response.raise_for_status()
-                        except httpx.HTTPStatusError as error:
-                            raise format_provider_error(error, self.provider_id) from error
-                    # Some compatibility servers ignore stream=true and return JSON.
-                    if "application/json" in response.headers.get("content-type", ""):
-                        data = json.loads(await response.aread())
-                        check_generation(data, budget=budget)
-                        self._record_usage(data)
-                        if self.provider_id == "ollama" and data.get("thinking") and callable(self._reasoning_sink):
-                            self._reasoning_sink(str(data["thinking"]))
-                        yield (data.get("response", "") if self.provider_id == "ollama" else
-                               data["choices"][0]["message"].get("content", ""))
+                            if compat_attempts < 2 and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                                payload.pop("reasoning_effort", None)
+                                compat_attempts += 1
+                                continue
+                            if compat_attempts < 2 and self.provider_id != "ollama" and response.status_code in {400, 422}:
+                                clamped = self._clamp_max_tokens_from_error(payload, raw_err)
+                                if clamped is not None:
+                                    budget = clamped
+                                    compat_attempts += 1
+                                    continue
+                            if response.status_code in RETRY_STATUS and retry_budget.can_retry_status(response.status_code):
+                                if await retry_budget.wait_retry(on_retry=lambda *_: self._emit_phase("retrying")):
+                                    continue
+                            try:
+                                response.raise_for_status()
+                            except httpx.HTTPStatusError as error:
+                                raise format_provider_error(error, self.provider_id) from error
+                        self._emit_phase("waiting")
+                        # Some compatibility servers ignore stream=true and return JSON.
+                        if "application/json" in response.headers.get("content-type", ""):
+                            data = json.loads(await response.aread())
+                            check_generation(data, budget=budget)
+                            self._record_usage(data)
+                            if self.provider_id == "ollama" and data.get("thinking") and callable(self._reasoning_sink):
+                                guard.mark_output()
+                                self._reasoning_sink(str(data["thinking"]))
+                            piece = (data.get("response", "") if self.provider_id == "ollama" else
+                                     data["choices"][0]["message"].get("content", ""))
+                            if piece:
+                                guard.mark_output()
+                            yield piece
+                            return
+                        finished = False
+                        async for line in response.aiter_lines():
+                            if self.provider_id == "ollama":
+                                if line.strip():
+                                    data = json.loads(line)
+                                    check_generation(data, budget=budget)
+                                    if data.get("done"):
+                                        self._record_usage(data)
+                                    finished = finished or bool(data.get('done'))
+                                    if data.get("thinking") and callable(self._reasoning_sink):
+                                        guard.mark_output()
+                                        self._reasoning_sink(str(data["thinking"]))
+                                    piece = str(data.get("response") or "")
+                                    if piece:
+                                        guard.mark_output()
+                                    yield piece
+                            elif line.startswith("data:"):
+                                raw = line[5:].strip()
+                                if raw == "[DONE]":
+                                    finished = True
+                                    break
+                                if raw:
+                                    data = json.loads(raw)
+                                    check_generation(data, budget=budget)
+                                    if data.get("usage"):
+                                        self._record_usage(data)
+                                    choices = data.get("choices") or []
+                                    if choices:
+                                        finished = finished or bool(choices[0].get('finish_reason'))
+                                        delta_obj = choices[0].get("delta") or {}
+                                        r_piece = str(delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or "")
+                                        if r_piece and callable(self._reasoning_sink):
+                                            guard.mark_output()
+                                            self._reasoning_sink(r_piece)
+                                        piece = str(delta_obj.get("content") or "")
+                                        if piece:
+                                            guard.mark_output()
+                                        yield piece
+                        if not finished:
+                            raise LlmError('模型响应流提前结束，未收到完成标记，本次生成未完成。')
                         return
-                    finished = False
-                    async for line in response.aiter_lines():
-                        if self.provider_id == "ollama":
-                            if line.strip():
-                                data = json.loads(line)
-                                check_generation(data, budget=budget)
-                                if data.get("done"):
-                                    self._record_usage(data)
-                                finished = finished or bool(data.get('done'))
-                                if data.get("thinking") and callable(self._reasoning_sink):
-                                    self._reasoning_sink(str(data["thinking"]))
-                                yield str(data.get("response") or "")
-                        elif line.startswith("data:"):
-                            raw = line[5:].strip()
-                            if raw == "[DONE]":
-                                finished = True
-                                break
-                            if raw:
-                                data = json.loads(raw)
-                                check_generation(data, budget=budget)
-                                if data.get("usage"):
-                                    self._record_usage(data)
-                                choices = data.get("choices") or []
-                                if choices:
-                                    finished = finished or bool(choices[0].get('finish_reason'))
-                                    delta_obj = choices[0].get("delta") or {}
-                                    r_piece = str(delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or "")
-                                    if r_piece and callable(self._reasoning_sink):
-                                        self._reasoning_sink(r_piece)
-                                    yield str(delta_obj.get("content") or "")
-                    if not finished:
-                        raise LlmError('模型响应流提前结束，未收到完成标记，本次生成未完成。')
-                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: self._emit_phase("retrying")):
+                        continue
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        raise format_provider_error(exc, self.provider_id) from exc
+                    raise
 
     def _supports_openai_reasoning_effort(self) -> bool:
         low_m = (self.model or "").lower()
@@ -524,31 +569,35 @@ class LLMProvider(ABC):
     async def _post_with_retry(self, url: str, payload: dict[str, Any],
                                headers: dict[str, str] | None = None,
                                timeout: float = JSON_TIMEOUT,
-                               attempts: int = 3) -> httpx.Response:
-        """POST with bounded exponential backoff on transient failures, reusing pooled HTTP client."""
-        last_error: Exception | None = None
+                               attempts: int = 3,
+                               max_total_elapsed_s: float = 30.0) -> httpx.Response:
+        """POST with bounded retry count AND total elapsed duration cap, reusing pooled HTTP client."""
+        from ccode.runtime.retry import RetryPolicy, run_with_retry
+
+        policy = RetryPolicy(
+            max_retries=max(0, int(attempts) - 1),
+            max_total_elapsed_s=max_total_elapsed_s,
+            base_delay_s=0.6,
+            max_delay_s=8.0,
+        )
         async with client_session(url, timeout=timeout) as client:
-            for attempt in range(attempts):
-                try:
-                    response = await client.post(url, json=payload, headers=headers or {}, timeout=timeout)
-                    if response.status_code in RETRY_STATUS and attempt < attempts - 1:
-                        await asyncio.sleep(0.6 * (2 ** attempt))
-                        continue
-                    response.raise_for_status()
-                    return response
-                except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as error:
-                    last_error = error
-                    if attempt == attempts - 1:
-                        break
-                    await asyncio.sleep(0.6 * (2 ** attempt))
-                except httpx.HTTPStatusError as error:
-                    if error.response.status_code in RETRY_STATUS and attempt < attempts - 1:
-                        last_error = error
-                        await asyncio.sleep(0.6 * (2 ** attempt))
-                        continue
-                    raise format_provider_error(error, self.provider_id) from error
-        raise LlmError(f"{PROVIDER_DEFAULTS.get(self.provider_id, {}).get('label', self.provider_id)} "
-                       f"请求失败: {last_error}")
+            async def _do_post(_attempt: int) -> httpx.Response:
+                response = await client.post(url, json=payload, headers=headers or {}, timeout=timeout)
+                response.raise_for_status()
+                self._emit_phase("waiting")
+                return response
+
+            try:
+                return await run_with_retry(
+                    _do_post,
+                    policy=policy,
+                    on_retry=lambda *_: self._emit_phase("retrying"),
+                )
+            except httpx.HTTPStatusError as error:
+                raise format_provider_error(error, self.provider_id) from error
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError, httpx.WriteError) as error:
+                raise LlmError(f"{PROVIDER_DEFAULTS.get(self.provider_id, {}).get('label', self.provider_id)} "
+                               f"请求失败: {error}") from error
 
     @staticmethod
     def _extract_json(text: str) -> dict[str, Any]:
@@ -698,6 +747,8 @@ class OllamaProvider(LLMProvider):
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
         """Stream native tool-calling & multimodal vision turns through /api/chat."""
+        from ccode.runtime.retry import RetryBudget, RetryPolicy, SideEffectGuard
+
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
@@ -712,53 +763,74 @@ class OllamaProvider(LLMProvider):
         think_flag = self._ollama_think_param()
         if think_flag is not None:
             payload["think"] = think_flag
+        guard = SideEffectGuard()
+        retry_budget = RetryBudget(policy=RetryPolicy(max_retries=3, max_total_elapsed_s=30.0), guard=guard)
+        retried_plain = False
         async with client_session(self.base_url, timeout=TEXT_TIMEOUT) as client:
-            for retry_plain in (False, True):
-                async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
-                    if response.status_code >= 400:
-                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
-                        if not retry_plain and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
-                            payload.pop("think", None)
-                            continue
-                        try:
-                            response.raise_for_status()
-                        except httpx.HTTPStatusError as error:
-                            raise format_provider_error(error, self.provider_id) from error
-                    if "application/json" in response.headers.get("content-type", ""):
-                        data = json.loads(await response.aread())
-                        check_generation(data, "tool" if tools else "text")
-                        self._record_usage(data)
-                        message = data.get("message") or {}
-                        chunk = {
-                            "delta": (message.get("content") or ""),
-                            "tool_calls": message.get("tool_calls") or [],
-                            "done": True,
-                        }
-                        if message.get("thinking"):
-                            chunk["reasoning_content"] = str(message["thinking"])
-                        yield chunk
-                        return
-                    finished = False
-                    async for line in response.aiter_lines():
-                        if not line.strip():
-                            continue
-                        data = json.loads(line)
-                        check_generation(data, "tool" if tools else "text")
-                        if data.get("done"):
+            while True:
+                try:
+                    async with client.stream("POST", f"{self.base_url}/api/chat", json=payload, timeout=TEXT_TIMEOUT) as response:
+                        if response.status_code >= 400:
+                            raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                            if not retried_plain and "think" in payload and self._think_unsupported_status(response.status_code, raw_err):
+                                payload.pop("think", None)
+                                retried_plain = True
+                                continue
+                            if response.status_code in RETRY_STATUS and retry_budget.can_retry_status(response.status_code):
+                                if await retry_budget.wait_retry(on_retry=lambda *_: self._emit_phase("retrying")):
+                                    continue
+                            try:
+                                response.raise_for_status()
+                            except httpx.HTTPStatusError as error:
+                                raise format_provider_error(error, self.provider_id) from error
+                        self._emit_phase("waiting")
+                        if "application/json" in response.headers.get("content-type", ""):
+                            data = json.loads(await response.aread())
+                            check_generation(data, "tool" if tools else "text")
                             self._record_usage(data)
-                        finished = finished or bool(data.get('done'))
-                        message = data.get("message") or {}
-                        out_chunk: dict[str, Any] = {
-                            "delta": str(message.get("content") or ""),
-                            "tool_calls": message.get("tool_calls") or [],
-                            "done": bool(data.get("done")),
-                        }
-                        if message.get("thinking"):
-                            out_chunk["reasoning_delta"] = str(message["thinking"])
-                        yield out_chunk
-                    if not finished:
-                        raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
-                    return
+                            message = data.get("message") or {}
+                            chunk = {
+                                "delta": (message.get("content") or ""),
+                                "tool_calls": message.get("tool_calls") or [],
+                                "done": True,
+                            }
+                            if message.get("thinking"):
+                                chunk["reasoning_content"] = str(message["thinking"])
+                            if chunk["delta"] or chunk["tool_calls"] or chunk.get("reasoning_content"):
+                                guard.mark_output()
+                            yield chunk
+                            return
+                        finished = False
+                        async for line in response.aiter_lines():
+                            if not line.strip():
+                                continue
+                            data = json.loads(line)
+                            check_generation(data, "tool" if tools else "text")
+                            if data.get("done"):
+                                self._record_usage(data)
+                            finished = finished or bool(data.get('done'))
+                            message = data.get("message") or {}
+                            out_chunk: dict[str, Any] = {
+                                "delta": str(message.get("content") or ""),
+                                "tool_calls": message.get("tool_calls") or [],
+                                "done": bool(data.get("done")),
+                            }
+                            if message.get("thinking"):
+                                out_chunk["reasoning_delta"] = str(message["thinking"])
+                            if out_chunk["delta"] or out_chunk["tool_calls"] or out_chunk.get("reasoning_delta"):
+                                guard.mark_output()
+                            yield out_chunk
+                        if not finished:
+                            raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: self._emit_phase("retrying")):
+                        continue
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        raise format_provider_error(exc, self.provider_id) from exc
+                    raise
 
     async def list_models(self) -> list[dict[str, Any]]:
         from ccode.multimodal import OLLAMA_VISION_RE, get_ollama_vision_capability, set_ollama_vision_capability
@@ -1092,6 +1164,8 @@ class OpenAICompatProvider(LLMProvider):
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
         """Stream native tool-calling & multimodal vision turns through OpenAI-compatible /chat/completions."""
+        from ccode.runtime.retry import RetryBudget, RetryPolicy, SideEffectGuard
+
         mode = "tool" if tools else "text"
         budget = self._effective_output_budget(mode)
         payload: dict[str, Any] = {
@@ -1109,114 +1183,141 @@ class OpenAICompatProvider(LLMProvider):
             payload["tools"] = tools
         endpoint = f"{self.base_url}/chat/completions"
         flattened_vision = False
+        guard = SideEffectGuard()
+        retry_budget = RetryBudget(policy=RetryPolicy(max_retries=3, max_total_elapsed_s=30.0), guard=guard)
+        compat_attempts = 0
         async with client_session(endpoint, timeout=TEXT_TIMEOUT) as client:
-            for retry_attempt in range(4):
-                async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
-                    if response.status_code >= 400:
-                        raw_err = (await response.aread()).decode("utf-8", errors="ignore")
-                        if retry_attempt < 3 and "reasoning_effort" in payload and response.status_code in {400, 422}:
-                            payload.pop("reasoning_effort", None)
-                            continue
-                        if retry_attempt < 3 and response.status_code in {400, 422}:
-                            clamped = self._clamp_max_tokens_from_error(payload, raw_err)
-                            if clamped is not None:
-                                budget = clamped
+            while True:
+                try:
+                    async with client.stream("POST", endpoint, json=payload, headers=self._headers(), timeout=TEXT_TIMEOUT) as response:
+                        if response.status_code >= 400:
+                            raw_err = (await response.aread()).decode("utf-8", errors="ignore")
+                            if compat_attempts < 3 and "reasoning_effort" in payload and response.status_code in {400, 422}:
+                                payload.pop("reasoning_effort", None)
+                                compat_attempts += 1
                                 continue
-                            if self._strip_image_detail(payload["messages"]):
-                                continue
-                            if not flattened_vision and self._has_multimodal_parts(payload["messages"]) and self._is_multimodal_rejected(response.status_code, raw_err):
-                                if self.provider_id == "custom":
-                                    from ccode.multimodal import record_custom_vision_outcome
-                                    record_custom_vision_outcome(self.base_url, self.model, False)
-                                payload["messages"] = self._flatten_multimodal_messages(messages)
-                                flattened_vision = True
-                                continue
-                        try:
-                            response.raise_for_status()
-                        except httpx.HTTPStatusError as error:
-                            raise format_provider_error(error, self.provider_id) from error
-                    if self.provider_id == "custom" and not flattened_vision and self._has_multimodal_parts(payload["messages"]):
-                        from ccode.multimodal import record_custom_vision_outcome
-                        record_custom_vision_outcome(self.base_url, self.model, True)
-                    if "application/json" in response.headers.get("content-type", ""):
-                        data = json.loads(await response.aread())
-                        check_generation(data, mode, budget=budget)
-                        self._record_usage(data)
-                        message = (data.get("choices") or [{}])[0].get("message") or {}
-                        chunk: dict[str, Any] = {
-                            "delta": (message.get("content") or ""),
-                            "tool_calls": message.get("tool_calls") or [],
-                            "done": True,
-                        }
-                        if message.get("reasoning_content"):
-                            chunk["reasoning_content"] = message["reasoning_content"]
-                        from ccode.chat_support import normalize_tool_message
-                        normalize_tool_message(chunk, tools, "delta")
-                        yield chunk
-                        return
-                    from ccode.chat_support import _protocol_offset, normalize_tool_message
-                    held = ""
-                    prefix = []
-                    finished = False
-                    pending_calls: dict[int, dict[str, Any]] = {}
-                    reasoning_parts: list[str] = []
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
-                            finished = True
-                            break
-                        if not raw:
-                            continue
-                        data = json.loads(raw)
-                        check_generation(data, mode, budget=budget)
-                        if data.get("usage"):
+                            if compat_attempts < 3 and response.status_code in {400, 422}:
+                                clamped = self._clamp_max_tokens_from_error(payload, raw_err)
+                                if clamped is not None:
+                                    budget = clamped
+                                    compat_attempts += 1
+                                    continue
+                                if self._strip_image_detail(payload["messages"]):
+                                    compat_attempts += 1
+                                    continue
+                                if not flattened_vision and self._has_multimodal_parts(payload["messages"]) and self._is_multimodal_rejected(response.status_code, raw_err):
+                                    if self.provider_id == "custom":
+                                        from ccode.multimodal import record_custom_vision_outcome
+                                        record_custom_vision_outcome(self.base_url, self.model, False)
+                                    payload["messages"] = self._flatten_multimodal_messages(messages)
+                                    flattened_vision = True
+                                    compat_attempts += 1
+                                    continue
+                            if response.status_code in RETRY_STATUS and retry_budget.can_retry_status(response.status_code):
+                                if await retry_budget.wait_retry(on_retry=lambda *_: self._emit_phase("retrying")):
+                                    continue
+                            try:
+                                response.raise_for_status()
+                            except httpx.HTTPStatusError as error:
+                                raise format_provider_error(error, self.provider_id) from error
+                        self._emit_phase("waiting")
+                        if self.provider_id == "custom" and not flattened_vision and self._has_multimodal_parts(payload["messages"]):
+                            from ccode.multimodal import record_custom_vision_outcome
+                            record_custom_vision_outcome(self.base_url, self.model, True)
+                        if "application/json" in response.headers.get("content-type", ""):
+                            data = json.loads(await response.aread())
+                            check_generation(data, mode, budget=budget)
                             self._record_usage(data)
-                        choices = data.get("choices") or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        if choice.get("finish_reason"):
-                            finished = True
-                        delta = choice.get("delta") or {}
-                        r_piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
-                        if r_piece:
-                            reasoning_parts.append(r_piece)
-                            yield {"delta": "", "reasoning_delta": r_piece, "tool_calls": [], "done": False}
-                        for tc in delta.get("tool_calls") or []:
-                            idx = int(tc.get("index", len(pending_calls)))
-                            slot = pending_calls.setdefault(idx, {
-                                "id": tc.get("id") or "",
-                                "type": tc.get("type") or "function",
-                                "function": {"name": "", "arguments": ""},
-                            })
-                            if tc.get("id"):
-                                slot["id"] = tc["id"]
-                            fn = tc.get("function") or {}
-                            if fn.get("name"):
-                                slot["function"]["name"] += str(fn["name"])
-                            if fn.get("arguments"):
-                                slot["function"]["arguments"] += str(fn["arguments"])
-                        content_piece = str(delta.get("content") or "")
-                        if content_piece:
-                            held += content_piece
-                            cut = _protocol_offset(held, streaming=True)
-                            if cut:
-                                prefix.append(held[:cut])
-                                yield {"delta": held[:cut], "tool_calls": [], "done": False}
-                                held = held[cut:]
-                    if not finished:
-                        raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
-                    final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
-                    final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
-                    if held:
-                        final_chunk["delta"] = held
-                        normalize_tool_message(final_chunk, [] if "`" in "".join(prefix) or "<think" in "".join(prefix) else tools, "delta")
-                    if reasoning_parts:
-                        final_chunk["reasoning_content"] = "".join(reasoning_parts)
-                    yield final_chunk
-                    return
+                            message = (data.get("choices") or [{}])[0].get("message") or {}
+                            chunk: dict[str, Any] = {
+                                "delta": (message.get("content") or ""),
+                                "tool_calls": message.get("tool_calls") or [],
+                                "done": True,
+                            }
+                            if message.get("reasoning_content"):
+                                chunk["reasoning_content"] = message["reasoning_content"]
+                            from ccode.chat_support import normalize_tool_message
+                            normalize_tool_message(chunk, tools, "delta")
+                            if chunk["delta"] or chunk["tool_calls"] or chunk.get("reasoning_content"):
+                                guard.mark_output()
+                            yield chunk
+                            return
+                        from ccode.chat_support import _protocol_offset, normalize_tool_message
+                        held = ""
+                        prefix = []
+                        finished = False
+                        pending_calls: dict[int, dict[str, Any]] = {}
+                        reasoning_parts: list[str] = []
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if raw == "[DONE]":
+                                finished = True
+                                break
+                            if not raw:
+                                continue
+                            data = json.loads(raw)
+                            check_generation(data, mode, budget=budget)
+                            if data.get("usage"):
+                                self._record_usage(data)
+                            choices = data.get("choices") or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            if choice.get("finish_reason"):
+                                finished = True
+                            delta = choice.get("delta") or {}
+                            r_piece = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                            if r_piece:
+                                reasoning_parts.append(r_piece)
+                                guard.mark_output()
+                                yield {"delta": "", "reasoning_delta": r_piece, "tool_calls": [], "done": False}
+                            for tc in delta.get("tool_calls") or []:
+                                guard.mark_output()
+                                idx = int(tc.get("index", len(pending_calls)))
+                                slot = pending_calls.setdefault(idx, {
+                                    "id": tc.get("id") or "",
+                                    "type": tc.get("type") or "function",
+                                    "function": {"name": "", "arguments": ""},
+                                })
+                                if tc.get("id"):
+                                    slot["id"] = tc["id"]
+                                fn = tc.get("function") or {}
+                                if fn.get("name"):
+                                    slot["function"]["name"] += str(fn["name"])
+                                if fn.get("arguments"):
+                                    slot["function"]["arguments"] += str(fn["arguments"])
+                            content_piece = str(delta.get("content") or "")
+                            if content_piece:
+                                held += content_piece
+                                cut = _protocol_offset(held, streaming=True)
+                                if cut:
+                                    prefix.append(held[:cut])
+                                    guard.mark_output()
+                                    yield {"delta": held[:cut], "tool_calls": [], "done": False}
+                                    held = held[cut:]
+                        if not finished:
+                            raise LlmError('模型工具响应流提前结束，未执行本次生成的工具调用。')
+                        final_calls = [pending_calls[i] for i in sorted(pending_calls)] if pending_calls else []
+                        final_chunk: dict[str, Any] = {"delta": "", "tool_calls": final_calls, "done": True}
+                        if held:
+                            final_chunk["delta"] = held
+                            normalize_tool_message(final_chunk, [] if "`" in "".join(prefix) or "<think" in "".join(prefix) else tools, "delta")
+                        if reasoning_parts:
+                            final_chunk["reasoning_content"] = "".join(reasoning_parts)
+                        if final_chunk["delta"] or final_chunk["tool_calls"] or final_chunk.get("reasoning_content"):
+                            guard.mark_output()
+                        yield final_chunk
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: self._emit_phase("retrying")):
+                        continue
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        raise format_provider_error(exc, self.provider_id) from exc
+                    raise
 
     @staticmethod
     def _extract_model_names(payload: Any, metadata=None) -> list[str]:
@@ -1589,39 +1690,63 @@ class GeminiProvider(LLMProvider):
 
     async def stream_chat_tools(self, messages: list[dict[str, Any]],
                                 tools: list[dict[str, Any]]):
+        from ccode.runtime.retry import RetryBudget, RetryPolicy, SideEffectGuard
+
         mode = "tool" if tools else "text"
         payload = await self._build_gemini_payload(
             messages, tools, temperature=0.1 if tools else 0.7, max_tokens=self._effective_output_budget(mode),
         )
         url = f"{self.base_url}/v1beta/{self._model_path()}:streamGenerateContent?alt=sse&key={self.api_key}"
+        guard = SideEffectGuard()
+        retry_budget = RetryBudget(policy=RetryPolicy(max_retries=3, max_total_elapsed_s=30.0), guard=guard)
         async with client_session(url, timeout=TEXT_TIMEOUT) as client:
-            async with client.stream("POST", url, json=payload, headers={"Content-Type": "application/json"}, timeout=TEXT_TIMEOUT) as response:
-                if response.status_code >= 400:
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as error:
-                        raise format_provider_error(error, self.provider_id) from error
-                all_calls: list[dict[str, Any]] = []
-                async for line in response.aiter_lines():
-                    if not line or not line.startswith("data:"):
+            while True:
+                try:
+                    async with client.stream("POST", url, json=payload, headers={"Content-Type": "application/json"}, timeout=TEXT_TIMEOUT) as response:
+                        if response.status_code >= 400:
+                            if response.status_code in RETRY_STATUS and retry_budget.can_retry_status(response.status_code):
+                                await response.aread()
+                                if await retry_budget.wait_retry(on_retry=lambda *_: self._emit_phase("retrying")):
+                                    continue
+                            try:
+                                response.raise_for_status()
+                            except httpx.HTTPStatusError as error:
+                                raise format_provider_error(error, self.provider_id) from error
+                        self._emit_phase("waiting")
+                        all_calls: list[dict[str, Any]] = []
+                        async for line in response.aiter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            try:
+                                data = json.loads(raw)
+                            except ValueError:
+                                continue
+                            self._record_gemini_usage(data)
+                            txt, thought, calls = self._extract_gemini_parts(data)
+                            if calls:
+                                guard.mark_output()
+                                all_calls.extend(calls)
+                            if txt or thought:
+                                guard.mark_output()
+                                chunk: dict[str, Any] = {"delta": txt, "tool_calls": [], "done": False}
+                                if thought:
+                                    chunk["reasoning_delta"] = thought
+                                yield chunk
+                        if all_calls:
+                            guard.mark_output()
+                        yield {"delta": "", "tool_calls": all_calls, "done": True}
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if await retry_budget.maybe_wait_retry(exc, on_retry=lambda *_: self._emit_phase("retrying")):
                         continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        data = json.loads(raw)
-                    except ValueError:
-                        continue
-                    self._record_gemini_usage(data)
-                    txt, thought, calls = self._extract_gemini_parts(data)
-                    if calls:
-                        all_calls.extend(calls)
-                    if txt or thought:
-                        chunk: dict[str, Any] = {"delta": txt, "tool_calls": [], "done": False}
-                        if thought:
-                            chunk["reasoning_delta"] = thought
-                        yield chunk
-                yield {"delta": "", "tool_calls": all_calls, "done": True}
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        raise format_provider_error(exc, self.provider_id) from exc
+                    raise
 
     async def list_models(self) -> list[dict[str, Any]]:
         if not self.api_key:

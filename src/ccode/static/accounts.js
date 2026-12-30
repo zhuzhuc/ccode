@@ -91,16 +91,22 @@ async function refreshAgyUsage() {
   const account = agyData;
   if (!account?.loggedIn || agyBusy || account.refreshing) return;
   account.refreshing = true;
-  const result = await apiJson('/api/antigravity/limits').catch(() => ({limits:[]}));
+  const result = await apiJson('/api/antigravity/limits').catch(() => null);
   account.refreshing = false;
   if (account !== agyData || selectedProvider !== 'antigravity') return;
   account.pending = false;
-  account.limits = result.limits || [];
-  if (result.email) account.email = result.email;
-  if (result.plan) account.plan = result.plan;
-  if (result.notice && !account.notice) account.notice = result.notice;
+  if (result && Array.isArray(result.limits)) {
+    account.limits = result.limits;
+    account.stale = false;
+    if (result.email) account.email = result.email;
+    if (result.plan) account.plan = result.plan;
+    if (result.notice && !account.notice) account.notice = result.notice;
+  } else {
+    // SWR fallback: retain last valid limits instead of wiping them on transient error.
+    account.stale = true;
+  }
   if (account.loggedIn && selectedModel && !account.error && !agyBusy && $('agyStatus')) {
-    $('agyStatus').textContent = agySignedInText(account);
+    $('agyStatus').textContent = agySignedInText(account) + (account.stale ? codexText('（缓存）', ' (cached)') : '');
   }
   renderAgyLimits();
 }
@@ -125,11 +131,41 @@ async function loadAgyAccount(current) {
   const logout = $('agyLogout');
   const refresh = $('agyRefresh');
   refreshAgyLabels();
-  selectedModel = '';
-  select.disabled = refresh.disabled = logout.hidden = login.hidden = true;
-  select.replaceChildren(new Option(pendingModelLabel('antigravity', preferred),''));
-  agyData = null;
-  renderAgyLimits();
+  const prevData = agyData;
+  const prevModel = selectedModel || preferred || '';
+  const cachedModels = cachedCatalog('antigravity');
+  const warmModels = (prevData?.loggedIn && Array.isArray(prevData.models) && prevData.models.length)
+    ? prevData.models
+    : cachedModels;
+  const hasWarm = !agyBusy && warmModels.length > 0 && Boolean(prevModel || warmModels[0]?.name);
+
+  if (hasWarm) {
+    // Stale-While-Revalidate: keep existing selection & controls interactive while refreshing in background.
+    if (!agyData?.loggedIn) {
+      agyData = { ...(prevData || {}), loggedIn: true, models: warmModels, pending: false, stale: true, refreshing: true };
+    } else {
+      agyData = { ...prevData, refreshing: true };
+    }
+    const chosenWarm = warmModels.find(m => m.name === prevModel) || warmModels[0];
+    if (!select.options.length || !Array.from(select.options).some(o => o.value === chosenWarm.name)) {
+      select.replaceChildren(...warmModels.map(m => new Option(m.label || m.name, m.name)));
+    }
+    selectedModel = select.value = chosenWarm.name;
+    select.disabled = false;
+    refresh.disabled = false;
+    login.hidden = true;
+    logout.hidden = false;
+    status.textContent = agySignedInText(agyData) + codexText(' · 后台刷新中…', ' · Refreshing…');
+    renderAgyLimits();
+    updateModelBadge();
+    window.ccodeSyncCodexPicker?.();
+  } else {
+    selectedModel = '';
+    select.disabled = refresh.disabled = logout.hidden = login.hidden = true;
+    select.replaceChildren(new Option(pendingModelLabel('antigravity', preferred),''));
+    agyData = null;
+    renderAgyLimits();
+  }
   if (agyBusy) {
     login.hidden = agyBusy !== 'login';
     login.textContent = codexText('取消登录','Cancel sign-in');
@@ -137,24 +173,26 @@ async function loadAgyAccount(current) {
     return;
   }
   login.textContent = codexText('使用 Google 登录','Sign in with Google');
-  status.textContent = codexText('正在检查登录…','Checking sign-in…');
+  if (!hasWarm) status.textContent = codexText('正在检查登录…','Checking sign-in…');
   try {
     const data = await accountBootstrap('antigravity', (stage,info) => {
       if (!current() || stage !== 'identity') return;
       status.textContent = codexText('Antigravity 已登录 · 正在更新模型…','Signed in · Updating models…');
       logout.hidden = false;
-      showCatalog('antigravity',info,preferred,true);
+      if (!hasWarm) showCatalog('antigravity',info,preferred,true);
+      else if (agyData) {
+        if (info?.email) agyData.email = info.email;
+        if (info?.plan) agyData.plan = info.plan;
+        bootstraps.get('antigravity')?.markReady();
+      }
       refreshAgyUsage();
     });
     if (!current()) return;
     if (data.loggedIn && !data.models.length && selectedModel && !data.notice) throw Error('Empty catalog');
     rememberCatalog('antigravity',data);
     if (data.loggedIn && agyData?.loggedIn) {
-      agyData.models = data.models;
-      if (data.email) agyData.email = data.email;
-      if (data.plan) agyData.plan = data.plan;
-      if (data.notice) agyData.notice = data.notice;
-    } else agyData = data;
+      agyData = { ...agyData, ...data, limits: data.limits?.length ? data.limits : (agyData.limits || []), stale: false, refreshing: false };
+    } else agyData = { ...data, stale: false, refreshing: false };
     login.hidden = data.loggedIn;
     logout.hidden = !data.loggedIn;
     select.replaceChildren(...data.models.map(m => new Option(m.label,m.name)));
@@ -175,7 +213,9 @@ async function loadAgyAccount(current) {
   } catch (error) {
     if (!current()) return;
     if (agyData?.loggedIn && selectedModel) {
-      status.textContent = codexText('已登录 · 模型更新失败，使用上次列表','Signed in · Using previous catalog');
+      agyData.stale = true;
+      agyData.refreshing = false;
+      status.textContent = codexText('已登录 · 模型更新失败，沿用上次列表（缓存）','Signed in · Using cached catalog');
       return;
     }
     select.replaceChildren(new Option(codexText('加载失败，请刷新','Load failed. Refresh to retry.'),''));
@@ -328,6 +368,21 @@ window.ccodePrewarmProvider = function (provider, model) {
 
 function showCatalog(provider, data, preferred, identityOnly=false) {
   const select = $('modelSelect');
+  const prev = provider === 'codex'
+    ? (typeof codexAccountData !== 'undefined' ? codexAccountData : null)
+    : provider === 'claude'
+      ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null)
+      : agyData;
+  const keepWarm = identityOnly && Boolean(prev?.loggedIn && Array.isArray(prev.models) && prev.models.length && (selectedModel || preferred));
+  if (keepWarm) {
+    const merged = { ...prev, ...data, models: prev.models, limits: data.limits?.length ? data.limits : prev.limits, pending: false };
+    if (provider === 'codex') codexAccountData = merged;
+    else if (provider === 'claude') claudeAccountData = merged;
+    else agyData = merged;
+    bootstraps.get(provider)?.markReady();
+    window.ccodeRenderUsage?.();
+    return;
+  }
   // An identity response alone does not establish model access.
   if (identityOnly) data = {...data, models:[]};
   else rememberCatalog(provider,data);
@@ -349,14 +404,58 @@ function showCatalog(provider, data, preferred, identityOnly=false) {
   window.ccodeRenderUsage?.();
 }
 
+const inactiveQuotaCache = new Map();
+let bgAccountRefreshing = false;
+async function refreshInactiveAccountProviders() {
+  if (bgAccountRefreshing) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (globalThis.CCodeIdleManager?.isSuspended?.()) return;
+  const activeProv = typeof selectedProvider === 'string' ? selectedProvider : '';
+  const candidates = ['codex', 'antigravity', 'claude'].filter(p => p !== activeProv && !bootstraps.has(p));
+  const configured = candidates.filter(p => {
+    if (p === 'codex') return Boolean(typeof codexAccountData !== 'undefined' && codexAccountData?.loggedIn) || cachedCatalog('codex').length > 0;
+    if (p === 'claude') return Boolean(typeof claudeAccountData !== 'undefined' && claudeAccountData?.loggedIn) || cachedCatalog('claude').length > 0;
+    return Boolean(agyData?.loggedIn) || cachedCatalog('antigravity').length > 0;
+  });
+  if (!configured.length || typeof fetch !== 'function') return;
+  bgAccountRefreshing = true;
+  try {
+    const r = await fetch('/api/accounts/quotas', { cache: 'no-store' });
+    if (!r.ok) return;
+    const payload = await r.json().catch(() => null);
+    const list = Array.isArray(payload?.accounts) ? payload.accounts : [];
+    for (const acct of list) {
+      const prov = String(acct?.provider || '');
+      if (!configured.includes(prov) || prov === (typeof selectedProvider === 'string' ? selectedProvider : '')) continue;
+      if (String(acct.slot || '1') !== accountSlot(prov)) continue;
+      inactiveQuotaCache.set(prov, { ...acct, fetchedAt: Date.now() });
+      const windows = Array.isArray(acct.windows) ? acct.windows : [];
+      if (prov === 'antigravity' && agyData?.loggedIn && windows.length) {
+        agyData = { ...agyData, limits: windows.map(w => ({ label: w.name || 'Antigravity', remaining: w.remaining, resetsAt: w.resetsAt })), stale: false };
+      } else if (prov === 'codex' && typeof codexAccountData !== 'undefined' && codexAccountData?.loggedIn && windows.length) {
+        codexAccountData = { ...codexAccountData, limits: windows.map(w => ({ minutes: w.minutes || 300, used: Math.max(0, 100 - Number(w.remaining ?? 0)), resetsAt: w.resetsAt })), stale: false };
+      } else if (prov === 'claude' && typeof claudeAccountData !== 'undefined' && claudeAccountData?.loggedIn && windows.length) {
+        claudeAccountData = { ...claudeAccountData, limits: windows.map(w => ({ key: w.key, name: w.name, label: w.name, remaining: w.remaining, resetsAt: w.resetsAt })), stale: false };
+      }
+    }
+  } catch {} finally {
+    bgAccountRefreshing = false;
+  }
+}
+window.ccodeBackgroundRefreshAccounts = refreshInactiveAccountProviders;
+
 // Recover after sleep or network changes without automatically replaying a message.
 document.addEventListener('DOMContentLoaded', () => {
   let lastRefresh = 0;
   function resume() {
     if (document.hidden || !navigator.onLine || typeof selectedProvider === 'undefined') return;
-    if (!['codex','antigravity','claude'].includes(selectedProvider) || bootstraps.has(selectedProvider)) return;
-    if (Date.now() - lastRefresh < 30000 || isChatBusy() || agyBusy || codexSigningIn || (typeof claudeBusy !== 'undefined' && claudeBusy)) return;
+    if (globalThis.CCodeIdleManager?.isSuspended?.()) return;
+    if (Date.now() - lastRefresh < 30000) return;
     lastRefresh = Date.now();
+    // Always refresh inactive configured providers silently in the background without blocking foreground chat.
+    void refreshInactiveAccountProviders();
+    if (!['codex','antigravity','claude'].includes(selectedProvider) || bootstraps.has(selectedProvider)) return;
+    if (isChatBusy() || agyBusy || codexSigningIn || (typeof claudeBusy !== 'undefined' && claudeBusy)) return;
     const account = selectedProvider === 'codex' ? codexAccountData : selectedProvider === 'claude' ? (typeof claudeAccountData !== 'undefined' ? claudeAccountData : null) : agyData;
     if (account?.loggedIn && selectedModel) window.ccodeRefreshUsage?.();
     else if (!account || account.error || account.loggedIn) loadModels();

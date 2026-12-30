@@ -840,17 +840,44 @@ async def open_session(request):
 
 
 async def generate(request, context, delta, *, activity=None, progress=None):
+    from ccode.runtime.retry import RetryBudget, RetryPolicy, SideEffectGuard
+
     if not _VALID_MODEL_RE.fullmatch(request.model):
         raise HTTPException(400, "请刷新 Antigravity 模型列表。")
     if not await signed_in(reuse=True):
         raise HTTPException(401, "请先登录 Google Antigravity。")
     prompt = _build_prompt(request, context)
+    guard = SideEffectGuard()
+    retry_budget = RetryBudget(policy=RetryPolicy(max_retries=2, max_total_elapsed_s=30.0), guard=guard)
+
+    def _guarded_delta(piece: str) -> None:
+        if piece:
+            guard.mark_output()
+        delta(piece)
+
     if progress:
         progress("connecting")
-    async with process(*_cli_args(request), pipe=True) as child:
-        res = await _run_stream_turn(child, prompt, delta, activity=activity, progress=progress, close_stdin=True)
-        if res is not None:
-            return res
+    while True:
+        try:
+            async with process(*_cli_args(request), pipe=True) as child:
+                res = await _run_stream_turn(
+                    child, prompt, _guarded_delta, activity=activity, progress=progress, close_stdin=True,
+                )
+                if res is not None:
+                    return res
+            if guard.can_retry() and await retry_budget.wait_retry(
+                on_retry=lambda *_: progress("retrying") if progress else None
+            ):
+                continue
+            break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if await retry_budget.maybe_wait_retry(
+                exc, on_retry=lambda *_: progress("retrying") if progress else None
+            ):
+                continue
+            raise
     raise HTTPException(502, "Antigravity 未完成回复，请检查登录、模型及可用额度。")
 
 
