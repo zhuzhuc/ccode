@@ -3,9 +3,161 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import re
 import time
+from typing import Any, Literal
 
 CHECK_SECONDS = 2.4
+
+CanonicalErrorCategory = Literal[
+    "permission_missing",
+    "target_closed",
+    "model_offline",
+    "quota_limit",
+    "action_unconfirmed",
+]
+
+CANONICAL_ERROR_CATEGORIES: tuple[CanonicalErrorCategory, ...] = (
+    "permission_missing",
+    "target_closed",
+    "model_offline",
+    "quota_limit",
+    "action_unconfirmed",
+)
+
+_PRIMARY_NEXT_STEP: dict[CanonicalErrorCategory, dict[str, str]] = {
+    "permission_missing": {
+        "action": "open_permissions",
+        "label": "检查并开启系统权限",
+        "detail": "请打开系统隐私设置确认辅助功能与屏幕录制权限，授权后再继续。",
+    },
+    "target_closed": {
+        "action": "reselect_window",
+        "label": "重新选择或打开目标窗口",
+        "detail": "原授权窗口已关闭或身份变化，请刷新窗口列表并重新授权目标窗口。",
+    },
+    "model_offline": {
+        "action": "switch_model",
+        "label": "检查模型连接或切换模型",
+        "detail": "当前模型不可达、未登录或不支持所需能力，请检查连接或切换可用模型。",
+    },
+    "quota_limit": {
+        "action": "switch_account",
+        "label": "切换账号或等待额度恢复",
+        "detail": "模型请求达到速率或额度上限，请切换账号/模型或稍后重试。",
+    },
+    "action_unconfirmed": {
+        "action": "recheck_state",
+        "label": "重新核对窗口状态（不重放）",
+        "detail": "操作结果尚未确认或中断，请只读核对当前窗口状态，切勿重复执行。",
+    },
+}
+
+_QUOTA_RE = re.compile(r"429|quota|rate[\s_-]*limit|too many requests|额度|速率|限流|配额", re.I)
+_MODEL_OFFLINE_RE = re.compile(
+    r"offline|connection\s*refused|unreachable|connect\s*error|dns|未登录|未接入|"
+    r"选择模型|模型连接|服务连接|不支持图片|不接受图像|模型规划|模型.*不可用|模型.*失败|账号和模型授权",
+    re.I,
+)
+_TARGET_CLOSED_RE = re.compile(
+    r"已关闭|找不到原窗口|未找到目标窗口|窗口已更换|身份发生变化|身份已变化|窗口身份|"
+    r"尚未授权|重新授权窗口|目标窗口或标题已改变|target\s*closed|window\s*closed",
+    re.I,
+)
+_PERMISSION_RE = re.compile(
+    r"屏幕录制|辅助功能|assistive|tcc|uac|uipi|系统权限|权限不足|缺少.*权限|permission\s*denied|"
+    r"screen\s*recording|accessibility.*denied|没有.*权限",
+    re.I,
+)
+_UNCONFIRMED_RE = re.compile(
+    r"待确认|核对结果|未验证到操作结果|不会重复|未重复|操作未确认|失焦|遮挡|超时|timeout|timed?\s*out|"
+    r"手动接管|已暂停|已停止|unconfirmed",
+    re.I,
+)
+
+
+def classify_computer_error(
+    message: str = "",
+    *,
+    state: str = "",
+    status_code: int | None = None,
+    permissions: dict[str, Any] | None = None,
+    pending_action: bool = False,
+    recovery_kind: str = "",
+) -> dict[str, Any] | None:
+    """CU-16: Map any Computer Use failure into one of 5 canonical categories with strictly ONE primary next_step."""
+    msg = (message or "").strip()
+    st = (state or "").strip().lower()
+    rk = (recovery_kind or "").strip().lower()
+    perms = permissions if isinstance(permissions, dict) else {}
+
+    category: CanonicalErrorCategory | None = None
+
+    if status_code == 429 or _QUOTA_RE.search(msg):
+        category = "quota_limit"
+    elif (
+        status_code in {401, 403, 415, 502, 503, 504}
+        or rk in {"switch_vision_model", "switch_model"}
+        or _MODEL_OFFLINE_RE.search(msg)
+    ):
+        category = "model_offline"
+    elif st in {"paused_window_closed", "paused_identity_change"} or _TARGET_CLOSED_RE.search(msg):
+        category = "target_closed"
+    elif (
+        perms.get("accessibility") is False
+        or perms.get("screen_recording") is False
+        or (perms.get("all_granted") is False and perms.get("supported") is not False)
+        or _PERMISSION_RE.search(msg)
+    ):
+        category = "permission_missing"
+    elif (
+        pending_action
+        or st in {"paused", "paused_focus_lost", "paused_user_takeover", "awaiting_user_auth", "emergency_stopped"}
+        or _UNCONFIRMED_RE.search(msg)
+    ):
+        category = "action_unconfirmed"
+    elif msg:
+        category = "action_unconfirmed"
+
+    if category is None:
+        return None
+
+    default_msg = {
+        "permission_missing": "缺少系统辅助功能或屏幕录制权限，无法继续桌面控制。",
+        "target_closed": "已授权目标窗口已关闭或身份变化，任务已暂停。",
+        "model_offline": "模型通道离线、未授权或不支持当前识别方式。",
+        "quota_limit": "模型请求触发速率或额度限制，桌面任务已停止。",
+        "action_unconfirmed": "操作结果尚未确认，请先只读核对窗口状态。",
+    }[category]
+
+    return {
+        "category": category,
+        "message": (msg or default_msg)[:280],
+        "next_step": dict(_PRIMARY_NEXT_STEP[category]),
+    }
+
+
+def canonical_error_category(
+    message: str = "",
+    *,
+    succeeded: bool = False,
+    state: str = "",
+    status_code: int | None = None,
+    permissions: dict[str, Any] | None = None,
+    pending_action: bool = False,
+    recovery_kind: str = "",
+) -> str:
+    if succeeded:
+        return "none"
+    classified = classify_computer_error(
+        message,
+        state=state,
+        status_code=status_code,
+        permissions=permissions,
+        pending_action=pending_action,
+        recovery_kind=recovery_kind,
+    )
+    return classified["category"] if classified else "action_unconfirmed"
 
 
 def digest(value):
@@ -61,6 +213,12 @@ class Receipt:
                 return "verified", self.offset
         elif self.action == "type_text":
             if digest(control.value or "") == self.value:
+                return "verified", self.offset
+        elif self.action == "hotkey":
+            if control and (self.focused != control.focused or digest(control.value or "") != self.value):
+                return "verified", self.offset
+            current_vis = tuple((c.control_id, c.y) for c in controls if c.visible)
+            if current_vis != self.visible:
                 return "verified", self.offset
         elif control and control.scroll_y != self.offset:
             direction = (control.scroll_y - self.offset) * self.delta

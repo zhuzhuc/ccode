@@ -193,6 +193,9 @@ class ScreenshotRecord:
     created_at: float
     expires_at: float
     masks: tuple[tuple[float, float, float, float], ...] = ()
+    redaction_mode: str = "controls_and_ocr"
+    ocr_redaction_warning: bool = False
+    shared_with_model: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -203,6 +206,9 @@ class ScreenshotRecord:
             "width": self.width,
             "height": self.height,
             "redacted_regions": self.redacted_regions,
+            "redaction_mode": self.redaction_mode,
+            "ocr_redaction_warning": self.ocr_redaction_warning,
+            "shared_with_model": self.shared_with_model,
             "created_at": self.created_at,
             "expires_at": self.expires_at,
             "url": f"/api/computer/screenshots/{self.shot_id}",
@@ -228,19 +234,22 @@ class PrivacyScreenshotManager:
                 pass
 
     @staticmethod
-    def mask_png_regions(png_path: Path, boxes: list[tuple[float, float, float, float]]) -> tuple[int, int, int]:
-        """Paint solid privacy masks over sensitive (x, y, w, h) pixel regions in a PNG using PyMuPDF."""
+    def mask_png_bytes(
+        png_bytes: bytes,
+        boxes: list[tuple[float, float, float, float]],
+    ) -> tuple[bytes, int, int, int]:
+        """Paint solid privacy masks over sensitive (x, y, w, h) pixel regions in-memory before any disk write."""
         import fitz  # pymupdf
 
-        pix = fitz.Pixmap(str(png_path))
+        pix = fitz.Pixmap(png_bytes)
         width, height = int(pix.width), int(pix.height)
         if not boxes:
-            return width, height, 0
+            return png_bytes, width, height, 0
 
         doc = fitz.open()
         try:
             page = doc.new_page(width=width, height=height)
-            page.insert_image(fitz.Rect(0, 0, width, height), filename=str(png_path))
+            page.insert_image(fitz.Rect(0, 0, width, height), stream=png_bytes)
             applied = 0
             for x, y, w, h in boxes:
                 rx0 = max(0.0, min(float(width), float(x)))
@@ -251,10 +260,19 @@ class PrivacyScreenshotManager:
                 page.draw_rect(rect, color=(0.08, 0.1, 0.14), fill=(0.08, 0.1, 0.14))
                 applied += 1
             out_pix = page.get_pixmap(dpi=72)
-            out_pix.save(str(png_path))
-            return width, height, applied
+            out_bytes = out_pix.tobytes("png")
+            return out_bytes, width, height, applied
         finally:
             doc.close()
+
+    @staticmethod
+    def mask_png_regions(png_path: Path, boxes: list[tuple[float, float, float, float]]) -> tuple[int, int, int]:
+        """Paint solid privacy masks over sensitive (x, y, w, h) pixel regions in a PNG using PyMuPDF."""
+        raw_bytes = Path(png_path).read_bytes()
+        masked_bytes, width, height, applied = PrivacyScreenshotManager.mask_png_bytes(raw_bytes, boxes)
+        if applied > 0:
+            Path(png_path).write_bytes(masked_bytes)
+        return width, height, applied
 
     def register(
         self,
@@ -262,22 +280,34 @@ class PrivacyScreenshotManager:
         conversation_id: str,
         hwnd: int,
         app: str,
-        png_path: Path,
+        png_path: Path | None = None,
+        png_bytes: bytes | None = None,
         privacy_boxes: list[tuple[float, float, float, float]] | None = None,
+        redaction_mode: str = "controls_and_ocr",
+        ocr_redaction_warning: bool = False,
+        shared_with_model: bool = False,
     ) -> ScreenshotRecord:
         self._ensure_dir()
         self.prune()
+        if png_bytes is None:
+            if png_path is None:
+                raise ValueError("register requires either png_path or png_bytes")
+            raw_bytes = Path(png_path).read_bytes()
+        else:
+            raw_bytes = bytes(png_bytes)
+
+        # CU-07: Redact sensitive regions strictly in-memory BEFORE writing any file to disk.
+        masked_bytes, width, height, masked = self.mask_png_bytes(raw_bytes, list(privacy_boxes or []))
+
         shot_id = uuid.uuid4().hex[:14]
         dst = self.store_dir / f"{shot_id}.png"
-        if Path(png_path).resolve() != dst.resolve():
-            dst.write_bytes(Path(png_path).read_bytes())
-        if os.name != "nt":
-            try:
-                os.chmod(dst, 0o600)
-            except OSError:
-                pass
         try:
-            width, height, masked = self.mask_png_regions(dst, list(privacy_boxes or []))
+            dst.write_bytes(masked_bytes)
+            if os.name != "nt":
+                try:
+                    os.chmod(dst, 0o600)
+                except OSError:
+                    pass
         except Exception:
             dst.unlink(missing_ok=True)
             raise
@@ -292,6 +322,9 @@ class PrivacyScreenshotManager:
             height=height,
             redacted_regions=masked,
             masks=tuple(privacy_boxes or ()),
+            redaction_mode=redaction_mode,
+            ocr_redaction_warning=bool(ocr_redaction_warning),
+            shared_with_model=bool(shared_with_model),
             created_at=now,
             expires_at=now + self.retention_seconds,
         )
@@ -317,8 +350,9 @@ class PrivacyScreenshotManager:
             if record:
                 self._remove_locked(record)
 
-    def latest(self, conversation_id: str) -> ScreenshotRecord | None:
-        self.prune()
+    def latest(self, conversation_id: str, *, skip_prune: bool = False) -> ScreenshotRecord | None:
+        if not skip_prune:
+            self.prune()
         with self._lock:
             return max((r for r in self._records.values() if r.conversation_id == conversation_id),
                        key=lambda r: r.created_at, default=None)
@@ -351,8 +385,9 @@ class PrivacyScreenshotManager:
                 self._remove_locked(rec)
             return len(records)
 
-    def count(self, conversation_id: str | None = None) -> int:
-        self.prune()
+    def count(self, conversation_id: str | None = None, *, skip_prune: bool = False) -> int:
+        if not skip_prune:
+            self.prune()
         with self._lock:
             if conversation_id is not None:
                 return sum(1 for r in self._records.values() if r.conversation_id == conversation_id)
@@ -376,6 +411,7 @@ class DesktopAdapter(Protocol):
     def type_text(self, text: str) -> bool: ...
     def scroll(self, x: float, y: float, delta_y: int) -> bool: ...
     def drag_drop(self, src_x: float, src_y: float, dst_x: float, dst_y: float) -> bool: ...
+    def send_hotkey(self, window: WindowInfo | None, keys: list[str]) -> bool: ...
 
 
 class SystemDesktopAdapter:
@@ -764,7 +800,28 @@ class SystemDesktopAdapter:
                 '      }'
                 '      let val = "";'
                 '      if (!isSecure) { try { val = String(e.value() || "").slice(0, 120); } catch (_) {} }'
-                '      out.push({control_id: "ax-" + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure});'
+                '      const multiline = role === "AXTextArea";'
+                '      let scrollable = role === "AXScrollArea";'
+                '      let scroll_y = 0;'
+                '      let scroll_max_y = 0;'
+                '      try {'
+                '        let sb = null;'
+                '        if (role === "AXScrollBar") {'
+                '          const orient = String(e.attributes.byName("AXOrientation").value() || "");'
+                '          if (/vertical/i.test(orient)) sb = e;'
+                '        } else if (scrollable) {'
+                '          sb = e.attributes.byName("AXVerticalScrollBar").value();'
+                '        }'
+                '        if (sb) {'
+                '          const sv = Number(sb.value());'
+                '          if (!Number.isNaN(sv) && Number.isFinite(sv)) {'
+                '            scrollable = true;'
+                '            scroll_y = Math.max(0, Math.min(100, sv * 100));'
+                '            scroll_max_y = 100;'
+                '          }'
+                '        }'
+                '      } catch (_) {}'
+                '      out.push({control_id: "ax-" + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure, multiline, scrollable, scroll_y, scroll_max_y});'
                 '    } catch (_) {}'
                 '  }'
                 '} catch (_) {}'
@@ -776,11 +833,20 @@ class SystemDesktopAdapter:
                     rows = json.loads(r.stdout.strip())
                     controls: list[UIControl] = []
                     for row in rows:
-                        sens = bool(row.get("sensitive")) or is_sensitive_control(row.get("role", ""), row.get("name", ""))
+                        role_str = str(row.get("role") or "")
+                        sens = bool(row.get("sensitive")) or is_sensitive_control(role_str, row.get("name", ""))
+                        is_scrollable = bool(row.get("scrollable")) or ("scroll" in role_str.lower())
+                        raw_scroll_y = row.get("scroll_y")
+                        scroll_y = float(raw_scroll_y or 0.0)
+                        raw_max = row.get("scroll_max_y")
+                        if raw_max is not None and float(raw_max) > 0:
+                            scroll_max_y = float(raw_max)
+                        else:
+                            scroll_max_y = 100.0 if (is_scrollable or raw_scroll_y is not None) else 0.0
                         controls.append(
                             UIControl(
                                 control_id=str(row["control_id"]),
-                                role=str(row.get("role") or ""),
+                                role=role_str,
                                 name=str(row.get("name") or ""),
                                 value="" if sens else str(row.get("value") or ""),
                                 x=float(row.get("x") or 0),
@@ -790,11 +856,11 @@ class SystemDesktopAdapter:
                                 focused=bool(row.get("focused")),
                                 enabled=bool(row.get("enabled", True)),
                                 sensitive=sens,
-                                native_handle=int(row.get("edit_hwnd") or 0),
-                            multiline=bool(row.get("multiline")),
-                            scrollable=bool(row.get("scrollable")) or "scroll" in str(row.get("role") or "").lower(),
-                            scroll_y=float(row.get("scroll_y") or 0),
-                            scroll_max_y=100.0 if row.get("scrollable") else 0.0,
+                                native_handle=int(row.get("native_handle") or 0),
+                                multiline=bool(row.get("multiline")) or role_str == "AXTextArea",
+                                scrollable=is_scrollable,
+                                scroll_y=scroll_y,
+                                scroll_max_y=scroll_max_y,
                             )
                         )
                     return controls
@@ -806,11 +872,20 @@ class SystemDesktopAdapter:
                 rows = windows_tools.inspect_window_controls(hwnd)
                 controls = []
                 for row in rows:
-                    sens = bool(row.get("sensitive")) or is_sensitive_control(row.get("role", ""), row.get("name", ""))
+                    role_str = str(row.get("role") or "")
+                    sens = bool(row.get("sensitive")) or is_sensitive_control(role_str, row.get("name", ""))
+                    is_scrollable = bool(row.get("scrollable")) or ("scroll" in role_str.lower())
+                    raw_scroll_y = row.get("scroll_y")
+                    scroll_y = float(raw_scroll_y or 0.0)
+                    raw_max = row.get("scroll_max_y")
+                    if raw_max is not None:
+                        scroll_max_y = float(raw_max or 0.0)
+                    else:
+                        scroll_max_y = 100.0 if raw_scroll_y is not None else (100.0 if is_scrollable else 0.0)
                     controls.append(
                         UIControl(
                             control_id=str(row.get("control_id") or ""),
-                            role=str(row.get("role") or ""),
+                            role=role_str,
                             name=str(row.get("name") or ""),
                             value="" if sens else str(row.get("value") or ""),
                             x=float(row.get("x") or 0),
@@ -820,7 +895,11 @@ class SystemDesktopAdapter:
                             focused=bool(row.get("focused")),
                             enabled=bool(row.get("enabled", True)),
                             sensitive=sens,
-                            scrollable="scroll" in str(row.get("role") or "").lower(),
+                            native_handle=int(row.get("edit_hwnd") or row.get("native_handle") or 0),
+                            multiline=bool(row.get("multiline")),
+                            scrollable=is_scrollable,
+                            scroll_y=scroll_y,
+                            scroll_max_y=scroll_max_y,
                         )
                     )
                 return controls
@@ -1085,18 +1164,89 @@ class SystemDesktopAdapter:
             if (String(selection.value() || '').length) throw Error('selection not empty');
             selection.value = target.text;
         } else {
-            if (/[\\r\\n]/.test(target.text)) throw Error('multiline unavailable');
-            se.keystroke(target.text);
+            if (/[\\r\\n]/.test(target.text) && !target.multiline) throw Error('multiline unavailable');
+            if (/[^\\x20-\\x7e]/.test(target.text)) {
+                console.log('USE_CLIPBOARD_PASTE');
+            } else {
+                se.keystroke(target.text);
+            }
         }
         """
+        data_with_multiline = dict(data, multiline=bool(ctrl.multiline or "textarea" in (ctrl.role or "").lower()))
+        script = "const target = " + json.dumps(data_with_multiline) + ";\n" + script.split(";\n", 1)[1]
         try:
             result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-"], input=script,
                                     capture_output=True, text=True, timeout=5, check=False)
-            return result.returncode == 0
+            if result.returncode != 0:
+                return False
+            combined_out = (result.stdout or "") + "\n" + (result.stderr or "")
+            if "USE_CLIPBOARD_PASTE" in combined_out:
+                return self._mac_type_via_clipboard(text, sensitive=ctrl.sensitive)
+            return True
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def type_text(self, text: str) -> bool:
+    @staticmethod
+    def _needs_mac_clipboard_input(text: str) -> bool:
+        return any(ord(ch) > 127 or ch in "\r\n" for ch in (text or ""))
+
+    def _mac_type_via_clipboard(self, text: str, *, sensitive: bool = False) -> bool:
+        """CU-14: Safe UTF-8/CJK paste fallback on macOS with clipboard save & restore (never for sensitive fields)."""
+        if sensitive or not text:
+            return False
+        env = dict(os.environ)
+        env.setdefault("LANG", "en_US.UTF-8")
+        env.setdefault("LC_ALL", "en_US.UTF-8")
+        saved_bytes: bytes | None = None
+        try:
+            prev = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=2, check=False, env=env)
+            if prev.returncode == 0:
+                saved_bytes = prev.stdout
+        except (OSError, subprocess.SubprocessError):
+            saved_bytes = None
+        try:
+            copied = subprocess.run(
+                ["/usr/bin/pbcopy"],
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=2,
+                check=False,
+                env=env,
+            )
+            if copied.returncode != 0:
+                return False
+            paste_script = 'Application("System Events").keystroke("v", {using: "command down"});'
+            pasted = subprocess.run(
+                ["/usr/bin/osascript", "-l", "JavaScript", "-e", paste_script],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+                env=env,
+            )
+            if pasted.returncode != 0:
+                return False
+            time.sleep(0.06)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+        finally:
+            if saved_bytes is not None:
+                try:
+                    subprocess.run(
+                        ["/usr/bin/pbcopy"],
+                        input=saved_bytes,
+                        capture_output=True,
+                        timeout=2,
+                        check=False,
+                        env=env,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+    def type_text(self, text: str, *, sensitive: bool = False) -> bool:
+        if sensitive:
+            return False
         if os.name == "nt":
             try:
                 from ccode import windows_tools
@@ -1104,6 +1254,8 @@ class SystemDesktopAdapter:
             except Exception:
                 return False
         if sys.platform == "darwin":
+            if self._needs_mac_clipboard_input(text):
+                return self._mac_type_via_clipboard(text, sensitive=sensitive)
             script = f'Application("System Events").keystroke({json.dumps(text)});'
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=4, check=False)
@@ -1113,6 +1265,104 @@ class SystemDesktopAdapter:
         if sys.platform.startswith("linux"):
             from .linux_adapter import LinuxDesktopAdapter
             return LinuxDesktopAdapter().type_text(text)
+        return False
+
+    def send_hotkey(self, window: WindowInfo | None, keys: list[str]) -> bool:
+        """CU-14: Dispatch a keyboard shortcut combo on Windows, macOS, or Linux."""
+        from .safety import normalize_hotkey_keys
+
+        tokens = normalize_hotkey_keys(keys)
+        if not tokens:
+            return False
+        if os.name == "nt":
+            win_map = {
+                "cmd": "ctrl",
+                "command": "ctrl",
+                "meta": "win",
+                "super": "win",
+                "option": "alt",
+                "control": "ctrl",
+                "return": "enter",
+                "escape": "esc",
+                "del": "delete",
+            }
+            mapped = [win_map.get(tok, tok) for tok in tokens]
+            try:
+                from ccode import windows_tools
+                return bool(windows_tools.send_input_action("hotkey", keys="+".join(mapped)).get("ok"))
+            except Exception:
+                return False
+        if sys.platform == "darwin":
+            mod_map = {
+                "cmd": "command down",
+                "command": "command down",
+                "meta": "command down",
+                "super": "command down",
+                "ctrl": "control down",
+                "control": "control down",
+                "alt": "option down",
+                "option": "option down",
+                "shift": "shift down",
+            }
+            key_codes = {
+                "enter": 36, "return": 36, "tab": 48, "space": 49,
+                "backspace": 51, "esc": 53, "escape": 53, "delete": 117, "del": 117,
+                "left": 123, "right": 124, "down": 125, "up": 126,
+                "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+                "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+                "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+            }
+            mods: list[str] = []
+            primary = ""
+            for tok in tokens:
+                if tok in mod_map:
+                    m = mod_map[tok]
+                    if m not in mods:
+                        mods.append(m)
+                else:
+                    primary = tok
+            if not primary:
+                return False
+            using_clause = f", {{using: {json.dumps(mods)}}}" if mods else ""
+            if primary in key_codes:
+                script = f'Application("System Events").keyCode({key_codes[primary]}{using_clause});'
+            elif len(primary) == 1:
+                script = f'Application("System Events").keystroke({json.dumps(primary)}{using_clause});'
+            else:
+                return False
+            try:
+                r = subprocess.run(
+                    ["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                    check=False,
+                )
+                return r.returncode == 0
+            except Exception:
+                return False
+        if sys.platform.startswith("linux"):
+            import shutil
+            if not shutil.which("xdotool"):
+                return False
+            xdo_map = {
+                "cmd": "super", "command": "super", "win": "super", "meta": "super",
+                "control": "ctrl", "option": "alt", "enter": "Return", "return": "Return",
+                "tab": "Tab", "esc": "Escape", "escape": "Escape", "space": "space",
+                "backspace": "BackSpace", "delete": "Delete", "del": "Delete",
+                "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+                "home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+            }
+            combo = "+".join(xdo_map.get(tok, tok) for tok in tokens)
+            cmd = ["xdotool", "key"]
+            if window is not None and window.hwnd:
+                cmd.extend(["--window", str(int(window.hwnd))])
+            cmd.append(combo)
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=4, check=False)
+                return r.returncode == 0
+            except Exception:
+                return False
         return False
 
     def scroll(self, x: float, y: float, delta_y: int) -> bool:

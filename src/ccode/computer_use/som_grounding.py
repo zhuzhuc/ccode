@@ -12,7 +12,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .adapter import OCRBlock, UIControl, WindowInfo, is_sensitive_control, screen_to_window_relative
+from .adapter import (
+    OCRBlock,
+    ScreenshotRecord,
+    UIControl,
+    WindowInfo,
+    is_sensitive_control,
+    is_sensitive_ocr_text,
+    screen_to_window_relative,
+)
 
 _SOM_COLORS = (
     (0.15, 0.45, 0.96),  # blue
@@ -164,7 +172,7 @@ def build_som_overlay(
 
     # 2. OCR text boxes (fills gaps for canvas/Electron/custom-drawn apps)
     for blk in (ocr_blocks or []):
-        if blk.sensitive or not blk.text.strip():
+        if blk.sensitive or not blk.text.strip() or is_sensitive_ocr_text(blk.text) or is_sensitive_control("", blk.text):
             continue
         if blk.width < 4 or blk.height < 4:
             continue
@@ -279,6 +287,66 @@ def build_som_overlay(
         elapsed_ms=elapsed_ms,
         engine=engine,
     )
+
+
+def extract_ocr_grounding(
+    window: WindowInfo,
+    frame: ScreenshotRecord,
+    ocr_blocks: list[OCRBlock],
+    *,
+    max_items: int = 48,
+) -> list[dict[str, Any]]:
+    """CU-13: Convert sanitized local OCR blocks into structured planner targets (zero images sent to model)."""
+    img_w = max(1, int(frame.width or 0))
+    img_h = max(1, int(frame.height or 0))
+    win_w = float(window.width or img_w)
+    win_h = float(window.height or img_h)
+    sx = img_w / max(1.0, win_w)
+    sy = img_h / max(1.0, win_h)
+
+    accepted: list[tuple[float, float, float, float]] = []
+    targets: list[dict[str, Any]] = []
+    for blk in (ocr_blocks or []):
+        if len(targets) >= max(1, int(max_items)):
+            break
+        text = (blk.text or "").strip()
+        if not text or blk.sensitive or is_sensitive_ocr_text(text) or is_sensitive_control("", text):
+            continue
+        bx = max(0.0, float(blk.x))
+        by = max(0.0, float(blk.y))
+        bw = min(float(img_w) - bx, max(0.0, float(blk.width)))
+        bh = min(float(img_h) - by, max(0.0, float(blk.height)))
+        if bw < 4.0 or bh < 4.0:
+            continue
+        cx_px = bx + bw / 2.0
+        cy_px = by + bh / 2.0
+        # Never expose or target OCR blocks overlapping privacy-redacted masks
+        if any(
+            left - 4.0 <= cx_px <= left + mw + 4.0 and top - 4.0 <= cy_px <= top + mh + 4.0
+            for left, top, mw, mh in (frame.masks or ())
+        ):
+            continue
+        box = (bx, by, bw, bh)
+        if any(_box_iou(box, prev) > 0.72 for prev in accepted):
+            continue
+        accepted.append(box)
+        norm_x = max(1, min(999, int(round((cx_px / img_w) * 1000))))
+        norm_y = max(1, min(999, int(round((cy_px / img_h) * 1000))))
+        screen_x = round(window.x + cx_px / max(0.1, sx), 2)
+        screen_y = round(window.y + cy_px / max(0.1, sy), 2)
+        targets.append({
+            "id": len(targets) + 1,
+            "text": text[:80],
+            "x": round(bx, 1),
+            "y": round(by, 1),
+            "width": round(bw, 1),
+            "height": round(bh, 1),
+            "norm_x": norm_x,
+            "norm_y": norm_y,
+            "screen_x": screen_x,
+            "screen_y": screen_y,
+        })
+    return targets
 
 
 def resolve_som_mark(mark_id: int, marks: list[SomMark]) -> dict[str, Any] | None:

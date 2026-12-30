@@ -38,6 +38,60 @@ _AUTH_HANDOFF_RE = re.compile(
     re.IGNORECASE,
 )
 
+_HOTKEY_ALIASES: dict[str, str] = {
+    "control": "ctrl",
+    "ctl": "ctrl",
+    "command": "cmd",
+    "super": "meta",
+    "win": "meta",
+    "windows": "meta",
+    "option": "alt",
+    "opt": "alt",
+    "del": "delete",
+    "escape": "esc",
+    "return": "enter",
+}
+
+_DANGEROUS_HOTKEY_SETS: tuple[frozenset[str], ...] = (
+    frozenset({"alt", "f4"}),
+    frozenset({"cmd", "q"}),
+    frozenset({"meta", "q"}),
+    frozenset({"ctrl", "q"}),
+    frozenset({"ctrl", "alt", "delete"}),
+    frozenset({"ctrl", "alt", "end"}),
+    frozenset({"cmd", "alt", "esc"}),
+    frozenset({"delete"}),
+    frozenset({"shift", "delete"}),
+    frozenset({"ctrl", "shift", "delete"}),
+    frozenset({"cmd", "backspace"}),
+    frozenset({"cmd", "delete"}),
+    frozenset({"meta", "r"}),
+)
+
+
+def normalize_hotkey_keys(keys: list[str] | tuple[str, ...] | str) -> list[str]:
+    """Normalize a hotkey combo into lowercase non-empty tokens."""
+    if isinstance(keys, str):
+        raw_items = re.split(r"[\s+]+", keys.strip())
+    else:
+        raw_items = [str(k or "").strip() for k in (keys or [])]
+    out: list[str] = []
+    for item in raw_items:
+        tok = item.strip().lower()
+        if not tok:
+            continue
+        out.append(tok)
+    return out
+
+
+def is_dangerous_hotkey(keys: list[str] | tuple[str, ...] | str) -> bool:
+    """CU-14: Identify destructive or system-critical shortcuts requiring high-risk confirmation."""
+    tokens = normalize_hotkey_keys(keys)
+    if not tokens:
+        return False
+    canonical = frozenset(_HOTKEY_ALIASES.get(tok, tok) for tok in tokens)
+    return canonical in _DANGEROUS_HOTKEY_SETS
+
 
 def classify_action_risk(action: str, target: str = "", purpose: str = "") -> dict[str, Any]:
     """Classify whether an action requires extra confirmation or mandatory handoff to user."""
@@ -51,6 +105,14 @@ def classify_action_risk(action: str, target: str = "", purpose: str = "") -> di
             "reason": "涉及密码、验证码或身份验证，已自动暂停并交还用户手动完成。",
         }
     act_l = (action or "").strip().lower()
+    if act_l == "hotkey" and is_dangerous_hotkey(target):
+        return {
+            "risk_level": "high",
+            "handoff_to_user": False,
+            "requires_extra_confirm": True,
+            "allow_session_scope": False,
+            "reason": "高风险快捷键（关闭应用/删除/系统中断），需要额外确认且不可记住本次会话。",
+        }
     if act_l in HIGH_RISK_ACTION_TYPES or _HIGH_RISK_TEXT_RE.search(combined):
         return {
             "risk_level": "high",
@@ -139,7 +201,7 @@ class ApprovalGate:
             risk_level=risk["risk_level"],
             requires_extra_confirm=bool(risk["requires_extra_confirm"]),
             automatic=automatic,
-            allow_task_scope=automatic and action in {"click", "type_text", "scroll"} and risk["risk_level"] == "standard",
+            allow_task_scope=automatic and action in {"click", "type_text", "scroll", "hotkey"} and risk["risk_level"] == "standard",
             visual_target=visual_target,
             allow_session_scope=not automatic and bool(risk["allow_session_scope"]),
             target=target,

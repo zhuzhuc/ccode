@@ -938,6 +938,7 @@ def test_empty_controls_non_vision_channel_skips_empty_approval_and_guides_recov
     win = adapter.windows[0]
     win.app, win.title = "QQMusic.exe", "QQ音乐"
     adapter.controls[101] = []
+    adapter.ocr_image = lambda _: []
     adapter.launch_app = lambda query: win
     ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
     approvals = []
@@ -1043,6 +1044,7 @@ def test_desktop_turn_failure_not_duplicated_and_exposes_recovery(tmp_path, monk
     win = adapter.windows[0]
     win.app, win.title = "QQMusic.exe", "QQ音乐"
     adapter.controls[101] = []
+    adapter.ocr_image = lambda _: []
     adapter.launch_app = lambda query: win
     ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
     monkeypatch.setattr(web, "computer_use", ctrl)

@@ -342,3 +342,28 @@ class LinuxDesktopAdapter:
             return subprocess.run(cmd, capture_output=True, timeout=5, check=False).returncode == 0
         except Exception:
             return False
+
+    def send_hotkey(self, window: WindowInfo | None, keys: list[str]) -> bool:
+        if not shutil.which("xdotool"):
+            return False
+        from .safety import normalize_hotkey_keys
+        tokens = normalize_hotkey_keys(keys)
+        if not tokens:
+            return False
+        xdo_map = {
+            "cmd": "super", "command": "super", "win": "super", "meta": "super",
+            "control": "ctrl", "option": "alt", "enter": "Return", "return": "Return",
+            "tab": "Tab", "esc": "Escape", "escape": "Escape", "space": "space",
+            "backspace": "BackSpace", "delete": "Delete", "del": "Delete",
+            "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+            "home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+        }
+        combo = "+".join(xdo_map.get(tok, tok) for tok in tokens)
+        cmd = ["xdotool", "key"]
+        if window is not None and window.hwnd:
+            cmd.extend(["--window", str(int(window.hwnd))])
+        cmd.append(combo)
+        try:
+            return subprocess.run(cmd, capture_output=True, timeout=4, check=False).returncode == 0
+        except Exception:
+            return False

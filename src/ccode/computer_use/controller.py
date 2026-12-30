@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from ccode.computer_use.feedback import Receipt
+from ccode.computer_use.feedback import Receipt, classify_computer_error
 from ccode.computer_use.adapter import (
     DesktopAdapter,
     DisplayInfo,
@@ -30,6 +30,7 @@ from ccode.computer_use.safety import (
     ApprovalGate,
     ComputerApprovalCard,
     classify_action_risk,
+    normalize_hotkey_keys,
 )
 
 SessionExecutionState = Literal[
@@ -85,6 +86,7 @@ class ComputerSession:
     last_foreground_fingerprint: str = ""
     last_verified_at: float | None = None
     pause_reason: str = ""
+    last_error: dict[str, Any] | None = None
     last_cursor: dict[str, Any] | None = None
     cursor_seq: int = 0
     timeline: list[TimelineEntry] = field(default_factory=list)
@@ -147,9 +149,86 @@ class ComputerUseController:
         self._sessions: dict[str, ComputerSession] = {}
         self._emergency_stopped_global: bool = False
         self._emergency_stopped_at: float | None = None
+        # CU-18: TTL cache for OS permission probes + throttled screenshot pruning on polling
+        self._perm_cache: dict[str, Any] | None = None
+        self._perm_cache_at: float = 0.0
+        self._perm_cache_ttl_s: float = 5.0
+        self._perm_lock = threading.Lock()
+        self._last_prune_at: float = 0.0
+        self._prune_interval_s: float = 1.0
 
     def is_emergency_stopped(self) -> bool:
         return bool(self._emergency_stopped_global)
+
+    def invalidate_permissions_cache(self) -> None:
+        with self._perm_lock:
+            self._perm_cache = None
+            self._perm_cache_at = 0.0
+
+    def get_system_permissions(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force_refresh:
+            with self._perm_lock:
+                if self._perm_cache is not None and (now - self._perm_cache_at) < self._perm_cache_ttl_s:
+                    return dict(self._perm_cache)
+        perms = dict(self.adapter.system_permissions() or {})
+        with self._perm_lock:
+            self._perm_cache = dict(perms)
+            self._perm_cache_at = time.monotonic()
+        return perms
+
+    def recheck_state(self, conversation_id: str) -> dict[str, Any]:
+        """CU-16: Read-only reconnect state recheck — verifies permissions and window presence, NEVER replays actions."""
+        sess = self._session(conversation_id)
+        perms = self.get_system_permissions(force_refresh=True)
+        perms_ok = not (
+            perms.get("accessibility") is False
+            or perms.get("screen_recording") is False
+            or (perms.get("all_granted") is False and perms.get("supported") is not False)
+        )
+        window_present: bool | None = None
+        if sess.authorized_hwnd:
+            windows = self.adapter.list_windows()
+            win = next((w for w in windows if w.hwnd == sess.authorized_hwnd), None)
+            if win is not None:
+                if win.identity_fingerprint() != sess.identity_fingerprint:
+                    window_present = False
+                    sess.state = "paused_identity_change"
+                    sess.pause_reason = f"重连核对发现窗口身份变化（原 {sess.identity_fingerprint} → 现 {win.identity_fingerprint()}），未重放操作。"
+                    sess.last_error = classify_computer_error(sess.pause_reason, state=sess.state, permissions=perms)
+                else:
+                    window_present = True
+            else:
+                probe = getattr(self.adapter, "window_present", None)
+                present = probe(sess.authorized_hwnd, sess.authorized_pid) if callable(probe) else False
+                window_present = bool(present) if present is not None else None
+                if present is False:
+                    sess.state = "paused_window_closed"
+                    sess.pause_reason = f"重连核对发现已授权窗口 {sess.authorized_app}#{sess.authorized_hwnd} 已关闭，未重放操作。"
+                    sess.last_error = classify_computer_error(sess.pause_reason, state=sess.state, permissions=perms)
+                else:
+                    sess.state = "paused_focus_lost"
+                    sess.pause_reason = "授权窗口暂不可见，请恢复该窗口后手动继续，未重放操作。"
+                    sess.last_error = classify_computer_error(sess.pause_reason, state=sess.state, permissions=perms)
+
+        if not perms_ok:
+            sess.last_error = classify_computer_error("", state=sess.state, permissions=perms)
+        elif sess.checkpoint and (sess.checkpoint.pending_action or sess.checkpoint.receipt):
+            sess.last_error = classify_computer_error(
+                "上一步操作结果待确认，请重新核对窗口状态。未重复操作。",
+                state=sess.state,
+                pending_action=True,
+            )
+        elif window_present is True and sess.state == "running":
+            if sess.last_error and sess.last_error.get("category") in {"permission_missing", "target_closed"}:
+                sess.last_error = None
+
+        return {
+            "checked_at": time.time(),
+            "permissions_ok": perms_ok,
+            "window_present": window_present,
+            "replayed": False,
+        }
 
     def _session(self, conversation_id: str) -> ComputerSession:
         cid = conversation_id or "default"
@@ -309,8 +388,8 @@ class ComputerUseController:
         raw_png = self.adapter.capture_window(target_hwnd, self.screenshots.store_dir / "_raw")
         try:
             import struct
-            with raw_png.open("rb") as src:
-                header = src.read(24)
+            raw_bytes = raw_png.read_bytes()
+            header = raw_bytes[:24]
             if not header.startswith(b"\x89PNG\r\n\x1a\n") or min(win.width, win.height) <= 0:
                 raise RuntimeError("无法核对窗口截图尺寸。")
             width, height = struct.unpack(">II", header[16:24])
@@ -323,10 +402,23 @@ class ComputerUseController:
                     rx, ry = screen_to_window_relative(ctrl.x, ctrl.y, win)
                     privacy_boxes.append((rx * sx, ry * sy, max(20.0, ctrl.width * sx), max(16.0, ctrl.height * sy)))
 
-            # 2. Mask sensitive OCR text regions (passwords/OTP/keys/cards)
-            for block in self.adapter.ocr_image(raw_png):
-                if block.sensitive:
-                    privacy_boxes.append((block.x, block.y, block.width, block.height))
+            # 2. Mask sensitive OCR text regions (passwords/OTP/keys/cards) with honest fallback warning (CU-07)
+            caps = self.adapter.platform_capabilities() or {}
+            ocr_unavailable = caps.get("c05_ocr") == "unavailable"
+            ocr_redaction_warning = bool(ocr_unavailable)
+            redaction_mode = "controls_only" if ocr_unavailable else "controls_and_ocr"
+            if not ocr_unavailable:
+                try:
+                    for block in self.adapter.ocr_image(raw_png):
+                        if block.sensitive:
+                            privacy_boxes.append((block.x, block.y, block.width, block.height))
+                except Exception:
+                    ocr_redaction_warning = True
+                    redaction_mode = "controls_only"
+
+            # Remove temporary raw capture before registering redacted bytes to disk
+            if raw_png.exists() and raw_png.parent.name == "_raw":
+                raw_png.unlink(missing_ok=True)
 
             current, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
             if (error or not current or generation != sess.generation or sequence != sess.frame_seq or current.title != win.title
@@ -336,8 +428,11 @@ class ComputerUseController:
                 conversation_id=conversation_id,
                 hwnd=target_hwnd,
                 app=win.app,
-                png_path=raw_png,
+                png_bytes=raw_bytes,
                 privacy_boxes=privacy_boxes,
+                redaction_mode=redaction_mode,
+                ocr_redaction_warning=ocr_redaction_warning,
+                shared_with_model=False,
             )
             if sequence != sess.frame_seq or generation != sess.generation:
                 self.screenshots.discard(rec.shot_id)
@@ -403,12 +498,15 @@ class ComputerUseController:
         sess.last_foreground_fingerprint = target.identity_fingerprint()
         sess.state = "running"
         sess.pause_reason = ""
+        sess.last_error = None
         sess.updated_at = time.time()
 
         preview = None
         if capture_initial_preview:
             try:
+                t_preview = time.monotonic()
                 preview = self.capture_preview(conversation_id, hwnd=target.hwnd)
+                sess.metrics["first_frame_ms"] = round((time.monotonic() - t_preview) * 1000)
             except Exception:
                 preview = None
 
@@ -607,11 +705,12 @@ class ComputerUseController:
         started = time.monotonic()
         sess = self._session(cid)
         card = self.approvals.get(token)
-        if (not card or not card.automatic or card.action != "visual_click" or card.status != "allowed_once"
+        if (not card or not card.automatic or card.action not in {"visual_click", "click_point", "click"} or card.status != "allowed_once"
                 or card.conversation_id != cid or card.scope != f"{sess.authorized_app}#{sess.authorized_hwnd}"
                 or card.visual_target != target.marker() or card.purpose != purpose or card.is_expired()
                 or self.screenshots.get(target.shot.shot_id) is not target.shot):
             raise ValueError("坐标点击授权已失效。")
+        action_name = card.action
         card.status = "cancelled"
 
         def verify_window():
@@ -646,7 +745,7 @@ class ComputerUseController:
             guard()
             win_now = WindowInfo(target.shot.hwnd, sess.authorized_pid, sess.authorized_app, sess.authorized_title,
                                  float(target.window[2]), float(target.window[3]), float(target.window[4]), float(target.window[5]), True)
-            self._record_cursor(sess, win_now, x, y, action="visual_click", label=card.target or "点击")
+            self._record_cursor(sess, win_now, x, y, action=action_name, label=card.target or "点击")
             if on_dispatch:
                 on_dispatch(target)
             sent = True
@@ -672,12 +771,40 @@ class ComputerUseController:
         except ValueError as exc:
             reason = str(exc)
         finally:
-            self._record_step(sess, action="visual_click", target=card.target,
+            self._record_step(sess, action=action_name, target=card.target,
                 status="ok" if verified else "failed" if sent else "blocked", started=started,
                 verified=verified, verification_detail="已对比点击前后窗口画面" if verified else "",
                 failure_reason=reason, screenshot_id=target.shot.shot_id)
         return {"verified": verified, "reason": reason,
                 "delivery": "verified" if verified else "pending" if sent else "not_sent"}
+
+    def perform_hotkey(
+        self,
+        conversation_id: str,
+        keys: list[str] | str,
+        *,
+        purpose: str = "",
+        data_destination: str = "",
+        approval_token: str | None = None,
+        before_input=None,
+        on_wait: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_dispatch=None,
+    ) -> dict[str, Any]:
+        """CU-14: Execute a guarded keyboard shortcut combo against the authorized foreground window."""
+        norm = normalize_hotkey_keys(keys)
+        return self.execute_action(
+            conversation_id,
+            action="hotkey",
+            params={"keys": norm},
+            purpose=purpose,
+            data_destination=data_destination,
+            approval_token=approval_token,
+            before_input=before_input,
+            on_wait=on_wait,
+            cancel_event=cancel_event,
+            on_dispatch=on_dispatch,
+        )
 
     def _gate_approval(
         self,
@@ -1068,6 +1195,143 @@ class ComputerUseController:
             return {"ok": verified, "verified": verified, "reason": reason, "background_control": bg_used,
                     "delivery": "verified" if verified else "pending", "scroll_y": {"before": before_y, "after": after_y}, "timeline_entry": entry.to_dict()}
 
+        # CU-14: Guarded keyboard shortcut (`hotkey`)
+        if act == "hotkey":
+            keys = normalize_hotkey_keys(p.get("keys") or p.get("text") or "")
+            if not keys:
+                entry = self._record_step(sess, action=act, target="hotkey", status="failed", started=started, failure_reason="快捷键缺少 keys 参数。")
+                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            combo = "+".join(keys)
+            controls_before = self.adapter.inspect_controls(win.hwnd)
+            focused_ctrl = next((c for c in controls_before if c.focused), None)
+            if focused_ctrl and (focused_ctrl.sensitive or is_sensitive_control(focused_ctrl.role, focused_ctrl.name)):
+                sess.state = "awaiting_user_auth"
+                sess.pause_reason = f"敏感字段「{focused_ctrl.name or focused_ctrl.control_id}」拥有焦点，禁止发送快捷键，已交还用户。"
+                entry = self._record_step(sess, action=act, target=combo, status="handoff_user", started=started, failure_reason=sess.pause_reason)
+                return {"ok": False, "handoff_to_user": True, "reason": sess.pause_reason, "timeline_entry": entry.to_dict()}
+
+            ok_ap, gate_resp = self._gate_approval(
+                sess,
+                action=act,
+                scope=scope,
+                purpose=purpose or f"发送快捷键 {combo}",
+                data_destination=data_destination or f"仅作用于本机已授权应用 {win.app}",
+                target=combo,
+                approval_token=approval_token,
+                started=started,
+            )
+            if not ok_ap:
+                return gate_resp  # type: ignore[return-value]
+
+            if before_input:
+                before_input(None)
+            else:
+                cx, cy = win.x + win.width / 2.0, win.y + win.height / 2.0
+                hit_test = getattr(self.adapter, "point_in_window", None)
+                if callable(hit_test) and not hit_test(win.hwnd, cx, cy):
+                    entry = self._record_step(sess, action=act, target=combo, status="blocked", started=started, failure_reason="目标窗口被遮挡或已失焦，未发送快捷键。")
+                    return {"ok": False, "verified": False, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+
+            self._record_cursor(sess, win, win.x + win.width / 2.0, win.y + win.height / 2.0, action="hotkey", label=combo)
+            receipt = Receipt.before(act, win, controls_before, focused_ctrl)
+            if on_dispatch:
+                on_dispatch(receipt)
+            send_fn = getattr(self.adapter, "send_hotkey", None)
+            if not callable(send_fn):
+                entry = self._record_step(sess, action=act, target=combo, status="failed", started=started, failure_reason="当前桌面适配器不支持快捷键发送。")
+                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+
+            sent = bool(send_fn(win, keys))
+            if not sent:
+                entry = self._record_step(sess, action=act, target=combo, status="failed", started=started, failure_reason=f"系统未确认快捷键 {combo} 发送。")
+                return {"ok": False, "verified": False, "delivery": "pending", "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+
+            # Verify window stayed valid & check if UI state changed
+            interrupted = (
+                sess.generation != generation
+                or self._emergency_stopped_global
+                or sess.state != "running"
+                or (cancel_event is not None and cancel_event.is_set())
+            )
+            if interrupted:
+                entry = self._record_step(sess, action=act, target=combo, status="paused", started=started, failure_reason="任务状态已改变，停止核对快捷键结果。")
+                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            after_win, after_err = self._verify_authorized_window(sess, require_focused=False, allow_refocus=False)
+            if after_err or after_win is None:
+                entry = self._record_step(sess, action=act, target=combo, status="paused", started=started, failure_reason=after_err or "快捷键发送后窗口状态异常。")
+                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            after_ctrls = self.adapter.inspect_controls(after_win.hwnd)
+            status_code, _ = receipt.compare(after_ctrls, after_win)
+            observed_change = status_code in {"verified", "window_changed"}
+            detail = (
+                f"已发送快捷键 {combo} 并确认界面状态变化"
+                if observed_change
+                else f"已向焦点窗口发送快捷键 {combo}"
+            )
+            entry = self._record_step(
+                sess,
+                action=act,
+                target=combo,
+                status="ok",
+                started=started,
+                verified=True,
+                verification_detail=detail,
+            )
+            return {
+                "ok": True,
+                "verified": True,
+                "observed_change": observed_change,
+                "keys": keys,
+                "combo": combo,
+                "delivery": "verified",
+                "timeline_entry": entry.to_dict(),
+            }
+
+        # CU-13: OCR-grounded click-and-type when structured UI controls are unavailable
+        if act == "type_point":
+            text = str(p.get("text") or "")
+            x = p.get("x")
+            y = p.get("y")
+            if not text or x is None or y is None:
+                entry = self._record_step(sess, action=act, target=target_label, status="failed", started=started, failure_reason="缺少文本或目标坐标。")
+                return {"ok": False, "verified": False, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            ok_ap, gate_resp = self._gate_approval(
+                sess,
+                action=act,
+                scope=scope,
+                purpose=purpose or f"在 OCR 目标「{target_label}」输入文本",
+                data_destination=data_destination or f"仅作用于本机已授权应用 {win.app}",
+                target=target_label,
+                approval_token=approval_token,
+                started=started,
+            )
+            if not ok_ap:
+                return gate_resp  # type: ignore[return-value]
+            fx, fy = float(x), float(y)
+            if not (win.x <= fx < win.x + win.width and win.y <= fy < win.y + win.height):
+                entry = self._record_step(sess, action=act, target=target_label, status="blocked", started=started, failure_reason="目标坐标超出授权窗口边界。")
+                return {"ok": False, "verified": False, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            if before_input:
+                before_input(None)
+            hit_test = getattr(self.adapter, "point_in_window", None)
+            if callable(hit_test) and not hit_test(win.hwnd, fx, fy):
+                entry = self._record_step(sess, action=act, target=target_label, status="blocked", started=started, failure_reason="目标区域被遮挡或失焦，未发送输入。")
+                return {"ok": False, "verified": False, "blocked": True, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+            self._record_cursor(sess, win, fx, fy, action="type_text", label=target_label)
+            clicked = self.adapter.click(fx, fy)
+            typed = bool(clicked and self.adapter.type_text(text))
+            entry = self._record_step(
+                sess,
+                action=act,
+                target=target_label,
+                status="ok" if typed else "failed",
+                started=started,
+                verified=typed,
+                verification_detail=f"已定位 OCR 区域并输入 {len(text)} 字符" if typed else "",
+                failure_reason="" if typed else "系统未确认 OCR 坐标输入",
+            )
+            return {"ok": typed, "verified": typed, "delivery": "verified" if typed else "pending", "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
+
         # C11: File drag-and-drop (explicitly listing sources and destination)
         if act == "drag_drop":
             sources = [str(s) for s in (p.get("sources") or []) if str(s).strip()]
@@ -1363,18 +1627,52 @@ class ComputerUseController:
         sess = self._session(conversation_id)
         return [e.to_dict() for e in sess.timeline[-max(1, min(200, int(limit))) :]]
 
-    def status(self, conversation_id: str) -> dict[str, Any]:
+    def status(self, conversation_id: str, *, force_recheck: bool = False) -> dict[str, Any]:
         sess = self._session(conversation_id)
-        latest_shot = self.screenshots.latest(sess.conversation_id)
-        return {
+        recheck_info: dict[str, Any] | None = None
+        if force_recheck:
+            recheck_info = self.recheck_state(sess.conversation_id)
+            self.screenshots.prune()
+            self._last_prune_at = time.monotonic()
+            # recheck_state already refreshed OS permissions; reuse fresh cache entry
+            perms = self.get_system_permissions(force_refresh=False)
+        else:
+            now_mono = time.monotonic()
+            if (now_mono - self._last_prune_at) >= self._prune_interval_s:
+                self.screenshots.prune()
+                self._last_prune_at = now_mono
+            perms = self.get_system_permissions(force_refresh=False)
+
+        latest_shot = self.screenshots.latest(sess.conversation_id, skip_prune=True)
+        err_payload = sess.last_error
+        if err_payload is None:
+            pending_cp = bool(sess.checkpoint and (sess.checkpoint.pending_action or sess.checkpoint.receipt))
+            if (
+                sess.state in {"paused_window_closed", "paused_identity_change", "paused_focus_lost", "emergency_stopped"}
+                or pending_cp
+                or perms.get("accessibility") is False
+                or perms.get("screen_recording") is False
+            ):
+                err_payload = classify_computer_error(
+                    sess.pause_reason,
+                    state=sess.state,
+                    permissions=perms,
+                    pending_action=pending_cp,
+                )
+
+        out: dict[str, Any] = {
             "session": sess.to_dict(),
             "cursor": dict(sess.last_cursor) if sess.last_cursor else None,
             "emergency_stopped": self._emergency_stopped_global or sess.state == "emergency_stopped",
-            "emergency_hotkey": "Cmd+Shift+Escape (macOS) / Ctrl+Shift+Escape (Windows)",
+            "emergency_hotkey": "Ctrl+Alt+Shift+Esc (Windows) / ⌃⌥⇧Esc (macOS) · ⌘⇧Esc / Ctrl+Shift+Esc",
             "latest_preview": latest_shot.to_dict() if latest_shot else None,
-            "retained_screenshots": self.screenshots.count(sess.conversation_id),
+            "retained_screenshots": self.screenshots.count(sess.conversation_id, skip_prune=True),
             "pending_approvals": self.approvals.pending_for(sess.conversation_id),
             "timeline": self.timeline(sess.conversation_id, limit=30),
             "platform_capabilities": self.adapter.platform_capabilities(),
-            "system_permissions": self.adapter.system_permissions(),
+            "system_permissions": perms,
+            "error": err_payload,
         }
+        if recheck_info is not None:
+            out["recheck"] = recheck_info
+        return out

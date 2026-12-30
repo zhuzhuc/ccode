@@ -526,6 +526,13 @@
             <span class="cu-state-badge" id="cuStateBadge" role="status">空闲</span>
           </div>
           <div id="cuTaskStatus" role="status" aria-live="polite">直接输入桌面指令即可自动启用，或先选定目标窗口。</div>
+          <div class="cu-recovery-bar" id="cuRecoveryBar" hidden role="alert">
+            <div class="cu-recovery-head">
+              <span class="cu-recovery-cat" id="cuRecoveryCategory"></span>
+              <span class="cu-recovery-msg" id="cuRecoveryMessage"></span>
+            </div>
+            <button type="button" class="cu-btn is-primary" id="cuRecoveryActionBtn"></button>
+          </div>
           <div class="cu-quick-prompts" id="cuQuickPrompts" aria-label="快捷桌面指令">
             <button type="button" class="cu-qp-chip" data-cu-prompt="打开 Chrome 截个图我看看">打开 Chrome 截图</button>
             <button type="button" class="cu-qp-chip" data-cu-prompt="看看当前窗口显示了什么内容">分析当前窗口</button>
@@ -551,6 +558,7 @@
             <button type="button" class="cu-btn is-danger" id="cuEmergencyBtn" title="全局急停快捷键：⌘⇧Esc / Ctrl+Shift+Esc">紧急停止</button>
           </div>
           <div class="cu-perm-line" id="cuPermLine">系统权限（OS 确认）：待检测</div>
+          <div class="cu-stage-timings" id="cuStageTimings" hidden></div>
           <button type="button" class="cu-btn" id="cuScreenSettings" hidden>打开屏幕录制设置</button>
           <div class="cu-ap-list" id="cuApprovalList" hidden></div>
           <div class="cu-tl-title">操作时间线（动作 · 目标 · 耗时 · 校验）</div>

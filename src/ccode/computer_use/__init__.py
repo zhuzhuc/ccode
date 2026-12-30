@@ -29,12 +29,25 @@ if TYPE_CHECKING:
         SessionExecutionState,
         TimelineEntry,
     )
+    from ccode.computer_use.diagnostics import (
+        STAGE_DURATION_KEYS,
+        build_sanitized_diagnostic,
+        build_status_diagnostic,
+        scrub_diagnostic_text,
+    )
+    from ccode.computer_use.feedback import (
+        CANONICAL_ERROR_CATEGORIES,
+        canonical_error_category,
+        classify_computer_error,
+    )
     from ccode.computer_use.safety import (
         HIGH_RISK_ACTION_TYPES,
         ApprovalDecisionKind,
         ApprovalGate,
         ComputerApprovalCard,
         classify_action_risk,
+        is_dangerous_hotkey,
+        normalize_hotkey_keys,
     )
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -60,12 +73,23 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ComputerUseController": "ccode.computer_use.controller",
     "SessionExecutionState": "ccode.computer_use.controller",
     "TimelineEntry": "ccode.computer_use.controller",
+    # diagnostics
+    "STAGE_DURATION_KEYS": "ccode.computer_use.diagnostics",
+    "build_sanitized_diagnostic": "ccode.computer_use.diagnostics",
+    "build_status_diagnostic": "ccode.computer_use.diagnostics",
+    "scrub_diagnostic_text": "ccode.computer_use.diagnostics",
+    # feedback
+    "CANONICAL_ERROR_CATEGORIES": "ccode.computer_use.feedback",
+    "canonical_error_category": "ccode.computer_use.feedback",
+    "classify_computer_error": "ccode.computer_use.feedback",
     # safety
     "HIGH_RISK_ACTION_TYPES": "ccode.computer_use.safety",
     "ApprovalDecisionKind": "ccode.computer_use.safety",
     "ApprovalGate": "ccode.computer_use.safety",
     "ComputerApprovalCard": "ccode.computer_use.safety",
     "classify_action_risk": "ccode.computer_use.safety",
+    "is_dangerous_hotkey": "ccode.computer_use.safety",
+    "normalize_hotkey_keys": "ccode.computer_use.safety",
 }
 
 __all__ = sorted(_LAZY_EXPORTS.keys())
