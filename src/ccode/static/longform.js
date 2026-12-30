@@ -485,23 +485,25 @@
 
     const renderNoteItems = items => {
       if (!noteList) return;
-      noteList.replaceChildren();
+      if (typeof noteList.replaceChildren === 'function') noteList.replaceChildren();
+      else noteList.innerHTML = '';
       for (const item of items) {
+        if (typeof document?.createElement !== 'function') break;
         const li = document.createElement('li');
         li.className = 'mem-note-item';
-        li.dataset.noteId = item.id;
+        if (li.dataset) li.dataset.noteId = item.id;
         const txt = document.createElement('span');
         txt.className = 'mem-note-text';
         txt.textContent = item.text;
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'mem-note-edit';
-        editBtn.dataset.noteEdit = item.id;
+        if (editBtn.dataset) editBtn.dataset.noteEdit = item.id;
         editBtn.textContent = zh ? '编辑' : 'Edit';
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'mem-note-del';
-        delBtn.dataset.noteDel = item.id;
+        if (delBtn.dataset) delBtn.dataset.noteDel = item.id;
         delBtn.textContent = zh ? '删除' : 'Delete';
 
         editBtn.onclick = async () => {
@@ -530,8 +532,10 @@
             }
           } catch (e) { toast(e.message, 'err'); }
         };
-        li.append(txt, editBtn, delBtn);
-        noteList.append(li);
+        if (typeof li.append === 'function') li.append(txt, editBtn, delBtn);
+        else if (typeof li.appendChild === 'function') { li.appendChild(txt); li.appendChild(editBtn); li.appendChild(delBtn); }
+        if (typeof noteList.append === 'function') noteList.append(li);
+        else if (typeof noteList.appendChild === 'function') noteList.appendChild(li);
       }
       noteList.hidden = !items.length;
     };
