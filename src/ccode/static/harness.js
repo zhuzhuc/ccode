@@ -2684,10 +2684,14 @@ function highlightCodeLine(line, ext) {
     }
     if (feedEl) {
       if (!visible.length) {
-        const emptyText = all.length
-          ? (lang === 'zh' ? '当前筛选条件下没有匹配的轨迹事件。' : 'No trace events match the active filters.')
-          : (lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.');
-        feedEl.innerHTML = `<div class="trace-empty">${emptyText}</div>`;
+        const zh = lang === 'zh';
+        const empty = all.length
+          ? window.CCodeUI.emptyState('search', zh ? '没有匹配的事件' : 'No matching events',
+            zh ? '尝试其他关键词，或调整上方的事件筛选。' : 'Try a different search or change the event filters.')
+          : window.CCodeUI.emptyState('activity', zh ? '暂无执行轨迹' : 'No events yet',
+            zh ? '发送消息后，模型回复和工具调用会按时间排列在这里。' : 'Send a message to see model responses and tool calls in order.');
+        empty.classList.add('trace-empty');
+        feedEl.replaceChildren(empty);
         renderTraceInspector(host, null);
         return;
       }
@@ -2739,6 +2743,7 @@ function highlightCodeLine(line, ext) {
     if (tabs) {
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         const on = btn.dataset.chatSubview === activeView;
+        btn.tabIndex = on ? 0 : -1;
         btn.classList.toggle('is-active', on);
         btn.setAttribute('aria-selected', String(on));
       });
@@ -2772,11 +2777,12 @@ function highlightCodeLine(line, ext) {
       tabs.setAttribute('role', 'tablist');
       tabs.setAttribute('aria-label', lang === 'zh' ? '会话视图切换' : 'Conversation view');
       tabs.innerHTML =
-        `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}">Chat</button>` +
-        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}">Trajectory</button>`;
+        `<button type="button" class="cvt-tab is-active" role="tab" aria-selected="true" data-chat-subview="chat" title="${lang === 'zh' ? '对话视图' : 'Chat view'}"><span data-i18n="view_chat">${lang === 'zh' ? '对话' : 'Chat'}</span></button>` +
+        `<button type="button" class="cvt-tab" role="tab" aria-selected="false" data-chat-subview="trace" title="${lang === 'zh' ? '执行轨迹时间线' : 'Execution trajectory'}"><span data-i18n="view_trace">${lang === 'zh' ? '执行轨迹' : 'Trajectory'}</span></button>`;
       tabs.querySelectorAll('[data-chat-subview]').forEach(btn => {
         btn.addEventListener('click', () => setChatSubView(btn.dataset.chatSubview));
       });
+      if (typeof setupViewTabs === 'function') setupViewTabs(tabs);
       if (subbar) subbar.prepend(tabs);
       else main.insertBefore(tabs, chatScroll);
 
@@ -2788,12 +2794,12 @@ function highlightCodeLine(line, ext) {
       trace.innerHTML =
         `<div class="trace-bar">` +
           `<div class="trace-filters">` +
-            `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span>Duration</span></button>` +
-            `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span>Turns</span></button>` +
-            `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span>Calls</span></button>` +
-            `<button type="button" class="tf-btn" data-tf-cat="subcalls" aria-pressed="false" title="${lang === 'zh' ? '展开/隐藏独立 Thinking 子步骤（点击任意回复即可在右侧查看 Thinking）' : 'Toggle standalone Thinking subcalls'}">${TRACE_ICONS.subcalls}<span>Subcalls</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-opt="duration" aria-pressed="true" title="${lang === 'zh' ? '按耗时比例显示时间线与时长' : 'Toggle duration display'}">${TRACE_ICONS.clock}<span data-i18n="trace_duration">${lang === 'zh' ? '耗时' : 'Duration'}</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="turns" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏用户输入与助手回复' : 'Toggle Input & Assistant turns'}">${TRACE_ICONS.turns}<span data-i18n="trace_turns">${lang === 'zh' ? '对话' : 'Turns'}</span></button>` +
+            `<button type="button" class="tf-btn is-active" data-tf-cat="calls" aria-pressed="true" title="${lang === 'zh' ? '显示/隐藏工具调用' : 'Toggle tool calls'}">${TRACE_ICONS.calls}<span data-i18n="trace_calls">${lang === 'zh' ? '工具' : 'Calls'}</span></button>` +
+            `<button type="button" class="tf-btn" data-tf-cat="subcalls" aria-pressed="false" title="${lang === 'zh' ? '展开/隐藏独立 Thinking 子步骤（点击任意回复即可在右侧查看 Thinking）' : 'Toggle standalone Thinking subcalls'}">${TRACE_ICONS.subcalls}<span data-i18n="trace_subcalls">${lang === 'zh' ? '子步骤' : 'Subcalls'}</span></button>` +
           `</div>` +
-          `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="Search" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
+          `<label class="trace-search-wrap">${TRACE_ICONS.search}<input type="search" id="traceSearch" class="trace-search" placeholder="${lang === 'zh' ? '搜索轨迹' : 'Search'}" aria-label="${lang === 'zh' ? '搜索轨迹' : 'Search trajectory'}" /></label>` +
         `</div>` +
         `<div class="trace-lanes" id="traceLanes"></div>` +
         `<div class="trace-workspace" id="traceWorkspace">` +

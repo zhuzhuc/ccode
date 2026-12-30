@@ -243,18 +243,30 @@
   const header = el('header', undefined, 'studio-header');
   const brand = el('div');
   const title = el('h1', '任务工作台'); title.id = 'studioTitle';
-  brand.append(el('span', 'ccode / WORKBENCH', 'studio-eyebrow'), title);
-  header.append(brand, button('关闭 ×', () => dialog.close(), 'studio-close'));
+  brand.className = 'studio-brand';
+  brand.append(window.CCodeUI.symbol('tasks'), title);
+  const closeButton = button('', () => dialog.close(), 'studio-close');
+  closeButton.setAttribute('aria-label', '关闭任务工作台');
+  closeButton.innerHTML = window.CCodeUI.icon('close');
+  header.append(brand, closeButton);
   const nav = el('nav', undefined, 'studio-nav'); nav.setAttribute('aria-label', '工作台视图');
   const notice = el('p', '', 'studio-notice'); notice.setAttribute('role', 'status');
   const content = el('div', undefined, 'studio-content');
   dialog.append(header, nav, notice, content); document.body.append(dialog);
   let taskQuery = '', taskFilter = 'all', taskScope = null, reviewOpen = false, narrowPane = 'detail';
   let tab = 'tasks', selected = null, externalTask = null, timer = null, replayTimer = null, epoch = 0;
-  for (const [id, label] of [['tasks', '01  执行与审阅'], ['memory', '02  项目记忆'], ['eval', '03  评测实验室'], ['settings', '04  项目设置']]) {
-    nav.append(button(label, async () => { tab = id; externalTask = null; epoch++; stopReplay(); await render(); }));
+  const views = [
+    ['tasks', '执行与审阅', 'tasks'], ['memory', '项目记忆', 'layers'],
+    ['eval', '评测实验室', 'activity'], ['settings', '项目设置', 'settings'],
+  ];
+  for (const [id, label, mark] of views) {
+    const item = button(label, async () => { tab = id; externalTask = null; epoch++; stopReplay(); await render(); });
+    item.dataset.view = id;
+    item.insertAdjacentHTML('afterbegin', window.CCodeUI.icon(mark));
+    nav.append(item);
   }
-  const launch = button('任务工作台', async () => { dialog.showModal(); await render(); }, 'studio-launch');
+  const launch = button(lang === 'en' ? 'Task studio' : '任务工作台', async () => { dialog.showModal(); await render(); }, 'studio-launch');
+  launch.dataset.i18n = 'nav_studio';
   launch.id = 'openTaskStudio'; document.querySelector('.agent-actions').prepend(launch);
   let reviewPath = null;
   window.ccodeOpenTaskReview = async (taskId, path = null) => {
@@ -280,7 +292,7 @@
   }
   async function render() {
     notice.textContent = ''; delete notice.dataset.kind; clearTimeout(timer);
-    nav.querySelectorAll('button').forEach((node, index) => node.setAttribute('aria-current', ['tasks', 'memory', 'eval', 'settings'][index] === tab ? 'page' : 'false'));
+    nav.querySelectorAll('button').forEach(node => node.setAttribute('aria-current', node.dataset.view === tab ? 'page' : 'false'));
     const current = tab;
     if (!(current === 'tasks' && content.querySelector('.studio-grid'))) content.replaceChildren(skeleton(current));
     try {
@@ -426,7 +438,15 @@
     const review = el('aside', undefined, 'studio-review');
     grid.append(list, detail, review); content.append(grid);
     if (!data.tasks.length) {
-      detail.append(card('从一个真实任务开始', '关闭工作台，在当前项目中提交开发任务。执行事件和变更会自动保存在这里。'));
+      const empty = window.CCodeUI.emptyState('tasks', '当前项目还没有任务', '在对话中提交开发任务后，可以在这里查看执行记录和文件变更。');
+      empty.append(button('前往对话', () => {
+        dialog.close();
+        window.CCodeWorkspace.show('chat');
+        document.querySelector('#chatViewTabs [data-chat-subview="chat"]')?.click();
+        document.getElementById('userInput')?.focus();
+      }, 'studio-primary'));
+      grid.classList.add('is-empty');
+      detail.append(empty);
       return;
     }
     if (!selected || !data.tasks.some(task => task.id === selected)) selected = data.tasks[0].id;

@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const text = (zh, en) => lang === 'zh' ? zh : en;
-  const icons = {
+  const fallbackIcons = {
     puzzle: '<path d="M9 3H4v6a3 3 0 1 1 0 6v5h6a3 3 0 1 1 6 0h4v-6a3 3 0 1 0 0-6V3h-5a3 3 0 1 0-6 0Z"/>',
     sparkles: '<path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/><path d="m20 2 .6 1.4L22 4l-1.4.6L20 6l-.6-1.4L18 4l1.4-.6L20 2Z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -28,7 +28,13 @@
     terminal: '<path d="m5 6 6 6-6 6m9 0h6"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z"/>',
   };
-  const icon = name => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.puzzle}</svg>`;
+  const icon = name => {
+    if (typeof window !== 'undefined' && window.CCodeUI && typeof window.CCodeUI.icon === 'function' && !['shield', 'history', 'upgrade'].includes(name)) {
+      const rendered = window.CCodeUI.icon(name);
+      if (rendered) return rendered;
+    }
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${fallbackIcons[name] || fallbackIcons.puzzle}</svg>`;
+  };
   const PLUGIN_PERM_OPTIONS = ['network', 'filesystem', 'shell', 'env', 'mutating'];
   const permLabel = perm => {
     const map = {
@@ -197,37 +203,43 @@
     const title = plugins ? text('插件', 'Plugins') : 'Skills';
     $('extensionView').innerHTML = `
       <div class="extension-page">
-        <div class="extension-breadcrumb">ccode <span>/</span> ${text('工作区', 'Workspace')}</div>
         <header class="extension-header">
-          <div><div class="extension-eyebrow">${plugins ? 'CONNECTIONS' : 'CAPABILITIES'}</div><h1>${title}</h1><p>${plugins ? text('连接你的工具，让工作流更进一步。', 'Connect your tools. Bring more to your workflow.') : text('把专业流程，变成随时可用的能力。', 'Turn expert workflows into reusable capabilities.')}</p></div>
+          <div class="extension-identity">
+            <span class="extension-symbol" aria-hidden="true">${icon(plugins ? 'puzzle' : 'sparkles')}</span>
+            <div><h1>${title}</h1><p>${plugins
+              ? text('管理 MCP 连接，在对话中选择要用的工具。', 'Manage MCP connections and choose tools for each chat.')
+              : text('查看执行步骤，选择或创建可复用的工作流程。', 'Inspect the steps, choose a workflow or create your own.')}</p></div>
+          </div>
           <div class="extension-header-actions">${plugins ? `<button class="wx-button" data-w-action="exportPlugins">${icon('download')}${text('导出配置', 'Export')}</button><button class="wx-button" data-w-action="importPlugins">${icon('upload')}${text('导入配置', 'Import')}</button><button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加插件', 'Add plugin')}</button>` : `<button class="wx-button" data-w-action="exportAllSkills">${icon('download')}${text('全部导出', 'Export All')}</button><button class="wx-button" data-w-action="importSkills">${icon('upload')}${text('导入', 'Import')}</button><button class="wx-button primary" data-w-action="newSkill">${icon('plus')}${text('新建 Skill', 'New Skill')}</button>`}</div>
         </header>
-        <div class="extension-note">${icon(plugins ? 'puzzle' : 'sparkles')}<div><strong>${plugins ? text('你的工具，由你掌控', 'Your tools, your control') : text('可复用的内置与自定义能力', 'Built-in & custom capabilities')}</strong><p>${plugins ? text('通过 MCP 连接本地或远程服务，内置办公全家桶 MCP 默认就绪。外部插件可在输入框中按需启用，不会自动安装任何软件。', 'Connect local or remote services over MCP; built-in Office Suite MCP is ready automatically. External plugins can be selected in the composer.') : text('内置办公全家桶 Skill 会在对话涉及 Word / Excel / PPT / PDF 时自动激活；扫描类 Skill 可在下方选择并用于任务执行。', 'Built-in Office Suite Skills activate automatically for Word, Excel, PPT & PDF tasks; scan Skills can be selected below for targeted workflows.')}</p></div></div>
         <div class="extension-toolbar"><div class="extension-tabs" role="group" aria-label="${text('筛选', 'Filter')}">
-          <button type="button" class="is-active" data-w-filter="all">${text('全部', 'All')}</button>
-          <button type="button" data-w-filter="${plugins ? 'enabled' : 'builtin'}">${plugins ? text('已启用', 'Enabled') : text('内置', 'Built-in')}</button>
-          <button type="button" data-w-filter="${plugins ? 'selected' : 'user'}">${plugins ? text('已选择', 'Selected') : text('自定义', 'Custom')}</button>
+          <button type="button" class="is-active" aria-pressed="true" data-w-filter="all">${text('全部', 'All')}</button>
+          <button type="button" aria-pressed="false" data-w-filter="${plugins ? 'enabled' : 'builtin'}">${plugins ? text('已启用', 'Enabled') : text('内置', 'Built-in')}</button>
+          <button type="button" aria-pressed="false" data-w-filter="${plugins ? 'selected' : 'user'}">${plugins ? text('已选择', 'Selected') : text('自定义', 'Custom')}</button>
         </div><label class="extension-search">${icon('search')}<input id="extensionSearch" type="search" placeholder="${plugins ? text('搜索插件…', 'Search plugins…') : text('搜索 Skills…', 'Search Skills…')}" aria-label="${text('搜索扩展', 'Search extensions')}"></label></div>
         <div id="extensionResults" aria-live="polite"></div>
+        <p class="extension-hint">${plugins
+          ? text('内置办公工具可直接使用。添加外部插件前，请确认服务来源可信。', 'Office tools are built in. Check that you trust a service before adding it.')
+          : text('处理 Word、Excel、PPT 或 PDF 时，会自动启用内置办公技能。', 'Office skills activate automatically for Word, Excel, PPT and PDF tasks.')}</p>
         <footer class="extension-page-footer"><span class="local-dot"></span>${text('配置保存在本机', 'Configuration stays on this device')}<span>·</span>${plugins ? 'Model Context Protocol' : text('仅用于已获授权的目标', 'For authorized targets only')}<button class="wx-text-button" data-w-action="refresh">${text('刷新', 'Refresh')}</button></footer>
       </div>`;
     renderResults();
   }
 
   const PLUGIN_PRESETS = [
-    { name: 'filesystem', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件', version: '1.0.0', permissions: ['filesystem'] },
-    { name: 'fetch', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络', version: '1.0.0', permissions: ['network'] },
-    { name: 'github', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发', version: '1.0.0', permissions: ['network', 'env'] },
-    { name: 'memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆', version: '1.0.0', permissions: ['filesystem'] },
-    { name: 'sqlite', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据', version: '1.0.0', permissions: ['filesystem'] },
-    { name: 'local-http', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP', version: '1.0.0', permissions: ['network'] },
+    { name: 'filesystem', mark: 'folder', tagEn: 'Files', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'fetch', mark: 'globe', tagEn: 'Web', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络', version: '1.0.0', permissions: ['network'] },
+    { name: 'github', mark: 'branch', tagEn: 'Code', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发', version: '1.0.0', permissions: ['network', 'env'] },
+    { name: 'memory', mark: 'layers', tagEn: 'Memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'sqlite', mark: 'database', tagEn: 'Data', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据', version: '1.0.0', permissions: ['filesystem'] },
+    { name: 'local-http', mark: 'terminal', tagEn: 'HTTP', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP', version: '1.0.0', permissions: ['network'] },
   ];
 
   function presetsSection() {
     const installed = new Set(state.plugins.map(p => p.name));
     return `<div class="plugin-presets-wrap"><div class="extension-results-label">${text('推荐插件模板', 'Recommended Plugin Templates')} <span>${PLUGIN_PRESETS.length}</span></div><div class="plugin-presets-grid">${PLUGIN_PRESETS.map(p => {
       const has = installed.has(p.name);
-      return `<article class="extension-card preset-card"><div class="extension-card-top"><span class="extension-mark">${icon(p.transport === 'http' ? 'globe' : 'terminal')}</span><span class="extension-tag">${esc(p.tag)}</span></div><h3>${esc(p.title)}</h3><p class="preset-desc">${esc(text(p.desc.zh, p.desc.en))}</p><div class="extension-card-bottom"><span class="preset-transport">${p.transport.toUpperCase()}</span><button class="wx-button ${has ? 'selected-button' : ''}" data-w-action="usePreset" data-preset="${esc(p.name)}" ${has ? 'disabled' : ''}>${has ? icon('check') + text('已添加', 'Added') : icon('plus') + text('一键配置', 'Configure')}</button></div></article>`;
+      return `<article class="extension-card preset-card" data-mark="${p.mark}"><div class="extension-card-top"><span class="extension-mark">${icon(p.mark)}</span><span class="extension-tag">${esc(text(p.tag, p.tagEn))}</span></div><h3>${esc(p.title)}</h3><p class="preset-desc">${esc(text(p.desc.zh, p.desc.en))}</p><div class="extension-card-bottom"><span class="preset-transport">${p.transport.toUpperCase()}</span><button class="wx-button ${has ? 'selected-button' : ''}" data-w-action="usePreset" data-preset="${esc(p.name)}" ${has ? 'disabled' : ''}>${has ? icon('check') + text('已添加', 'Added') : icon('plus') + text('一键配置', 'Configure')}</button></div></article>`;
     }).join('')}</div></div>`;
   }
 
@@ -246,10 +258,24 @@
     });
     if (!entries.length) {
       const empty = !(plugins ? state.plugins : state.skills).length;
-      results.innerHTML = `<div class="extension-empty">${icon(plugins ? 'puzzle' : 'search')}<h2>${empty ? text('连接你的第一个插件', 'Connect your first plugin') : text('没有找到匹配结果', 'No matching results')}</h2><p>${empty ? text('支持 HTTP 和本地 stdio。从下方模板一键配置，或手动添加信任的 MCP 服务器。', 'Supports HTTP and local stdio. Pick a template below or add a trusted MCP server.') : text('试试其他关键词，或切换筛选条件。', 'Try another search or change your filters.')}</p>${empty ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加 MCP 插件', 'Add MCP plugin')}</button>` : ''}</div>${plugins ? presetsSection() : ''}`;
+      const title = !empty ? text('没有匹配结果', 'No matching results')
+        : plugins ? text('还没有插件', 'No plugins yet') : text('还没有技能', 'No skills yet');
+      const detail = !empty ? text('更换关键词或清除筛选条件。', 'Change the search or clear your filters.')
+        : plugins ? text('从下方模板开始，或添加信任的 MCP 服务。', 'Choose a template or add a trusted MCP server.')
+          : text('导入已有技能，或创建可重复使用的工作流程。', 'Import a skill or create a reusable workflow.');
+      const message = window.CCodeUI.emptyState(empty ? (plugins ? 'puzzle' : 'sparkles') : 'search', title, detail);
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'wx-button';
+      action.dataset.wAction = !empty ? 'clearFilters' : plugins ? 'addPlugin' : 'newSkill';
+      action.textContent = !empty ? text('清除筛选', 'Clear filters')
+        : plugins ? text('添加插件', 'Add plugin') : text('新建技能', 'Create skill');
+      message.append(action);
+      results.replaceChildren(message);
+      if (plugins && empty) results.insertAdjacentHTML('beforeend', presetsSection());
       return;
     }
-    results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
+    results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid${plugins ? ' plugin-list' : ''}">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
   }
 
   function pluginCard(server) {
@@ -314,9 +340,11 @@
     const busy = state.busy.has(`skill:${skill.id}`);
     const cat = skillCategoryLabel(skill);
     const ver = String(skill.version || '1.0.0');
-    const mark = skill.icon && !/^[\w-]+$/.test(String(skill.icon))
+    const builtInMarks = {office:'file', recon:'search', audit:'tasks', report:'chart',
+      api:'code', pdf:'file', fast:'activity', thorough:'layers', ctf:'terminal'};
+    const mark = custom && skill.icon && !/^[\w-]+$/.test(String(skill.icon))
       ? `<span class="extension-mark-emoji" aria-hidden="true">${esc(skill.icon)}</span>`
-      : icon('sparkles');
+      : icon(builtInMarks[skill.category] || 'sparkles');
     return `<article class="extension-card skill-card ${active ? 'is-selected' : ''} ${enabled ? '' : 'is-disabled'}" data-skill-card="${esc(skill.id)}">
       <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span><span class="plugin-version-badge">v${esc(ver)}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}<button class="extension-switch ${enabled ? 'is-on' : ''}" role="switch" aria-checked="${enabled}" aria-label="${text('启用 Skill', 'Enable Skill')} ${esc(skill.name)}" data-w-action="toggleSkill" data-id="${esc(skill.id)}" ${busy ? 'disabled' : ''}><span></span></button></div>
       <h2>${esc(skill.name)}</h2><p class="skill-description" title="${esc(skill.description || '')}">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
@@ -823,9 +851,12 @@
       }
     });
     new MutationObserver(updateTitle).observe($('threadList'), {childList: true});
-    document.querySelectorAll('#langSwitch [data-lang], [data-more-lang]').forEach(button => button.addEventListener('click', () => {
-      fillLabels(); if (state.view !== 'chat') renderPage(); updateSelection(); updateTitle();
-    }));
+    document.addEventListener('ccode:language', () => {
+      fillLabels();
+      if (state.view === 'plugins' || state.view === 'skills') renderPage();
+      updateSelection();
+      updateTitle();
+    });
     fillLabels();
     state.skills = SKILLS_LIST || [];
     if (state.skills.length) updateSelection();
@@ -864,7 +895,10 @@
     const filter = event.target.closest('[data-w-filter]');
     if (filter) {
       state.filter = filter.dataset.wFilter;
-      document.querySelectorAll('[data-w-filter]').forEach(button => button.classList.toggle('is-active', button === filter));
+      document.querySelectorAll('[data-w-filter]').forEach(button => {
+        button.classList.toggle('is-active', button === filter);
+        button.setAttribute('aria-pressed', String(button === filter));
+      });
       renderResults(); return;
     }
     const button = event.target.closest('[data-w-action]');
@@ -873,6 +907,14 @@
     try {
       switch (action) {
         case 'closeDialog': closeDialog(); break;
+        case 'clearFilters': {
+          state.query = '';
+          const search = $('extensionSearch');
+          search.value = '';
+          $('extensionView').querySelector('[data-w-filter="all"]').click();
+          search.focus();
+          break;
+        }
         case 'refresh': await refresh(); break;
         case 'addPlugin': pluginEditor(); break;
         case 'usePreset': {
