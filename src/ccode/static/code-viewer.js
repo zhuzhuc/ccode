@@ -7,19 +7,117 @@
   const REVIEW_CACHE_TTL_MS = 4000;
 
   const openTabs = [];
-  // Drafts stay in memory only. Do not retain clean file bodies for inactive projects.
+  const DRAFT_STORAGE_KEY = 'ccode.editorDrafts.v1';
+  const DRAFT_MAX_CHARS = 1500000;
+  // Drafts persist safely per (conversationId, projectRoot) scope in localStorage with quota fallback.
   const draftGroups = new Map();
+  const savedOpenTabPaths = new Map();
   const scopeKey = () => JSON.stringify([typeof conversationId === 'string' ? conversationId : '',
     window.ccodeFolderPath?.() || '']);
+  const serializeDraftTab = tab => ({
+    path: String(tab.path || ''),
+    name: String(tab.name || String(tab.path || '').split(/[\\/]/).pop() || ''),
+    kind: tab.kind || 'text',
+    content: String(tab.content ?? ''),
+    draftContent: String(tab.draftContent ?? tab.content ?? ''),
+    revision: tab.revision ?? null,
+    dirty: true,
+    updatedAt: Number(tab.updatedAt || Date.now()),
+  });
+  function readPersistedDraftStore() {
+    if (typeof localStorage === 'undefined') return {};
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  }
+  function writePersistedDraftStore(store) {
+    if (typeof localStorage === 'undefined') return false;
+    const keysByAge = () => Object.keys(store).sort((a, b) => Number(store[a]?.updatedAt || 0) - Number(store[b]?.updatedAt || 0));
+    try {
+      let json = JSON.stringify(store);
+      while (json.length > DRAFT_MAX_CHARS) {
+        const oldest = keysByAge()[0];
+        if (!oldest) break;
+        delete store[oldest];
+        json = JSON.stringify(store);
+      }
+      localStorage.setItem(DRAFT_STORAGE_KEY, json);
+      return true;
+    } catch {
+      try {
+        for (const k of keysByAge()) {
+          delete store[k];
+          try {
+            localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(store));
+            return true;
+          } catch {}
+        }
+      } catch {}
+      return false;
+    }
+  }
+  function persistScopeDrafts(scope, tabsList, activePath) {
+    if (!scope || typeof localStorage === 'undefined') return;
+    const store = readPersistedDraftStore();
+    const dirtyDrafts = (tabsList || []).filter(t => t && (t.dirty || t.saving) && !t.virtual && t.path).map(serializeDraftTab);
+    const openPaths = (tabsList || []).filter(t => t && !t.virtual && t.path).map(t => String(t.path)).slice(0, 24);
+    if (!dirtyDrafts.length && !openPaths.length) {
+      delete store[scope];
+    } else {
+      store[scope] = {
+        drafts: dirtyDrafts,
+        openTabPaths: openPaths,
+        activeTabPath: activePath || null,
+        updatedAt: Date.now(),
+      };
+    }
+    writePersistedDraftStore(store);
+  }
+  function hydratePersistedDrafts() {
+    const store = readPersistedDraftStore();
+    for (const [k, rec] of Object.entries(store)) {
+      if (!rec || typeof rec !== 'object') continue;
+      const drafts = Array.isArray(rec.drafts) ? rec.drafts.filter(d => d && d.path && d.dirty) : [];
+      if (drafts.length) {
+        draftGroups.set(k, { pending: drafts.map(d => ({ ...d, _lines: null })), activeTabPath: rec.activeTabPath || drafts[0].path });
+      }
+      if (Array.isArray(rec.openTabPaths) && rec.openTabPaths.length) {
+        savedOpenTabPaths.set(k, { openTabPaths: rec.openTabPaths.slice(0, 24), activeTabPath: rec.activeTabPath || null });
+      }
+    }
+  }
+  hydratePersistedDrafts();
+  function hasAnyDirtyDraft() {
+    if (openTabs.some(t => t && t.dirty)) return true;
+    for (const grp of draftGroups.values()) {
+      if (grp?.pending?.some(t => t && t.dirty)) return true;
+    }
+    return false;
+  }
   let tabScope = null;
   let openSequence = 0;
   function switchTabScope() {
     const next = scopeKey();
-    if (tabScope === null) tabScope = next;
+    if (tabScope === null) {
+      tabScope = next;
+      const initial = draftGroups.get(next);
+      if (initial?.pending?.length && !openTabs.length) {
+        draftGroups.delete(next);
+        openTabs.splice(0, openTabs.length, ...initial.pending);
+        activeTabPath = openTabs.find(tab => tab.path === initial.activeTabPath)?.path || openTabs.at(-1)?.path || null;
+        editMode = !!activeTabPath;
+      }
+      return;
+    }
     if (tabScope === next) return;
     ++openSequence;
     const pending = openTabs.filter(tab => tab.dirty || tab.saving);
     if (pending.length) draftGroups.set(tabScope, {pending, activeTabPath});
+    else draftGroups.delete(tabScope);
+    persistScopeDrafts(tabScope, openTabs, activeTabPath);
     const saved = draftGroups.get(next);
     draftGroups.delete(next);
     tabScope = next;
@@ -38,6 +136,10 @@
   let diffMode = false;
   let splitDiff = false;
   let editMode = false;
+  let mdSplitPreview = false;
+  let sidebarMode = 'files'; // files | search | git
+  let historyOpen = false;
+  let gitDiffActive = false;
   let fileBrowserOpen = (() => {
     try {
       const saved = localStorage.getItem('ccode.cv.tree_open');
@@ -53,6 +155,7 @@
   let pendingReviewCache = null;
   let reviewListCache = { key: '', at: 0, tasks: null, inflight: null };
   const treeCache = new Map();
+  const treeMeta = new Map();
   const expandedDirs = new Set();
   let treeRoot = '';
   let treeRootName = '';
@@ -60,6 +163,46 @@
   let treeFilterResults = null;
   let treeFilterTimer = 0;
   let treeFilterSeq = 0;
+  let treeScrolledDown = false;
+  let draftPersistTimer = 0;
+  let projectStateTimer = 0;
+  let mdSplitTimer = 0;
+  let gitScmCtrl = null;
+  const restoredProjects = new Set();
+
+  function persistCurrentScopeNow() {
+    const sc = tabScope || scopeKey();
+    if (sc) persistScopeDrafts(sc, openTabs, activeTabPath);
+  }
+  function schedulePersistDrafts() {
+    clearTimeout(draftPersistTimer);
+    draftPersistTimer = setTimeout(persistCurrentScopeNow, 180);
+  }
+  function schedulePersistProjectState() {
+    const root = treeRoot || window.ccodeFolderPath?.() || '';
+    if (!root || treeLocation) return;
+    clearTimeout(projectStateTimer);
+    projectStateTimer = setTimeout(() => {
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+      const tabsToSave = openTabs.filter(t => t && !t.virtual && t.path).map(t => normalizeTreeRelPath(t.path, root) || t.path).slice(0, 24);
+      const dirsToSave = [...expandedDirs].slice(0, 120);
+      fetch('/api/projects/recent/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_id: cid, root, open_tabs: tabsToSave, expanded_dirs: dirsToSave }),
+      }).catch(() => {});
+    }, 450);
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', ev => {
+      persistCurrentScopeNow();
+      if (hasAnyDirtyDraft()) {
+        ev.preventDefault();
+        ev.returnValue = '';
+      }
+    });
+  }
 
   let treeLocation = '', treeVersion = 0, treeConversation;
   function changeTreeSource(location) {
@@ -72,11 +215,15 @@
     treeFilterSeq++;
     expandedDirs.clear();
     treeCache.clear();
+    treeMeta.clear();
+    treeScrolledDown = false;
     const search = document.getElementById('cvtSearchInput');
     if (search) search.value = '';
     document.getElementById('cvtTree')?.replaceChildren();
     const back = document.getElementById('cvtBackProject');
     if (back) back.hidden = !location;
+    const backRoot = document.getElementById('cvtBackRootBtn');
+    if (backRoot) backRoot.hidden = true;
   }
 
   window.ccodeResetChatTree = () => {
@@ -91,7 +238,11 @@
     if (treeLocation) return;
     changeTreeSource('');
     const pane = document.getElementById('codeViewerPane');
-    if (pane && !pane.hidden && fileBrowserOpen) pane._loadFileBrowser?.();
+    if (pane && !pane.hidden) {
+      if (fileBrowserOpen) pane._loadFileBrowser?.();
+      if (sidebarMode === 'git') gitScmCtrl?.refresh();
+    }
+    restoreProjectWorkspaceState();
   };
 
   window.ccodeRevealChatEntry = async (location, name) => {
@@ -246,20 +397,47 @@
       '<div class="cv-resizer-x" id="cvResizerX" title="拖动调整宽度"></div>' +
       '<div class="cv-workbench">' +
         '<aside class="cv-tree-pane" id="cvFileDrawer" aria-label="' + (zh ? '项目文件树' : 'Project file explorer') + '"' + (fileBrowserOpen ? '' : ' hidden') + '>' +
-          '<div class="cvt-head">' +
-            '<span class="cvt-root-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>' +
-            '<span class="cvt-root-name" id="cvtRootName">' + (zh ? '项目文件' : 'EXPLORER') + '</span>' +
-            '<div class="cvt-actions">' +
-              '<button type="button" class="cvt-act" id="cvtRevealBtn" title="' + (zh ? '定位当前打开的文件' : 'Reveal active file') + '" aria-label="定位当前文件"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>' +
-              '<button type="button" class="cvt-act" id="cvtCollapseBtn" title="' + (zh ? '全部折叠' : 'Collapse all folders') + '" aria-label="全部折叠"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>' +
-              '<button type="button" class="cvt-act" id="cvtRefreshBtn" title="' + (zh ? '刷新文件树' : 'Refresh tree') + '" aria-label="刷新文件树"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+          '<div class="cvt-mode-tabs" role="tablist" aria-label="' + (zh ? '工作区视图' : 'Workspace views') + '">' +
+            '<button type="button" class="cvt-mode-tab is-on" id="cvtTabFiles" role="tab" aria-selected="true" data-cvt-mode="files">' + (zh ? '文件' : 'Files') + '</button>' +
+            '<button type="button" class="cvt-mode-tab" id="cvtTabSearch" role="tab" aria-selected="false" data-cvt-mode="search">' + (zh ? '全文搜索' : 'Search') + '</button>' +
+            '<button type="button" class="cvt-mode-tab" id="cvtTabGit" role="tab" aria-selected="false" data-cvt-mode="git">Git</button>' +
+          '</div>' +
+          '<div class="cvt-panel" id="cvtFilesPanel">' +
+            '<div class="cvt-head">' +
+              '<button type="button" class="cvt-root-btn" id="cvtRootBtn" title="' + (zh ? '返回项目根目录' : 'Return to project root') + '">' +
+                '<span class="cvt-root-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>' +
+                '<span class="cvt-root-name" id="cvtRootName">' + (zh ? '项目文件' : 'EXPLORER') + '</span>' +
+              '</button>' +
+              '<div class="cvt-actions">' +
+                '<button type="button" class="cvt-act" id="cvtRevealBtn" title="' + (zh ? '定位当前打开的文件' : 'Reveal active file') + '" aria-label="定位当前文件"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></button>' +
+                '<button type="button" class="cvt-act" id="cvtCollapseBtn" title="' + (zh ? '全部折叠' : 'Collapse all folders') + '" aria-label="全部折叠"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>' +
+                '<button type="button" class="cvt-act" id="cvtRefreshBtn" title="' + (zh ? '刷新文件树' : 'Refresh tree') + '" aria-label="刷新文件树"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>' +
+              '</div>' +
             '</div>' +
+            '<button type="button" class="cvt-back-root" id="cvtBackRootBtn" hidden>' + (zh ? '↖ 返回项目根目录' : '↖ Return to Project Root') + '</button>' +
+            '<div class="cvt-search-wrap">' +
+              '<svg class="cvt-search-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+              '<input type="search" class="cvt-search" id="cvtSearchInput" placeholder="' + (zh ? '筛选文件名…' : 'Filter filenames…') + '" autocomplete="off" spellcheck="false" aria-label="筛选项目文件" />' +
+            '</div>' +
+            '<div class="cvt-tree" id="cvtTree" role="tree"></div>' +
           '</div>' +
-          '<div class="cvt-search-wrap">' +
-            '<svg class="cvt-search-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
-            '<input type="search" class="cvt-search" id="cvtSearchInput" placeholder="' + (zh ? '筛选文件…' : 'Filter files…') + '" autocomplete="off" spellcheck="false" aria-label="筛选项目文件" />' +
+          '<div class="cvt-panel cvt-fullsearch" id="cvtFullSearchPanel" hidden>' +
+            '<div class="cvt-ft-form">' +
+              '<div class="cvt-ft-row">' +
+                '<input type="search" class="cvt-search" id="cvtFtQuery" placeholder="' + (zh ? '全文搜索代码与文档…' : 'Search across files…') + '" autocomplete="off" spellcheck="false" aria-label="全文搜索" />' +
+                '<button type="button" class="cvt-ft-flag" id="cvtFtCase" title="' + (zh ? '区分大小写' : 'Match case') + '" aria-pressed="false">Aa</button>' +
+                '<button type="button" class="cvt-ft-flag" id="cvtFtRegex" title="' + (zh ? '正则表达式' : 'Use regex') + '" aria-pressed="false">.*</button>' +
+              '</div>' +
+              '<div class="cvt-ft-row">' +
+                '<input type="text" class="cvt-ft-glob" id="cvtFtGlob" placeholder="' + (zh ? '文件筛选如 *.py, *.js' : 'Files glob e.g. *.py, *.js') + '" autocomplete="off" spellcheck="false" aria-label="Glob 过滤" />' +
+                '<button type="button" class="cvt-ft-go" id="cvtFtGo">' + (zh ? '搜索' : 'Go') + '</button>' +
+              '</div>' +
+              '<label class="cvt-ft-scope"><input type="checkbox" id="cvtFtAllProjects" /><span>' + (zh ? '跨项目搜索（全部最近项目）' : 'All recent projects') + '</span></label>' +
+            '</div>' +
+            '<div class="cvt-ft-status" id="cvtFtStatus"></div>' +
+            '<div class="cvt-ft-results" id="cvtFtResults"></div>' +
           '</div>' +
-          '<div class="cvt-tree" id="cvtTree" role="tree"></div>' +
+          '<div class="cvt-panel cvt-git-panel" id="cvtGitPanel" hidden></div>' +
           '<div class="cvt-resizer-x" id="cvtResizerX" title="拖动调整文件树宽度"></div>' +
         '</aside>' +
         '<div class="cv-editor-col">' +
@@ -295,6 +473,8 @@
                 '<button type="button" class="cv-md-seg-btn" id="cvMdPreviewBtn" title="' + (zh ? '渲染预览 Markdown 文档' : 'Rendered Markdown preview') + '">' + (zh ? '预览' : 'Preview') + '</button>' +
                 '<button type="button" class="cv-md-seg-btn" id="cvMdSourceBtn" title="' + (zh ? '查看 Markdown 源码与行号' : 'Raw Markdown source') + '">' + (zh ? '源码' : 'Source') + '</button>' +
               '</div>' +
+              '<button type="button" class="cv-pill-btn" id="cvMdSplitBtn" hidden title="' + (zh ? '分栏实时预览 Markdown' : 'Live split Markdown preview') + '">' + (zh ? '分栏预览' : 'Split Preview') + '</button>' +
+              '<button type="button" class="cv-pill-btn" id="cvHistoryBtn" hidden title="' + (zh ? '查看文件历史版本与一键回滚' : 'File version history & rollback') + '">' + (zh ? '历史版本' : 'History') + '</button>' +
               '<button type="button" class="cv-pill-btn" id="cvEditBtn" title="' + (zh ? '编辑文件 (或双击代码行)' : 'Edit file (or double-click code)') + '" aria-label="编辑文件">' + (zh ? '编辑' : 'Edit') + '</button>' +
               '<button type="button" class="cv-pill-btn is-save" id="cvSaveBtn" hidden title="' + (zh ? '保存' : 'Save') + ' (' + modKey + 'S)" aria-label="保存">' + (zh ? '保存' : 'Save') + '</button>' +
               '<button type="button" class="cv-pill-btn is-discard" id="cvDiscardBtn" hidden title="' + (zh ? '放弃未保存的修改' : 'Discard unsaved changes') + '" aria-label="放弃修改">' + (zh ? '放弃' : 'Discard') + '</button>' +
@@ -303,14 +483,19 @@
               '<button type="button" class="cv-btn" id="cvWrapBtn" title="自动换行" aria-label="自动换行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg></button>' +
             '</div>' +
           '</div>' +
+          '<div class="cv-conflict-bar" id="cvConflictBar" role="alert" hidden></div>' +
+          '<div class="cv-history-drawer" id="cvHistoryDrawer" hidden></div>' +
           '<div class="cv-code-scroll" id="cvCodeScroll">' +
             '<div class="cv-lines" id="cvLines"></div>' +
             '<div class="cv-edit-stage" id="cvEditStage" hidden>' +
-              '<div class="cv-edit-gutter" id="cvEditGutter" aria-hidden="true"></div>' +
-              '<div class="cv-edit-wrap" id="cvEditWrap">' +
-                '<pre class="cv-edit-hl" id="cvEditHl" aria-hidden="true"><code id="cvEditHlCode"></code></pre>' +
-                '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+              '<div class="cv-edit-pane" id="cvEditPane">' +
+                '<div class="cv-edit-gutter" id="cvEditGutter" aria-hidden="true"></div>' +
+                '<div class="cv-edit-wrap" id="cvEditWrap">' +
+                  '<pre class="cv-edit-hl" id="cvEditHl" aria-hidden="true"><code id="cvEditHlCode"></code></pre>' +
+                  '<textarea class="cv-editor" id="cvEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>' +
+                '</div>' +
               '</div>' +
+              '<div class="cv-edit-preview" id="cvEditPreview" hidden></div>' +
             '</div>' +
           '</div>' +
           '<div class="cv-statusbar" id="cvStatusBar">' +
@@ -491,12 +676,41 @@
       if (typeof toast === 'function') toast((lang === 'zh' ? '已引用 @' : 'Mentioned @') + relPath, 'ok');
     }
 
-    async function fetchTreeDir(subpath = '', { force = false } = {}) {
+    function updateReturnRootVisibility() {
+      const btn = pane.querySelector('#cvtBackRootBtn');
+      if (!btn) return;
+      const shouldShow = !!treeLocation || expandedDirs.size > 0 || !!treeFilterQuery || treeScrolledDown;
+      btn.hidden = !shouldShow;
+    }
+
+    function returnToProjectRoot() {
+      const hadExternal = !!treeLocation;
+      if (hadExternal) {
+        changeTreeSource('');
+      }
+      expandedDirs.clear();
+      treeFilterQuery = '';
+      treeFilterResults = null;
+      treeScrolledDown = false;
+      const si = pane.querySelector('#cvtSearchInput');
+      if (si) si.value = '';
+      const hostTree = pane.querySelector('#cvtTree');
+      if (hostTree) hostTree.scrollTop = 0;
+      if (hadExternal || !treeCache.has('')) {
+        loadFileBrowser({ force: hadExternal });
+      } else {
+        renderTreeView();
+      }
+      updateReturnRootVisibility();
+      schedulePersistProjectState();
+    }
+
+    async function fetchTreeDir(subpath = '', { force = false, offset = 0, limit = 300, append = false } = {}) {
       const version = treeVersion;
       const key = String(subpath || '');
-      if (!force && treeCache.has(key)) return treeCache.get(key);
+      if (!force && !append && offset === 0 && treeCache.has(key)) return treeCache.get(key);
       const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
-      const q = new URLSearchParams({ conversation_id: cid });
+      const q = new URLSearchParams({ conversation_id: cid, offset: String(offset), limit: String(limit) });
       if (treeLocation) q.set('location', treeLocation);
       if (key) q.set('subpath', key);
       const r = await fetch('/api/project/tree?' + q.toString());
@@ -510,8 +724,15 @@
         if (rn) { rn.textContent = treeRootName; rn.title = treeRoot; }
       }
       const entries = Array.isArray(data.entries) ? data.entries : [];
-      treeCache.set(key, entries);
-      return entries;
+      const merged = append && treeCache.has(key) ? [...treeCache.get(key), ...entries] : entries;
+      treeCache.set(key, merged);
+      treeMeta.set(key, {
+        total: Number(data.total ?? merged.length),
+        offset: Number(data.offset ?? offset),
+        limit: Number(data.limit ?? limit),
+        truncated: Boolean(data.truncated),
+      });
+      return merged;
     }
 
     function renderTreeView() {
@@ -519,6 +740,7 @@
       if (!hostTree) return;
       const activeRel = normalizeTreeRelPath(activeTabPath, treeRoot);
       const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      updateReturnRootVisibility();
 
       if (treeFilterQuery) {
         const list = Array.isArray(treeFilterResults) ? treeFilterResults : [];
@@ -563,7 +785,27 @@
       }
 
       const frag = document.createDocumentFragment();
-      const renderLevel = (entries, depth) => {
+      const appendLoadMore = (dirKey, depth) => {
+        const meta = treeMeta.get(dirKey);
+        const curList = treeCache.get(dirKey) || [];
+        if (!meta?.truncated || curList.length >= meta.total) return;
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'cvt-load-more';
+        moreBtn.style.setProperty('--depth', String(depth));
+        moreBtn.textContent = zhLoc
+          ? `加载更多 (${curList.length} / ${meta.total})…`
+          : `Load more (${curList.length} / ${meta.total})…`;
+        moreBtn.addEventListener('click', async () => {
+          moreBtn.disabled = true;
+          try {
+            await fetchTreeDir(dirKey, { offset: curList.length, limit: meta.limit || 300, append: true });
+            renderTreeView();
+          } catch { moreBtn.disabled = false; }
+        });
+        frag.appendChild(moreBtn);
+      };
+      const renderLevel = (entries, depth, dirKey) => {
         for (const entry of entries) {
           const isDir = entry.kind === 'dir';
           const isOpen = isDir && expandedDirs.has(entry.path);
@@ -585,6 +827,7 @@
               if (expandedDirs.has(entry.path)) {
                 expandedDirs.delete(entry.path);
                 renderTreeView();
+                schedulePersistProjectState();
                 return;
               }
               expandedDirs.add(entry.path);
@@ -594,12 +837,13 @@
                 row.classList.remove('is-loading');
               }
               renderTreeView();
+              schedulePersistProjectState();
             });
             frag.appendChild(row);
             if (isOpen) {
               const children = treeCache.get(entry.path);
               if (Array.isArray(children) && children.length) {
-                renderLevel(children, depth + 1);
+                renderLevel(children, depth + 1, entry.path);
               }
             }
           } else {
@@ -620,14 +864,15 @@
             frag.appendChild(row);
           }
         }
+        appendLoadMore(dirKey, depth);
       };
-      renderLevel(rootEntries, 0);
+      renderLevel(rootEntries, 0, '');
       hostTree.replaceChildren(frag);
     }
 
     async function loadFileBrowser({ force = false } = {}) {
       try {
-        if (force) treeCache.clear();
+        if (force) { treeCache.clear(); treeMeta.clear(); }
         await fetchTreeDir('', { force });
         // Re-fetch any currently expanded folders when force-refreshing
         if (force && expandedDirs.size) {
@@ -670,11 +915,181 @@
     back.type = 'button';
     back.hidden = true;
     back.textContent = zh ? '← 返回项目' : '← Project';
-    back.onclick = () => { changeTreeSource(''); loadFileBrowser(); };
+    back.onclick = returnToProjectRoot;
     pane.querySelector('.cvt-head').after(back);
     pane._loadFileBrowser = loadFileBrowser;
     pane._revealActiveInTree = revealActiveInTree;
     pane._renderTreeView = renderTreeView;
+    pane._returnToProjectRoot = returnToProjectRoot;
+
+    // Sidebar mode switcher: Files | Full-Text Search | Git
+    function setSidebarMode(nextMode) {
+      sidebarMode = ['files', 'search', 'git'].includes(nextMode) ? nextMode : 'files';
+      pane.querySelectorAll('.cvt-mode-tab').forEach(btn => {
+        const on = btn.dataset.cvtMode === sidebarMode;
+        btn.classList.toggle('is-on', on);
+        btn.setAttribute('aria-selected', String(on));
+      });
+      const filesP = pane.querySelector('#cvtFilesPanel');
+      const searchP = pane.querySelector('#cvtFullSearchPanel');
+      const gitP = pane.querySelector('#cvtGitPanel');
+      if (filesP) filesP.hidden = sidebarMode !== 'files';
+      if (searchP) searchP.hidden = sidebarMode !== 'search';
+      if (gitP) gitP.hidden = sidebarMode !== 'git';
+      if (sidebarMode === 'search') {
+        requestAnimationFrame(() => pane.querySelector('#cvtFtQuery')?.focus());
+      } else if (sidebarMode === 'git') {
+        if (!gitScmCtrl && gitP && globalThis.CcodeGitScm?.createPanel) {
+          gitScmCtrl = globalThis.CcodeGitScm.createPanel(gitP, {
+            getConversationId: () => (typeof conversationId === 'string' && conversationId ? conversationId : 'default'),
+            showDiff: (diffData, opts) => {
+              gitDiffActive = true;
+              editMode = false;
+              historyOpen = false;
+              const hd = pane.querySelector('#cvHistoryDrawer');
+              if (hd) hd.hidden = true;
+              const cb = pane.querySelector('#cvConflictBar');
+              if (cb) cb.hidden = true;
+              const es = pane.querySelector('#cvEditStage');
+              if (es) es.hidden = true;
+              const ll = pane.querySelector('#cvLines');
+              if (ll) {
+                ll.hidden = false;
+                globalThis.CcodeGitScm.renderHunkDiff(ll, diffData, opts);
+              }
+            },
+            openFile: relPath => { gitDiffActive = false; openFile(relPath); },
+          });
+        }
+        gitScmCtrl?.refresh();
+      } else {
+        gitDiffActive = false;
+        if (!treeCache.has('')) loadFileBrowser();
+      }
+    }
+    pane._setSidebarMode = setSidebarMode;
+    pane.querySelectorAll('.cvt-mode-tab').forEach(btn => {
+      btn.addEventListener('click', () => setSidebarMode(btn.dataset.cvtMode));
+    });
+
+    // Full-Text Search controller (Active Project + All Recent Projects)
+    let ftRegex = false;
+    let ftCase = false;
+    let ftSeq = 0;
+    const ftQueryEl = pane.querySelector('#cvtFtQuery');
+    const ftGlobEl = pane.querySelector('#cvtFtGlob');
+    const ftAllEl = pane.querySelector('#cvtFtAllProjects');
+    const ftRegexBtn = pane.querySelector('#cvtFtRegex');
+    const ftCaseBtn = pane.querySelector('#cvtFtCase');
+    const ftStatusEl = pane.querySelector('#cvtFtStatus');
+    const ftResultsEl = pane.querySelector('#cvtFtResults');
+
+    async function runFullTextSearch() {
+      const q = String(ftQueryEl?.value || '').trim();
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      if (!q) {
+        if (ftStatusEl) ftStatusEl.textContent = '';
+        if (ftResultsEl) ftResultsEl.replaceChildren();
+        return;
+      }
+      const seq = ++ftSeq;
+      const allProjects = Boolean(ftAllEl?.checked);
+      const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
+      const params = new URLSearchParams({
+        q,
+        conversation_id: cid,
+        regex: String(ftRegex),
+        case_sensitive: String(ftCase),
+        glob: String(ftGlobEl?.value || '').trim(),
+        max_results: '200',
+      });
+      if (ftStatusEl) ftStatusEl.textContent = zhLoc ? '正在全文搜索…' : 'Searching…';
+      try {
+        const endpoint = allProjects ? '/api/projects/search?' : '/api/project/search?';
+        const res = await fetch(endpoint + params.toString());
+        const data = await res.json().catch(() => ({}));
+        if (seq !== ftSeq) return;
+        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        const total = Number(data.total_matches || 0);
+        const trunc = data.truncated ? (zhLoc ? '（已截断）' : ' (truncated)') : '';
+        if (ftStatusEl) {
+          ftStatusEl.textContent = allProjects
+            ? (zhLoc ? `${data.projects_searched || 0} 个项目 · ${total} 处匹配${trunc}` : `${data.projects_searched || 0} projects · ${total} hits${trunc}`)
+            : (zhLoc ? `${data.files_scanned || 0} 个文件 · ${total} 处匹配${trunc}` : `${data.files_scanned || 0} files · ${total} hits${trunc}`);
+        }
+        const frag = document.createDocumentFragment();
+        const renderFileGroup = (fileObj, projLabel) => {
+          const grp = document.createElement('div');
+          grp.className = 'cvt-ft-group';
+          const hdr = document.createElement('div');
+          hdr.className = 'cvt-ft-file';
+          hdr.title = fileObj.full_path || fileObj.path;
+          hdr.innerHTML =
+            (projLabel ? `<span class="cvt-ft-proj">${escHtml(projLabel)}</span>` : '') +
+            `<span class="cvt-ft-path">${escHtml(fileObj.path)}</span>` +
+            `<span class="cvt-ft-cnt">${fileObj.count || (fileObj.matches?.length || 0)}</span>`;
+          grp.appendChild(hdr);
+          for (const hit of (fileObj.matches || [])) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cvt-ft-hit';
+            const txt = String(hit.text || '');
+            const ms = Math.max(0, Number(hit.match_start || 0));
+            const me = Math.max(ms, Math.min(txt.length, Number(hit.match_end || ms)));
+            const snippetHtml = escHtml(txt.slice(0, ms)) + '<mark>' + escHtml(txt.slice(ms, me)) + '</mark>' + escHtml(txt.slice(me));
+            btn.innerHTML = `<span class="cvt-ft-ln">${hit.line}</span><span class="cvt-ft-txt">${snippetHtml}</span>`;
+            btn.addEventListener('click', () => {
+              gitDiffActive = false;
+              openFile(hit.full_path || hit.path, { startLine: hit.line });
+            });
+            grp.appendChild(btn);
+          }
+          frag.appendChild(grp);
+        };
+        if (allProjects && Array.isArray(data.projects)) {
+          for (const proj of data.projects) {
+            for (const f of (proj.files || [])) renderFileGroup(f, proj.root_name || proj.root);
+          }
+        } else if (Array.isArray(data.files)) {
+          for (const f of data.files) renderFileGroup(f, '');
+        }
+        if (!frag.childNodes.length) {
+          ftResultsEl.innerHTML = `<div class="cvt-empty">${zhLoc ? '未找到匹配内容' : 'No matches found'}</div>`;
+        } else {
+          ftResultsEl.replaceChildren(frag);
+        }
+      } catch (err) {
+        if (seq !== ftSeq) return;
+        if (ftStatusEl) ftStatusEl.textContent = err?.message || 'Search failed';
+        if (ftResultsEl) ftResultsEl.replaceChildren();
+      }
+    }
+    ftCaseBtn?.addEventListener('click', () => {
+      ftCase = !ftCase;
+      ftCaseBtn.classList.toggle('is-on', ftCase);
+      ftCaseBtn.setAttribute('aria-pressed', String(ftCase));
+      if (ftQueryEl?.value.trim()) runFullTextSearch();
+    });
+    ftRegexBtn?.addEventListener('click', () => {
+      ftRegex = !ftRegex;
+      ftRegexBtn.classList.toggle('is-on', ftRegex);
+      ftRegexBtn.setAttribute('aria-pressed', String(ftRegex));
+      if (ftQueryEl?.value.trim()) runFullTextSearch();
+    });
+    ftAllEl?.addEventListener('change', () => { if (ftQueryEl?.value.trim()) runFullTextSearch(); });
+    pane.querySelector('#cvtFtGo')?.addEventListener('click', runFullTextSearch);
+    ftQueryEl?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); runFullTextSearch(); } });
+    ftGlobEl?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); runFullTextSearch(); } });
+
+    pane.querySelector('#cvtRootBtn')?.addEventListener('click', returnToProjectRoot);
+    pane.querySelector('#cvtBackRootBtn')?.addEventListener('click', returnToProjectRoot);
+    pane.querySelector('#cvtTree')?.addEventListener('scroll', ev => {
+      const nextScrolled = ev.target.scrollTop > 40;
+      if (nextScrolled !== treeScrolledDown) {
+        treeScrolledDown = nextScrolled;
+        updateReturnRootVisibility();
+      }
+    }, { passive: true });
 
     // Resizer for the File Tree width
     const treeResizer = pane.querySelector('#cvtResizerX');
@@ -701,6 +1116,7 @@
     pane.querySelector('#cvtCollapseBtn')?.addEventListener('click', () => {
       expandedDirs.clear();
       renderTreeView();
+      schedulePersistProjectState();
     });
     pane.querySelector('#cvtRefreshBtn')?.addEventListener('click', () => loadFileBrowser({ force: true }));
     pane.querySelector('#cvtRevealBtn')?.addEventListener('click', () => {
@@ -728,7 +1144,7 @@
       treeFilterTimer = setTimeout(async () => {
         try {
           const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
-          const r = await fetch('/api/project/tree?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q));
+          const r = await fetch('/api/project/tree?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q) + '&include_all=true');
           if (!r.ok || seq !== treeFilterSeq) return;
           const data = await r.json();
           if (seq !== treeFilterSeq) return;
@@ -891,22 +1307,240 @@
       syncEditorMeta(current);
     }
 
+    function buildSimpleLineDiffHtml(diskText, localText) {
+      const a = String(diskText ?? '').split('\n');
+      const b = String(localText ?? '').split('\n');
+      const maxLen = Math.min(200, Math.max(a.length, b.length));
+      let html = '';
+      for (let i = 0; i < maxLen; i++) {
+        const la = a[i];
+        const lb = b[i];
+        if (la === lb) {
+          if (i < 4 || (i > 0 && a[i - 1] !== b[i - 1]) || (i + 1 < maxLen && a[i + 1] !== b[i + 1])) {
+            html += `<div class="cv-cdiff-ln is-ctx">  ${escHtml(la ?? '')}</div>`;
+          }
+        } else {
+          if (la !== undefined) html += `<div class="cv-cdiff-ln is-del">- ${escHtml(la)}</div>`;
+          if (lb !== undefined) html += `<div class="cv-cdiff-ln is-add">+ ${escHtml(lb)}</div>`;
+        }
+      }
+      return html || '<div class="cv-cdiff-ln is-ctx">(内容不同)</div>';
+    }
+
+    function makeDraftCopyPath(origPath) {
+      const str = String(origPath || '');
+      const sepIdx = Math.max(str.lastIndexOf('/'), str.lastIndexOf('\\'));
+      const dir = sepIdx >= 0 ? str.slice(0, sepIdx + 1) : '';
+      const base = sepIdx >= 0 ? str.slice(sepIdx + 1) : str;
+      const dotIdx = base.lastIndexOf('.');
+      if (dotIdx > 0) {
+        return dir + base.slice(0, dotIdx) + '_draft_copy' + base.slice(dotIdx);
+      }
+      return dir + base + '_draft_copy';
+    }
+
+    function renderConflictBar(current) {
+      const bar = pane.querySelector('#cvConflictBar');
+      if (!bar) return;
+      const conflict = current?._conflict;
+      if (!conflict) {
+        bar.hidden = true;
+        bar.replaceChildren();
+        return;
+      }
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      bar.hidden = false;
+      bar.innerHTML =
+        `<div class="cv-conflict-head">` +
+          `<div class="cv-conflict-title">⚠ ${escHtml(conflict.detail || (zhLoc ? '检测到保存冲突（409）：磁盘文件已被外部修改。' : 'Save conflict (409): file changed on disk.'))}</div>` +
+          `<div class="cv-conflict-actions">` +
+            `<button type="button" class="cv-pill-btn" id="cvConflictReloadBtn">${zhLoc ? '重新加载磁盘版本' : 'Reload from disk'}</button>` +
+            `<button type="button" class="cv-pill-btn is-save" id="cvConflictForceBtn">${zhLoc ? '强制覆盖保存' : 'Force overwrite'}</button>` +
+            `<button type="button" class="cv-pill-btn" id="cvConflictCopyBtn">${zhLoc ? '另存为副本' : 'Save as copy'}</button>` +
+          `</div>` +
+        `</div>` +
+        `<details class="cv-conflict-diff" open>` +
+          `<summary>${zhLoc ? '差异对比（- 磁盘最新版本 / + 本地草稿）' : 'Diff (- Disk latest / + Local draft)'}</summary>` +
+          `<div class="cv-conflict-diff-body">${buildSimpleLineDiffHtml(conflict.currentContent, conflict.draftContent)}</div>` +
+        `</details>`;
+
+      bar.querySelector('#cvConflictReloadBtn')?.addEventListener('click', async () => {
+        delete current._conflict;
+        delete current.draftContent;
+        current.dirty = false;
+        persistCurrentScopeNow();
+        renderConflictBar(current);
+        await openFile(current.path, { forceReload: true });
+        if (typeof toast === 'function') toast(zhLoc ? '已重新加载磁盘最新版本' : 'Reloaded from disk', 'inf');
+      });
+
+      bar.querySelector('#cvConflictForceBtn')?.addEventListener('click', async () => {
+        const latestRev = conflict.deleted ? null : (conflict.currentRevision || null);
+        delete current._conflict;
+        current.revision = latestRev;
+        renderConflictBar(current);
+        await saveActiveEditor({ overrideRevision: latestRev });
+      });
+
+      bar.querySelector('#cvConflictCopyBtn')?.addEventListener('click', async () => {
+        const copyPath = makeDraftCopyPath(current.path);
+        const contentToSave = current.draftContent ?? pane.querySelector('#cvEditor')?.value ?? '';
+        try {
+          const res = await fetch('/api/file-save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path: copyPath,
+              revision: null,
+              content: contentToSave,
+              conversation_id: typeof conversationId === 'string' ? conversationId : null,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+          delete current._conflict;
+          renderConflictBar(current);
+          pane._loadFileBrowser?.({ force: true });
+          if (typeof toast === 'function') toast((zhLoc ? '已另存草稿副本：' : 'Saved draft copy: ') + copyPath.split(/[\\/]/).pop(), 'ok');
+          await openFile(data.path || copyPath);
+        } catch (err) {
+          if (typeof toast === 'function') toast((zhLoc ? '另存副本失败：' : 'Save copy failed: ') + (err?.message || ''), 'err');
+        }
+      });
+    }
+
+    function updateMdSplitPreview(current) {
+      const stage = pane.querySelector('#cvEditStage');
+      const prevEl = pane.querySelector('#cvEditPreview');
+      const editor = pane.querySelector('#cvEditor');
+      if (!stage || !prevEl) return;
+      const rawName = String(current?.name || '');
+      const extLow = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : '';
+      const isMd = extLow === 'md' || extLow === 'markdown' || extLow === 'mdx';
+      const show = Boolean(editMode && mdSplitPreview && isMd && current);
+      stage.classList.toggle('is-md-split', show);
+      prevEl.hidden = !show;
+      if (!show) return;
+      const text = editor ? editor.value : String(current.draftContent ?? current.content ?? '');
+      const html = globalThis.CCodeMarkdown?.render
+        ? globalThis.CCodeMarkdown.render(text, { headingIds: true })
+        : '<pre>' + escHtml(text) + '</pre>';
+      prevEl.innerHTML = '<div class="cv-md-body">' + html + '</div>';
+    }
+
+    function scheduleMdSplitPreview(current) {
+      clearTimeout(mdSplitTimer);
+      mdSplitTimer = setTimeout(() => updateMdSplitPreview(current), 110);
+    }
+
+    async function loadFileHistory(current) {
+      const drawer = pane.querySelector('#cvHistoryDrawer');
+      if (!drawer || !current?.path || current.virtual) return;
+      const zhLoc = typeof lang === 'undefined' || lang === 'zh';
+      drawer.innerHTML = `<div class="cv-hist-head"><strong>${zhLoc ? '历史版本与回滚' : 'Version History & Rollback'}</strong><button type="button" class="cv-btn" data-hist-close>×</button></div><div class="cv-hist-body"><div class="cvt-empty">${zhLoc ? '正在加载历史快照…' : 'Loading snapshots…'}</div></div>`;
+      drawer.querySelector('[data-hist-close]')?.addEventListener('click', () => {
+        historyOpen = false;
+        drawer.hidden = true;
+        pane.querySelector('#cvHistoryBtn')?.classList.remove('is-on');
+      });
+      try {
+        const q = new URLSearchParams({ path: current.path, limit: '30' });
+        if (typeof conversationId === 'string' && conversationId) q.set('conversation_id', conversationId);
+        const res = await fetch('/api/files/history?' + q.toString());
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+        const versions = Array.isArray(data.versions) ? data.versions : [];
+        const body = drawer.querySelector('.cv-hist-body');
+        if (!body) return;
+        if (!versions.length) {
+          body.innerHTML = `<div class="cvt-empty">${zhLoc ? '暂无历史备份版本（保存文件或执行任务修改后将自动记录快照）' : 'No snapshots yet'}</div>`;
+          return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const ver of versions) {
+          const card = document.createElement('div');
+          card.className = 'cv-hist-item';
+          const tsStr = ver.timestamp ? new Date(ver.timestamp * 1000).toLocaleString() : '—';
+          const srcTag = ver.source === 'task_studio' ? 'Task' : 'Backup';
+          const diffHtml = ver.diff
+            ? '<pre class="cv-hist-diff">' + ver.diff.split('\n').slice(0, 80).map(ln => {
+                const cls = ln.startsWith('+') && !ln.startsWith('+++') ? 'is-add'
+                  : ln.startsWith('-') && !ln.startsWith('---') ? 'is-del'
+                  : ln.startsWith('@@') ? 'is-hunk' : '';
+                return `<span class="cv-hist-dline ${cls}">${escHtml(ln)}</span>`;
+              }).join('\n') + '</pre>'
+            : `<div class="cv-hist-same">${zhLoc ? '与当前内容一致' : 'Identical to current file'}</div>`;
+          card.innerHTML =
+            `<div class="cv-hist-row">` +
+              `<div class="cv-hist-meta"><span class="cv-hist-badge">${escHtml(srcTag)}</span><span class="cv-hist-lbl">${escHtml(ver.label || '')}</span><span class="cv-hist-ts">${escHtml(tsStr)}</span></div>` +
+              `<button type="button" class="cv-pill-btn is-revert" data-rb-id="${escHtml(ver.id)}">${zhLoc ? '回滚到此版本' : 'Rollback'}</button>` +
+            `</div>` +
+            `<details class="cv-hist-details"><summary>${zhLoc ? '查看与当前文件的差异' : 'View diff vs current'}</summary>${diffHtml}</details>`;
+          card.querySelector('[data-rb-id]')?.addEventListener('click', async ev => {
+            const btn = ev.currentTarget;
+            if (!confirm(zhLoc ? `确定将 ${current.name} 回滚到此版本？（系统会自动备份当前内容）` : `Rollback ${current.name} to this version?`)) return;
+            btn.disabled = true;
+            try {
+              const r = await fetch('/api/files/rollback', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  conversation_id: typeof conversationId === 'string' ? conversationId : null,
+                  path: current.path,
+                  version_id: ver.id,
+                  backup_id: ver.backup_id || null,
+                  task_id: ver.task_id || null,
+                  seq: ver.seq || null,
+                }),
+              });
+              const out = await r.json().catch(() => ({}));
+              if (!r.ok || !out.ok) throw new Error(out.detail || ('HTTP ' + r.status));
+              delete current.draftContent;
+              delete current._conflict;
+              current.dirty = false;
+              current.content = out.content ?? '';
+              current.revision = out.revision ?? current.revision;
+              current._lines = null;
+              persistCurrentScopeNow();
+              renderConflictBar(current);
+              renderActiveTab();
+              loadFileHistory(current);
+              if (typeof toast === 'function') toast(zhLoc ? '已回滚至所选历史版本' : 'Rolled back file version', 'ok');
+            } catch (err) {
+              if (typeof toast === 'function') toast((zhLoc ? '回滚失败：' : 'Rollback failed: ') + (err?.message || ''), 'err');
+            } finally {
+              btn.disabled = false;
+            }
+          });
+          frag.appendChild(card);
+        }
+        body.replaceChildren(frag);
+      } catch (err) {
+        const body = drawer.querySelector('.cv-hist-body');
+        if (body) body.innerHTML = `<div class="cvt-empty">${escHtml(err?.message || 'Failed')}</div>`;
+      }
+    }
+
     function discardActiveEdits() {
       const current = openTabs.find(t => t.path === activeTabPath);
       const editor = pane.querySelector('#cvEditor');
       if (!current || !current.dirty) return;
       if (!confirmDiscard(current)) return;
       delete current.draftContent;
+      delete current._conflict;
       current.dirty = false;
+      persistCurrentScopeNow();
+      renderConflictBar(current);
       if (editor) editor.value = String(current.content || '');
       const activeTabEl = pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
       if (activeTabEl) activeTabEl.hidden = true;
       pane._renderTreeView?.();
       syncEditorMeta(current);
+      updateMdSplitPreview(current);
       if (typeof toast === 'function') toast(lang === 'zh' ? '已放弃未保存的修改' : 'Discarded unsaved changes', 'inf');
     }
 
-    async function saveActiveEditor() {
+    async function saveActiveEditor(opts = {}) {
       const current = openTabs.find(t => t.path === activeTabPath);
       const editor = pane.querySelector('#cvEditor');
       if (!current || !editor || current.saving || current.truncated || current.virtual) return;
@@ -914,11 +1548,26 @@
       current.saving = true;
       syncEditorMeta(current);
       const nextContent = editor.value;
+      const submitRev = 'overrideRevision' in opts ? opts.overrideRevision : current.revision;
       try {
         const r = await fetch('/api/file-save', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({path: current.path, revision: current.revision, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
+          body: JSON.stringify({path: current.path, revision: submitRev, content: nextContent, conversation_id: typeof conversationId === 'string' ? conversationId : null})
         });
+        if (r.status === 409) {
+          let payload = {};
+          try { payload = await r.json(); } catch {}
+          current._conflict = {
+            detail: payload?.detail || '文件已在其他位置修改或删除，草稿已保留，请比对后再保存。',
+            currentContent: payload?.current_content ?? '',
+            currentRevision: payload?.current_revision ?? null,
+            deleted: Boolean(payload?.deleted),
+            draftContent: nextContent,
+          };
+          renderConflictBar(current);
+          if (typeof toast === 'function') toast(current._conflict.detail, 'err');
+          return;
+        }
         if (!r.ok) {
           let detail = '';
           try {
@@ -931,11 +1580,14 @@
         }
         const saved = await r.json();
         if (!saved.ok || !saved.revision) throw new Error('保存结果未确认');
+        delete current._conflict;
+        renderConflictBar(current);
         current.revision = saved.revision;
         current.content = nextContent;
         current._lines = null;
         current.dirty = current.draftContent != null && current.draftContent !== nextContent;
         if (!current.dirty) delete current.draftContent;
+        persistCurrentScopeNow();
         if (!openTabs.includes(current)) return;
         const activeTabEl = current.path === activeTabPath && pane.querySelector('.cv-tab.is-active .cv-tab-dirty');
         if (activeTabEl) activeTabEl.hidden = !current.dirty;
@@ -944,6 +1596,7 @@
           if (editMode) syncEditorMeta(current, { savedNotice: !current.dirty });
           else renderActiveTab();
         }
+        if (historyOpen) loadFileHistory(current);
         if (typeof toast === 'function') toast(lang === 'zh' ? '已保存 ' + current.name : 'Saved ' + current.name, 'ok');
       } catch (err) {
         if (typeof toast === 'function') toast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err?.message || ''), 'err');
@@ -957,6 +1610,9 @@
     pane._isEditMode = () => editMode;
     pane._focusEditorLine = focusEditorLine;
     pane._syncEditorMeta = syncEditorMeta;
+    pane._renderConflictBar = renderConflictBar;
+    pane._updateMdSplitPreview = updateMdSplitPreview;
+    pane._loadFileHistory = loadFileHistory;
 
     function highlightEditorMatch(match, focusEditor = false) {
       const editor = pane.querySelector('#cvEditor');
@@ -1182,13 +1838,31 @@
       setInspectOpen(false);
       renderActiveTab();
     });
+    pane.querySelector('#cvMdSplitBtn')?.addEventListener('click', () => {
+      mdSplitPreview = !mdSplitPreview;
+      const current = openTabs.find(t => t.path === activeTabPath);
+      if (!editMode && current) editMode = true;
+      diffMode = false;
+      setInspectOpen(false);
+      renderActiveTab();
+    });
+    pane.querySelector('#cvHistoryBtn')?.addEventListener('click', () => {
+      const current = openTabs.find(t => t.path === activeTabPath);
+      const drawer = pane.querySelector('#cvHistoryDrawer');
+      const btn = pane.querySelector('#cvHistoryBtn');
+      if (!current || current.virtual || !drawer) return;
+      historyOpen = !historyOpen;
+      drawer.hidden = !historyOpen;
+      btn?.classList.toggle('is-on', historyOpen);
+      if (historyOpen) loadFileHistory(current);
+    });
     pane.querySelector('#cvEditBtn').addEventListener('click', () => {
       editMode = !editMode;
       diffMode = false;
       setInspectOpen(false);
       renderActiveTab(editMode && selStartLine > 0 ? { focusLine: selStartLine } : {});
     });
-    pane.querySelector('#cvSaveBtn').addEventListener('click', saveActiveEditor);
+    pane.querySelector('#cvSaveBtn').addEventListener('click', () => saveActiveEditor());
     pane.querySelector('#cvDiscardBtn').addEventListener('click', discardActiveEdits);
     pane.querySelector('#cvAcceptBtn').addEventListener('click', () => applyInlineReview('accept'));
     pane.querySelector('#cvRevertBtn').addEventListener('click', () => applyInlineReview('revert'));
@@ -1206,6 +1880,7 @@
       const current = openTabs.find(t => t.path === activeTabPath);
       if (!current) return;
       current.draftContent = ev.target.value;
+      current.updatedAt = Date.now();
       const dirty = ev.target.value !== String(current.content || '');
       if (dirty !== !!current.dirty) {
         current.dirty = dirty;
@@ -1215,6 +1890,8 @@
         pane._renderTreeView?.();
       }
       syncEditorMeta(current);
+      schedulePersistDrafts();
+      if (mdSplitPreview) scheduleMdSplitPreview(current);
     });
     const updateCursorFromEditor = () => {
       const current = openTabs.find(t => t.path === activeTabPath);
@@ -1426,6 +2103,7 @@
         linesEl.querySelector('.cv-empty-editor button').onclick = () => window.ccodeOpenFileQuickOpen();
       }
       pane._loadFileBrowser?.();
+      restoreProjectWorkspaceState();
     }
   }
 
@@ -1595,6 +2273,8 @@
         const idx = openTabs.findIndex(t => t.path === tab.path);
         if (idx >= 0) openTabs.splice(idx, 1);
         if (activeTabPath === tab.path) activeTabPath = openTabs.at(-1)?.path || null;
+        persistCurrentScopeNow();
+        schedulePersistProjectState();
         renderActiveTab();
       });
       close.hidden = !!tab.pinned;
@@ -1701,6 +2381,9 @@
     const mdModeGroup = pane.querySelector('#cvMdModeGroup');
     const mdPreviewBtn = pane.querySelector('#cvMdPreviewBtn');
     const mdSourceBtn = pane.querySelector('#cvMdSourceBtn');
+    const mdSplitBtn = pane.querySelector('#cvMdSplitBtn');
+    const historyBtn = pane.querySelector('#cvHistoryBtn');
+    const historyDrawer = pane.querySelector('#cvHistoryDrawer');
     const editBtn = pane.querySelector('#cvEditBtn');
     const saveBtn = pane.querySelector('#cvSaveBtn');
     const discardBtn = pane.querySelector('#cvDiscardBtn');
@@ -1713,6 +2396,8 @@
     const linesEl = pane.querySelector('#cvLines');
     const scrollEl = pane.querySelector('#cvCodeScroll');
     const sbState = pane.querySelector('#cvSbState');
+    gitDiffActive = false;
+    pane._renderConflictBar?.(current);
     if (isMarkdownFile && !current._mdMode) current._mdMode = 'preview';
     const mdPreviewActive = isMarkdownFile && !editMode && !(diffText && diffMode) && current._mdMode !== 'source';
     pane.classList.toggle('is-image-view', isNonText);
@@ -1733,6 +2418,20 @@
       const mdSourceActive = isMarkdownFile && !editMode && !(diffText && diffMode) && !mdPreviewActive;
       mdSourceBtn.classList.toggle('is-active', mdSourceActive);
       mdSourceBtn.setAttribute('aria-pressed', String(mdSourceActive));
+    }
+    if (mdSplitBtn) {
+      mdSplitBtn.hidden = !(isMarkdownFile && isEditableText && editMode);
+      mdSplitBtn.classList.toggle('is-on', mdSplitPreview && editMode);
+    }
+    if (historyBtn) {
+      const canHistory = !current.virtual && !isNonText;
+      historyBtn.hidden = !canHistory;
+      if (!canHistory) {
+        historyOpen = false;
+        if (historyDrawer) historyDrawer.hidden = true;
+      }
+      historyBtn.classList.toggle('is-on', historyOpen && canHistory);
+      if (historyOpen && canHistory) pane._loadFileHistory?.(current);
     }
     if (diffBtn) {
       diffBtn.hidden = isNonText || !diffText;
@@ -1796,6 +2495,7 @@
       const rawUrl = '/api/file-raw?' + qRaw.toString();
       let imgBg = current._imgBg || 'checker';
       let imgZoom = current._imgZoom || 0; // 0 = fit-to-pane
+      let imgRotation = current._imgRotation || 0;
 
       const wrap = document.createElement('div');
       wrap.className = 'cv-img-view';
@@ -1814,6 +2514,10 @@
             '<button type="button" class="cv-img-zbtn" data-zoom="in" title="' + (zhLoc ? '放大' : 'Zoom in') + '">+</button>' +
             '<button type="button" class="cv-img-zbtn is-pill" data-zoom="actual" title="' + (zhLoc ? '原始尺寸 100%' : 'Actual size') + '">1:1</button>' +
             '<button type="button" class="cv-img-zbtn is-pill" data-zoom="fit" title="' + (zhLoc ? '适应窗口' : 'Fit to view') + '">' + (zhLoc ? '适应' : 'Fit') + '</button>' +
+            '<span class="cv-img-sep" aria-hidden="true"></span>' +
+            '<button type="button" class="cv-img-zbtn" data-rotate="left" title="' + (zhLoc ? '逆时针旋转 90°' : 'Rotate left (-90°)') + '">↺</button>' +
+            '<button type="button" class="cv-img-zbtn is-pill cv-img-rval" data-rotate="reset" title="' + (zhLoc ? '重置旋转 0°' : 'Reset rotation (0°)') + '">' + imgRotation + '°</button>' +
+            '<button type="button" class="cv-img-zbtn" data-rotate="right" title="' + (zhLoc ? '顺时针旋转 90°' : 'Rotate right (+90°)') + '">↻</button>' +
           '</div>' +
         '</div>' +
         '<div class="cv-img-stage">' +
@@ -1825,13 +2529,21 @@
       const errEl = wrap.querySelector('.cv-img-err');
       const stageEl = wrap.querySelector('.cv-img-stage');
       const zValEl = wrap.querySelector('.cv-img-zval');
+      const rValEl = wrap.querySelector('.cv-img-rval');
+
+      const applyRotation = (nextDeg) => {
+        imgRotation = ((Number(nextDeg) || 0) % 360 + 360) % 360;
+        current._imgRotation = imgRotation;
+        imgEl.style.transform = imgRotation ? `rotate(${imgRotation}deg)` : '';
+        if (rValEl) rValEl.textContent = `${imgRotation}°`;
+      };
 
       const applyZoom = (nextZoom) => {
         imgZoom = nextZoom === 0 ? 0 : Math.max(25, Math.min(400, Math.round(nextZoom)));
         current._imgZoom = imgZoom;
         const label = imgZoom === 0 ? (zhLoc ? '适应' : 'Fit') : `${imgZoom}%`;
         if (zValEl) zValEl.textContent = label;
-        if (sbPos) sbPos.textContent = label;
+        if (sbPos) sbPos.textContent = imgRotation ? `${label} · ${imgRotation}°` : label;
         wrap.classList.toggle('is-fit', imgZoom === 0);
         if (imgZoom === 0) {
           imgEl.style.width = '';
@@ -1853,13 +2565,22 @@
           wrap.querySelectorAll('.cv-img-seg-btn').forEach(b => b.classList.toggle('is-on', b === btn));
         });
       });
-      wrap.querySelectorAll('.cv-img-zbtn').forEach(btn => {
+      wrap.querySelectorAll('.cv-img-zbtn[data-zoom]').forEach(btn => {
         btn.addEventListener('click', () => {
           const act = btn.dataset.zoom;
           if (act === 'fit') applyZoom(0);
           else if (act === 'actual') applyZoom(100);
           else if (act === 'in') applyZoom((imgZoom || 100) + 25);
           else if (act === 'out') applyZoom((imgZoom || 100) - 25);
+        });
+      });
+      wrap.querySelectorAll('.cv-img-zbtn[data-rotate]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.rotate;
+          if (act === 'left') applyRotation(imgRotation - 90);
+          else if (act === 'right') applyRotation(imgRotation + 90);
+          else applyRotation(0);
+          applyZoom(imgZoom);
         });
       });
       imgEl.addEventListener('dblclick', () => applyZoom(imgZoom === 0 ? 100 : 0));
@@ -1876,6 +2597,7 @@
           current.height = imgEl.naturalHeight;
           updateImgMeta(current.width, current.height);
         }
+        applyRotation(imgRotation);
         applyZoom(imgZoom);
       });
       imgEl.addEventListener('error', () => {
@@ -1885,6 +2607,7 @@
       imgEl.src = rawUrl;
       linesEl.replaceChildren(wrap);
       updateImgMeta(current.width, current.height);
+      applyRotation(imgRotation);
       applyZoom(imgZoom);
       return;
     }
@@ -1895,9 +2618,72 @@
       const fmt = String(current.format || ext || '').toLowerCase();
       const isPdf = fmt === 'pdf';
       const isSheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(fmt);
+      const isXlsx = fmt === 'xlsx';
+      const isDocReplaceable = fmt === 'docx' || fmt === 'pptx';
       const sizeStr = formatImgBytes(current.size);
       if (sbLines) sbLines.textContent = `${fmt.toUpperCase()} · ${sizeStr}`;
       if (sbPos) sbPos.textContent = zhLoc ? '第 1 页' : 'Page 1';
+
+      const pdfSearchBarHtml = isPdf
+        ? '<div class="cv-office-subbar cv-pdf-search">' +
+            '<input type="search" class="cv-office-inp" data-pdf-q placeholder="' + (zhLoc ? 'PDF 全文搜索…' : 'Search PDF text…') + '" aria-label="PDF 全文搜索" />' +
+            '<button type="button" class="cv-doc-btn" data-pdf-find>' + (zhLoc ? '搜索' : 'Find') + '</button>' +
+            '<span class="cv-office-stat" data-pdf-hits></span>' +
+            '<button type="button" class="cv-doc-btn" data-pdf-prev disabled title="' + (zhLoc ? '上一处匹配' : 'Prev match') + '">↑</button>' +
+            '<button type="button" class="cv-doc-btn" data-pdf-next disabled title="' + (zhLoc ? '下一处匹配' : 'Next match') + '">↓</button>' +
+            '<span class="cv-img-sep" aria-hidden="true"></span>' +
+            '<select class="cv-office-sel" data-pdf-act aria-label="PDF 批注操作">' +
+              '<option value="highlight">' + (zhLoc ? '高亮本页文字' : 'Highlight') + '</option>' +
+              '<option value="note">' + (zhLoc ? '添加批注' : 'Add Note') + '</option>' +
+              '<option value="rotate">' + (zhLoc ? '旋转 90°' : 'Rotate 90°') + '</option>' +
+              '<option value="extract">' + (zhLoc ? '提取本页' : 'Extract Page') + '</option>' +
+              '<option value="delete">' + (zhLoc ? '删除本页' : 'Delete Page') + '</option>' +
+            '</select>' +
+            '<input type="text" class="cv-office-inp" data-pdf-text placeholder="' + (zhLoc ? '高亮文字或批注内容…' : 'Highlight or note text…') + '" />' +
+            '<button type="button" class="cv-doc-btn is-primary" data-pdf-save>' + (zhLoc ? '另存副本' : 'Save Copy') + '</button>' +
+          '</div>'
+        : '';
+
+      const wordReplaceBarHtml = isDocReplaceable
+        ? '<div class="cv-office-subbar cv-doc-replace-bar">' +
+            '<input type="text" class="cv-office-inp" data-rep-orig placeholder="' + (zhLoc ? '查找原文…' : 'Find text…') + '" aria-label="查找原文" />' +
+            '<input type="text" class="cv-office-inp" data-rep-new placeholder="' + (zhLoc ? '替换为…' : 'Replace with…') + '" aria-label="替换为" />' +
+            '<button type="button" class="cv-doc-btn is-primary" data-rep-run>' + (zhLoc ? '替换并另存副本' : 'Replace & Save Copy') + '</button>' +
+          '</div>'
+        : '';
+
+      const sheetToolsBarHtml = isSheet
+        ? '<div class="cv-office-subbar cv-sheet-filter-bar">' +
+            '<input type="search" class="cv-office-inp" data-xf-q placeholder="' + (zhLoc ? '全表筛选值…' : 'Filter all rows…') + '" aria-label="筛选内容" />' +
+            '<input type="text" class="cv-office-inp is-sm" data-xf-col placeholder="' + (zhLoc ? '列(A/列名)' : 'Col (A/Name)') + '" aria-label="列" />' +
+            '<select class="cv-office-sel" data-xf-cond aria-label="筛选条件">' +
+              '<option value="contains">' + (zhLoc ? '包含' : 'Contains') + '</option>' +
+              '<option value="eq">' + (zhLoc ? '等于' : 'Equals') + '</option>' +
+              '<option value="gt">' + (zhLoc ? '大于' : '>') + '</option>' +
+              '<option value="lt">' + (zhLoc ? '小于' : '<') + '</option>' +
+            '</select>' +
+            '<select class="cv-office-sel" data-xf-sort aria-label="排序">' +
+              '<option value="">' + (zhLoc ? '不排序' : 'No sort') + '</option>' +
+              '<option value="asc">' + (zhLoc ? '升序 ↑' : 'Asc ↑') + '</option>' +
+              '<option value="desc">' + (zhLoc ? '降序 ↓' : 'Desc ↓') + '</option>' +
+            '</select>' +
+            '<button type="button" class="cv-doc-btn is-primary" data-xf-apply>' + (zhLoc ? '全表筛选' : 'Filter') + '</button>' +
+            '<button type="button" class="cv-doc-btn" data-xf-reset>' + (zhLoc ? '重置' : 'Reset') + '</button>' +
+            '<span class="cv-office-stat" data-xf-stat></span>' +
+          '</div>' +
+          (isXlsx
+            ? '<div class="cv-office-subbar cv-sheet-chart-bar">' +
+                '<select class="cv-office-sel" data-xc-kind aria-label="图表类型">' +
+                  '<option value="bar">' + (zhLoc ? '柱状图' : 'Bar') + '</option>' +
+                  '<option value="line">' + (zhLoc ? '折线图' : 'Line') + '</option>' +
+                  '<option value="pie">' + (zhLoc ? '饼图' : 'Pie') + '</option>' +
+                '</select>' +
+                '<input type="text" class="cv-office-inp is-sm" data-xc-region placeholder="A1:B10" value="A1:B10" aria-label="数据范围" />' +
+                '<input type="text" class="cv-office-inp" data-xc-title placeholder="' + (zhLoc ? '图表标题…' : 'Chart title…') + '" aria-label="图表标题" />' +
+                '<button type="button" class="cv-doc-btn is-primary" data-xc-run>' + (zhLoc ? '生成图表副本' : 'Create Chart Copy') + '</button>' +
+              '</div>'
+            : '')
+        : '';
 
       const wrap = document.createElement('div');
       wrap.className = 'cv-doc-view';
@@ -1925,6 +2711,9 @@
             '<button type="button" class="cv-doc-btn" data-act="reveal">' + (zhLoc ? '定位文件' : 'Reveal') + '</button>' +
           '</div>' +
         '</div>' +
+        pdfSearchBarHtml +
+        wordReplaceBarHtml +
+        sheetToolsBarHtml +
         '<div class="cv-doc-body"><div class="cv-doc-loading">' + (zhLoc ? '正在渲染文档预览…' : 'Rendering document preview…') + '</div></div>';
 
       const metaEl = wrap.querySelector('.cv-doc-meta');
@@ -1944,6 +2733,7 @@
       let pdfMode = current._pdfMode || 'page';
       let lastData = null;
       let reqSeq = 0;
+      let sheetFilterMode = false;
 
       const syncPdfModeBtns = () => {
         modeBtns.forEach(b => b.classList.toggle('is-on', b.dataset.pdfmode === pdfMode));
@@ -1978,15 +2768,24 @@
             imgWrap.appendChild(img);
             bodyEl.appendChild(imgWrap);
           }
+          if (Array.isArray(data.notes) && data.notes.length) {
+            const notesBox = document.createElement('div');
+            notesBox.className = 'cv-pdf-notes';
+            notesBox.innerHTML =
+              `<div class="cv-pdf-notes-title">${zhLoc ? `本页批注 (${data.notes.length})` : `Page Annotations (${data.notes.length})`}</div>` +
+              data.notes.map(n => `<div class="cv-pdf-note-item">• ${escHtml(n)}</div>`).join('');
+            bodyEl.appendChild(notesBox);
+          }
           return;
         }
         if (Array.isArray(data?.rows)) {
           if (isSheet) {
+            const displayRows = (data.header && data.header.length && sheetFilterMode) ? [data.header, ...data.rows] : data.rows;
             const tblWrap = document.createElement('div');
             tblWrap.className = 'cv-sheet-wrap';
             const tbl = document.createElement('table');
             tbl.className = 'cv-sheet-table';
-            const width = data.rows.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 1), 0);
+            const width = displayRows.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 1), 0);
             const thead = document.createElement('thead');
             const htr = document.createElement('tr');
             const th0 = document.createElement('th');
@@ -2002,11 +2801,15 @@
             thead.appendChild(htr);
             tbl.appendChild(thead);
             const tbody = document.createElement('tbody');
-            data.rows.forEach((row, ri) => {
+            displayRows.forEach((row, ri) => {
               const tr = document.createElement('tr');
               const tdIdx = document.createElement('td');
               tdIdx.className = 'cv-sheet-rn';
-              tdIdx.textContent = String((data.offset || 0) + ri + 1);
+              if (sheetFilterMode && data.header && data.header.length) {
+                tdIdx.textContent = ri === 0 ? '1' : String(data.row_numbers?.[ri - 1] ?? ((data.offset || 0) + ri + 1));
+              } else {
+                tdIdx.textContent = String((data.offset || 0) + ri + 1);
+              }
               tr.appendChild(tdIdx);
               const cells = Array.isArray(row) ? row : [row];
               for (let c = 0; c < width; c++) {
@@ -2076,6 +2879,7 @@
 
       const loadOfficePage = async (p, sh) => {
         const seq = ++reqSeq;
+        sheetFilterMode = false;
         curPage = Math.max(0, p || 0);
         curSheet = sh || '';
         current._docPage = curPage;
@@ -2127,7 +2931,6 @@
         } catch (err) {
           if (seq !== reqSeq) return;
           if (isPdf) {
-            // Automatic fallback to native PDF viewer if server-side PDF rendering failed
             pdfMode = 'embed';
             current._pdfMode = 'embed';
             syncPdfModeBtns();
@@ -2144,6 +2947,218 @@
           bodyEl.appendChild(errBox);
         }
       };
+
+      // Local PDF search & copy-edit handlers
+      if (isPdf) {
+        let pdfHits = [];
+        let pdfHitIdx = -1;
+        const qInp = wrap.querySelector('[data-pdf-q]');
+        const findBtn = wrap.querySelector('[data-pdf-find]');
+        const hitsEl = wrap.querySelector('[data-pdf-hits]');
+        const prevHitBtn = wrap.querySelector('[data-pdf-prev]');
+        const nextHitBtn = wrap.querySelector('[data-pdf-next]');
+        const actSel = wrap.querySelector('[data-pdf-act]');
+        const actText = wrap.querySelector('[data-pdf-text]');
+        const saveCopyBtn = wrap.querySelector('[data-pdf-save]');
+
+        const syncPdfActInp = () => {
+          if (!actSel || !actText) return;
+          actText.hidden = !['highlight', 'note'].includes(actSel.value);
+          actText.placeholder = actSel.value === 'note' ? (zhLoc ? '输入批注内容…' : 'Note content…') : (zhLoc ? '本页要高亮的原文…' : 'Text to highlight…');
+        };
+        actSel?.addEventListener('change', syncPdfActInp);
+        syncPdfActInp();
+
+        const runLocalPdfSearch = async () => {
+          const kw = String(qInp?.value || '').trim();
+          if (!kw) { pdfHits = []; pdfHitIdx = -1; if (hitsEl) hitsEl.textContent = ''; return; }
+          const qp = new URLSearchParams({ path: current.path, q: kw });
+          if (typeof conversationId === 'string' && conversationId) qp.set('conversation_id', conversationId);
+          try {
+            const res = await fetch('/api/office/local-search?' + qp.toString());
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+            pdfHits = Array.isArray(d.matches) ? d.matches : [];
+            pdfHitIdx = pdfHits.length ? 0 : -1;
+            if (prevHitBtn) prevHitBtn.disabled = pdfHits.length <= 1;
+            if (nextHitBtn) nextHitBtn.disabled = pdfHits.length <= 1;
+            if (hitsEl) hitsEl.textContent = pdfHits.length ? `${pdfHitIdx + 1}/${pdfHits.length} (${d.total_hits || pdfHits.length})` : '0/0';
+            if (pdfHits.length) {
+              if (pdfMode === 'embed') { pdfMode = 'page'; current._pdfMode = 'page'; syncPdfModeBtns(); }
+              loadOfficePage(pdfHits[0].page, curSheet);
+            } else if (typeof toast === 'function') {
+              toast(zhLoc ? 'PDF 全文未找到匹配项' : 'No matches in PDF', 'inf');
+            }
+          } catch (err) {
+            if (typeof toast === 'function') toast(err?.message || 'PDF search failed', 'err');
+          }
+        };
+        const stepLocalPdfHit = delta => {
+          if (!pdfHits.length) return;
+          pdfHitIdx = (pdfHitIdx + delta + pdfHits.length) % pdfHits.length;
+          if (hitsEl) hitsEl.textContent = `${pdfHitIdx + 1}/${pdfHits.length}`;
+          loadOfficePage(pdfHits[pdfHitIdx].page, curSheet);
+        };
+        findBtn?.addEventListener('click', runLocalPdfSearch);
+        qInp?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); runLocalPdfSearch(); } });
+        prevHitBtn?.addEventListener('click', () => stepLocalPdfHit(-1));
+        nextHitBtn?.addEventListener('click', () => stepLocalPdfHit(1));
+
+        saveCopyBtn?.addEventListener('click', async () => {
+          const action = actSel?.value || 'note';
+          const text = String(actText?.value || '');
+          if (['highlight', 'note'].includes(action) && !text.trim()) { actText?.focus(); return; }
+          saveCopyBtn.disabled = true;
+          try {
+            const res = await fetch('/api/office/local-pdf-copy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                conversation_id: typeof conversationId === 'string' ? conversationId : null,
+                path: current.path,
+                page: curPage,
+                action,
+                text,
+              }),
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+            pane._loadFileBrowser?.({ force: true });
+            if (typeof toast === 'function') toast((zhLoc ? '已生成 PDF 副本：' : 'Saved PDF copy: ') + d.filename, 'ok');
+            if (d.path) openFile(d.path);
+          } catch (err) {
+            if (typeof toast === 'function') toast(err?.message || 'PDF edit failed', 'err');
+          } finally {
+            saveCopyBtn.disabled = false;
+          }
+        });
+      }
+
+      // Local Word/PPTX replace-and-save-copy handler
+      if (isDocReplaceable) {
+        const origInp = wrap.querySelector('[data-rep-orig]');
+        const newInp = wrap.querySelector('[data-rep-new]');
+        const runBtnRep = wrap.querySelector('[data-rep-run]');
+        runBtnRep?.addEventListener('click', async () => {
+          const original = String(origInp?.value || '');
+          const replacement = String(newInp?.value ?? '');
+          if (!original.trim()) { origInp?.focus(); return; }
+          runBtnRep.disabled = true;
+          try {
+            const res = await fetch('/api/office/local-replace-copy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                conversation_id: typeof conversationId === 'string' ? conversationId : null,
+                path: current.path,
+                original,
+                replacement,
+              }),
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+            pane._loadFileBrowser?.({ force: true });
+            if (typeof toast === 'function') {
+              toast(zhLoc ? `已替换 ${d.replacements} 处并另存副本：${d.filename}` : `Replaced ${d.replacements} hits -> ${d.filename}`, 'ok');
+            }
+            if (d.path) openFile(d.path);
+          } catch (err) {
+            if (typeof toast === 'function') toast(err?.message || 'Replace failed', 'err');
+          } finally {
+            runBtnRep.disabled = false;
+          }
+        });
+      }
+
+      // Local Excel/CSV backend cross-page filter & chart-copy handlers
+      const loadFilteredSheetPage = async (targetPage = 0) => {
+        const seq = ++reqSeq;
+        const qVal = String(wrap.querySelector('[data-xf-q]')?.value || '').trim();
+        const colVal = String(wrap.querySelector('[data-xf-col]')?.value || '').trim();
+        const condVal = String(wrap.querySelector('[data-xf-cond]')?.value || 'contains');
+        const sortDirVal = String(wrap.querySelector('[data-xf-sort]')?.value || '');
+        const statEl = wrap.querySelector('[data-xf-stat]');
+        const qp = new URLSearchParams({
+          path: current.path,
+          page: String(Math.max(0, targetPage)),
+          page_size: '100',
+          q: qVal,
+          column: colVal,
+          condition: condVal,
+          sort_col: sortDirVal ? (colVal || 'A') : '',
+          sort_dir: sortDirVal || 'asc',
+        });
+        const activeSheet = sheetSel && !sheetSel.hidden ? sheetSel.value : curSheet;
+        if (activeSheet) qp.set('sheet', activeSheet);
+        if (typeof conversationId === 'string' && conversationId) qp.set('conversation_id', conversationId);
+        try {
+          const res = await fetch('/api/office/local-excel-filter?' + qp.toString());
+          const d = await res.json().catch(() => ({}));
+          if (seq !== reqSeq) return;
+          if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+          sheetFilterMode = true;
+          curPage = d.page || 0;
+          lastData = d;
+          if (statEl) statEl.textContent = zhLoc ? `匹配 ${d.filtered_rows} / ${d.total_rows} 行` : `${d.filtered_rows} / ${d.total_rows} rows`;
+          prevBtn.disabled = curPage <= 0;
+          nextBtn.disabled = !d.more;
+          pageInfo.textContent = `${curPage + 1}`;
+          pager.hidden = !d.more && curPage === 0;
+          renderDocData(d);
+        } catch (err) {
+          if (typeof toast === 'function') toast(err?.message || 'Filter failed', 'err');
+        }
+      };
+
+      if (isSheet) {
+        wrap.querySelector('[data-xf-apply]')?.addEventListener('click', () => loadFilteredSheetPage(0));
+        wrap.querySelector('[data-xf-q]')?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); loadFilteredSheetPage(0); } });
+        wrap.querySelector('[data-xf-reset]')?.addEventListener('click', () => {
+          const qi = wrap.querySelector('[data-xf-q]'); if (qi) qi.value = '';
+          const ci = wrap.querySelector('[data-xf-col]'); if (ci) ci.value = '';
+          const si = wrap.querySelector('[data-xf-sort]'); if (si) si.value = '';
+          const st = wrap.querySelector('[data-xf-stat]'); if (st) st.textContent = '';
+          loadOfficePage(0, sheetSel && !sheetSel.hidden ? sheetSel.value : curSheet);
+        });
+      }
+
+      if (isXlsx) {
+        const chartBtn = wrap.querySelector('[data-xc-run]');
+        chartBtn?.addEventListener('click', async () => {
+          const kind = wrap.querySelector('[data-xc-kind]')?.value || 'bar';
+          const region = String(wrap.querySelector('[data-xc-region]')?.value || '').trim();
+          const title = String(wrap.querySelector('[data-xc-title]')?.value || '').trim();
+          const sheetName = (sheetSel && !sheetSel.hidden && sheetSel.value) || lastData?.title || curSheet || 'Sheet1';
+          if (!title || !/^[a-z]+[1-9]\d*:[a-z]+[1-9]\d*$/i.test(region)) {
+            if (typeof toast === 'function') toast(zhLoc ? '请填写图表标题和有效范围（如 A1:B10）' : 'Enter a chart title and range (e.g. A1:B10)', 'err');
+            return;
+          }
+          chartBtn.disabled = true;
+          try {
+            const res = await fetch('/api/office/local-chart-copy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                conversation_id: typeof conversationId === 'string' ? conversationId : null,
+                path: current.path,
+                sheet: sheetName,
+                kind,
+                region,
+                title,
+              }),
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+            pane._loadFileBrowser?.({ force: true });
+            if (typeof toast === 'function') toast((zhLoc ? '已生成图表副本：' : 'Saved chart copy: ') + d.filename, 'ok');
+            if (d.path) openFile(d.path);
+          } catch (err) {
+            if (typeof toast === 'function') toast(err?.message || 'Chart copy failed', 'err');
+          } finally {
+            chartBtn.disabled = false;
+          }
+        });
+      }
 
       modeBtns.forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2163,8 +3178,8 @@
           }
         });
       });
-      prevBtn?.addEventListener('click', () => loadOfficePage(curPage - 1, curSheet));
-      nextBtn?.addEventListener('click', () => loadOfficePage(curPage + 1, curSheet));
+      prevBtn?.addEventListener('click', () => sheetFilterMode ? loadFilteredSheetPage(curPage - 1) : loadOfficePage(curPage - 1, curSheet));
+      nextBtn?.addEventListener('click', () => sheetFilterMode ? loadFilteredSheetPage(curPage + 1) : loadOfficePage(curPage + 1, curSheet));
       sheetSel?.addEventListener('change', () => loadOfficePage(0, sheetSel.value));
 
       linesEl.replaceChildren(wrap);
@@ -2342,6 +3357,7 @@
         editorEl.wrap = wrapLines ? 'soft' : 'off';
         editStage.classList.toggle('is-wrap', wrapLines);
         pane._syncEditorMeta?.(current);
+        pane._updateMdSplitPreview?.(current);
         requestAnimationFrame(() => {
           if (options.focusLine) pane._focusEditorLine?.(options.focusLine);
           else editorEl.focus();
@@ -2353,6 +3369,42 @@
     if (diffText && diffMode) {
       if (splitDiff) {
         renderSplitDiff(linesEl, diffText);
+        return;
+      }
+      if (pendingReviewCache?.taskId && globalThis.CcodeGitScm?.renderHunkDiff) {
+        const revTaskId = pendingReviewCache.taskId;
+        const revRelPath = pendingReviewCache.relPath;
+        globalThis.CcodeGitScm.renderHunkDiff(linesEl, diffText, {
+          mode: 'unstaged',
+          onHunkAction: async (_p, hunkIndex, action, btnEl) => {
+            if (btnEl) btnEl.disabled = true;
+            try {
+              const res = await fetch(`/api/studio/tasks/${encodeURIComponent(revTaskId)}/review-hunk`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: revRelPath, hunk_index: hunkIndex, action }),
+              });
+              const d = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
+              invalidateReviewCache();
+              const updatedChange = (d.changes || []).find(c => c.path === revRelPath);
+              current.diff = updatedChange?.diff || '';
+              if (action === 'reject' || action === 'revert') {
+                await openFile(current.path, { forceReload: true, diff: current.diff });
+                diffMode = Boolean(current.diff);
+                renderActiveTab();
+              } else {
+                if (!current.diff) diffMode = false;
+                renderActiveTab();
+              }
+              if (typeof toast === 'function') toast(action === 'accept' ? (zhLoc ? '已接受该变更块' : 'Accepted hunk') : (zhLoc ? '已撤销该变更块' : 'Rejected hunk'), 'ok');
+            } catch (err) {
+              if (typeof toast === 'function') toast((zhLoc ? '分块审阅失败：' : 'Hunk review failed: ') + (err?.message || ''), 'err');
+            } finally {
+              if (btnEl) btnEl.disabled = false;
+            }
+          },
+        });
         return;
       }
       const diffLines = String(diffText).split('\n');
@@ -2700,7 +3752,38 @@
       activeTabPath = data.path;
       editMode = options.edit === true && entry.kind === 'text' && !entry.truncated;
       rememberRecentFile(data.path);
+      persistCurrentScopeNow();
+      schedulePersistProjectState();
       renderActiveTab(options);
+    } catch {}
+  }
+
+  async function restoreProjectWorkspaceState() {
+    const root = window.ccodeFolderPath?.() || treeRoot || '';
+    if (!root || treeLocation) return;
+    const sc = scopeKey();
+    if (restoredProjects.has(sc)) return;
+    restoredProjects.add(sc);
+    try {
+      const res = await fetch('/api/projects/recent?limit=25');
+      if (!res.ok) return;
+      const data = await res.json();
+      const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const proj = (data.projects || []).find(p => String(p.root || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === normRoot);
+      if (!proj) return;
+      if (Array.isArray(proj.expanded_dirs)) {
+        for (const d of proj.expanded_dirs) {
+          if (d && typeof d === 'string') expandedDirs.add(d);
+        }
+      }
+      const savedLocal = savedOpenTabPaths.get(sc);
+      const tabPaths = (savedLocal?.openTabPaths?.length ? savedLocal.openTabPaths : proj.open_tabs) || [];
+      if (tabPaths.length && !openTabs.length) {
+        for (const tp of tabPaths.slice(0, 8)) {
+          if (scopeKey() !== sc) return;
+          await openFile(tp, { silent: true });
+        }
+      }
     } catch {}
   }
 
@@ -2746,6 +3829,8 @@
     window.ccodeRunCommandForFile = runCommandForFile;
     window.ccodeNormalizeTreeRelPath = normalizeTreeRelPath;
     window.ccodeAncestorDirsOf = ancestorDirsOf;
+    window.ccodeRestoreWorkspaceState = restoreProjectWorkspaceState;
+    window.ccodeHasDirtyEditorDrafts = hasAnyDirtyDraft;
     window.ccodeOpenInspectPane = () => {
       const pane = ensurePane();
       if (!pane) return;
@@ -3263,7 +4348,7 @@
       fqoTimer = setTimeout(async () => {
         try {
           const cid = typeof conversationId === 'string' && conversationId ? conversationId : 'default';
-          const r = await fetch('/api/project/files?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q) + '&limit=28');
+          const r = await fetch('/api/project/files?conversation_id=' + encodeURIComponent(cid) + '&q=' + encodeURIComponent(q) + '&limit=28&include_all=true');
           if (!r.ok || seq !== fqoSeq) return;
           const data = await r.json();
           if (seq !== fqoSeq) return;

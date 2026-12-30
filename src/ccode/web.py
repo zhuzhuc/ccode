@@ -23,7 +23,7 @@ from datetime import datetime
 import httpx
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Query, UploadFile, File, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.gzip import GZipMiddleware
@@ -5240,26 +5240,46 @@ _MENTION_SKIP_EXTS = {
     '7z', 'pdf', 'pyc', 'pyd', 'so', 'dylib', 'o', 'obj', 'wasm',
 }
 
+_ALL_FILES_SKIP_EXTS = {
+    'ttf', 'woff', 'woff2', 'eot', 'otf', 'dll', 'exe', 'pdb', 'lib', 'ico',
+    'icns', 'pyc', 'pyd', 'so', 'dylib', 'o', 'obj', 'wasm',
+}
 
-def _scan_project_files(root_path: str, query: str = '', limit: int = 24) -> list[dict[str, str]]:
+
+def _scan_project_files(
+    root_path: str,
+    query: str = '',
+    limit: int = 24,
+    *,
+    include_all: bool = False,
+) -> list[dict[str, str]]:
     root = Path(root_path)
     if not root.is_dir():
         return []
     ql = query.strip().lower().replace('\\', '/')
-    limit = max(1, min(60, int(limit or 24)))
+    limit = max(1, min(100, int(limit or 24)))
+    skip_exts = _ALL_FILES_SKIP_EXTS if include_all else _MENTION_SKIP_EXTS
     scored: list[tuple[int, int, str, dict[str, str]]] = []
     scanned = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _MENTION_SKIP_DIRS and not d.startswith('.'))
+        if include_all:
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _MENTION_SKIP_DIRS and d != '.git' and not (Path(dirpath) / d).is_symlink()
+            )
+        else:
+            dirnames[:] = sorted(d for d in dirnames if d not in _MENTION_SKIP_DIRS and not d.startswith('.'))
         rel_dir = os.path.relpath(dirpath, root)
         rel_dir_norm = '' if rel_dir == '.' else rel_dir.replace('\\', '/')
         depth = 0 if not rel_dir_norm else rel_dir_norm.count('/') + 1
         for fname in filenames:
+            if not include_all and fname.startswith('.'):
+                continue
             ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
-            if ext in _MENTION_SKIP_EXTS:
+            if ext in skip_exts:
                 continue
             scanned += 1
-            if scanned > 3000:
+            if scanned > 4000:
                 break
             rel = f'{rel_dir_norm}/{fname}' if rel_dir_norm else fname
             low_rel = rel.lower()
@@ -5286,26 +5306,33 @@ def _scan_project_files(root_path: str, query: str = '', limit: int = 24) -> lis
                 'dir': rel_dir_norm or '.',
                 'ext': ext,
             }))
-        if scanned > 3000:
+        if scanned > 4000:
             break
     scored.sort(key=lambda item: (item[0], item[1], len(item[2]), item[2]))
     return [item[3] for item in scored[:limit]]
 
 
 @app.get('/api/project/files')
-async def list_project_files(conversation_id: str = '', q: str = '', limit: int = 24):
+async def list_project_files(conversation_id: str = '', q: str = '', limit: int = 24, include_all: bool = False):
     root = resolve_project(conversation_id or 'default')
-    files_list = await asyncio.to_thread(_scan_project_files, root, q, limit)
+    files_list = await asyncio.to_thread(_scan_project_files, root, q, limit, include_all=include_all)
     return {'root': root, 'files': files_list}
 
 
 _TREE_ALLOW_DOTFILES = {'.gitignore', '.env.example', '.editorconfig', '.prettierrc', '.eslintrc', '.dockerignore'}
 
 
-def _list_project_tree_dir(root_path: str, subpath: str = '', *, shallow=False) -> dict[str, object]:
+def _list_project_tree_dir(
+    root_path: str,
+    subpath: str = '',
+    *,
+    shallow=False,
+    offset: int = 0,
+    limit: int = 300,
+) -> dict[str, object]:
     root = Path(root_path).resolve()
     if not root.is_dir():
-        return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': []}
+        return {'root': str(root), 'root_name': root.name, 'subpath': '', 'entries': [], 'total': 0, 'offset': 0, 'limit': limit, 'truncated': False}
     clean_sub = str(subpath or '').strip().replace('\\', '/').strip('/')
     target = (root / clean_sub).resolve() if clean_sub else root
     if not target.is_relative_to(root) or not target.is_dir():
@@ -5371,30 +5398,52 @@ def _list_project_tree_dir(root_path: str, subpath: str = '', *, shallow=False) 
             })
     dirs.sort(key=lambda x: str(x['name']).lower())
     files_out.sort(key=lambda x: str(x['name']).lower())
+    combined = dirs + files_out
+    total = len(combined)
+    off = max(0, int(offset or 0))
+    lim = max(1, min(1000, int(limit or 300)))
+    sliced = combined[off : off + lim]
     return {
         'root': str(root),
         'root_name': root.name or str(root),
         'subpath': clean_sub,
-        'entries': (dirs + files_out)[:300],
+        'entries': sliced,
+        'total': total,
+        'offset': off,
+        'limit': lim,
+        'truncated': (off + len(sliced)) < total,
     }
 
 
 @app.get('/api/project/tree')
-async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str = '', location: str = ''):
+async def get_project_tree(
+    conversation_id: str = '',
+    subpath: str = '',
+    q: str = '',
+    location: str = '',
+    offset: int = 0,
+    limit: int = 300,
+    include_all: bool = True,
+):
     if location:
         if location not in account_tools.FOLDERS or q or any(
                 part.startswith('.') or ':' in part or part != part.strip()
                 for part in subpath.replace('\\', '/').split('/')):
             raise HTTPException(400, 'Invalid folder selection')
-        return await asyncio.to_thread(_list_project_tree_dir, str(user_folder(location)), subpath, shallow=True)
+        return await asyncio.to_thread(_list_project_tree_dir, str(user_folder(location)), subpath, shallow=True, offset=offset, limit=limit)
     root = resolve_project(conversation_id or 'default')
     if q and q.strip():
-        matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), 60)
+        lim = max(1, min(100, int(limit or 60)))
+        matches = await asyncio.to_thread(_scan_project_files, root, q.strip(), lim, include_all=include_all)
         root_p = Path(root).resolve()
         return {
             'root': str(root_p),
             'root_name': root_p.name or str(root_p),
             'query': q.strip(),
+            'total': len(matches),
+            'offset': 0,
+            'limit': lim,
+            'truncated': len(matches) >= lim,
             'entries': [
                 {
                     'name': m['name'],
@@ -5407,7 +5456,7 @@ async def get_project_tree(conversation_id: str = '', subpath: str = '', q: str 
                 for m in matches
             ],
         }
-    return await asyncio.to_thread(_list_project_tree_dir, root, subpath)
+    return await asyncio.to_thread(_list_project_tree_dir, root, subpath, offset=offset, limit=limit)
 
 
 @app.post('/api/project')
@@ -5603,6 +5652,16 @@ from ccode.studio_api import router as studio_router
 _studio_router = studio_router(studio, chat, resolve_project=resolve_project)
 app.include_router(_studio_router)
 
+from ccode.workspace_api import router as workspace_v26_router
+_workspace_v26_router = workspace_v26_router(
+    resolve_project=resolve_project,
+    project_store=project_store,
+    sandbox=sandbox,
+    studio=studio,
+    office_file=office_file,
+    resolve_local_artifact_path=_resolve_local_artifact_path,
+)
+app.include_router(_workspace_v26_router)
 from ccode.office_api import router as office_v27_router
 app.include_router(office_v27_router(resolve_path=_resolve_local_artifact_path, office_file=office_file))
 
@@ -7124,6 +7183,27 @@ async def view_file_raw_endpoint(path: str, conversation_id: str | None = None):
 _editor_save_lock = asyncio.Lock()
 
 
+class FileConflictHTTPException(HTTPException):
+    def __init__(self, detail: str, current_content: str | None, current_revision: str | None, deleted: bool) -> None:
+        super().__init__(status_code=409, detail=detail)
+        self.current_content = current_content
+        self.current_revision = current_revision
+        self.deleted = deleted
+
+
+@app.exception_handler(FileConflictHTTPException)
+async def _handle_file_conflict(_request: Request, exc: FileConflictHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            'detail': exc.detail,
+            'current_content': exc.current_content,
+            'current_revision': exc.current_revision,
+            'deleted': exc.deleted,
+        },
+    )
+
+
 class FileSaveRequest(BaseModel):
     revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     path: str = Field(..., min_length=1, max_length=4096)
@@ -7172,9 +7252,28 @@ async def save_file_endpoint(body: FileSaveRequest):
                 tmp.chmod(stat.S_IMODE(target.stat().st_mode) & 0o777)
             if body.revision:
                 # The editor only returns revisions for untruncated text.
-                if (not target.is_file() or target.stat().st_size > 1024 * 1024
-                        or hashlib.sha256(target.read_bytes()).hexdigest() != body.revision):
-                    raise HTTPException(409, "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。")
+                if not target.is_file():
+                    raise FileConflictHTTPException(
+                        "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。",
+                        current_content="",
+                        current_revision=None,
+                        deleted=True,
+                    )
+                disk_size = target.stat().st_size
+                disk_bytes = target.read_bytes() if disk_size <= 1024 * 1024 else None
+                disk_rev = hashlib.sha256(disk_bytes).hexdigest() if disk_bytes is not None else None
+                if disk_bytes is None or disk_rev != body.revision:
+                    disk_text = (
+                        disk_bytes.decode("utf-8", errors="replace")
+                        if disk_bytes is not None and b"\x00" not in disk_bytes[:4096]
+                        else None
+                    )
+                    raise FileConflictHTTPException(
+                        "文件已在其他位置修改或删除，草稿已保留，请比对后再保存。",
+                        current_content=disk_text,
+                        current_revision=disk_rev,
+                        deleted=False,
+                    )
             os.replace(tmp, target)
             return hashlib.sha256(data).hexdigest()
         finally:
