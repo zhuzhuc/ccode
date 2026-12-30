@@ -47,6 +47,7 @@ _RUNTIME_SERVICES: dict[str, Any] = {
     "computer_use": None,
     "sandbox": None,
     "active_request_var": None,
+    "mcp_manager": None,
 }
 
 
@@ -57,6 +58,7 @@ def register_runtime_services(
     computer_use: Any = None,
     sandbox: Any = None,
     active_request_var: Any = None,
+    mcp_manager: Any = None,
 ) -> None:
     if browser is not None:
         _RUNTIME_SERVICES["browser"] = browser
@@ -68,6 +70,8 @@ def register_runtime_services(
         _RUNTIME_SERVICES["sandbox"] = sandbox
     if active_request_var is not None:
         _RUNTIME_SERVICES["active_request_var"] = active_request_var
+    if mcp_manager is not None:
+        _RUNTIME_SERVICES["mcp_manager"] = mcp_manager
 
 
 def get_runtime_services() -> dict[str, Any]:
@@ -456,6 +460,8 @@ def project_tool_schemas(descriptions: list[dict]) -> list[dict]:
     schemas = _tool_schemas(descriptions)
     for schema in schemas:
         fn = schema['function']
+        if fn['name'] not in PROJECT_TOOL_ARGS:
+            continue
         allowed, required = PROJECT_TOOL_ARGS[fn['name']]
         params = fn['parameters']
         params['required'] = ['reason', *sorted(required)]
@@ -868,13 +874,15 @@ from ccode.windows_tools import WindowsToolsMixin
 class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def __init__(self, target: str, scope: Scope,
                  proxy_url: str = "", rate_limit_ms: int = 0,
-                 mcp: Any = None, terminal_session_id: str | None = None) -> None:
+                 mcp: Any = None, terminal_session_id: str | None = None,
+                 sandbox_mode: str | None = None) -> None:
         self.target = target.rstrip("/") + "/"
         self.scope = scope
         self.proxy_url = proxy_url
         self.rate_limit_ms = rate_limit_ms
         self.terminal_session_id = terminal_session_id
-        self.mcp = mcp  # optional McpManager: external MCP tools join the loop
+        self.mcp = mcp  # optional McpManager / McpToolSelection: external MCP tools join the loop
+        self.sandbox_mode = sandbox_mode
         self._last_request_time = 0.0
         self._rate_lock = asyncio.Lock()
         self._timing_baselines: dict[tuple[str, str, str], float] = {}
@@ -920,6 +928,39 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         ]
         self._weak_users = ["admin", "test", "user", "root", "administrator"]
         self._weak_passwords = ["admin", "password", "123456", "admin123", "test", "root", "qwerty", "12345678"]
+
+    def _office_suite_enabled(self) -> bool:
+        """Respect disable status of the built-in 'office-suite' plugin across MCP & runtime."""
+        mgr = None
+        if self.mcp is not None:
+            mgr = getattr(self.mcp, "manager", self.mcp)
+        if mgr is None:
+            mgr = _RUNTIME_SERVICES.get("mcp_manager")
+        if mgr is not None:
+            cfgs = getattr(mgr, "_configs", None)
+            if isinstance(cfgs, dict) and "office-suite" in cfgs:
+                return bool(cfgs["office-suite"].enabled)
+        return True
+
+    def _effective_sandbox_mode(self) -> str | None:
+        if self.sandbox_mode:
+            return str(self.sandbox_mode)
+        req_var = _RUNTIME_SERVICES.get("active_request_var")
+        if req_var is not None:
+            try:
+                req = req_var.get()
+                if req is not None:
+                    sb_mode = getattr(req, "sandbox_mode", None)
+                    if sb_mode:
+                        return str(sb_mode)
+                    chat_mode = getattr(req, "mode", None)
+                    if chat_mode == "ask":
+                        return "chat_only"
+                    if chat_mode == "plan":
+                        return "read_only"
+            except Exception:
+                pass
+        return None
 
     # ---- Tool Descriptions ----
 
@@ -993,11 +1034,12 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
             {"tool": "note", "description": "Record observation.", "args": {"message": "text"}},
             {"tool": "finish", "description": "Stop the scan.", "args": {"message": "summary"}},
         ]
-        try:
-            from ccode.office_suite import OFFICE_TOOL_DEFS
-            base.extend({"tool": d["tool"], "description": d["description"], "args": dict(d["args"])} for d in OFFICE_TOOL_DEFS)
-        except Exception:
-            pass
+        if self._office_suite_enabled():
+            try:
+                from ccode.office_suite import OFFICE_TOOL_DEFS
+                base.extend({"tool": d["tool"], "description": d["description"], "args": dict(d["args"])} for d in OFFICE_TOOL_DEFS)
+            except Exception:
+                pass
         if os.name == "nt":
             base.extend([
                 {"tool": "win_system_info", "description": "Get live Windows system telemetry: OS, uptime, CPU cores & usage %, RAM used/total, disk drives, IPv4 addresses.", "args": {}},
@@ -1049,6 +1091,8 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         return ToolResult(ok=ok, output=text, metadata=res)
 
     def _office_tool(self, action: Action) -> ToolResult:
+        if not self._office_suite_enabled():
+            return ToolResult(ok=False, output="Office Suite plugin ('office-suite') is disabled.")
         from ccode.office_suite import execute_office_tool
         payload = action.model_dump(exclude_none=True)
         payload.pop("tool", None)
@@ -1112,7 +1156,11 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
         from ccode.subagents.control import checkpoint
         await checkpoint(before_action=True)
         from ccode.project_files import project_root
-        if project_root.get():
+        is_mcp_tool = action.tool.startswith("mcp__") and self.mcp is not None and (
+            self.mcp.has_tool(action.tool)
+            or (hasattr(self.mcp, "known_elsewhere") and self.mcp.known_elsewhere(action.tool))
+        )
+        if project_root.get() and not is_mcp_tool:
             try:
                 action = validate_project_action(action.model_dump(exclude_unset=True))
             except ValueError as exc:
@@ -1230,8 +1278,22 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 # MCP scan tools take the target in their arguments (the Action
                 # model carries path/params, not target); inject ours.
                 mcp_args["target"] = self.target
-                mcp_result = await self.mcp.call_tool(action.tool, mcp_args)
-                return self._archive_output(action, ToolResult(ok=mcp_result.get("ok", False), output=mcp_result.get("output", ""), metadata=mcp_result.get("metadata", {})))
+                eff_sandbox = self._effective_sandbox_mode()
+                try:
+                    sig = inspect.signature(self.mcp.call_tool)
+                    if "sandbox_mode" in sig.parameters:
+                        mcp_result = await self.mcp.call_tool(action.tool, mcp_args, sandbox_mode=eff_sandbox)
+                    else:
+                        mcp_result = await self.mcp.call_tool(action.tool, mcp_args)
+                except Exception as exc:
+                    return ToolResult(
+                        ok=False,
+                        output=f"MCP plugin error ({action.tool}): {_err_text(exc)}",
+                        metadata={"mcp_error": True},
+                    )
+                if not isinstance(mcp_result, dict):
+                    return ToolResult(ok=False, output=f"MCP plugin returned invalid payload for {action.tool}")
+                return self._archive_output(action, ToolResult(ok=bool(mcp_result.get("ok", False)), output=str(mcp_result.get("output", "")), metadata=mcp_result.get("metadata", {}) if isinstance(mcp_result.get("metadata"), dict) else {}))
             if action.tool == "finish":
                 return ToolResult(ok=True, output=action.message or "finished")
             # The tool exists on a connected plugin that this run did not

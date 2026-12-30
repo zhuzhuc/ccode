@@ -10,20 +10,21 @@
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=math1">
 <link rel="stylesheet" href="/static/history-rail.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/styles.css?v=20261214-workspace4">
-<link rel="stylesheet" href="/static/workspace.css?v=20261214-fix2">
+<link rel="stylesheet" href="/static/workspace.css?v=20261230-v25plugins">
 <link rel="stylesheet" href="/static/harness.css?v=20261219-pop1">
 <link rel="stylesheet" href="/static/studio.css?v=20261118-ui18">
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
-<link rel="stylesheet" href="/static/win-ui.css?v=20261218-fix138">
-<link rel="stylesheet" href="/static/tokens.css?v=20261220-cu13">
-<link rel="stylesheet" href="/static/settings.css?v=20261218-fix138">
+<link rel="stylesheet" href="/static/win-ui.css?v=compose3">
+<link rel="stylesheet" href="/static/tokens.css?v=compose3">
+<link rel="stylesheet" href="/static/settings.css?v=palette1">
 <link rel="stylesheet" href="/static/office.css?v=2">
-<link rel="stylesheet" href="/static/console.css?v=1">
+<link rel="stylesheet" href="/static/console.css?v=palette1">
+<link rel="stylesheet" href="/static/components.css?v=surfaces1">
 </head>
 <body>
-<script src="/static/appearance.js?v=20261215-r1"></script>
-<script src="/static/personalize.js?v=20261214-workspace4"></script>
+<script src="/static/appearance.js?v=workspace2"></script>
+<script src="/static/personalize.js?v=palette1"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -83,23 +84,23 @@
   <nav class="icon-rail" id="iconRail" aria-label="主导航">
     <button class="ir-btn on" id="irHome" type="button" title="主页" aria-label="主页">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
-    </button>
+      <span class="rail-label" data-i18n="nav_chat">对话</span></button>
     <button class="ir-btn" id="irTools" type="button" title="工具集" aria-label="工具集">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-    </button>
-    <button class="ir-btn" id="navPlugins" type="button" data-workspace-view="plugins" title="插件" aria-label="插件"><span data-workspace-icon="puzzle"></span></button>
-    <button class="ir-btn" id="navSkills" type="button" data-workspace-view="skills" title="Skills" aria-label="Skills"><span data-workspace-icon="sparkles"></span></button>
+      <span class="rail-label" data-i18n="nav_tools">工具</span></button>
+    <button class="ir-btn" id="navPlugins" type="button" data-workspace-view="plugins" title="插件" aria-label="插件"><span data-workspace-icon="puzzle"></span><span class="rail-label" data-i18n="nav_plugins">插件</span></button>
+    <button class="ir-btn" id="navSkills" type="button" data-workspace-view="skills" title="Skills" aria-label="Skills"><span data-workspace-icon="sparkles"></span><span class="rail-label" data-i18n="nav_skills">技能</span></button>
     <button class="ir-btn ir-board-btn" id="navBoard" type="button" data-workspace-view="board" title="Agent 与多鼠标集群看板" aria-label="Agent 与多鼠标集群看板">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
       <span class="ir-badge" id="navBoardBadge" hidden></span>
-    </button>
+      <span class="rail-label" data-i18n="nav_board">看板</span></button>
     <button class="ir-btn" id="irBrowser" type="button" title="内建浏览器 (⌘⇧B)" aria-label="内建浏览器" aria-pressed="false">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18Z"/></svg>
-    </button>
+      <span class="rail-label" data-i18n="nav_browser">浏览器</span></button>
     <div class="ir-spacer"></div>
     <button class="ir-btn" id="irSettings" type="button" title="设置" aria-label="设置">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-    </button>
+      <span class="rail-label" data-i18n="nav_settings">设置</span></button>
   </nav>
 
   <!-- ═══ Sidebar ═══ -->
@@ -115,12 +116,13 @@
         <button class="ws-icon" id="wsSearch" type="button" aria-controls="threadSearchBox" aria-expanded="false" title="搜索" aria-label="搜索">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </button>
-        <button class="ws-icon" id="newThreadBtn" type="button" title="新建对话" aria-label="新建对话">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-        </button>
       </div>
     </div>
 
+    <button class="new-chat-btn" id="newThreadBtn" type="button">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span data-i18n="cmd_new">新建对话</span><kbd id="newChatShortcut"></kbd>
+    </button>
     <div class="thread-search" id="threadSearchBox" hidden><input id="threadSearchInput" type="search" placeholder="搜索对话…" aria-label="搜索对话"><button id="threadSearchClose" type="button" aria-label="关闭搜索">×</button></div>
     <div class="sidebar-scroll">
       <!-- Pinned conversations sit above recents (Codex sidebar parity). -->
@@ -136,9 +138,7 @@
       <div class="side-sec">
         <div class="side-kicker">
           <span data-i18n="recents">最近</span>
-          <button id="browseSaved" type="button">全部历史</button>
-          <span class="side-kicker-act" id="recentsNewBtn" role="button" tabindex="0"
-                title="新建对话" aria-label="新建对话">+</span>
+          <button id="browseSaved" data-i18n="nav_history" type="button">全部历史</button>
         </div>
         <div class="thread-list" id="threadList"></div>
         <details id="threadArchive" hidden>
@@ -162,11 +162,11 @@
       <div class="conversation-project" id="conversationProject" aria-label="项目、分支与工作目录" hidden></div>
       <button id="leaveWorkspace" type="button" hidden>退出工作区</button>
       <div class="ws-session-tools" id="wsSessionTools" role="group" aria-label="会话快捷工具">
-        <button class="ws-tool-pill" id="wsCodeBtn" type="button" title="打开 / 收起分屏代码与文件视图"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span>代码</span></button>
-        <button class="ws-tool-pill" id="wsFindBtn" type="button" data-chat-only title="在当前对话中搜索 (Ctrl+Shift+F)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>搜索</span></button>
-        <button class="ws-tool-pill" id="wsCompactBtn" type="button" data-chat-only title="压缩整理较早对话记忆"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg><span>压缩</span></button>
-        <button class="ws-tool-pill" id="wsExportBtn" type="button" data-chat-only title="导出完整对话为 Markdown (Ctrl+Shift+E)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>导出</span></button>
-        <button class="ws-tool-pill" id="wsShortcutsBtn" type="button" title="快捷键指南 (Ctrl+/)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg><span>快捷键</span></button>
+        <button class="ws-tool-pill" id="wsCodeBtn" type="button" title="打开 / 收起分屏代码与文件视图"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span data-i18n="ws_code">代码</span></button>
+        <button class="ws-tool-pill" id="wsFindBtn" type="button" data-chat-only title="在当前对话中搜索 (Ctrl+Shift+F)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span data-i18n="ws_find">搜索</span></button>
+        <button class="ws-tool-pill" id="wsCompactBtn" type="button" data-chat-only title="压缩整理较早对话记忆"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg><span data-i18n="ws_compact">压缩</span></button>
+        <button class="ws-tool-pill" id="wsExportBtn" type="button" data-chat-only title="导出完整对话为 Markdown (Ctrl+Shift+E)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span data-i18n="ws_export">导出</span></button>
+        <button class="ws-tool-pill" id="wsShortcutsBtn" type="button" title="快捷键指南 (Ctrl+/)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg><span data-i18n="ws_keys">快捷键</span></button>
       </div>
     </div>
     <section class="extension-view" id="extensionView" aria-label="扩展管理" hidden></section>
@@ -195,23 +195,25 @@
           </select>
         </label>
         <button class="term-cwd" id="termCwd" type="button" title="点击复制当前目录">~</button>
-        <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
-        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
-        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
-        <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
-        <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
-        <span class="term-spacer"></span>
-        <span class="term-jobs" id="termJobs"></span>
-        <label class="term-policy" title="命令权限策略">
-          <span data-i18n="term_policy">权限</span>
-          <select id="termPolicy">
-            <option value="safe" data-i18n="term_policy_safe">需确认</option>
-            <option value="trust" data-i18n="term_policy_trust">完全信任</option>
-            <option value="off" data-i18n="term_policy_off">已禁用</option>
-          </select>
-        </label>
-        <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
-        <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
+        <div class="term-actions">
+          <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
+          <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
+          <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
+          <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
+          <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
+          <span class="term-spacer"></span>
+          <span class="term-jobs" id="termJobs"></span>
+          <label class="term-policy" title="命令权限策略">
+            <span data-i18n="term_policy">权限</span>
+            <select id="termPolicy">
+              <option value="safe" data-i18n="term_policy_safe">需确认</option>
+              <option value="trust" data-i18n="term_policy_trust">完全信任</option>
+              <option value="off" data-i18n="term_policy_off">已禁用</option>
+            </select>
+          </label>
+          <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
+          <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
+        </div>
         <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (Ctrl+J)" aria-label="关闭终端">&times;</button>
       </div>
       <div class="term-quickbar" id="termQuickbar" hidden>
@@ -315,6 +317,7 @@
         <input type="file" id="fileInput" style="display:none" multiple>
       </div>
     </div>
+    <div id="homeTools"></div>
   </main>
 
   <!-- ═══ Built-in Interactive Browser Split Pane (Antigravity-style persistent Chromium) ═══ -->
@@ -396,19 +399,19 @@
     <div class="rb-resizer-x" id="rbResizerX" title="拖动调整右侧栏宽度" aria-hidden="true"></div>
     <div class="artifact-card-title rb-tabs-hdr">
       <div class="rb-tabs" id="rightbarTabs" role="tablist" aria-label="右侧栏视图">
-        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span>产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span>输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span>来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span>工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span>子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
-        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span>Computer</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
+        <button class="rb-tab is-active" type="button" role="tab" aria-selected="true" data-rb-tab="artifacts"><span data-i18n="panel_artifacts">产物</span><span class="rb-tab-badge" id="rbTabArtifactsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="outputs"><span data-i18n="panel_outputs">输出</span><span class="rb-tab-badge" id="rbTabOutputsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="sources"><span data-i18n="panel_sources">来源</span><span class="rb-tab-badge" id="rbTabSourcesCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="tools"><span data-i18n="panel_tools">工具</span><span class="rb-tab-badge" id="rbTabToolsCount">--</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="agents"><span data-i18n="panel_agents">子代理</span><span class="rb-tab-badge" id="rbTabAgentsCount">0</span></button>
+        <button class="rb-tab" type="button" role="tab" aria-selected="false" data-rb-tab="computer"><span data-i18n="panel_computer">桌面</span><span class="rb-tab-badge" id="rbTabComputerCount">0</span></button>
       </div>
       <button id="artifactPanelClose" class="rb-close-btn" type="button" aria-label="关闭右侧栏" title="关闭右侧栏">×</button>
     </div>
     <div class="rb-body">
       <section class="rb-sec" data-sec="artifacts">
         <div class="rb-sec-hdr"><button class="rb-sec-toggle" type="button" data-sec-toggle="artifacts" aria-expanded="true"><span class="rb-sec-name">产物</span><span class="rb-count" id="artifactCount">0</span></button></div>
-        <div class="rb-sec-list"><div id="artifactList"></div><p class="rb-empty" id="artifactEmpty">生成的代码和文档会显示在这里</p><section id="artifactPreview" class="artifact-preview" aria-label="产物预览" hidden></section></div>
+        <div class="rb-sec-list"><div id="artifactList"></div><div class="rb-empty ui-empty" id="artifactEmpty"><span class="ui-symbol" data-workspace-icon="layers"></span><strong data-i18n="artifact_status">尚无产物</strong><p data-i18n="artifact_help">对话生成的代码和文档会显示在这里。</p></div><section id="artifactPreview" class="artifact-preview" aria-label="产物预览" hidden></section></div>
       </section>
       <!-- ═══ Outputs — what the agent produced this turn ═══ -->
       <section class="rb-sec collapsed" data-sec="outputs">
@@ -424,7 +427,7 @@
           </button>
         </div>
         <div class="rb-sec-list">
-          <div class="rb-empty" id="outputsEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span data-i18n="no_outputs">No outputs yet</span></div>
+          <div class="rb-empty ui-empty" id="outputsEmpty"><span class="ui-symbol" data-workspace-icon="terminal"></span><strong data-i18n="no_outputs">暂无输出</strong><p data-i18n="outputs_help">运行任务后，在这里查看输出和日志。</p></div>
           <div class="run-log" id="runLog"></div>
           <button class="rb-view-all" id="outputsViewAll" type="button" hidden>
             <span data-i18n="view_all">View all</span> <span class="rba-count"></span>
@@ -446,7 +449,7 @@
           </button>
         </div>
         <div class="rb-sec-list">
-          <div class="rb-empty" id="sourcesEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg><span data-i18n="no_files">No files attached</span></div>
+          <div class="rb-empty ui-empty" id="sourcesEmpty"><span class="ui-symbol" data-workspace-icon="file"></span><strong data-i18n="no_files">暂无附件</strong><p data-i18n="sources_help">使用输入框旁的加号添加文件。</p></div>
           <div class="file-list" id="fileList"></div>
           <div class="file-actions" id="fileActions" style="display:none">
             <button class="btn btn-s btn-sm" id="fileAnalyzeBtn" type="button" data-i18n="analyze">分析</button>
@@ -662,13 +665,13 @@
     <div id="settingsEmpty" role="status" hidden><span data-workspace-icon="search" aria-hidden="true"></span><strong></strong><button type="button" class="btn btn-s"></button></div>
     <div class="block settings-card" id="settings-usage" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="usage_quota_title">账号额度与 Token 统计</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="chart"></span><span data-i18n="usage_quota_title">账号额度与 Token 统计</span></h4>
         <div id="usageDashboardRoot"></div>
       </div>
     </div>
     <div class="block settings-card" id="settings-appearance" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="appearance">外观与语言</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="display"></span><span data-i18n="appearance">外观与语言</span></h4>
         <div class="row">
           <span class="set-label" id="languageLabel" data-i18n="language">语言</span>
           <div class="lang-switch" id="langSwitch" role="group" aria-labelledby="languageLabel">
@@ -678,12 +681,27 @@
         </div>
         <div class="row">
           <span class="set-label" id="themeLabel" data-i18n="theme">主题</span>
-          <div class="theme-toggle" id="themeToggle" role="group" aria-labelledby="themeLabel" title="切换主题">
+          <div class="theme-toggle" id="themeToggle" role="group" aria-labelledby="themeLabel">
             <button type="button" class="theme-pill" data-theme="system" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_system">跟随系统</span></button>
             <button type="button" class="theme-pill" data-theme="light" aria-pressed="false"><span data-workspace-icon="sun" aria-hidden="true"></span><span data-i18n="theme_light">浅色</span></button>
             <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">深色</span></button>
           </div>
         </div>
+        <section class="ct-section" id="workspacePalettes" aria-labelledby="paletteLabel">
+          <div class="palette-heading">
+            <span class="set-label" id="paletteLabel" data-i18n="palette_label">工作区配色</span>
+            <span id="paletteValue" aria-live="polite"></span>
+            <button type="button" class="btn" id="resetPalette" data-i18n="palette_reset">恢复默认配色</button>
+          </div>
+          <div class="ct-grid palette-samples" id="adaptivePalettes" role="group" aria-labelledby="paletteLabel"></div>
+          <details>
+            <summary data-i18n="palette_fixed">固定明暗的配色</summary>
+            <h5 id="lightPaletteLabel" data-i18n="theme_light">浅色</h5>
+            <div class="ct-grid palette-samples" id="lightPalettes" role="group" aria-labelledby="lightPaletteLabel"></div>
+            <h5 id="darkPaletteLabel" data-i18n="theme_dark">深色</h5>
+            <div class="ct-grid palette-samples" id="darkPalettes" role="group" aria-labelledby="darkPaletteLabel"></div>
+          </details>
+        </section>
         <label class="row" for="clearReplies">
           <span class="set-label"><span data-i18n="clear_replies">清晰回复</span><br>
             <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
@@ -706,11 +724,11 @@
         </div>
         <div class="ct-section">
           <div class="ct-head">
-            <span class="set-label" id="codeThemeLabel">代码配色主题</span>
-            <small class="ct-sub">精选开源 IDE 配色，同时应用于文件树代码查看器与对话代码块</small>
+            <span class="set-label" id="codeThemeLabel" data-i18n="code_palette">代码配色主题</span>
+            <small class="ct-sub" data-i18n="code_palette_hint">用于代码查看器和对话中的代码块</small>
           </div>
           <div class="ct-grid" id="codeThemeGrid" role="group" aria-labelledby="codeThemeLabel"></div>
-          <div class="ct-preview" aria-label="代码配色实时预览">
+          <div class="ct-preview" aria-labelledby="codeThemeLabel" role="group">
             <div class="ct-preview-line"><span class="ct-pln">1</span><span><span class="tok-meta">@Override</span> <span class="tok-kw">public</span> <span class="tok-type">String</span> <span class="tok-fn">renderTheme</span>(<span class="tok-kw">int</span> count) {</span></div>
             <div class="ct-preview-line"><span class="ct-pln">2</span><span>  <span class="tok-comment">// Open-source syntax highlighting preview</span></span></div>
             <div class="ct-preview-line"><span class="ct-pln">3</span><span>  <span class="tok-kw">return</span> <span class="tok-str">"ccode"</span> + <span class="tok-num">2026</span> + <span class="tok-fn">format</span>(count);</span></div>
@@ -721,7 +739,7 @@
     </div>
     <div class="block settings-card" id="settings-mcp" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="cmd_plugins">插件</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="puzzle"></span><span data-i18n="cmd_plugins">插件</span></h4>
         <div class="mcp-hint" data-i18n="mcp_hint">连接外部 MCP 服务器，其工具将并入 Agent 工具台。</div>
         <div class="mcp-list" id="mcpList"></div>
         <button class="btn btn-s" id="mcpManageBtn" type="button" data-workspace-view="plugins"><span data-i18n="manage_plugins">管理插件</span><span data-workspace-icon="arrow" aria-hidden="true"></span></button>
@@ -729,7 +747,7 @@
     </div>
     <div class="block settings-card" id="settings-model">
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="model_config">模型配置</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="model"></span><span data-i18n="model_config">模型配置</span></h4>
         <div class="connection-card" id="connectionCard">
           <span class="conn-dot"></span>
           <span class="conn-text" id="connectionStatus" role="status">--</span>
@@ -879,7 +897,7 @@
 
     <div class="block settings-card" id="settings-scan" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="scan_target">扫描目标</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="target"></span><span data-i18n="scan_target">扫描目标</span></h4>
         <div class="field">
           <label class="field-label" for="targetUrl" data-i18n="target_url">目标 URL</label>
           <input type="text" id="targetUrl" placeholder="http://127.0.0.1:8080">
@@ -897,7 +915,7 @@
 
     <div class="block settings-card" id="settings-windows" hidden>
       <div class="block-body" id="settingsWindowsBody">
-        <h4 class="settings-section-title">Windows 桌面与系统集成</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="settings"></span><span>Windows 桌面与系统集成</span></h4>
       </div>
     </div>
   </div>
@@ -972,14 +990,16 @@
 <div class="sr-only-live" id="srLiveStatus" role="status" aria-live="polite" aria-atomic="true"></div>
 <dialog class="workspace-dialog" id="workspaceDialog" aria-labelledby="workspaceDialogTitle"></dialog>
 <input type="file" id="skillImportInput" accept=".json,application/json" hidden>
+<input type="file" id="pluginImportInput" accept=".json,application/json" hidden>
+<script src="/static/ui-components.js?v=surfaces1"></script>
 <script src="/static/intent.js?v=20261215-cu2"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261216-md1"></script>
-<script src="/static/harness.js?v=20261230-wait"></script>
-<script src="/static/code-viewer.js?v=20261230-drafts"></script>
-<script src="/static/chat.js?v=20261230-wait"></script>
+<script src="/static/harness.js?v=surfaces1"></script>
+<script src="/static/code-viewer.js?v=surfaces1"></script>
+<script src="/static/chat.js?v=compose3"></script>
 <script src="/static/computer-use.js?v=20261229-cu14"></script>
-<script src="/static/agent-board.js?v=20261229-b2"></script>
+<script src="/static/agent-board.js?v=surfaces1"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
 <script src="/static/subagents-pane.js?v=20261230-a24"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
@@ -989,12 +1009,12 @@
 <script src="/static/codex-account.js?v=20261214-fix2"></script>
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
-<script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=20261220-cu13"></script>
+<script src="/static/usage-dashboard.js?v=surfaces1"></script>
+<script src="/static/app.js?v=20261230-v25plugins"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>
-<script src="/static/workspace.js?v=20261214-workspace4"></script>
+<script src="/static/workspace.js?v=20261230-v25plugins"></script>
   <!-- File drop overlay -->
   <div class="file-drop-overlay" id="fileDropOverlay">
     <div class="file-drop-hint">
@@ -1005,13 +1025,13 @@
       <div class="drop-sub" data-i18n="drop_sub">支持图片、视频、文档、代码等</div>
     </div>
   </div>
-<script src="/static/studio.js?v=20261216-closefix"></script>
-<script src="/static/folders.js?v=20261216-pill1"></script>
-<script src="/static/win-control.js?v=20261214-workspace4"></script>
+<script src="/static/studio.js?v=surfaces1"></script>
+<script src="/static/folders.js?v=compose3"></script>
+<script src="/static/win-control.js?v=surfaces1"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
 <script src="/static/settings-select.js?v=20261214-workspace4"></script>
-<script src="/static/prompt-library.js?v=20261215-clear"></script>
+<script src="/static/prompt-library.js?v=surfaces1"></script>
 <script src="/static/desktop-options.js?v=1"></script>
-<script src="/static/office.js?v=20261214-exp1"></script>
+<script src="/static/office.js?v=surfaces1"></script>
 </body>
 </html>

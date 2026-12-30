@@ -212,6 +212,7 @@ async def _run_subagent_turn(rec, combined_prompt: str, parent_request: ChatRequ
             files=files,
             create_llm=create_llm,
             memory_store=None,
+            mcp_manager=mcp_manager,
         )
     finally:
         for var, tok in ((policy.file_reads, read_token), (policy.active_limit, ctx_token),
@@ -446,10 +447,12 @@ class FileInfo:
     sha256: str = ""
 
 
+from ccode import plugin_api as _plugin_api
 app = FastAPI(title="ccode UI")
 app.include_router(codex_provider.router)
 app.include_router(antigravity.router)
 app.include_router(claude_provider.router)
+app.include_router(_plugin_api.router(lambda: mcp_manager))
 
 
 class CacheControlledStaticFiles(StaticFiles):
@@ -690,6 +693,7 @@ from ccode.mcp import (CCodeMcpServer, McpManager, McpServerConfig,
                           save_mcp_config, set_local_mcp_url)
 
 mcp_manager = McpManager(load_mcp_config(include_builtins=True))
+_register_tool_runtime_services(mcp_manager=mcp_manager)
 mcp_server = CCodeMcpServer()
 
 
@@ -3413,7 +3417,7 @@ async def _run_scoped_turn(request, history, store):
                 "mode": request.mode, "tool_calls": len(seen), "codexLimits": windows}
     await antigravity.invalidate_conversation(request.conversation_id)
     return await run_chat_turn(request, conversations={request.conversation_id: history}, files=files,
-                               create_llm=create_llm, memory_store=store)
+                               create_llm=create_llm, memory_store=store, mcp_manager=mcp_manager)
 
 
 class ForkRequest(BaseModel):
@@ -6289,6 +6293,10 @@ class McpConfigRequest(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     url: str = Field(default="", max_length=2048)
     enabled: StrictBool = True
+    version: str = Field(default="1.0.0", max_length=64)
+    pinned_version: str = Field(default="", max_length=64)
+    permissions: list[str] = Field(default_factory=list, max_length=16)
+    dependencies: dict[str, Any] = Field(default_factory=dict)
 
 
 class McpEnabledRequest(BaseModel):
@@ -6298,16 +6306,10 @@ class McpEnabledRequest(BaseModel):
 @app.get("/api/mcp/servers")
 async def mcp_list_servers() -> dict[str, object]:
     statuses = {status.name: status for status in mcp_manager.status()}
-    servers = []
-    for cfg in mcp_manager.configs():
-        status = statuses.get(cfg.name)
-        servers.append({
-            **cfg.to_dict(),
-            "transport": cfg.transport,
-            "connected": bool(status and status.connected),
-            "tool_count": status.tool_count if status else 0,
-            "error": status.error if status else "",
-        })
+    servers = [
+        _plugin_api.serialize_server(mcp_manager, cfg, statuses.get(cfg.name))
+        for cfg in mcp_manager.configs()
+    ]
     return {"servers": servers}
 
 
@@ -6325,6 +6327,12 @@ async def mcp_add_server(request: McpConfigRequest) -> dict[str, object]:
         if not parts:
             raise HTTPException(status_code=400, detail="A command is required")
         data.update(command=parts[0], args=parts[1:])
+    try:
+        from ccode.mcp import normalize_permissions as _normalize_mcp_perms
+        if data.get("permissions"):
+            data["permissions"] = _normalize_mcp_perms(data["permissions"], strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     cfg = McpServerConfig.from_dict(data)
     if bool(cfg.command) == bool(cfg.url):
         raise HTTPException(status_code=400, detail="Provide either a stdio command or an HTTP URL, not both")
@@ -6338,7 +6346,8 @@ async def mcp_add_server(request: McpConfigRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not save plugin: {exc.strerror}") from exc
-    return {"server": cfg.to_dict(), "status": status.to_dict()}
+    saved_cfg = mcp_manager.get_config(cfg.name) or cfg
+    return {"server": _plugin_api.serialize_server(mcp_manager, saved_cfg, status), "status": status.to_dict()}
 
 
 @app.patch("/api/mcp/servers/{name}")
