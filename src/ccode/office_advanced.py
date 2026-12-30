@@ -1035,8 +1035,9 @@ def batch_summarize_and_compare(
         md.append("| --- | --- | --- | --- |")
         for ms in missing_in[:20]:
             cites = " ".join(f"[{s['file']} · {s['location']}]" for s in ms["sources"])
+            topic_esc = str(ms["topic"]).replace("|", "\\|")
             md.append(
-                f"| {str(ms['topic']).replace('|', '\\|')} | {', '.join(ms['present_in'])} | "
+                f"| {topic_esc} | {', '.join(ms['present_in'])} | "
                 f"{', '.join(ms['missing_in'])} | {cites} |"
             )
     else:

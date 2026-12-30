@@ -1084,6 +1084,30 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
     def _office_read(self, action: Action) -> ToolResult:
         return self._office_tool(action)
 
+    def _office_excel_analyze(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_excel_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_ppt_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_compare(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_batch_ocr(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_text_export(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_image_edit(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
+    def _office_preview_diff(self, action: Action) -> ToolResult:
+        return self._office_tool(action)
+
     async def execute(self, action: Action) -> ToolResult:
         from ccode.subagents.control import checkpoint
         await checkpoint(before_action=True)
