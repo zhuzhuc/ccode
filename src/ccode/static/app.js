@@ -4403,9 +4403,10 @@ function renderSkillPicker() {
   sel.querySelectorAll('optgroup').forEach(g => g.remove());
   const skills = SKILLS_LIST;
   skills.forEach(p => { SKILL_META[p.id] = p; });
+  const activeSkills = skills.filter(p => p.enabled !== false);
   const CAT_LABEL = { recon: t('stage_recon'), audit: t('stage_audit'), attack: t('stage_attack'), external: t('stage_external'), ctf: 'CTF', '': t('all_tools') };
   const groups = {};
-  skills.forEach(p => {
+  activeSkills.forEach(p => {
     const cat = p.category || '';
     (groups[cat] = groups[cat] || []).push(p);
   });
@@ -4421,7 +4422,7 @@ function renderSkillPicker() {
     });
     sel.appendChild(g);
   });
-  sel.value = skills.some(p => p.id === selected) ? selected : '';
+  sel.value = activeSkills.some(p => p.id === selected) ? selected : '';
   updateSkillDesc();
   document.dispatchEvent(new CustomEvent('cyberfox:skills', {detail: skills}));
 }
@@ -4478,10 +4479,15 @@ function renderMcpServers(servers) {
   }
   el.innerHTML = servers.map(s => {
     const isBuiltin = Boolean(s.builtin || String(s.url || '').startsWith('builtin://'));
-    const state = !s.enabled ? 'off' : s.connected ? 'ok' : (s.error ? 'err' : 'off');
-    const label = !s.enabled ? (lang === 'zh' ? '已停用' : 'Disabled') : s.connected
-      ? t('mcp_connected') + ' · ' + s.tool_count + ' ' + t('mcp_tools')
-      : (s.error || t('mcp_failed'));
+    const state = !s.enabled ? 'off' : s.circuit_open ? 'err' : s.connected ? 'ok' : (s.error ? 'err' : 'off');
+    const ver = s.version ? ' v' + s.version : '';
+    const label = !s.enabled
+      ? (lang === 'zh' ? '已停用' : 'Disabled')
+      : s.circuit_open
+        ? (lang === 'zh' ? '熔断保护中' : 'Circuit open')
+        : s.connected
+          ? t('mcp_connected') + ' · ' + s.tool_count + ' ' + t('mcp_tools')
+          : (s.error || t('mcp_failed'));
     const detail = isBuiltin
       ? (s.name === 'office-suite' ? (lang === 'zh' ? '内置办公全家桶 MCP · Word / Excel / PPT / PDF' : 'Built-in Office Suite MCP') : String(s.url || ''))
       : (s.transport === 'http' ? s.url : [s.command].concat(s.args || []).join(' '));
@@ -4490,7 +4496,7 @@ function renderMcpServers(servers) {
       : '<button class="mcp-del" type="button" data-mcp-del="' + esc(s.name) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&times;</button>';
     return '<div class="mcp-row is-' + state + '" data-mcp="' + esc(s.name) + '">' +
       '<span class="mcp-dot"></span>' +
-      '<span class="mcp-body"><span class="mcp-name">' + esc(s.name) + '</span>' +
+      '<span class="mcp-body"><span class="mcp-name">' + esc(s.name) + '<small class="mcp-ver">' + esc(ver) + '</small></span>' +
       '<span class="mcp-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
       '<span class="mcp-state">' + esc(label) + '</span></span>' +
       rightCtrl +
