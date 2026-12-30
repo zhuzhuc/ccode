@@ -388,10 +388,13 @@
       ? `<span class="qd-est-badge is-estimated" data-usage-source="estimated">${zh ? `含估算 (${estTurns}/${totalTurns || estTurns})` : `Est. (${estTurns}/${totalTurns || estTurns})`}</span>`
       : (totalTurns > 0 ? `<span class="qd-est-badge is-provider" data-usage-source="provider">${zh ? '服务商上报' : 'Provider'}</span>` : '');
 
+    // Updates replace the controls. Keep the active control reachable after a refresh.
+    const active = typeof root.contains === 'function' && root.contains(document.activeElement) ? document.activeElement : null;
+    const restore = ['data-qd-trend', 'data-qd-prov', 'data-qd-range'].find(key => active?.hasAttribute(key));
     root.innerHTML =
       `<div class="qd-shell">` +
         `<section class="qd-panel qd-token-panel" aria-label="${zh ? 'Token 使用统计' : 'Token Usage Statistics'}">` +
-          `<div class="qd-kpi-row qd-kpi-5">` +
+          `<div class="qd-metrics"><div class="qd-kpi-row qd-kpi-5">` +
             `<div class="qd-kpi"><strong>${esc(fmtTokens(lifetime.total_tokens || 0))}</strong><span>${zh ? '累计 Token' : 'Lifetime Tokens'}</span></div>` +
             `<div class="qd-kpi"><strong>${esc(fmtTokens(u.peak_daily_tokens || 0))}</strong><span>${zh ? '单日峰值' : 'Peak Daily'}</span></div>` +
             `<div class="qd-kpi"><strong>${esc(fmtDuration(u.longest_task_ms || 0))}</strong><span>${zh ? '最长任务' : 'Longest Task'}</span></div>` +
@@ -404,7 +407,7 @@
             `<div class="qd-kpi"><strong>${esc(fmtTokensWithUnit(yesterday.total_tokens || 0))}</strong><span>${zh ? '昨日用量' : 'Yesterday'}</span></div>` +
             `<div class="qd-kpi"><strong>${esc(fmtTokensWithUnit(last30.total_tokens || 0))}</strong><span>${zh ? '近 30 天' : 'Last 30 Days'}</span></div>` +
           `</div>` +
-          `<div class="qd-mid-bar">` +
+          `</div><div class="qd-mid-bar">` +
             `<span class="qd-mid-info">` +
               `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>` +
               `<span>${totalWindows > 0
@@ -413,13 +416,13 @@
               usageSourceBadge +
             `</span>` +
             `<div class="qd-range-pills" role="group" aria-label="${zh ? '时间范围' : 'Time range'}">` +
-              rangePills.map(p => `<button type="button" class="qd-pill${state.range === p.id ? ' is-on' : ''}" data-qd-range="${p.id}">${p.lbl}</button>`).join('') +
+              rangePills.map(p => `<button type="button" aria-pressed="${state.range === p.id}" class="qd-pill${state.range === p.id ? ' is-on' : ''}" data-qd-range="${p.id}">${p.lbl}</button>`).join('') +
             `</div>` +
           `</div>` +
           `<div class="qd-trend-box">` +
             `<div class="qd-trend-head">` +
               `<span class="qd-trend-title">${zh ? '使用趋势' : 'Usage Trend'}</span>` +
-              `<div class="qd-trend-tabs" role="tablist">` +
+              `<div class="qd-trend-tabs" role="tablist" aria-label="${zh ? '统计视图' : 'Trend view'}">` +
                 trendTabs.map(t => `<button type="button" role="tab" aria-selected="${state.trend === t.id}" class="qd-ttab${state.trend === t.id ? ' is-on' : ''}" data-qd-trend="${t.id}">${t.lbl}</button>`).join('') +
               `</div>` +
             `</div>` +
@@ -428,7 +431,7 @@
         `</section>` +
         `<section class="qd-panel qd-quota-panel" aria-label="${zh ? '账号额度监控' : 'Account Quotas'}">` +
           `<div class="qd-quota-head">` +
-            `<div class="qd-prov-tabs" role="tablist">` +
+            `<div class="qd-prov-tabs" role="tablist" aria-label="${zh ? '额度提供商' : 'Quota provider'}">` +
               provTabs.map(p => `<button type="button" role="tab" aria-selected="${state.provider === p.id}" class="qd-ptab${state.provider === p.id ? ' is-on' : ''}" data-qd-prov="${p.id}">${p.lbl}</button>`).join('') +
             `</div>` +
             `<button type="button" class="btn btn-s qd-refresh-btn" id="qdRefreshBtn" ${state.loadingQuotas ? 'disabled' : ''}>` +
@@ -449,6 +452,12 @@
     root.querySelectorAll('[data-qd-prov]').forEach(btn => {
       btn.addEventListener('click', () => { state.provider = btn.dataset.qdProv; render(); });
     });
+    if (typeof setupViewTabs === 'function') root.querySelectorAll('[role="tablist"]').forEach(setupViewTabs);
+    if (restore) {
+      const match = [...root.querySelectorAll('[' + restore + ']')].find(btn =>
+        btn.getAttribute(restore) === active.getAttribute(restore));
+      match?.focus({preventScroll: true});
+    }
     root.querySelector('#qdRefreshBtn')?.addEventListener('click', () => loadDashboard({ refresh: true }));
     root.querySelector('#qdGoLoginBtn')?.addEventListener('click', () => {
       if (typeof selectSettingsSection === 'function') selectSettingsSection('model');

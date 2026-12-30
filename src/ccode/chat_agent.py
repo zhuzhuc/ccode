@@ -100,8 +100,11 @@ _HOST_CORE_TOOLS = {
     "mac_screenshot", "mac_notify", "mac_network_services",
     "project_file_search", "project_file_outline", "project_file_read", "project_file_patch", "project_file_write",
     "analyze_file", "analyze_image", "analyze_document", "list_strings", "search_string",
-    "office_word_create", "office_word_edit", "office_excel_create", "office_ppt_create",
+    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_analyze",
+    "office_excel_edit", "office_ppt_create", "office_ppt_edit",
     "office_pdf_create", "office_pdf_edit", "office_read",
+    "office_batch_compare", "office_batch_ocr", "office_text_export",
+    "office_image_edit", "office_preview_diff",
     "invoke_subagent", "subagent_status", "send_subagent_message", "kill_subagent",
     "browser_open", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_screenshot", "browser_delegate",
@@ -298,9 +301,8 @@ def _select_host_tools(request: ChatRequest, descriptions: list[dict[str, object
     if host_machine_query:
         selected.update({sys_tool, "host_info", "terminal_run"})
     if wants_office:
-        selected.update({
-            "office_word_create", "office_word_edit", "office_excel_create",
-            "office_ppt_create", "office_pdf_create", "office_pdf_edit", "office_read",
+        from ccode.office_suite import OFFICE_TOOL_NAMES
+        selected.update(set(OFFICE_TOOL_NAMES) | {
             "host_folder_read", "host_file_read", "host_file_list", "terminal_run",
         })
     if wants_process and os_prefix:
@@ -377,14 +379,14 @@ def _find_named_project_file(root_p: Path, message: str) -> str | None:
 
 
 async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dict, create_llm,
-                        memory_store=None) -> dict[str, object]:
+                        memory_store=None, mcp_manager=None) -> dict[str, object]:
     """
     Agentic chat: the model can call real tools (including the shared
     terminal) to perform tasks, observe results, then answer. Falls back
     to plain chat when tools are unavailable or the model never calls one.
     """
     from ccode.scope import Scope
-    from ccode.tools import Action, ToolRegistry, PROJECT_TOOL_ARGS, validate_project_action, project_tool_schemas
+    from ccode.tools import Action, ToolRegistry, PROJECT_TOOL_ARGS, validate_project_action, project_tool_schemas, get_runtime_services
     from ccode.project_validation import ProjectVerification, MAX_REPAIRS, project_revision
 
     conversation_id = request.conversation_id or uuid.uuid4().hex[:12]
@@ -431,15 +433,50 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
             and not office_task
             and not re.search(r"终端|命令|文件|目录|浏览器|子代理|https?://|\b(?:run|terminal|shell|browser|subagent)\b", request.message or "", re.I)
         )
+        rt_services = get_runtime_services()
+        active_mcp_manager = mcp_manager if mcp_manager is not None else rt_services.get("mcp_manager")
+        mcp_selection = None
+        has_external_mcp = False
+        if active_mcp_manager is not None:
+            try:
+                req_plugins = getattr(request, "plugin_names", None)
+                mcp_selection = active_mcp_manager.select(req_plugins)
+                has_external_mcp = any(
+                    t.get("server") != "office-suite"
+                    for t in mcp_selection.tool_descriptions()
+                )
+            except Exception:
+                try:
+                    mcp_selection = active_mcp_manager.select(None)
+                    has_external_mcp = any(
+                        t.get("server") != "office-suite"
+                        for t in mcp_selection.tool_descriptions()
+                    )
+                except Exception:
+                    mcp_selection = None
+        eff_sandbox_mode = getattr(request, "sandbox_mode", None)
+        if not eff_sandbox_mode:
+            sb_svc = rt_services.get("sandbox")
+            if sb_svc is not None:
+                try:
+                    eff_sandbox_mode = sb_svc.get_mode(conversation_id, fallback_chat_mode=chat_mode)
+                except Exception:
+                    eff_sandbox_mode = None
+            if not eff_sandbox_mode:
+                eff_sandbox_mode = "chat_only" if is_ask_mode else ("read_only" if is_plan_mode else "workspace")
+
         tools = None
-        if not is_ask_mode and not pure_chitchat and not pure_multimodal_qa and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or may_need_tools(request.message, bool(request.file_id))):
+        if not is_ask_mode and not pure_chitchat and not pure_multimodal_qa and request.use_tools and (request.folder_path or is_plan_mode or host_machine_query or office_task or has_external_mcp or may_need_tools(request.message, bool(request.file_id))):
             try:
                 target = (request.target or "").strip() or "http://127.0.0.1/"
                 if "://" not in target:
                     target = "http://" + target
                 tools = ToolRegistry(
                     target=target,
-                    scope=Scope.from_file(None, allow_private_networks=True))
+                    scope=Scope.from_file(None, allow_private_networks=True),
+                    mcp=mcp_selection,
+                    sandbox_mode=eff_sandbox_mode,
+                )
             except Exception:
                 tools = None
 
@@ -504,7 +541,10 @@ async def run_chat_turn(request: ChatRequest, *, conversations: dict, files: dic
         descriptions = tools.descriptions() if tools is not None else []
         if request.folder_path:
             allowed_set = set(PROJECT_TOOL_ARGS) | (_host_info_tools if host_machine_query else set())
-            descriptions = [d for d in descriptions if d.get('tool') in allowed_set]
+            descriptions = [
+                d for d in descriptions
+                if d.get('tool') in allowed_set or str(d.get('tool') or '').startswith('mcp__')
+            ]
         elif config_path:
             descriptions = [d for d in descriptions if d.get("tool") in {"host_file_read", "host_file_list", "terminal_run"}]
         elif not _needs_web_tools(request):
@@ -671,7 +711,7 @@ Remember you are a helpful security assistant, not a malicious tool. Only help
 with legal, authorized security research and CTFs!
 Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]" transcript blocks in your reply — invoke real tools when needed, or write your direct answer to the user.
 """
-        if office_task and tools is not None:
+        if office_task and tools is not None and any(d.get("tool") == "office_word_create" for d in descriptions):
             tail_prompt += """
 ## Active Skill: 办公全家桶 MCP & Skill (Word / Excel / PPT / PDF)
 你已自动激活内置的「办公全家桶」MCP 与 Skill，以下原生工具可直接调用且已预装全部依赖，**无需**通过 `terminal_run` 探测 `python-docx` / `openpyxl` / `pymupdf` / LibreOffice / Word COM：
@@ -1458,7 +1498,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     _progress_reset(conversation_id)
 
                 try:
-                    use_project_validator = bool(request.folder_path) and str(data.get("tool") or "") not in _host_info_tools
+                    tool_name_str = str(data.get("tool") or "")
+                    use_project_validator = (
+                        bool(request.folder_path)
+                        and tool_name_str not in _host_info_tools
+                        and not tool_name_str.startswith("mcp__")
+                    )
                     action = validate_project_action(data) if use_project_validator else Action.model_validate(data)
                 except Exception as validate_error:
                     queued_text.clear()
@@ -1581,9 +1626,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 )
                 meta = getattr(result, "metadata", {}) or {}
                 generated_files: list[dict[str, object]] = []
-                if ok and action.tool in {
-                    "office_word_create", "office_word_edit", "office_excel_create",
-                    "office_ppt_create", "office_pdf_create", "office_pdf_edit",
+                if ok and not meta.get("dry_run") and action.tool in {
+                    "office_word_create", "office_word_edit", "office_excel_create", "office_excel_edit",
+                    "office_ppt_create", "office_ppt_edit", "office_pdf_create", "office_pdf_edit",
+                    "office_batch_ocr", "office_text_export", "office_image_edit",
                     "win_screenshot", "mac_screenshot",
                 }:
                     for p_key, sz_key in (("path", "size_human"), ("pdf_path", "pdf_size_human")):

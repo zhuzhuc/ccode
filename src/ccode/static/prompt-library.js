@@ -17,6 +17,9 @@
     dialog.setAttribute('aria-labelledby','promptTitle');
     dialog.innerHTML = '<header><strong id="promptTitle"></strong><button type="button">×</button></header><input type="search"><div class="prompt-list"></div><footer></footer><small role="status"></small>';
     const find = selector => dialog.querySelector(selector);
+    find('header').prepend(window.CCodeUI.symbol('star'));
+    find('button').innerHTML = window.CCodeUI.icon('close');
+    find('button').dataset.close = '';
     find('strong').textContent = tr('常用提示词','Saved prompts');
     find('button').setAttribute('aria-label',tr('关闭','Close'));
     find('button').onclick = () => dialog.close();

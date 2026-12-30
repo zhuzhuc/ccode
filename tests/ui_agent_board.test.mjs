@@ -5,7 +5,8 @@ import vm from 'node:vm';
 
 const htmlSrc = fs.readFileSync(new URL('../src/ccode/static/index.html', import.meta.url), 'utf8');
 const wsSrc = fs.readFileSync(new URL('../src/ccode/static/workspace.js', import.meta.url), 'utf8');
-const boardSrc = fs.readFileSync(new URL('../src/ccode/static/agent-board.js', import.meta.url), 'utf8');
+const sharedUi = fs.readFileSync(new URL('../src/ccode/static/ui-components.js', import.meta.url), 'utf8');
+const boardSrc = sharedUi + '\n' + fs.readFileSync(new URL('../src/ccode/static/agent-board.js', import.meta.url), 'utf8');
 
 test('Agent & Multi-Cursor Cluster Board markup, nav wiring, live cards, process timeline, drawers, and XSS escaping', () => {
   assert.match(htmlSrc, /id="navBoard"/);

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-FORMATS = {'.docx', '.pdf', '.xlsx', '.xls', '.pptx', '.csv', '.tsv'}
+FORMATS = {'.docx', '.pdf', '.xlsx', '.xls', '.pptx', '.csv', '.tsv', '.md', '.txt'}
 
 
 def kind(info):
@@ -18,7 +18,7 @@ def kind(info):
 def validate(info):
     ext = kind(info)
     if ext not in FORMATS:
-        raise HTTPException(415, '请使用 DOCX、PDF、XLSX、XLS、CSV、TSV 或 PPTX。')
+        raise HTTPException(415, '请使用 DOCX、PDF、XLSX、XLS、CSV、TSV、MD、TXT 或 PPTX。')
     if info.size > 64 * 1024**2:
         raise HTTPException(413, '请先将文件拆分到 64 MB 以内。')
     if ext in {'.docx', '.xlsx', '.pptx'}:
@@ -92,6 +92,18 @@ def sections(info, sheet=None):
             for ws in book.sheets():
                 if not ws.visibility and (sheet is None or ws.name == sheet):
                     yield ws.name, (ws.row_values(i) for i in range(ws.nrows))
+    elif ext in {'.md', '.txt'}:
+        raw = Path(path).read_bytes()
+        text = None
+        for enc in ('utf-8-sig', 'utf-8', 'gb18030', 'utf-16', 'latin-1'):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw.decode('utf-8', errors='replace')
+        yield '正文', ([line] for line in text.splitlines())
     else:
         raw = Path(path).read_bytes()
         try:
@@ -192,18 +204,123 @@ def extract(info, page=None, sheet=None, max_chars=24000):
     return '\n'.join(parts)
 
 
-def edit_pdf(info, page, action, text):
+def _verify_office_bytes(data: bytes, ext: str) -> bytes:
+    """Reopen-verify serialized Office/PDF bytes before returning them."""
+    e = ext.lower()
+    if e == '.pdf':
+        import pymupdf
+        with pymupdf.open(stream=data, filetype='pdf') as check:
+            if not check.is_pdf or len(check) < 1:
+                raise HTTPException(500, '生成的 PDF 校验失败。')
+    elif e == '.xlsx':
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(data), data_only=False)
+        try:
+            if not wb.sheetnames:
+                raise HTTPException(500, '生成的 Excel 工作簿为空。')
+        finally:
+            wb.close()
+    elif e == '.docx':
+        from docx import Document
+        Document(io.BytesIO(data))
+    elif e == '.pptx':
+        from pptx import Presentation
+        Presentation(io.BytesIO(data))
+    return data
+
+
+def split_pdf_copies(info, *, ranges=None, chunk_size=None):
+    """Split a PDF into multiple verified PDF byte blobs by page ranges or chunk size."""
     if validate(info) != '.pdf':
         raise HTTPException(415, '请选择 PDF。')
     import pymupdf
+    from ccode.office_suite import _parse_page_spec
     with pdf(info) as doc:
+        total = len(doc)
+        groups = []
+        if ranges:
+            for r_spec in ranges:
+                idxs = _parse_page_spec(str(r_spec), total)
+                if not idxs:
+                    raise HTTPException(400, f'无效页码范围：{r_spec}')
+                groups.append((str(r_spec).strip(), idxs))
+        elif chunk_size is not None and int(chunk_size) > 0:
+            cs = max(1, int(chunk_size))
+            for start_i in range(0, total, cs):
+                end_i = min(total, start_i + cs)
+                idxs = list(range(start_i, end_i))
+                label = f'{start_i + 1}' if len(idxs) == 1 else f'{start_i + 1}-{end_i}'
+                groups.append((label, idxs))
+        else:
+            raise HTTPException(400, '拆分 PDF 需要提供 ranges 或 chunk_size。')
+        results = []
+        for label, idxs in groups:
+            with pymupdf.open() as part:
+                for p_idx in idxs:
+                    part.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+                blob = _verify_office_bytes(part.tobytes(garbage=4, deflate=True), '.pdf')
+                results.append((label, blob))
+        return results
+
+
+def edit_pdf(info, page, action, text, *, pages=None, merge_infos=None, color='#64748B', font_size=36.0):
+    if validate(info) != '.pdf':
+        raise HTTPException(415, '请选择 PDF。')
+    import pymupdf
+    from ccode.office_suite import _find_cjk_font_file, _hex_to_rgb01, _parse_page_spec
+
+    if action == 'merge':
+        extras = list(merge_infos or [])
+        if not extras:
+            raise HTTPException(400, '合并 PDF 需要至少一个额外的 PDF 文件。')
+        with pymupdf.open() as merged:
+            with pdf(info) as first:
+                merged.insert_pdf(first)
+            for other in extras:
+                if validate(other) != '.pdf':
+                    raise HTTPException(415, f'{other.filename} 不是 PDF。')
+                with pdf(other) as part:
+                    merged.insert_pdf(part)
+            return _verify_office_bytes(merged.tobytes(garbage=4, deflate=True), '.pdf')
+
+    with pdf(info) as doc:
+        if action == 'split':
+            idxs = _parse_page_spec(pages if pages is not None else str(page + 1), len(doc))
+            if not idxs:
+                raise HTTPException(400, '拆分页码范围无效。')
+            with pymupdf.open() as part:
+                for p_idx in idxs:
+                    part.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+                return _verify_office_bytes(part.tobytes(garbage=4, deflate=True), '.pdf')
+        if action == 'watermark':
+            wm_text = (text or 'CONFIDENTIAL').strip()
+            idxs = _parse_page_spec(pages or 'all', len(doc))
+            rgb = _hex_to_rgb01(color, default=(0.55, 0.58, 0.65))
+            wm_size = max(12.0, float(font_size or 36.0))
+            font_file = _find_cjk_font_file()
+            font_kw = {'fontname': 'cjk_wm', 'fontfile': str(font_file)} if font_file else {'fontname': 'china-s'}
+            for p_idx in idxs:
+                pg = doc[p_idx]
+                cx, cy = pg.rect.width / 2.0, pg.rect.height / 2.0
+                pg.insert_text(
+                    pymupdf.Point(cx - wm_size * max(2, len(wm_text)) * 0.25, cy),
+                    wm_text,
+                    fontsize=wm_size,
+                    color=rgb,
+                    fill_opacity=0.22,
+                    morph=(pymupdf.Point(cx, cy), pymupdf.Matrix(35)),
+                    **font_kw,
+                )
+            return _verify_office_bytes(doc.tobytes(garbage=4, deflate=True), '.pdf')
+        if action == 'compress':
+            return _verify_office_bytes(doc.tobytes(garbage=4, deflate=True, clean=True), '.pdf')
         if not 0 <= page < len(doc):
             raise HTTPException(400, '页码超出范围。')
         p = doc[page]
         if action == 'extract':
             with pymupdf.open() as single:
                 single.insert_pdf(doc, from_page=page, to_page=page)
-                return single.tobytes(deflate=True)
+                return _verify_office_bytes(single.tobytes(deflate=True), '.pdf')
         if action == 'rotate':
             p.set_rotation((p.rotation + 90) % 360)
         elif action == 'delete' and len(doc)>1:
@@ -217,7 +334,7 @@ def edit_pdf(info, page, action, text):
             p.add_text_annot((24, 24), text.strip())
         else:
             raise HTTPException(400, '请输入文字，或确认文件至少保留一页。')
-        return doc.tobytes(deflate=True)
+        return _verify_office_bytes(doc.tobytes(deflate=True), '.pdf')
 
 
 def export_chat(markdown: str, extension: str) -> bytes:
@@ -255,7 +372,7 @@ def export_chat(markdown: str, extension: str) -> bytes:
             story.write(writer, lambda *_: (paper, paper + (45, 48, -45, -48), None))
     else:
         raise HTTPException(400, '不支持的导出格式。')
-    return output.getvalue()
+    return _verify_office_bytes(output.getvalue(), '.' + extension)
 
 
 def ocr_page(info, page: int):
@@ -349,7 +466,7 @@ def replace_document_text(info, original: str, replacement: str):
             target.writestr(part, data)
     if not matches:
         raise HTTPException(400, '未找到完整的文字片段，跨格式或分段文字请分开替换。')
-    return output.getvalue(), matches
+    return _verify_office_bytes(output.getvalue(), ext), matches
 
 
 def document_context(infos, page=None, sheet=None, max_chars=24000):
@@ -374,7 +491,7 @@ def document_context(infos, page=None, sheet=None, max_chars=24000):
 
 def chart_copy(info, change):
     from openpyxl import load_workbook
-    from openpyxl.chart import BarChart, LineChart, Reference
+    from openpyxl.chart import AreaChart, BarChart, LineChart, PieChart, Reference, ScatterChart, Series
     from openpyxl.utils import get_column_letter, range_boundaries
 
     if validate(info) != '.xlsx':
@@ -397,15 +514,28 @@ def chart_copy(info, change):
                 if not any(ws.cell(row, col).data_type in ('n','f') and ws.cell(row, col).value is not None
                            for row in range(top+1, bottom+1)):
                     raise HTTPException(400, f'{get_column_letter(col)} 列没有数值或公式。')
-            chart = LineChart() if change.kind == 'line' else BarChart()
-            chart.add_data(Reference(ws, min_col=left+1, max_col=right, min_row=top, max_row=bottom),
-                           titles_from_data=True)
-            chart.set_categories(Reference(ws, min_col=left, min_row=top+1, max_row=bottom))
+            chart_cls = {
+                'bar': BarChart,
+                'line': LineChart,
+                'pie': PieChart,
+                'scatter': ScatterChart,
+                'area': AreaChart,
+            }.get(change.kind, BarChart)
+            chart = chart_cls()
+            if change.kind == 'scatter':
+                xvals = Reference(ws, min_col=left, min_row=top+1, max_row=bottom)
+                for col in range(left+1, right+1):
+                    yvals = Reference(ws, min_col=col, min_row=top, max_row=bottom)
+                    chart.series.append(Series(yvals, xvals, title_from_data=True))
+            else:
+                chart.add_data(Reference(ws, min_col=left+1, max_col=right, min_row=top, max_row=bottom),
+                               titles_from_data=True)
+                chart.set_categories(Reference(ws, min_col=left, min_row=top+1, max_row=bottom))
             ws.add_chart(chart, f'{get_column_letter(right+2)}{top}')
         chart.title = change.title.strip()
         output = io.BytesIO()
         book.save(output)
-        return output.getvalue()
+        return _verify_office_bytes(output.getvalue(), '.xlsx')
     finally:
         book.close()
 
@@ -453,8 +583,8 @@ def pdf_tables(info):
     if not count:
         raise HTTPException(422, "未检测到结构化表格。扫描件请先使用 OCR。")
     out = []
-    for doc in (book, summary):
+    for doc, ext in ((book, '.xlsx'), (summary, '.docx')):
         stream = io.BytesIO()
         doc.save(stream)
-        out.append(stream.getvalue())
+        out.append(_verify_office_bytes(stream.getvalue(), ext))
     return out
