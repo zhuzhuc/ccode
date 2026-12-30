@@ -110,8 +110,10 @@ async function checkWorkspaceViews() {
   await switchTab('chatViewTabs', 'ArrowRight', 39, 'data-chat-subview=trace');
   assert.equal(await evaluate('document.body.dataset.chatSubview'), 'trace');
   assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.ok(await evaluate("document.querySelector('#traceFeed .ui-empty')?.offsetWidth > 0"));
   await switchTab('chatViewTabs', 'ArrowLeft', 37, 'data-chat-subview=chat');
   await evaluate('openRightbar()');
+  await waitFor(() => evaluate("document.querySelector('#artifactEmpty .ui-icon')?.getBoundingClientRect().width > 0"), 'artifact placeholder');
   await switchTab('rightbarTabs', 'End', 35, 'data-rb-tab=computer');
   await waitFor(() => evaluate(`Array.from(document.querySelectorAll('#rightbarTabs, .rb-tab'))
     .every(el => el.clientWidth && el.scrollWidth <= el.clientWidth + 1)`), 'right panel labels fit');
@@ -132,15 +134,31 @@ async function checkWorkspaceViews() {
       await evaluate(`CCodeWorkspace.show('${view}')`);
       await waitFor(() => evaluate(`document.querySelector('#extensionView .extension-header')?.offsetHeight > 0`), view);
       assert.ok(await evaluate(`document.querySelector('#extensionView .extension-header').offsetHeight < 200`), view);
+      if (view === 'skills') {
+        await waitFor(() => evaluate("!!document.querySelector('#extensionResults .skill-card')"), 'skills loaded');
+        await field('#extensionSearch', 'no-such-skill-7a991');
+        await click('[data-w-action="clearFilters"]');
+        assert.ok(await evaluate("document.activeElement.id === 'extensionSearch' && !document.activeElement.value && !!document.querySelector('.skill-card')"));
+      }
     }
     await evaluate("CCodeWorkspace.show('chat');openSettings();selectSettingsSection('usage')");
     await waitFor(() => evaluate("document.querySelector('.qd-quota-head')?.offsetWidth > 0"), 'usage dashboard');
     assert.ok(await evaluate(`Array.from(document.querySelectorAll('#settingsPanel .settings-body, .qd-panel'))
       .every(el => el.scrollWidth <= el.clientWidth + 1)`), 'usage fits narrow screens');
+    await evaluate("document.querySelector('[data-qd-trend=daily]').focus()");
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp('Input.dispatchKeyEvent', {type, key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
+    }
+    assert.ok(await evaluate("document.activeElement.matches('[data-qd-trend=weekly][aria-selected=true]')"), 'usage selection retains focus after redraw');
+    await click('[data-qd-trend=daily]');
   } finally {
     await evaluate('closeSettings()');
     await cdp('Emulation.clearDeviceMetricsOverride');
   }
+  await click('#openTaskStudio');
+  await waitFor(() => evaluate("!!document.querySelector('#taskStudio .ui-empty button')"), 'empty task list');
+  await click('#taskStudio .ui-empty button');
+  assert.ok(await evaluate("!document.querySelector('#taskStudio').open && document.activeElement.id === 'userInput'"));
   pass('keyboard navigation, right panel labels and narrow workspace layouts');
 }
 

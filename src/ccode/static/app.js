@@ -142,6 +142,8 @@ const I = {
     replay_burp:'重放弱口令',
     target_fixed:'已修正目标地址',
     outputs:'输出', sources:'来源',
+    artifact_status:'尚无产物', artifact_help:'对话生成的代码和文档会显示在这里。',
+    outputs_help:'运行任务后，在这里查看输出和日志。', sources_help:'使用输入框旁的加号添加文件。',
     no_outputs:'暂无输出', no_files:'暂无附件',
     settings_sub:'模型 · 目标 · 运行时',
     model_invalid_action_title:'模型返回了非法指令',
@@ -339,6 +341,8 @@ const I = {
     replay_burp:'Replay weak passwords',
     target_fixed:'Target normalized',
     outputs:'Outputs', sources:'Sources',
+    artifact_status:'No artifacts yet', artifact_help:'Code and documents generated in this chat will appear here.',
+    outputs_help:'Run a task to see its output and logs here.', sources_help:'Use the plus button in the composer to attach a file.',
     no_outputs:'No outputs yet', no_files:'No files attached',
     settings_sub:'Model · Target · Runtime',
   }
@@ -2254,6 +2258,15 @@ let paletteRequest;
 let paletteReturnFocus = null;
 let cmdkIndex = 0;
 
+const commandIcons = {
+  quick_open: 'folder', new_project_task: 'tasks', new_chat: 'plus', saved_prompts: 'star',
+  archive_chat: 'download', restore_chat: 'upload', find_chat: 'search', mode_plan: 'tasks',
+  mode_agent: 'sparkles', mode_ask: 'chat', compact: 'layers', export_md: 'download',
+  clear_chat: 'close', report: 'file', target: 'target', tools_drawer: 'tools',
+  terminal: 'terminal', outputs: 'terminal', plugins: 'puzzle', skills: 'sparkles',
+  settings: 'settings', shortcuts: 'keyboard', theme: 'sun', lang: 'globe',
+};
+
 const CMDK_RECENT_KEY = 'ccode.cmdk_recent';
 function readRecentCmdIds() {
   try {
@@ -2460,7 +2473,8 @@ function renderPalette(skipRemote = false) {
     if (g !== lastGroup) { html += '<div class="cmdk-group">' + esc(g) + '</div>'; lastGroup = g; }
     const sub = c.snippet ? '<span class="cmdk-snippet">' + esc(c.snippet) + '</span>' : '';
     html += '<button class="cmdk-item' + (c.snippet ? ' has-snippet' : '') + (i === cmdkIndex ? ' on' : '') + '" type="button" tabindex="-1" role="option" aria-selected="' + (i === cmdkIndex) + '" id="cmdk-option-' + i + '" data-cmdk="' + i + '">' +
-      '<span class="cmdk-glyph">' + esc(c.glyph) + '</span>' +
+      '<span class="cmdk-glyph" aria-hidden="true">' +
+        (Object.hasOwn(commandIcons, c.id) ? window.CCodeUI.icon(commandIcons[c.id]) : esc(c.glyph)) + '</span>' +
       '<span class="cmdk-label-wrap"><span class="cmdk-label">' + esc(c.label()) + '</span>' + sub + '</span>' +
       (c.kbd ? '<span class="cmdk-kbd">' + esc(c.kbd) + '</span>' : '') +
       '</button>';
@@ -5820,6 +5834,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const close = dialog.querySelector('header button'), list = dialog.querySelector('section');
     const status = dialog.querySelector('p'), more = dialog.lastElementChild;
     dialog.querySelector('strong').textContent = browse.textContent;
+    dialog.querySelector('header').prepend(window.CCodeUI.symbol('clock'));
+    close.innerHTML = window.CCodeUI.icon('close');
+    close.dataset.close = '';
     close.setAttribute('aria-label', zh ? '关闭' : 'Close');
     close.onclick = () => dialog.close();
     const controller = new AbortController();

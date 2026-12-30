@@ -3,30 +3,7 @@
 (() => {
   'use strict';
   const text = (zh, en) => lang === 'zh' ? zh : en;
-  const icons = {
-    branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8v8m12-7c0 6-12 2-12 7"/>',
-    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/>',
-    layers: '<path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
-    puzzle: '<path d="M9 3H4v6a3 3 0 1 1 0 6v5h6a3 3 0 1 1 6 0h4v-6a3 3 0 1 0 0-6V3h-5a3 3 0 1 0-6 0Z"/>',
-    sparkles: '<path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3Z"/><path d="m20 2 .6 1.4L22 4l-1.4.6L20 6l-.6-1.4L18 4l1.4-.6L20 2Z"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-    file: '<path d="M6 3h8l4 4v14H6ZM14 3v5h4M9 13h6m-6 4h6"/>',
-    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
-    arrow: '<path d="m9 5 7 7-7 7"/>',
-    check: '<path d="m5 12 4 4L19 6"/>',
-    close: '<path d="m6 6 12 12M6 18 18 6"/>',
-    settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/>',
-    model: '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/><rect x="10" y="10" width="4" height="4" rx="1"/>',
-    display: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
-    target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
-    moon: '<path d="M20.8 15a9 9 0 0 1-11.9-11.8A9.1 9.1 0 1 0 20.8 15Z"/>',
-    upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/>',
-    terminal: '<path d="m5 6 6 6-6 6m9 0h6"/>',
-    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z"/>',
-  };
-  const icon = name => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.puzzle}</svg>`;
+  const {icon} = window.CCodeUI;
   const state = {view: 'chat', query: '', filter: 'all', plugins: [], skills: [], loaded: false, error: '', busy: new Set(), selected: []};
   try {
     const saved = JSON.parse(localStorage.getItem('ccode.selectedPlugins') || '[]');
@@ -209,7 +186,21 @@
     });
     if (!entries.length) {
       const empty = !(plugins ? state.plugins : state.skills).length;
-      results.innerHTML = `<div class="extension-empty">${icon(plugins ? 'puzzle' : 'search')}<h2>${empty ? text('连接你的第一个插件', 'Connect your first plugin') : text('没有找到匹配结果', 'No matching results')}</h2><p>${empty ? text('支持 HTTP 和本地 stdio。从下方模板一键配置，或手动添加信任的 MCP 服务器。', 'Supports HTTP and local stdio. Pick a template below or add a trusted MCP server.') : text('试试其他关键词，或切换筛选条件。', 'Try another search or change your filters.')}</p>${empty ? `<button class="wx-button primary" data-w-action="addPlugin">${icon('plus')}${text('添加 MCP 插件', 'Add MCP plugin')}</button>` : ''}</div>${plugins ? presetsSection() : ''}`;
+      const title = !empty ? text('没有匹配结果', 'No matching results')
+        : plugins ? text('还没有插件', 'No plugins yet') : text('还没有技能', 'No skills yet');
+      const detail = !empty ? text('更换关键词或清除筛选条件。', 'Change the search or clear your filters.')
+        : plugins ? text('从下方模板开始，或添加信任的 MCP 服务。', 'Choose a template or add a trusted MCP server.')
+          : text('导入已有技能，或创建可重复使用的工作流程。', 'Import a skill or create a reusable workflow.');
+      const message = window.CCodeUI.emptyState(empty ? (plugins ? 'puzzle' : 'sparkles') : 'search', title, detail);
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'wx-button';
+      action.dataset.wAction = !empty ? 'clearFilters' : plugins ? 'addPlugin' : 'newSkill';
+      action.textContent = !empty ? text('清除筛选', 'Clear filters')
+        : plugins ? text('添加插件', 'Add plugin') : text('新建技能', 'Create skill');
+      message.append(action);
+      results.replaceChildren(message);
+      if (plugins && empty) results.insertAdjacentHTML('beforeend', presetsSection());
       return;
     }
     results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid${plugins ? ' plugin-list' : ''}">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
@@ -247,9 +238,11 @@
     const active = selectedSkill() === skill.id;
     const custom = skill.source === 'user';
     const cat = skillCategoryLabel(skill);
-    const mark = skill.icon && !/^[\w-]+$/.test(String(skill.icon))
+    const builtInMarks = {office:'file', recon:'search', audit:'tasks', report:'chart',
+      api:'code', pdf:'file', fast:'activity', thorough:'layers', ctf:'terminal'};
+    const mark = custom && skill.icon && !/^[\w-]+$/.test(String(skill.icon))
       ? `<span class="extension-mark-emoji" aria-hidden="true">${esc(skill.icon)}</span>`
-      : icon('sparkles');
+      : icon(builtInMarks[skill.category] || 'sparkles');
     return `<article class="extension-card skill-card ${active ? 'is-selected' : ''}" data-skill-card="${esc(skill.id)}">
       <div class="extension-card-top"><span class="extension-mark">${mark}</span><span class="extension-tag">${custom ? text('自定义', 'Custom') : text('内置', 'Built-in')}</span>${active ? `<span class="extension-selected">${icon('check')}${text('已选择', 'Selected')}</span>` : ''}</div>
       <h2>${esc(skill.name)}</h2><p class="skill-description" title="${esc(skill.description || '')}">${esc(skill.description || text('可复用的工具执行流程', 'A reusable tool workflow'))}</p>
@@ -587,6 +580,14 @@
     try {
       switch (action) {
         case 'closeDialog': closeDialog(); break;
+        case 'clearFilters': {
+          state.query = '';
+          const search = $('extensionSearch');
+          search.value = '';
+          $('extensionView').querySelector('[data-w-filter="all"]').click();
+          search.focus();
+          break;
+        }
         case 'refresh': await refresh(); break;
         case 'addPlugin': pluginEditor(); break;
         case 'usePreset': {

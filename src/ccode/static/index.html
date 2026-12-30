@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="/static/settings.css?v=palette1">
 <link rel="stylesheet" href="/static/office.css?v=2">
 <link rel="stylesheet" href="/static/console.css?v=palette1">
-<link rel="stylesheet" href="/static/components.css?v=compose3">
+<link rel="stylesheet" href="/static/components.css?v=surfaces1">
 </head>
 <body>
 <script src="/static/appearance.js?v=workspace2"></script>
@@ -195,23 +195,25 @@
           </select>
         </label>
         <button class="term-cwd" id="termCwd" type="button" title="点击复制当前目录">~</button>
-        <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
-        <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
-        <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
-        <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
-        <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
-        <span class="term-spacer"></span>
-        <span class="term-jobs" id="termJobs"></span>
-        <label class="term-policy" title="命令权限策略">
-          <span data-i18n="term_policy">权限</span>
-          <select id="termPolicy">
-            <option value="safe" data-i18n="term_policy_safe">需确认</option>
-            <option value="trust" data-i18n="term_policy_trust">完全信任</option>
-            <option value="off" data-i18n="term_policy_off">已禁用</option>
-          </select>
-        </label>
-        <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
-        <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
+        <div class="term-actions">
+          <button class="term-act term-pty-only" id="termPtyToggle" type="button" title="切换原生交互式 PTY 终端（支持 REPL / 彩色进度 / 实时按键）" aria-pressed="false" hidden>交互 PTY</button>
+          <button class="term-act term-win-only" id="termOpenExplorerBtn" type="button" title="在文件管理器中打开当前目录" hidden>目录</button>
+          <button class="term-act term-win-only" id="termLaunchExtBtn" type="button" title="在外部打开系统终端窗口" hidden>外部窗口</button>
+          <button class="term-act" id="termOpenFinderBtn" data-mac-terminal-action="finder" type="button" title="在 Finder 中打开当前目录" hidden disabled>Finder</button>
+          <button class="term-act" id="termOpenMacTerminalBtn" data-mac-terminal-action="terminal" type="button" title="在 macOS 终端中打开当前目录" hidden disabled>外部窗口</button>
+          <span class="term-spacer"></span>
+          <span class="term-jobs" id="termJobs"></span>
+          <label class="term-policy" title="命令权限策略">
+            <span data-i18n="term_policy">权限</span>
+            <select id="termPolicy">
+              <option value="safe" data-i18n="term_policy_safe">需确认</option>
+              <option value="trust" data-i18n="term_policy_trust">完全信任</option>
+              <option value="off" data-i18n="term_policy_off">已禁用</option>
+            </select>
+          </label>
+          <button class="term-act" id="termToolsBtn" type="button" data-i18n="term_tools">工具</button>
+          <button class="term-act" id="termClearBtn" type="button" data-i18n="term_clear">清空</button>
+        </div>
         <button class="term-act term-close" id="termCloseBtn" type="button" title="关闭 (Ctrl+J)" aria-label="关闭终端">&times;</button>
       </div>
       <div class="term-quickbar" id="termQuickbar" hidden>
@@ -409,7 +411,7 @@
     <div class="rb-body">
       <section class="rb-sec" data-sec="artifacts">
         <div class="rb-sec-hdr"><button class="rb-sec-toggle" type="button" data-sec-toggle="artifacts" aria-expanded="true"><span class="rb-sec-name">产物</span><span class="rb-count" id="artifactCount">0</span></button></div>
-        <div class="rb-sec-list"><div id="artifactList"></div><p class="rb-empty" id="artifactEmpty">生成的代码和文档会显示在这里</p><section id="artifactPreview" class="artifact-preview" aria-label="产物预览" hidden></section></div>
+        <div class="rb-sec-list"><div id="artifactList"></div><div class="rb-empty ui-empty" id="artifactEmpty"><span class="ui-symbol" data-workspace-icon="layers"></span><strong data-i18n="artifact_status">尚无产物</strong><p data-i18n="artifact_help">对话生成的代码和文档会显示在这里。</p></div><section id="artifactPreview" class="artifact-preview" aria-label="产物预览" hidden></section></div>
       </section>
       <!-- ═══ Outputs — what the agent produced this turn ═══ -->
       <section class="rb-sec collapsed" data-sec="outputs">
@@ -425,7 +427,7 @@
           </button>
         </div>
         <div class="rb-sec-list">
-          <div class="rb-empty" id="outputsEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span data-i18n="no_outputs">No outputs yet</span></div>
+          <div class="rb-empty ui-empty" id="outputsEmpty"><span class="ui-symbol" data-workspace-icon="terminal"></span><strong data-i18n="no_outputs">暂无输出</strong><p data-i18n="outputs_help">运行任务后，在这里查看输出和日志。</p></div>
           <div class="run-log" id="runLog"></div>
           <button class="rb-view-all" id="outputsViewAll" type="button" hidden>
             <span data-i18n="view_all">View all</span> <span class="rba-count"></span>
@@ -447,7 +449,7 @@
           </button>
         </div>
         <div class="rb-sec-list">
-          <div class="rb-empty" id="sourcesEmpty"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg><span data-i18n="no_files">No files attached</span></div>
+          <div class="rb-empty ui-empty" id="sourcesEmpty"><span class="ui-symbol" data-workspace-icon="file"></span><strong data-i18n="no_files">暂无附件</strong><p data-i18n="sources_help">使用输入框旁的加号添加文件。</p></div>
           <div class="file-list" id="fileList"></div>
           <div class="file-actions" id="fileActions" style="display:none">
             <button class="btn btn-s btn-sm" id="fileAnalyzeBtn" type="button" data-i18n="analyze">分析</button>
@@ -663,13 +665,13 @@
     <div id="settingsEmpty" role="status" hidden><span data-workspace-icon="search" aria-hidden="true"></span><strong></strong><button type="button" class="btn btn-s"></button></div>
     <div class="block settings-card" id="settings-usage" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="usage_quota_title">账号额度与 Token 统计</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="chart"></span><span data-i18n="usage_quota_title">账号额度与 Token 统计</span></h4>
         <div id="usageDashboardRoot"></div>
       </div>
     </div>
     <div class="block settings-card" id="settings-appearance" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="appearance">外观与语言</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="display"></span><span data-i18n="appearance">外观与语言</span></h4>
         <div class="row">
           <span class="set-label" id="languageLabel" data-i18n="language">语言</span>
           <div class="lang-switch" id="langSwitch" role="group" aria-labelledby="languageLabel">
@@ -737,7 +739,7 @@
     </div>
     <div class="block settings-card" id="settings-mcp" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="cmd_plugins">插件</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="puzzle"></span><span data-i18n="cmd_plugins">插件</span></h4>
         <div class="mcp-hint" data-i18n="mcp_hint">连接外部 MCP 服务器，其工具将并入 Agent 工具台。</div>
         <div class="mcp-list" id="mcpList"></div>
         <button class="btn btn-s" id="mcpManageBtn" type="button" data-workspace-view="plugins"><span data-i18n="manage_plugins">管理插件</span><span data-workspace-icon="arrow" aria-hidden="true"></span></button>
@@ -745,7 +747,7 @@
     </div>
     <div class="block settings-card" id="settings-model">
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="model_config">模型配置</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="model"></span><span data-i18n="model_config">模型配置</span></h4>
         <div class="connection-card" id="connectionCard">
           <span class="conn-dot"></span>
           <span class="conn-text" id="connectionStatus" role="status">--</span>
@@ -895,7 +897,7 @@
 
     <div class="block settings-card" id="settings-scan" hidden>
       <div class="block-body">
-        <h4 class="settings-section-title" data-i18n="scan_target">扫描目标</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="target"></span><span data-i18n="scan_target">扫描目标</span></h4>
         <div class="field">
           <label class="field-label" for="targetUrl" data-i18n="target_url">目标 URL</label>
           <input type="text" id="targetUrl" placeholder="http://127.0.0.1:8080">
@@ -913,7 +915,7 @@
 
     <div class="block settings-card" id="settings-windows" hidden>
       <div class="block-body" id="settingsWindowsBody">
-        <h4 class="settings-section-title">Windows 桌面与系统集成</h4>
+        <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="settings"></span><span>Windows 桌面与系统集成</span></h4>
       </div>
     </div>
   </div>
@@ -988,14 +990,15 @@
 <div class="sr-only-live" id="srLiveStatus" role="status" aria-live="polite" aria-atomic="true"></div>
 <dialog class="workspace-dialog" id="workspaceDialog" aria-labelledby="workspaceDialogTitle"></dialog>
 <input type="file" id="skillImportInput" accept=".json,application/json" hidden>
+<script src="/static/ui-components.js?v=surfaces1"></script>
 <script src="/static/intent.js?v=20261215-cu2"></script>
 <script src="/static/vendor/katex/katex.min.js?v=math1"></script>
 <script src="/static/markdown.js?v=20261216-md1"></script>
-<script src="/static/harness.js?v=workspace2"></script>
-<script src="/static/code-viewer.js?v=workspace2"></script>
+<script src="/static/harness.js?v=surfaces1"></script>
+<script src="/static/code-viewer.js?v=surfaces1"></script>
 <script src="/static/chat.js?v=compose3"></script>
 <script src="/static/computer-use.js?v=20261229-cu14"></script>
-<script src="/static/agent-board.js?v=workspace2"></script>
+<script src="/static/agent-board.js?v=surfaces1"></script>
 <script src="/static/browser-pane.js?v=20261216-browser1"></script>
 <script src="/static/subagents-pane.js?v=20261230-a24"></script>
 <script src="/static/vt-screen.js?v=20261212-perf4"></script>
@@ -1005,12 +1008,12 @@
 <script src="/static/codex-account.js?v=20261214-fix2"></script>
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
-<script src="/static/usage-dashboard.js?v=20261214-fix2"></script>
-<script src="/static/app.js?v=compose3"></script>
+<script src="/static/usage-dashboard.js?v=surfaces1"></script>
+<script src="/static/app.js?v=surfaces1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>
-<script src="/static/workspace.js?v=compose3"></script>
+<script src="/static/workspace.js?v=surfaces1"></script>
   <!-- File drop overlay -->
   <div class="file-drop-overlay" id="fileDropOverlay">
     <div class="file-drop-hint">
@@ -1021,13 +1024,13 @@
       <div class="drop-sub" data-i18n="drop_sub">支持图片、视频、文档、代码等</div>
     </div>
   </div>
-<script src="/static/studio.js?v=compose3"></script>
+<script src="/static/studio.js?v=surfaces1"></script>
 <script src="/static/folders.js?v=compose3"></script>
-<script src="/static/win-control.js?v=compose3"></script>
+<script src="/static/win-control.js?v=surfaces1"></script>
 <script src="/static/settings-model.js?v=20261213-1"></script>
 <script src="/static/settings-select.js?v=20261214-workspace4"></script>
-<script src="/static/prompt-library.js?v=20261215-clear"></script>
+<script src="/static/prompt-library.js?v=surfaces1"></script>
 <script src="/static/desktop-options.js?v=1"></script>
-<script src="/static/office.js?v=20261214-exp1"></script>
+<script src="/static/office.js?v=surfaces1"></script>
 </body>
 </html>

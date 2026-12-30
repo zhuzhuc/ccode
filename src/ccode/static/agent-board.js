@@ -508,23 +508,24 @@
     const html = `<div class="ab-shell">
       <header class="ab-header">
         <div class="ab-hdr-left">
-          <h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
-          <p>${t('查看并行任务、执行轨迹和待审批操作。', 'Track parallel tasks, inspect individual steps and review pending approvals.')}</p>
+          <span class="ui-symbol">${window.CCodeUI.icon('board')}</span>
+          <div><h2>${t('Agent 与多鼠标集群看板', 'Agent & Multi-Cursor Cluster Board')}</h2>
+          <p>${t('查看并行任务、执行轨迹和待审批操作。', 'Track parallel tasks, inspect individual steps and review pending approvals.')}</p></div>
         </div>
         <div class="ab-hdr-actions">
-          <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">+ ${t('新建并行鼠标', 'New Cursor Worker')}</button>
-          <button type="button" class="ab-btn" data-ab-drawer="keys">${t('多 Key 池与快慢通道', 'Key Pool & Routing')} (${Number(sum.healthy_keys || 0)}/${Number(sum.total_keys || 0)})</button>
+          <button type="button" class="ab-btn is-primary" data-ab-drawer="spawn">${window.CCodeUI.icon('plus')}${t('新建并行鼠标', 'New Cursor Worker')}</button>
+          <button type="button" class="ab-btn" data-ab-drawer="keys">${t('密钥与路由', 'Key Pool & Routing')} (${Number(sum.healthy_keys || 0)}/${Number(sum.total_keys || 0)})</button>
           <button type="button" class="ab-btn" data-ab-drawer="nodes">${t('远程节点', 'Remote Nodes')} (${remoteNodes.length})</button>
-          <button type="button" class="ab-btn" data-ab-refresh="1">${t('刷新', 'Refresh')}</button>
+          <button type="button" class="ab-btn" data-ab-refresh="1">${window.CCodeUI.icon('refresh')}${t('刷新', 'Refresh')}</button>
           <button type="button" class="ab-btn is-danger" data-ab-estop="${snap.emergency_stopped ? 'reset' : 'stop'}">${snap.emergency_stopped ? t('解除急停', 'Reset E-Stop') : t('全局急停', 'E-Stop All')}</button>
         </div>
       </header>
 
       <div class="ab-kpi-row">
-        <div class="ab-kpi"><span>${t('活跃鼠标 Worker', 'Active Cursors')}</span><strong>${Number(sum.active_workers || 0)} <small>/ ${Number(sum.total_workers || 0)}</small></strong></div>
-        <div class="ab-kpi"><span>${t('活跃子代理', 'Active Subagents')}</span><strong>${Number(sum.active_subagents || 0)} <small>/ ${Number(sum.total_subagents || 0)}</small></strong></div>
-        <div class="ab-kpi${Number(sum.pending_approvals || 0) > 0 ? ' is-warn' : ''}"><span>${t('待审批', 'Pending Approvals')}</span><strong>${Number(sum.pending_approvals || 0)}</strong></div>
-        <div class="ab-kpi${Number(sum.cooling_keys || 0) > 0 ? ' is-warn' : ''}"><span>${t('API Key 池', 'API Key Pool')}</span><strong>${Number(sum.healthy_keys || 0)} ${t('健康', 'OK')} <small>· ${Number(sum.cooling_keys || 0)} ${t('冷却', 'cool')} · ${Number(sum.failovers || 0)} ${t('切换', 'sw')}</small></strong></div>
+        <div class="ab-kpi"><span>${window.CCodeUI.icon('cursor')}${t('活跃鼠标', 'Active Cursors')}</span><strong>${Number(sum.active_workers || 0)} <small>/ ${Number(sum.total_workers || 0)}</small></strong></div>
+        <div class="ab-kpi"><span>${window.CCodeUI.icon('branch')}${t('活跃子代理', 'Active Subagents')}</span><strong>${Number(sum.active_subagents || 0)} <small>/ ${Number(sum.total_subagents || 0)}</small></strong></div>
+        <div class="ab-kpi${Number(sum.pending_approvals || 0) > 0 ? ' is-warn' : ''}"><span>${window.CCodeUI.icon('clock')}${t('待审批', 'Pending Approvals')}</span><strong>${Number(sum.pending_approvals || 0)}</strong></div>
+        <div class="ab-kpi${Number(sum.cooling_keys || 0) > 0 ? ' is-warn' : ''}"><span>${window.CCodeUI.icon('key')}${t('API Key 池', 'API Key Pool')}</span><strong>${Number(sum.healthy_keys || 0)} ${t('健康', 'OK')} <small>· ${Number(sum.cooling_keys || 0)} ${t('冷却', 'cool')} · ${Number(sum.failovers || 0)} ${t('切换', 'sw')}</small></strong></div>
       </div>
 
       ${drawerHtml}
@@ -538,11 +539,13 @@
         <div class="ab-grid">
           ${agents.length
             ? agents.map((a) => renderCard(a, selected && a.id === selected.id)).join('')
-            : `<div class="ab-grid-empty">
+            : `<div class="ab-grid-empty ui-empty">
+                <span class="ui-symbol">${window.CCodeUI.icon(all.length ? 'search' : 'branch')}</span>
                 <strong>${all.length ? t('没有匹配的任务', 'No matching tasks') : t('暂无运行中的任务', 'No active tasks')}</strong>
                 <p>${all.length
                   ? t('切换到「全部」查看其他任务。', 'Select All to see other tasks.')
                   : t('新建并行鼠标，或在对话中启动子代理。任务的进度和审批请求会显示在这里。', 'Create a cursor worker or start a subagent in chat. Progress and approval requests will appear here.')}</p>
+                ${all.length ? `<button class="ab-btn" data-ab-filter="all">${t('查看全部任务', 'View all tasks')}</button>` : ''}
               </div>`}
         </div>
         ${selected ? `<aside class="ab-inspector" id="abInspector">${renderInspector(selected)}</aside>` : ''}

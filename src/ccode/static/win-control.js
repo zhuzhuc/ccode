@@ -641,7 +641,7 @@
     logo.innerHTML = SVG.platformLogo;
     const ttext = h('div');
     ttext.append(
-      h('h2', '', tx(`${OS_NAME} 控制台与操控中心`, `${OS_NAME} Control Center`)),
+      h('h2', '', tx(`${OS_NAME} 控制中心`, `${OS_NAME} Control Center`)),
       h('p', '', tx('系统监控 · 窗口操控 · 进程管理 · 截屏与剪贴板 · 外部终端', 'System monitor · Windows · Processes · Screenshot & Clipboard · Terminal'))
     );
     titleGroup.append(logo, ttext);
@@ -721,20 +721,24 @@
     tabInkEl = h('span', 'wcc-tab-ink');
     tabInkEl.setAttribute('aria-hidden', 'true');
     const tabDefs = [
-      ['overview', tx('总览与快捷操控', 'Overview & Actions')],
-      ['windows', tx('桌面窗口管理', 'Windows')],
-      ['processes', tx('进程与端口服务', 'Processes & Ports')],
+      ['overview', tx('系统总览', 'Overview')],
+      ['windows', tx('桌面窗口', 'Windows')],
+      ['processes', tx('进程与端口', 'Processes')],
     ];
     tabDefs.forEach(([id, label]) => {
       const btn = h('button', 'wcc-tab' + (id === activeTab ? ' is-active' : ''), label);
       btn.type = 'button';
       btn.dataset.wccTab = id;
+      btn.setAttribute('aria-pressed', String(id === activeTab));
+      const mark = {overview:'board', windows:'display', processes:'activity'}[id];
+      btn.insertAdjacentHTML('afterbegin', window.CCodeUI.icon(mark));
       btn.addEventListener('click', () => {
         if (activeTab === id) return;
         activeTab = id;
-        tabs.querySelectorAll('.wcc-tab').forEach((b) =>
-          b.classList.toggle('is-active', b.dataset.wccTab === id)
-        );
+        tabs.querySelectorAll('.wcc-tab').forEach(b => {
+          b.classList.toggle('is-active', b.dataset.wccTab === id);
+          b.setAttribute('aria-pressed', String(b.dataset.wccTab === id));
+        });
         updateTabInk();
         if (id === 'processes' && !cachedNet) loadNetServices();
         if (id === 'windows' && (!cachedOverview || !Array.isArray(cachedOverview.windows))) {
@@ -1900,12 +1904,12 @@
       if (icoSpan) icoSpan.innerHTML = SVG.platformLogoSm;
       const lblSpan = navBtn.querySelector('span:last-child');
       if (lblSpan) lblSpan.textContent = tx('macOS 桌面', 'macOS Desktop');
-      const titleEl = body.querySelector('.settings-section-title');
+      const titleEl = body.querySelector('.settings-section-title > span:last-child');
       if (titleEl) titleEl.textContent = tx('macOS 桌面与系统集成', 'macOS Desktop & Integration');
     } else {
       const lblSpan = navBtn.querySelector('span:last-child');
       if (lblSpan) lblSpan.textContent = tx('Windows 桌面', 'Windows Desktop');
-      const titleEl = body.querySelector('.settings-section-title');
+      const titleEl = body.querySelector('.settings-section-title > span:last-child');
       if (titleEl) titleEl.textContent = tx('Windows 桌面与系统集成', 'Windows Desktop & Integration');
     }
 
@@ -2531,7 +2535,7 @@
     if (navBtn && winBody) {
       const lbl = navBtn.querySelector('span:last-child');
       if (lbl) lbl.textContent = isMacPlatform ? tx('macOS 桌面', 'macOS Desktop') : tx('Windows 桌面', 'Windows Desktop');
-      const hdr = winBody.querySelector('.settings-section-title');
+      const hdr = winBody.querySelector('.settings-section-title > span:last-child');
       if (hdr) hdr.textContent = isMacPlatform ? tx('macOS 桌面与系统集成', 'macOS Desktop & Integration') : tx('Windows 桌面与系统集成', 'Windows Desktop & Integration');
     }
   };

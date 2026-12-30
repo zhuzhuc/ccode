@@ -2684,10 +2684,14 @@ function highlightCodeLine(line, ext) {
     }
     if (feedEl) {
       if (!visible.length) {
-        const emptyText = all.length
-          ? (lang === 'zh' ? '当前筛选条件下没有匹配的轨迹事件。' : 'No trace events match the active filters.')
-          : (lang === 'zh' ? '暂无执行轨迹，发送消息后将在此展示完整模型与工具调用链。' : 'No trace events yet. Send a message to inspect model and tool calls.');
-        feedEl.innerHTML = `<div class="trace-empty">${emptyText}</div>`;
+        const zh = lang === 'zh';
+        const empty = all.length
+          ? window.CCodeUI.emptyState('search', zh ? '没有匹配的事件' : 'No matching events',
+            zh ? '尝试其他关键词，或调整上方的事件筛选。' : 'Try a different search or change the event filters.')
+          : window.CCodeUI.emptyState('activity', zh ? '暂无执行轨迹' : 'No events yet',
+            zh ? '发送消息后，模型回复和工具调用会按时间排列在这里。' : 'Send a message to see model responses and tool calls in order.');
+        empty.classList.add('trace-empty');
+        feedEl.replaceChildren(empty);
         renderTraceInspector(host, null);
         return;
       }

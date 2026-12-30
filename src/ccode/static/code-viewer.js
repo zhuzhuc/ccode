@@ -1422,6 +1422,7 @@
           '<span>' + (lang === 'zh' ? '从文件树中选择文件，或按文件名搜索。' : 'Choose a file in the tree or search by name.') + '</span>' +
           '<button type="button" class="cv-pill-btn">' + (lang === 'zh' ? '搜索文件' : 'Find files') +
           '<kbd>' + (window.CCodeShortcuts?.quickOpen || 'Ctrl+P') + '</kbd></button></div>';
+        linesEl.querySelector('.cv-empty-editor').prepend(window.CCodeUI.symbol('code'));
         linesEl.querySelector('.cv-empty-editor button').onclick = () => window.ccodeOpenFileQuickOpen();
       }
       pane._loadFileBrowser?.();
