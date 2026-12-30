@@ -412,7 +412,7 @@
       badge.textContent = '';
     }
     badge.title = value ? (english() ? `Workspace: ${value} (click to switch or detach)` : `当前工作区：${value}（点击切换或退出）`) : '';
-    const greeting = document.querySelector('.project-start-actions');
+    const greeting = document.querySelector('#chatMessages .project-start');
     if (typeof drawGreeting === 'function' && greeting && greeting.dataset.project !== (value || '')) drawGreeting();
     if (contextConversation !== conversation() || contextPath !== value) refreshContext();
   }

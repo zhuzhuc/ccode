@@ -2,6 +2,42 @@
 // preference authoritative when switching modes outside this panel.
 (() => {
   const key = 'ccode_appearance_v1';
+  // Adaptive presets use the same schema as the original fixed presets below.
+  const adaptive = {
+    Lagoon: [
+      ['light','#f5fbfb','#006c79','#deeff1','#ffffff','#102f36','#416069'],
+      ['dark','#0c2027','#65dbe5','#102e36','#173942','#e1f8fa','#a2c6cd'],
+    ],
+    Pine: [
+      ['light','#f6fbf7','#166442','#e1f0e5','#ffffff','#112f24','#456153'],
+      ['dark','#0f211b','#77dfaa','#142e25','#1c3c31','#e3f7ed','#a7caba'],
+    ],
+    Matcha: [
+      ['light','#fafbf1','#526919','#ebefd5','#fffffa','#242e14','#536037'],
+      ['dark','#1b2112','#bfde72','#252d19','#323e22','#f1f8dd','#becaa1'],
+    ],
+    Honey: [
+      ['light','#fffbef','#885300','#f8ebc9','#fffefa','#392b10','#6d5936'],
+      ['dark','#261d0f','#ffc563','#352812','#49361a','#fff2d6','#ddc397'],
+    ],
+    Clay: [
+      ['light','#fff8f4','#a33e1d','#f7e5db','#ffffff','#3f2019','#765348'],
+      ['dark','#251915','#ff9e74','#34221c','#472f25','#ffebe2','#dab6a6'],
+    ],
+    Rose: [
+      ['light','#fff7f9','#aa254f','#fae3eb','#ffffff','#411c29','#795060'],
+      ['dark','#27161e','#ff97b8','#361e2a','#482936','#ffe8ef','#dab2c1'],
+    ],
+    Fjord: [
+      ['light','#f6faff','#175bb3','#e0ecfc','#ffffff','#142b48','#435d7a'],
+      ['dark','#0e1a2e','#89bdff','#142641','#203756','#e5efff','#afc6e8'],
+    ],
+    Slate: [
+      ['light','#f8f9fa','#3f5367','#e8ebee','#ffffff','#19222c','#52606d'],
+      ['dark','#181c21','#c3d4e5','#20262e','#303943','#f2f6fa','#b5c2cf'],
+    ],
+  };
+  const adaptiveNames = { Lagoon:'潟湖', Pine:'松林', Matcha:'抹茶', Honey:'蜂蜜', Clay:'陶土', Rose:'玫瑰', Fjord:'峡湾', Slate:'岩灰' };
   const palettes = {
     // Mode, canvas, accent, sidebar, controls, foreground, secondary.
     'GitHub Light': ['light','#ffffff','#0969da','#f6f8fa','#ffffff','#1f2328','#59636e'],
@@ -28,7 +64,7 @@
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
     for (const [name,v] of Object.entries(value)) {
       if (colors.includes(name) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) continue;
-      if (name === 'preset' && Object.hasOwn(palettes,v) && typeof v === 'string') continue;
+      if (name === 'preset' && typeof v === 'string' && (Object.hasOwn(palettes,v) || Object.hasOwn(adaptive,v))) continue;
       if (name === 'font' && fonts.includes(v)) continue;
       if (name === 'motion' && typeof v === 'boolean') continue;
       if (Object.hasOwn(ranges,name) && Number.isFinite(v) && v >= ranges[name][0] && v <= ranges[name][1]) continue;
@@ -41,24 +77,30 @@
   const body = document.body;
   const style = document.createElement('style');
   document.head.append(style);
+  function resolvePalette(name, dark) {
+    const [mode,canvas,link,side,control,foreground,muted] =
+      adaptive[name]?.[dark ? 1 : 0] || palettes[name] || [];
+    if (!mode) return {};
+    const ink = foreground || (mode === 'dark' ? '#ffffff' : '#101827');
+    const tint = weight => 'color-mix(in srgb,' + canvas + ' ' + weight + '%,' + ink + ')';
+    return {
+      canvas, link, ink, chrome: side || tint(95), field: control || tint(90),
+      secondary: muted || (name === 'High Contrast' ? ink : ''),
+    };
+  }
+  function currentPreset() {
+    const mode = body.classList.contains('theme-dark') ? 'dark' : 'light';
+    return palettes[prefs.preset] && palettes[prefs.preset][0] !== mode ? null : prefs.preset;
+  }
   function paint() {
     const dark = body.classList.contains('theme-dark');
-    const [mode,base,link,chrome,field,foreground,muted] = palettes[prefs.preset] || [];
-    const surface = mode === (dark ? 'dark' : 'light') ? base : null;
-    const accent = prefs.accent || (surface && link);
-    const ink = dark ? '#ffffff' : '#101827';
-    const vars = {};
-    if (surface) {
-      vars.canvas = surface;
-      vars.chrome = chrome || 'color-mix(in srgb,' + surface + ' 95%,' + ink + ')';
-      vars.field = field || 'color-mix(in srgb,' + surface + ' 90%,' + ink + ')';
-      vars.ink = foreground || ink;
-      if (muted) vars.secondary = muted;
-      if (prefs.preset === 'High Contrast') vars.secondary = ink;
-    }
+    const vars = resolvePalette(currentPreset(), dark);
+    const accent = prefs.accent || vars.link;
     if (accent) {
       vars.link = accent;
-      vars.action = 'color-mix(in srgb,' + accent + ' 62%, black)';
+      vars.action = adaptive[prefs.preset] && !prefs.accent
+        ? (dark ? 'color-mix(in srgb,' + accent + ' 54%, black)' : accent)
+        : 'color-mix(in srgb,' + accent + ' 62%, black)';
     }
     if (prefs.chat) vars.canvas = prefs.chat;
     for (const name of ['canvas','chrome','field','ink','secondary','link','action']) {
@@ -74,7 +116,7 @@
         prefs.font && 'font-family:'+prefs.font].filter(Boolean);
       css.push('body .msg .b,body .msg .b p,#userInput{' + rules.join('!important;') + '!important}');
     }
-    if (prefs.code) css.push('body .msg pre,body .msg pre code{background:'+prefs.code+'!important}');
+    if (prefs.code) css.push('body .msg pre,body .msg pre code{--chat-code-bg:'+prefs.code+';background:'+prefs.code+'!important}');
     if (prefs.terminal) css.push('#termBody,#termLog,#termPtyScreen{background:'+prefs.terminal+'!important}');
     if (prefs.radius != null) css.push('#composerMain,body .msg pre{border-radius:'+prefs.radius+'px!important}');
     if (prefs.opacity) css.push('#composerMain{background:color-mix(in srgb,var(--field) '+prefs.opacity+'%,transparent)!important}');
@@ -83,12 +125,14 @@
     style.textContent = css.join('\n');
   }
   paint();
+  let refreshColors;
   let lastDark = body.classList.contains('theme-dark');
   new MutationObserver(() => {
     const dark = body.classList.contains('theme-dark');
     if (lastDark === dark) return;
     lastDark = dark;
     paint();
+    refreshColors?.();
   }).observe(body,{attributes:true,attributeFilter:['class']});
   document.addEventListener('DOMContentLoaded', () => {
     const panel = document.querySelector('#settings-appearance .block-body');
@@ -153,7 +197,7 @@
     }
     function replace(next) {
       prefs = next;
-      if (prefs.preset) window.ccodeApplyTheme(palettes[prefs.preset][0]);
+      if (palettes[prefs.preset]) window.ccodeApplyTheme(palettes[prefs.preset][0]);
       save();
       render();
     }
@@ -181,45 +225,15 @@
         line.append(label, control);
         box.append(line);
       }
-      function select(name,label,choices,labels) {
-        const el = document.createElement('select');
-        choices.forEach((v,i) => el.add(new Option(labels?.[i] || v,v)));
-        el.id = 'appearance-' + name;
-        el.value = prefs[name] || choices[0];
-        el.onchange = () => {
-          if (name === 'preset') {
-            const {preset,accent,chat,code,terminal,...rest} = prefs;
-            replace(el.value ? {...rest,preset:el.value} : rest);
-          } else { prefs.font = el.value; save(); }
-        };
-        row(label,el);
-      }
-      select('preset',t('配色方案','Palette'),['',...Object.keys(palettes)],[t('默认','Default')]);
-      const samples = document.createElement('div');
-      samples.className = 'palette-samples';
-      samples.setAttribute('role','group');
-      samples.setAttribute('aria-label',t('快速切换配色','Quick palettes'));
-      for (const [name,[mode,canvas,accent,chrome,,ink]] of Object.entries(palettes)) {
-        if (!chrome) continue;
-        const sample = document.createElement('button');
-        sample.type = 'button';
-        sample.dataset.palette = name;
-        sample.style.setProperty('--swatch',canvas);
-        sample.style.setProperty('--swatch-side',chrome);
-        sample.style.setProperty('--swatch-text',ink);
-        sample.style.setProperty('--swatch-accent',accent);
-        sample.textContent = name;
-        sample.onclick = () => {
-          const menu = document.getElementById('appearance-preset');
-          menu.value = name;
-          menu.dispatchEvent(new Event('change',{bubbles:true}));
-          box.querySelector('.palette-samples [aria-pressed=true]')?.focus({preventScroll:true});
-        };
-        samples.append(sample);
-      }
-      box.append(samples);
+      const font = document.createElement('select');
+      font.id = 'appearance-font';
+      const fontLabels = [t('默认','Default'),t('系统','System'),t('衬线','Serif'),t('等宽','Mono')];
+      fonts.forEach((value,i) => font.add(new Option(fontLabels[i],value)));
+      font.value = prefs.font || fonts[0];
+      font.onchange = () => { prefs.font = font.value; save(); };
+      row(t('对话字体','Font'),font);
+      if (palettes[currentPreset()]) fixed.open = true;
       syncSwatches();
-      select('font',t('对话字体','Font'),fonts,[t('默认','Default'),t('系统','System'),t('衬线','Serif'),t('等宽','Mono')]);
       const labels = en ? ['Accent','Canvas','Code background','Terminal background','Text size','Line height','Corner radius','Composer opacity'] :
         ['强调色','工作区背景','代码背景','终端背景','对话字号','行高','圆角','输入框不透明度'];
       const computed = getComputedStyle(body);
@@ -245,6 +259,7 @@
           prefs[name] = ranges[name] ? el.valueAsNumber : el.value;
           update();
           save();
+          if (name === 'accent' || name === 'chat') syncSwatches();
         };
         row(label,el);
       });
@@ -292,14 +307,48 @@
       window.ccodeDesktopOptions?.(box,group,row,value=>replace(validate(value)));
     }
     window.ccodeRefreshAppearance = render;
-    function syncSwatches() {
-      const mode = body.classList.contains('theme-dark') ? 'dark' : 'light';
-      for (const button of box.querySelectorAll('[data-palette]')) {
-        const name = button.dataset.palette;
-        button.setAttribute('aria-pressed',String(name === prefs.preset && palettes[name][0] === mode));
+    const gallery = document.getElementById('workspacePalettes');
+    const fixed = gallery.querySelector('details');
+    function choosePalette(name) {
+      // Only replace workspace colors. Code, terminal and typography are independent.
+      const {preset,accent,chat,...rest} = prefs;
+      replace(name ? {...rest,preset:name} : rest);
+    }
+    gallery.querySelector('#resetPalette').onclick = () => choosePalette(null);
+    function addSamples(id, names) {
+      const grid = document.getElementById(id);
+      for (const name of names) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'ct-card';
+        card.dataset.palette = name;
+        card.innerHTML = '<span class="palette-window" aria-hidden="true">' +
+          '<span class="palette-rail"></span><span class="palette-page">Aa</span>' +
+          '<span class="palette-input"></span></span><span class="ct-name"></span>';
+        card.onclick = () => choosePalette(name);
+        grid.append(card);
       }
     }
-    new MutationObserver(() => {
+    addSamples('adaptivePalettes', Object.keys(adaptive));
+    addSamples('lightPalettes', Object.keys(palettes).filter(name => palettes[name][0] === 'light'));
+    addSamples('darkPalettes', Object.keys(palettes).filter(name => palettes[name][0] === 'dark'));
+    function syncSwatches() {
+      const dark = body.classList.contains('theme-dark');
+      const active = currentPreset();
+      const label = name => en ? name : adaptiveNames[name] || name;
+      gallery.querySelector('#paletteValue').textContent = prefs.chat || prefs.accent
+        ? t('自定义','Custom') : active ? label(active) : t('默认','Default');
+      for (const button of gallery.querySelectorAll('[data-palette]')) {
+        const name = button.dataset.palette;
+        const preview = button.querySelector('.palette-window');
+        for (const [token,value] of Object.entries(resolvePalette(name,dark))) {
+          preview.style.setProperty('--' + token, value);
+        }
+        button.querySelector('.ct-name').textContent = label(name);
+        button.setAttribute('aria-pressed',String(name === active && !prefs.accent && !prefs.chat));
+      }
+    }
+    refreshColors = () => {
       syncSwatches();
       for (const [i,name] of colors.entries()) {
         if (prefs[name]) continue;
@@ -310,7 +359,7 @@
           el.closest('label').querySelector('output').textContent = el.value;
         }
       }
-    }).observe(body,{attributes:true,attributeFilter:['data-theme','class']});
+    };
     render();
   });
 })();

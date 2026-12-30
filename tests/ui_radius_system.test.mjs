@@ -17,8 +17,8 @@ test('Concentric R-corner system: tokens, Appearance switcher, and persistence w
   assert.match(tokensCss, /--r-composer:\s*16px;/);
   assert.match(tokensCss, /body\[data-radius="soft"\]/);
   assert.match(tokensCss, /body\[data-radius="sharp"\]/);
-  assert.match(tokensCss, /body \.app \.project-start-actions button/);
-  assert.match(tokensCss, /body \.app \.project-start-actions \.project-start-icon/);
+  assert.match(tokensCss, /body \.app \.start-actions button/);
+  assert.match(tokensCss, /body \.app \.sidebar \.new-chat-btn/);
   assert.match(tokensCss, /html\.mac-client body \.app \.rightbar/);
   assert.match(tokensCss, /html\.mac-client body \.app \.code-viewer/);
   assert.match(tokensCss, /:has\(> \.rightbar\.open\) > \.main/);
