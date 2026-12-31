@@ -114,9 +114,14 @@
     <!-- Workspace header -->
     <div class="ws-hdr">
       <button class="ws-name" id="wsName" type="button" title="工作区" aria-label="Ccode 工作区">
-        <img class="ccode-brand-logo ccode-brand-light" src="/static/ccode-wordmark-light.png" alt="Ccode">
-        <img class="ccode-brand-logo ccode-brand-dark" src="/static/ccode-wordmark-dark.png" alt="Ccode">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <span class="ccode-brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 32 32" fill="none">
+            <polygon points="7.01,13.78 10.03,11.63 14.32,17.67 17.50,15.41 19.64,18.43 13.44,22.84" fill="currentColor" opacity="0.58"/>
+            <polygon points="24.99,18.22 21.97,20.37 17.68,14.33 14.50,16.59 12.36,13.57 18.56,9.16" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="ccode-brand-text">Ccode</span>
+        <svg class="ws-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       <div class="ws-actions">
         <button class="new-chat-btn" id="newThreadBtn" type="button" title="新建对话">

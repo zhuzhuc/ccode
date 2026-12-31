@@ -155,6 +155,9 @@ test('redesigned app rail, persistent sidebar history, and categorized settings 
   assert.match(modernCss, /#iconRail \.ir-btn:is\(:hover, :focus-visible\) \.rail-label/);
 
   // Persistent sidebar search bar & collapsible Pinned / Recents sections
+  assert.match(indexHtml, /class="ccode-brand-mark"/);
+  assert.match(indexHtml, /class="ccode-brand-text">Ccode</);
+  assert.ok(!/ccode-wordmark-(?:light|dark)\.png/.test(indexHtml), 'main sidebar wordmark should adapt to theme instead of static PNG');
   assert.match(indexHtml, /<div class="thread-search" id="threadSearchBox">/);
   assert.match(indexHtml, /id="pinnedFoldBtn"/);
   assert.match(indexHtml, /id="recentsFoldBtn"/);
