@@ -361,8 +361,9 @@ try {
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   await stop(backend); await startBackend();
+  await evaluate("window.__beforeReload = true");
   await cdp('Page.reload');
-  await waitFor(() => evaluate("document.readyState === 'complete' && typeof isChatBusy === 'function'"), 'reload');
+  await waitFor(() => evaluate("!window.__beforeReload && document.readyState === 'complete' && !!document.querySelector('#userInput') && typeof isChatBusy === 'function'"), 'reload');
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   pass('backend restart and page reload preserve model memory');
