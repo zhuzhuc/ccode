@@ -659,6 +659,11 @@ function renderHistoryList(list, prependTo, threads) {
       threshold: CHAT_VIRTUAL_THRESHOLD,
       keyOf: (m, i) => (m && m.seq ? 'seq:' + m.seq : 'idx:' + i + ':' + (m?.type || '')),
       renderItem: (m) => buildHistoryMessageNode(m, box),
+      onRangeChange: () => {
+        if (!chatVirtualList || window.__ccodeVlDecorating) return;
+        window.__ccodeVlDecorating = true;
+        try { window.CcodeLongform?.decorate(); } finally { window.__ccodeVlDecorating = false; }
+      },
       renderImmediately: false,
     });
     if (!prependTo) {
