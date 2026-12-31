@@ -154,6 +154,7 @@
       }
       if (changed) {
         this._rebuildOffsets();
+        if (this.container?.style && this._virtualized) this.container.style.minHeight = this._totalHeight + 'px';
         if (this._topSpacer) this._topSpacer.style.height = (this._offsets[start] || 0) + 'px';
         if (this._bottomSpacer) {
           const after = Math.max(0, this._totalHeight - (this._offsets[end] || 0));
@@ -199,6 +200,7 @@
         this._nodeCache.clear();
         if (typeof this.container.replaceChildren === 'function') this.container.replaceChildren();
         else this.container.innerHTML = '';
+        if (this.container.style) this.container.style.minHeight = '';
         if (this.container.dataset) this.container.dataset.virtualList = '0';
         this.onRangeChange?.(this.getStats());
         return this.getStats();
@@ -219,6 +221,7 @@
         }
         this._mountNodes(nodes);
         this._pruneNodeCache(activeKeys, 8);
+        if (this.container.style) this.container.style.minHeight = '';
         if (this.container.dataset) this.container.dataset.virtualList = '0';
         this.onRangeChange?.(this.getStats());
         return this.getStats();
@@ -227,6 +230,7 @@
       this._virtualized = true;
       this._rebuildOffsets();
       this._ensureSpacers();
+      if (this.container.style) this.container.style.minHeight = this._totalHeight + 'px';
 
       const { scrollTop, viewportHeight } = this._viewportMetrics();
       const overscan = Number.isFinite(overrideOverscan) ? Math.max(0, Math.floor(overrideOverscan)) : this.overscan;
@@ -264,6 +268,27 @@
 
     _mountNodes(nodes) {
       if (!this.container) return;
+      const existing = Array.from(this.container.children || []);
+      if (existing.length === nodes.length && nodes.every((n, i) => existing[i] === n)) {
+        return;
+      }
+      if (typeof this.container.insertBefore === 'function' && typeof this.container.removeChild === 'function') {
+        const nextSet = new Set(nodes);
+        for (const child of existing) {
+          if (!nextSet.has(child)) {
+            try { this.container.removeChild(child); } catch {}
+          }
+        }
+        let cursor = this.container.firstElementChild || null;
+        for (const node of nodes) {
+          if (node === cursor) {
+            cursor = cursor.nextElementSibling || null;
+          } else {
+            this.container.insertBefore(node, cursor);
+          }
+        }
+        return;
+      }
       if (typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function' && typeof this.container.replaceChildren === 'function') {
         const frag = document.createDocumentFragment();
         for (const n of nodes) frag.appendChild(n);
@@ -331,6 +356,9 @@
         else if (itemTop + itemHeight > scrollTop + viewportHeight) nextTop = itemTop + itemHeight - viewportHeight;
       }
       if (this.scrollContainer) {
+        if (this.container?.style && (this.threshold === 0 || this.items.length > this.threshold)) {
+          this.container.style.minHeight = this._totalHeight + 'px';
+        }
         this.scrollContainer.scrollTop = Math.max(0, Math.round(nextTop));
       }
       return this.refresh();
@@ -379,6 +407,9 @@
       this._heights.clear();
       this._topSpacer = null;
       this._bottomSpacer = null;
+      if (this.container?.style) {
+        this.container.style.minHeight = '';
+      }
       if (this.container?.dataset) {
         delete this.container.dataset.virtualList;
       }

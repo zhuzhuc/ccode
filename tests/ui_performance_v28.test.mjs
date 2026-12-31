@@ -152,6 +152,76 @@ test('CCodeVirtualList bounds DOM nodes for 1,200 items, updates window on scrol
   vl.destroy();
 });
 
+test('CCodeVirtualList reconciles DOM in-place without detaching retained nodes or resetting minHeight', () => {
+  const doc = makeDoc();
+  const ctx = vm.createContext({ window: {}, document: doc, Math, Number, Set, Map, Array });
+  ctx.window = ctx;
+  vm.runInContext(readStatic('virtual-list.js'), ctx);
+
+  class DomNode extends FakeNode {
+    constructor(tag = 'div') {
+      super(tag);
+      this.removals = 0;
+      this.inserts = 0;
+    }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+        this.removals++;
+      }
+      return child;
+    }
+    insertBefore(node, ref) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, node);
+      else this.children.push(node);
+      this.inserts++;
+      return node;
+    }
+  }
+  doc.createElement = (tag) => new DomNode(tag);
+
+  const scrollBox = new DomNode('div');
+  scrollBox.clientHeight = 300;
+  const host = new DomNode('div');
+  const items = Array.from({ length: 200 }, (_, i) => ({ id: i, text: 'm-' + i }));
+  const vl = ctx.CCodeVirtualList.create({
+    container: host,
+    scrollContainer: scrollBox,
+    items,
+    estimateHeight: 50,
+    overscan: 2,
+    threshold: 80,
+    keyOf: (it) => 'k:' + it.id,
+    renderItem: (it) => {
+      const el = doc.createElement('div');
+      el.textContent = it.text;
+      return el;
+    },
+    renderImmediately: false,
+  });
+
+  vl.scrollToIndex(199, 'end');
+  assert.ok(parseInt(host.style.minHeight, 10) >= 10000, 'minHeight keeps scroll container from clamping scrollTop');
+  const removalsBefore = host.removals;
+  const insertsBefore = host.inserts;
+  // Refreshing with identical range must be a zero-mutation no-op (preserving focus & scrollTop)
+  vl.refresh();
+  assert.equal(host.removals, removalsBefore);
+  assert.equal(host.inserts, insertsBefore);
+  vl.destroy();
+  assert.equal(host.style.minHeight, '');
+});
+
 // ─── 2. Idle Manager & Visibility-Aware Polling Suspension ───────────────────
 
 test('CCodeIdleManager suspends on document.hidden and inactivity, evicts caches, and resumes on active', () => {
