@@ -2013,7 +2013,8 @@ body .ct-swatch[data-code-theme="auto"] {
 }
 
 /* The new themes share the same mappings for Markdown and highlighting. */
-:is(body, .ct-swatch):is([data-code-theme="linen"], [data-code-theme="mint-paper"],
+:is(body, .ct-swatch):is([data-code-theme="light"], [data-code-theme="dark"],
+  [data-code-theme="linen"], [data-code-theme="mint-paper"],
   [data-code-theme="glacier"], [data-code-theme="abyss"], [data-code-theme="ember"],
   [data-code-theme="inkstone"]) {
   --syn-hl: color-mix(in srgb, var(--syn-fn) 11%, transparent);
@@ -2025,6 +2026,28 @@ body .ct-swatch[data-code-theme="auto"] {
   --syn-code-bg: color-mix(in srgb, var(--syn-str) 8%, transparent);
   --syn-link: var(--syn-fn);
   --syn-punct: var(--syn-ink);
+}
+:is(body, .ct-swatch)[data-code-theme="light"] {
+  --syn-bg: #ffffff;
+  --syn-ink: #0f172a;
+  --syn-ln: #616a75;
+  --syn-kw: #0550ae;
+  --syn-str: #116329;
+  --syn-num: #953800;
+  --syn-fn: #6639ba;
+  --syn-type: #0a5c6b;
+  --syn-meta: #a40e26;
+}
+:is(body, .ct-swatch)[data-code-theme="dark"] {
+  --syn-bg: #161618;
+  --syn-ink: #f0f0f0;
+  --syn-ln: #949aa4;
+  --syn-kw: #7cc4ff;
+  --syn-str: #8ee6a8;
+  --syn-num: #f7be76;
+  --syn-fn: #cab6ff;
+  --syn-type: #6de4ea;
+  --syn-meta: #ff9cac;
 }
 :is(body, .ct-swatch)[data-code-theme="linen"] {
   --syn-bg: #fff9ec;

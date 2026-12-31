@@ -7,6 +7,8 @@ const read = file => readFileSync(new URL('../src/ccode/static/' + file, import.
 const personalize = read('personalize.js');
 const appearance = read('appearance.js');
 const css = read('tokens.css');
+const modernCss = read('modern-ui.css');
+const indexHtml = read('index.html');
 
 function contrast(a, b) {
   function luminance(hex) {
@@ -23,22 +25,23 @@ function contrast(a, b) {
 function loadPreferences(prefs, dark) {
   const values = new Map([['ccode_appearance_v1', JSON.stringify(prefs)]]);
   const vars = {};
+  const styleNode = { textContent: '' };
   const body = {
     dataset: {},
     classList: { contains: cls => cls === 'theme-dark' && dark },
     style: { setProperty: (name, value) => { vars[name] = value; } },
   };
   vm.runInNewContext(personalize, {
-    document: { body, createElement: () => ({}), head: { append() {} }, addEventListener() {} },
+    document: { body, createElement: () => styleNode, head: { append() {} }, addEventListener() {} },
     window: { ccodeNative: {} },
     localStorage: { getItem: key => values.get(key) },
     MutationObserver: class { observe() {} },
   });
-  return { vars, saved: JSON.parse(body.dataset.customStyle) };
+  return { vars, saved: JSON.parse(body.dataset.customStyle), dataset: body.dataset, cssText: styleNode.textContent };
 }
 
 test('adaptive workspace palettes restore both modes and keep text legible', () => {
-  for (const preset of ['Lagoon','Pine','Matcha','Honey','Clay','Rose','Fjord','Slate']) {
+  for (const preset of ['Light / Dark','Mono','Dusk','Classic','Lagoon','Pine','Matcha','Honey','Clay','Rose','Fjord','Slate']) {
     const prefs = { preset, size: 15, motion: true };
     const colors = [false,true].map(dark => {
       const { vars, saved } = loadPreferences(prefs, dark);
@@ -75,8 +78,8 @@ test('new syntax themes share viewer selection, storage, and readable sample col
       getElementById: id => id === 'cvSbThemeSelect' ? select : null },
     localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key,value) },
   });
-  assert.equal(new Set(window.CCodeCodeThemes.map(t => t.id)).size, 16);
-  for (const id of ['linen','mint-paper','glacier','abyss','ember','inkstone']) {
+  assert.equal(new Set(window.CCodeCodeThemes.map(t => t.id)).size, 18);
+  for (const id of ['light','dark','linen','mint-paper','glacier','abyss','ember','inkstone']) {
     window.ccodeApplyCodeTheme(id);
     assert.equal(body.dataset.codeTheme, id);
     assert.equal(select.value, id);
@@ -90,4 +93,54 @@ test('new syntax themes share viewer selection, storage, and readable sample col
   window.ccodeApplyCodeTheme('unknown');
   assert.equal(body.dataset.codeTheme, undefined);
   assert.equal(select.value, 'auto');
+});
+
+test('Light/Dark presets, bundled Geist fonts, quiet chrome style, and grouped settings persist cleanly', () => {
+  assert.match(indexHtml, /modern-ui\.css/);
+  assert.match(indexHtml, /id="chromeStyleToggle"/);
+  assert.match(indexHtml, /id="applyLightDarkPreset"/);
+  assert.match(indexHtml, /class="settings-group-card"/);
+  assert.ok(!/orca|虎鲸/i.test(indexHtml), 'UI markup should use Light/Dark naming instead of Orca');
+  assert.match(modernCss, /font-family:\s*'Geist'/);
+  assert.match(modernCss, /font-family:\s*'Geist Mono'/);
+  assert.match(modernCss, /Geist-Variable\.woff2/);
+  assert.match(modernCss, /GeistMono-Latin\.woff2/);
+
+  // Fixed Light & Dark presets also pass WCAG AA contrast
+  for (const [preset, dark] of [['Light', false], ['Dark', true]]) {
+    const { vars } = loadPreferences({ preset }, dark);
+    for (const bg of ['--canvas','--chrome','--field']) {
+      for (const fg of ['--ink','--secondary','--link']) {
+        assert.ok(contrast(vars[bg], vars[fg]) >= 4.5, `${preset} ${fg} on ${bg}`);
+      }
+    }
+  }
+
+  // Interface style defaults to Quiet monochrome chrome and switches cleanly to Classic
+  const body = { dataset: {}, classList: { toggle() {} } };
+  const saved = new Map();
+  const window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
+  vm.runInNewContext(appearance, {
+    window,
+    document: { body, querySelectorAll: () => [], addEventListener() {}, getElementById: () => null },
+    localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, String(value)) },
+  });
+  assert.equal(body.dataset.chromeStyle, undefined);
+  assert.equal(saved.get('ccode_chrome_style'), 'quiet');
+  window.ccodeApplyChromeStyle('classic');
+  assert.equal(body.dataset.chromeStyle, 'classic');
+  assert.equal(saved.get('ccode_chrome_style'), 'classic');
+  window.ccodeApplyChromeStyle('invalid');
+  assert.equal(body.dataset.chromeStyle, undefined);
+  assert.equal(saved.get('ccode_chrome_style'), 'quiet');
+
+  // Neutral palette family tagging & Geist/code font stack application
+  const ldPrefs = loadPreferences({ preset: 'Light / Dark', font: 'geist', codeFont: 'jetbrains-mono' }, true);
+  assert.equal(ldPrefs.dataset.paletteFamily, 'neutral');
+  assert.match(ldPrefs.cssText, /--ccode-font-sans:'Geist'/);
+  assert.match(ldPrefs.cssText, /--ccode-font-mono:'JetBrains Mono'/);
+  const monoPrefs = loadPreferences({ preset: 'Mono' }, false);
+  assert.equal(monoPrefs.dataset.paletteFamily, 'mono');
+  const invalidCodeFont = loadPreferences({ preset: 'Light / Dark', codeFont: 'evil-font' }, false);
+  assert.deepEqual(invalidCodeFont.saved, {});
 });

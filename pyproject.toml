@@ -28,7 +28,7 @@ cyberfox-ui = "ccode.web:main"
 cyberfox-mcp = "ccode.mcp:main"
 
 [tool.setuptools.package-data]
-ccode = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png", "static/vendor/katex/*", "static/vendor/katex/fonts/*"]
+ccode = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png", "static/vendor/katex/*", "static/vendor/katex/fonts/*", "static/vendor/fonts/*"]
 
 [build-system]
 requires = ["setuptools>=69.0"]

@@ -16,15 +16,16 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=compose3">
-<link rel="stylesheet" href="/static/tokens.css?v=cu-pointer4">
+<link rel="stylesheet" href="/static/tokens.css?v=ui-refresh2">
 <link rel="stylesheet" href="/static/settings.css?v=palette1">
 <link rel="stylesheet" href="/static/office.css?v=20261230-v26">
 <link rel="stylesheet" href="/static/console.css?v=palette1">
 <link rel="stylesheet" href="/static/components.css?v=surfaces1">
+<link rel="stylesheet" href="/static/modern-ui.css?v=ui-refresh2">
 </head>
 <body>
-<script src="/static/appearance.js?v=workspace2"></script>
-<script src="/static/personalize.js?v=palette1"></script>
+<script src="/static/appearance.js?v=ui-refresh2"></script>
+<script src="/static/personalize.js?v=ui-refresh2"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -59,8 +60,8 @@
           <div class="more-sep"></div>
           <div class="more-label" data-i18n="theme">主题</div>
           <button class="more-item" type="button" data-more-theme="system" data-i18n="theme_system">跟随系统</button>
-          <button class="more-item" type="button" data-more-theme="light" data-i18n="theme_light">浅色</button>
-          <button class="more-item" type="button" data-more-theme="dark" data-i18n="theme_dark">深色</button>
+          <button class="more-item" type="button" data-more-theme="light" data-i18n="theme_light">Light</button>
+          <button class="more-item" type="button" data-more-theme="dark" data-i18n="theme_dark">Dark</button>
           <div class="more-sep"></div>
           <button class="more-item danger" type="button" id="moreClearChat"><span data-i18n="clear_chat">清除对话</span></button>
         </div>
@@ -680,69 +681,93 @@
     <div class="block settings-card" id="settings-appearance" hidden>
       <div class="block-body">
         <h4 class="settings-section-title"><span class="ui-symbol" data-workspace-icon="display"></span><span data-i18n="appearance">外观与语言</span></h4>
-        <div class="row">
-          <span class="set-label" id="languageLabel" data-i18n="language">语言</span>
-          <div class="lang-switch" id="langSwitch" role="group" aria-labelledby="languageLabel">
-            <button type="button" data-lang="zh" aria-pressed="true" class="on">中文</button>
-            <button type="button" data-lang="en" aria-pressed="false">English</button>
+        <section class="settings-group">
+          <h5 class="settings-group-title" data-i18n="settings_grp_general">通用与外观</h5>
+          <div class="settings-group-card">
+            <div class="row">
+              <span class="set-label" id="languageLabel" data-i18n="language">语言</span>
+              <div class="lang-switch" id="langSwitch" role="group" aria-labelledby="languageLabel">
+                <button type="button" data-lang="zh" aria-pressed="true" class="on">中文</button>
+                <button type="button" data-lang="en" aria-pressed="false">English</button>
+              </div>
+            </div>
+            <div class="row">
+              <span class="set-label" id="themeLabel" data-i18n="theme">主题</span>
+              <div class="theme-toggle" id="themeToggle" role="group" aria-labelledby="themeLabel">
+                <button type="button" class="theme-pill" data-theme="system" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_system">跟随系统</span></button>
+                <button type="button" class="theme-pill" data-theme="light" aria-pressed="false"><span data-workspace-icon="sun" aria-hidden="true"></span><span data-i18n="theme_light">Light</span></button>
+                <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">Dark</span></button>
+              </div>
+            </div>
+            <div class="row">
+              <span class="set-label" id="chromeStyleLabel" data-i18n="chrome_style">界面风格</span>
+              <div class="theme-toggle" role="group" aria-labelledby="chromeStyleLabel" id="chromeStyleToggle">
+                <button type="button" class="theme-pill" data-chrome-style="quiet" aria-pressed="true" data-i18n="chrome_style_quiet">静谧极简</button>
+                <button type="button" class="theme-pill" data-chrome-style="classic" aria-pressed="false" data-i18n="chrome_style_classic">经典</button>
+              </div>
+            </div>
+            <label class="row" for="clearReplies">
+              <span class="set-label"><span data-i18n="clear_replies">清晰回复</span><br>
+                <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
+              <input type="checkbox" role="switch" checked id="clearReplies" style="width:20px;height:20px;flex:none;accent-color:var(--action)">
+            </label>
           </div>
-        </div>
-        <div class="row">
-          <span class="set-label" id="themeLabel" data-i18n="theme">主题</span>
-          <div class="theme-toggle" id="themeToggle" role="group" aria-labelledby="themeLabel">
-            <button type="button" class="theme-pill" data-theme="system" aria-pressed="false"><span data-workspace-icon="display" aria-hidden="true"></span><span data-i18n="theme_system">跟随系统</span></button>
-            <button type="button" class="theme-pill" data-theme="light" aria-pressed="false"><span data-workspace-icon="sun" aria-hidden="true"></span><span data-i18n="theme_light">浅色</span></button>
-            <button type="button" class="theme-pill" data-theme="dark" aria-pressed="false"><span data-workspace-icon="moon" aria-hidden="true"></span><span data-i18n="theme_dark">深色</span></button>
-          </div>
-        </div>
-        <section class="ct-section" id="workspacePalettes" aria-labelledby="paletteLabel">
-          <div class="palette-heading">
-            <span class="set-label" id="paletteLabel" data-i18n="palette_label">工作区配色</span>
-            <span id="paletteValue" aria-live="polite"></span>
-            <button type="button" class="btn" id="resetPalette" data-i18n="palette_reset">恢复默认配色</button>
-          </div>
-          <div class="ct-grid palette-samples" id="adaptivePalettes" role="group" aria-labelledby="paletteLabel"></div>
-          <details>
-            <summary data-i18n="palette_fixed">固定明暗的配色</summary>
-            <h5 id="lightPaletteLabel" data-i18n="theme_light">浅色</h5>
-            <div class="ct-grid palette-samples" id="lightPalettes" role="group" aria-labelledby="lightPaletteLabel"></div>
-            <h5 id="darkPaletteLabel" data-i18n="theme_dark">深色</h5>
-            <div class="ct-grid palette-samples" id="darkPalettes" role="group" aria-labelledby="darkPaletteLabel"></div>
-          </details>
         </section>
-        <label class="row" for="clearReplies">
-          <span class="set-label"><span data-i18n="clear_replies">清晰回复</span><br>
-            <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
-          <input type="checkbox" role="switch" checked id="clearReplies" style="width:20px;height:20px;flex:none;accent-color:var(--action)">
-        </label>
-        <div class="row">
-          <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
-          <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
-            <button type="button" class="theme-pill" data-density="standard" aria-pressed="true" data-i18n="density_standard">标准</button>
-            <button type="button" class="theme-pill" data-density="compact" aria-pressed="false" data-i18n="density_compact">紧凑</button>
+        <section class="settings-group ct-section" id="workspacePalettes" aria-labelledby="paletteLabel">
+          <div class="palette-heading settings-group-head">
+            <span class="set-label settings-group-title" id="paletteLabel" data-i18n="palette_label">工作区配色</span>
+            <span id="paletteValue" aria-live="polite"></span>
+            <div class="palette-heading-actions">
+              <button type="button" class="btn preset-primary-btn" id="applyLightDarkPreset" data-i18n="palette_light_dark_preset">应用 Light / Dark 预设</button>
+              <button type="button" class="btn" id="resetPalette" data-i18n="palette_reset">恢复默认配色</button>
+            </div>
           </div>
-        </div>
-        <div class="row">
-          <span class="set-label" id="radiusLabel" data-i18n="radius_style">圆角风格</span>
-          <div class="theme-toggle" role="group" aria-labelledby="radiusLabel" id="radiusToggle">
-            <button type="button" class="theme-pill" data-radius="standard" aria-pressed="true" data-i18n="radius_standard">标准</button>
-            <button type="button" class="theme-pill" data-radius="soft" aria-pressed="false" data-i18n="radius_soft">圆润</button>
-            <button type="button" class="theme-pill" data-radius="sharp" aria-pressed="false" data-i18n="radius_sharp">利落</button>
+          <div class="settings-group-card settings-group-card-pad">
+            <div class="ct-grid palette-samples" id="adaptivePalettes" role="group" aria-labelledby="paletteLabel"></div>
+            <details>
+              <summary data-i18n="palette_fixed">固定明暗的配色</summary>
+              <h5 id="lightPaletteLabel" data-i18n="theme_light">Light</h5>
+              <div class="ct-grid palette-samples" id="lightPalettes" role="group" aria-labelledby="lightPaletteLabel"></div>
+              <h5 id="darkPaletteLabel" data-i18n="theme_dark">Dark</h5>
+              <div class="ct-grid palette-samples" id="darkPalettes" role="group" aria-labelledby="darkPaletteLabel"></div>
+            </details>
           </div>
-        </div>
-        <div class="ct-section">
-          <div class="ct-head">
-            <span class="set-label" id="codeThemeLabel" data-i18n="code_palette">代码配色主题</span>
+        </section>
+        <section class="settings-group">
+          <h5 class="settings-group-title" data-i18n="settings_grp_layout">布局与圆角</h5>
+          <div class="settings-group-card">
+            <div class="row">
+              <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
+              <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
+                <button type="button" class="theme-pill" data-density="standard" aria-pressed="true" data-i18n="density_standard">标准</button>
+                <button type="button" class="theme-pill" data-density="compact" aria-pressed="false" data-i18n="density_compact">紧凑</button>
+              </div>
+            </div>
+            <div class="row">
+              <span class="set-label" id="radiusLabel" data-i18n="radius_style">圆角风格</span>
+              <div class="theme-toggle" role="group" aria-labelledby="radiusLabel" id="radiusToggle">
+                <button type="button" class="theme-pill" data-radius="standard" aria-pressed="true" data-i18n="radius_standard">标准</button>
+                <button type="button" class="theme-pill" data-radius="soft" aria-pressed="false" data-i18n="radius_soft">圆润</button>
+                <button type="button" class="theme-pill" data-radius="sharp" aria-pressed="false" data-i18n="radius_sharp">利落</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="settings-group ct-section">
+          <div class="ct-head settings-group-head">
+            <span class="set-label settings-group-title" id="codeThemeLabel" data-i18n="code_palette">代码配色主题</span>
             <small class="ct-sub" data-i18n="code_palette_hint">用于代码查看器和对话中的代码块</small>
           </div>
-          <div class="ct-grid" id="codeThemeGrid" role="group" aria-labelledby="codeThemeLabel"></div>
-          <div class="ct-preview" aria-labelledby="codeThemeLabel" role="group">
-            <div class="ct-preview-line"><span class="ct-pln">1</span><span><span class="tok-meta">@Override</span> <span class="tok-kw">public</span> <span class="tok-type">String</span> <span class="tok-fn">renderTheme</span>(<span class="tok-kw">int</span> count) {</span></div>
-            <div class="ct-preview-line"><span class="ct-pln">2</span><span>  <span class="tok-comment">// Open-source syntax highlighting preview</span></span></div>
-            <div class="ct-preview-line"><span class="ct-pln">3</span><span>  <span class="tok-kw">return</span> <span class="tok-str">"ccode"</span> + <span class="tok-num">2026</span> + <span class="tok-fn">format</span>(count);</span></div>
-            <div class="ct-preview-line"><span class="ct-pln">4</span><span>}</span></div>
+          <div class="settings-group-card settings-group-card-pad">
+            <div class="ct-grid" id="codeThemeGrid" role="group" aria-labelledby="codeThemeLabel"></div>
+            <div class="ct-preview" aria-labelledby="codeThemeLabel" role="group">
+              <div class="ct-preview-line"><span class="ct-pln">1</span><span><span class="tok-meta">@Override</span> <span class="tok-kw">public</span> <span class="tok-type">String</span> <span class="tok-fn">renderTheme</span>(<span class="tok-kw">int</span> count) {</span></div>
+              <div class="ct-preview-line"><span class="ct-pln">2</span><span>  <span class="tok-comment">// Open-source syntax highlighting preview</span></span></div>
+              <div class="ct-preview-line"><span class="ct-pln">3</span><span>  <span class="tok-kw">return</span> <span class="tok-str">"ccode"</span> + <span class="tok-num">2026</span> + <span class="tok-fn">format</span>(count);</span></div>
+              <div class="ct-preview-line"><span class="ct-pln">4</span><span>}</span></div>
+            </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
     <div class="block settings-card" id="settings-mcp" hidden>
@@ -1021,7 +1046,7 @@
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=surfaces1"></script>
-<script src="/static/app.js?v=20261230-v25plugins"></script>
+<script src="/static/app.js?v=ui-refresh2"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>
