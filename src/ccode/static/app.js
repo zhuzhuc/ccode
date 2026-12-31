@@ -645,6 +645,8 @@ function renderHistoryList(list, prependTo, threads) {
     box.innerHTML = '';
     const host = document.createElement('div');
     host.className = 'chat-vl-host';
+    host.style.display = 'flex';
+    host.style.flexDirection = 'column';
     host.dataset.virtualListHost = '1';
     box.appendChild(host);
     chatVirtualList = window.CCodeVirtualList.create({

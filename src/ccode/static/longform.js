@@ -138,14 +138,18 @@
           });
         }
       }
-      bar.querySelector('.branch-nav')?.remove();
+      const existingNav = bar.querySelector('.branch-nav');
       const k = userIndexOf(el, indices, domIdx);
       const siblings = hasBranches && k >= 0 ? siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[indices[k]]?.seq) : [];
       el.classList.toggle('has-branches', siblings.length > 1);
-      if (siblings.length < 2) return;
+      if (siblings.length < 2) { existingNav?.remove(); return; }
       const pos = Math.max(0, siblings.findIndex(t => t.id === currentThreadKey));
+      const branchSig = `${currentThreadKey}|${pos}|${siblings.map(t => t.id).join(',')}|${isZh() ? 'zh' : 'en'}`;
+      if (existingNav && existingNav.dataset && existingNav.dataset.branchSig === branchSig) return;
+      existingNav?.remove();
       const nav = document.createElement('span');
       nav.className = 'branch-nav';
+      if (nav.dataset) nav.dataset.branchSig = branchSig;
       nav.innerHTML =
         '<span class="branch-ico" aria-hidden="true">' + ICON_BRANCH + '</span>' +
         '<button type="button" class="branch-step" data-dir="-1" aria-label="' + (isZh() ? '上一个分支' : 'Previous branch') + '"' + (pos === 0 ? ' disabled' : '') + '>‹</button>' +

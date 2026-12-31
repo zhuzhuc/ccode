@@ -22,6 +22,7 @@
       this._totalHeight = 0;
       this._start = 0;
       this._end = 0;
+      this._lastRangeSig = '';
       this._virtualized = false;
       this._destroyed = false;
       this._rafId = 0;
@@ -136,20 +137,40 @@
 
     _measureVisibleNodes(start, end) {
       let changed = false;
+      let rowGap = 0;
+      if (this.container && typeof g.getComputedStyle === 'function') {
+        try {
+          const pcs = g.getComputedStyle(this.container);
+          if (pcs && (pcs.display === 'flex' || pcs.display === 'inline-flex' || pcs.display === 'grid' || pcs.display === 'inline-grid')) {
+            rowGap = parseFloat(pcs.rowGap) || 0;
+          }
+        } catch {}
+      }
       for (let i = start; i < end; i++) {
         const key = this._itemKey(this.items[i], i);
         const node = this._nodeCache.get(key);
         if (!node) continue;
         let h = 0;
-        if (typeof node.offsetHeight === 'number' && node.offsetHeight > 0) {
-          h = node.offsetHeight;
-        } else if (typeof node.getBoundingClientRect === 'function') {
+        if (typeof node.getBoundingClientRect === 'function') {
           const rect = node.getBoundingClientRect();
           if (rect && rect.height > 0) h = rect.height;
         }
-        if (h > 0 && Math.abs((this._heights.get(i) || 0) - h) > 1) {
-          this._heights.set(i, Math.round(h));
-          changed = true;
+        if (h <= 0 && typeof node.offsetHeight === 'number' && node.offsetHeight > 0) {
+          h = node.offsetHeight;
+        }
+        if (h > 0) {
+          let marginY = 0;
+          if (typeof g.getComputedStyle === 'function') {
+            try {
+              const cs = g.getComputedStyle(node);
+              marginY = (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+            } catch {}
+          }
+          const outer = h + marginY + rowGap;
+          if (Math.abs((this._heights.get(i) || 0) - outer) > 0.5) {
+            this._heights.set(i, outer);
+            changed = true;
+          }
         }
       }
       if (changed) {
@@ -202,7 +223,7 @@
         else this.container.innerHTML = '';
         if (this.container.style) this.container.style.minHeight = '';
         if (this.container.dataset) this.container.dataset.virtualList = '0';
-        this.onRangeChange?.(this.getStats());
+        this._emitRangeChange();
         return this.getStats();
       }
 
@@ -223,7 +244,7 @@
         this._pruneNodeCache(activeKeys, 8);
         if (this.container.style) this.container.style.minHeight = '';
         if (this.container.dataset) this.container.dataset.virtualList = '0';
-        this.onRangeChange?.(this.getStats());
+        this._emitRangeChange();
         return this.getStats();
       }
 
@@ -262,8 +283,15 @@
       this._measureVisibleNodes(start, end);
       this._pruneNodeCache(activeKeys, Math.max(8, overscan * 2));
       if (this.container.dataset) this.container.dataset.virtualList = '1';
-      this.onRangeChange?.(this.getStats());
+      this._emitRangeChange();
       return this.getStats();
+    }
+
+    _emitRangeChange() {
+      const sig = `${this._start}:${this._end}:${this._virtualized ? 1 : 0}:${this.items.length}`;
+      if (sig === this._lastRangeSig) return;
+      this._lastRangeSig = sig;
+      this.onRangeChange?.(this.getStats());
     }
 
     _mountNodes(nodes) {
