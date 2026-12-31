@@ -147,6 +147,30 @@ def planner_prompt(observation: dict) -> str:
     return PROMPT.replace("<actions>", "\n".join(actions))
 
 
+def _ollama_decision_schema(observation: dict) -> dict:
+    """Constrain local decoding to currently offered actions, then validate as usual."""
+    choices = [Finish, Wait]
+    if observation.get("mode") == "act":
+        if observation.get("switch_window"):
+            choices.append(SwitchWindow)
+        if observation.get("can_act", True):
+            controls = observation.get("controls") or []
+            if observation.get("visual_click"):
+                choices.append(VisualClick)
+            if controls or observation.get("ocr_blocks"):
+                choices.append(Click)
+            if not controls and observation.get("ocr_blocks"):
+                choices.extend([ClickPoint, TypeText])
+            if any(c.get("focused") for c in controls):
+                choices.append(TypeText)
+            if any(c.get("scrollable") for c in controls):
+                choices.append(Scroll)
+            choices.append(Hotkey)
+            if observation.get("allow_batch"):
+                choices.append(ActionBatch)
+    return TypeAdapter(Union[tuple(choices)]).json_schema()
+
+
 def _window_bundle(image: Path):
     from ccode.multimodal import MediaBundle, prepare_image
     return MediaBundle(images=[prepare_image(image, filename="window.png", source_kind="tool_screenshot")])
@@ -275,7 +299,7 @@ class DesktopPlanner:
                         api_key=lease.api_key,
                         base_url=lease.base_url if lease.provider in {"custom", "ollama"} else "",
                     )
-                    client.max_tokens = 1024
+                    client.max_tokens = 2048 if lease.provider == "ollama" else 1024
                     client.reasoning_effort = "low" if channel == "fast" else "medium"
                     self._routed_clients[client_key] = client
                 messages = await asyncio.to_thread(
@@ -288,6 +312,8 @@ class DesktopPlanner:
                     max_dim=cfg.image_max_dim,
                     quality=cfg.image_jpeg_quality,
                 )
+                if lease.provider == "ollama":
+                    client.desktop_json = _ollama_decision_schema(observation)
                 response = await asyncio.wait_for(client.chat_tools(messages, []), timeout=timeout_s)
                 if response.get("tool_calls"):
                     raise ValueError("Unexpected tools")
@@ -336,9 +362,13 @@ class DesktopPlanner:
             if self.client is None:
                 self.client = create_llm(provider=req.provider, model=req.model, api_key=req.api_key,
                                          base_url=req.ollama_url if req.provider in {"custom", "ollama"} else "")
-                self.client.max_tokens = 1024
+                self.client.max_tokens = 2048 if req.provider == "ollama" else 1024
                 self.client.reasoning_effort = "low"
-            messages = await asyncio.to_thread(messages_for, req.provider, prompt, image, system)
+            messages = await asyncio.to_thread(messages_for, req.provider, prompt, image, system,
+                                               fast_image=req.provider == "ollama" and channel == "fast",
+                                               max_dim=1024, quality=88)
+            if req.provider == "ollama":
+                self.client.desktop_json = _ollama_decision_schema(observation)
             response = await self.client.chat_tools(messages, [])
             if response.get("tool_calls"):
                 raise ValueError("Unexpected tools")

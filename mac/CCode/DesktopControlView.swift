@@ -382,6 +382,7 @@ final class ComputerHudModel: ObservableObject {
     @Published var cursorScreenX: Int?
     @Published var cursorScreenY: Int?
     @Published var cursorTag = ""
+    @Published var planned = false
     @Published var cursorRippleTick = 0
     @Published var emergencyStopped = false
     @Published var conversationId = "default"
@@ -443,12 +444,13 @@ final class ComputerHudPanelController {
         if let cur = payload["cursor"] as? [String: Any],
            let relX = (cur["rel_x"] as? NSNumber)?.doubleValue,
            let relY = (cur["rel_y"] as? NSNumber)?.doubleValue {
-            model.cursorRelX = min(max(relX, 0.02), 0.98)
-            model.cursorRelY = min(max(relY, 0.02), 0.98)
+            model.cursorRelX = min(max(relX, 0), 1)
+            model.cursorRelY = min(max(relY, 0), 1)
             model.cursorScreenX = (cur["x"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
             model.cursorScreenY = (cur["y"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
             let act = cur["action"] as? String ?? "move"
             let lbl = (cur["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            model.planned = act == "planned"
             let actText: String
             switch act {
             case "click", "visual_click": actText = "点击"
@@ -462,7 +464,7 @@ final class ComputerHudPanelController {
             let seq = (cur["seq"] as? NSNumber)?.intValue ?? 0
             if seq > 0 && seq != lastCursorSeq {
                 lastCursorSeq = seq
-                if act != "preview" {
+                if ["click", "visual_click", "double_click", "right_click"].contains(act) {
                     model.cursorRippleTick &+= 1
                     if let sx = (cur["x"] as? NSNumber)?.doubleValue,
                        let sy = (cur["y"] as? NSNumber)?.doubleValue {
@@ -470,7 +472,8 @@ final class ComputerHudPanelController {
                     }
                 }
             }
-        } else if !model.active && model.state == "idle" {
+        } else {
+            model.planned = false
             model.cursorRelX = nil
             model.cursorRelY = nil
             model.cursorScreenX = nil
@@ -805,6 +808,7 @@ private struct ComputerHudView: View {
     let onTogglePause: () -> Void
     let onTakeover: () -> Void
     let onStop: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -823,20 +827,34 @@ private struct ComputerHudView: View {
                 }
 
                 // Minimal pointer + click ripple (no text bubble cluttering preview)
-                if let rx = model.cursorRelX, let ry = model.cursorRelY {
-                    let px = max(10, min(geo.size.width - 10, geo.size.width * rx))
-                    let py = max(10, min(geo.size.height - 10, geo.size.height * ry))
-                    ZStack(alignment: .topLeading) {
-                        HudStageRipple(tick: model.cursorRippleTick)
-                            .offset(x: -11, y: -11)
-                        Image(systemName: "cursorarrow")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
-                            .shadow(color: Color.blue.opacity(0.85), radius: 2)
+                if let image = model.previewImage, let rx = model.cursorRelX, let ry = model.cursorRelY,
+                   image.size.width > 0, image.size.height > 0 {
+                    let scale = min(geo.size.width / image.size.width, geo.size.height / image.size.height)
+                    let px = geo.size.width / 2 + (rx - 0.5) * image.size.width * scale
+                    let py = geo.size.height / 2 + (ry - 0.5) * image.size.height * scale
+                    ZStack {
+                        if model.planned {
+                            Circle().stroke(.orange, style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                                .frame(width: 24, height: 24)
+                        } else if !reduceMotion {
+                            HudStageRipple(tick: model.cursorRippleTick)
+                        }
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: 0))
+                            for point in [(14, 10), (8, 11), (11, 18), (8, 19), (5, 12), (0, 16)] {
+                                path.addLine(to: CGPoint(x: CGFloat(point.0), y: CGFloat(point.1)))
+                            }
+                            path.closeSubpath()
+                        }
+                        .fill(model.planned ? Color.orange : Color(red: 0.16, green: 0.36, blue: 0.94))
+                        .stroke(.white, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                        .frame(width: 14, height: 19)
+                        .offset(x: 7, y: 9.5)
+                        .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                     }
-                    .position(x: px + 6, y: py + 6)
-                    .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: rx)
-                    .animation(.interpolatingSpring(stiffness: 260, damping: 24), value: ry)
+                    .position(x: px, y: py)
+                    .allowsHitTesting(false)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: CGPoint(x: px, y: py))
                 }
 
                 // Hover-only minimal controls (Pause / Takeover / Stop)

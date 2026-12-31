@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -384,6 +385,21 @@ class ComputerUseController:
         generation = sess.generation
         sess.frame_seq += 1
         sequence = sess.frame_seq
+
+        # A newly opened Cocoa window can still be resizing on its first frame.
+        # Wait only for that frame; never relax the post-capture identity/bounds check.
+        if sys.platform == "darwin" and sequence == 1 and isinstance(self.adapter, SystemDesktopAdapter):
+            for _ in range(3):
+                time.sleep(0.08)
+                fresh, error = self._verify_authorized_window(sess, require_focused=False, recheck=recheck)
+                if (error or not fresh or fresh.minimized or generation != sess.generation
+                        or sequence != sess.frame_seq or fresh.title != win.title):
+                    raise RuntimeError(error or "截图前窗口已改变。")
+                if (fresh.x, fresh.y, fresh.width, fresh.height) == (win.x, win.y, win.width, win.height):
+                    break
+                win = fresh
+            else:
+                raise RuntimeError("窗口尺寸尚未稳定，请稍后重试。")
 
         raw_png = self.adapter.capture_window(target_hwnd, self.screenshots.store_dir / "_raw")
         try:

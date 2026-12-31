@@ -588,3 +588,37 @@ def linux_list_mpx_masters() -> list[dict[str, Any]]:
         return masters
     except Exception:
         return []
+
+
+def mac_vision_rows(path: Path) -> list[dict[str, Any]]:
+    """Use Vision in process, in physical pixels with a top-left origin."""
+    import objc
+    from Foundation import NSURL, NSDictionary
+    from Quartz import (CGImageSourceCreateWithURL, CGImageSourceCreateImageAtIndex,
+                        CGImageGetWidth, CGImageGetHeight)
+    from Vision import (VNImageRequestHandler, VNRecognizeTextRequest,
+                        VNRequestTextRecognitionLevelAccurate)
+
+    with objc.autorelease_pool():
+        source = CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
+        if source is None:
+            raise ValueError("Invalid screenshot")
+        image = CGImageSourceCreateImageAtIndex(source, 0, None)
+        if image is None:
+            raise ValueError("Cannot decode screenshot")
+        w, h = CGImageGetWidth(image), CGImageGetHeight(image)
+        request = VNRecognizeTextRequest.alloc().init()
+        request.setRecognitionLevel_(VNRequestTextRecognitionLevelAccurate)
+        request.setRecognitionLanguages_(["zh-Hans", "en-US"])
+        handler = VNImageRequestHandler.alloc().initWithCGImage_options_(image, NSDictionary.dictionary())
+        ok, error = handler.performRequests_error_([request], None)
+        if not ok or error:
+            raise RuntimeError("Vision recognition failed")
+        rows = []
+        for result in request.results() or ():
+            for candidate in result.topCandidates_(1):
+                box = result.boundingBox()
+                rows.append(dict(text=str(candidate.string()), confidence=float(candidate.confidence()),
+                                 x=box.origin.x * w, y=(1 - box.origin.y - box.size.height) * h,
+                                 width=box.size.width * w, height=box.size.height * h))
+        return rows
