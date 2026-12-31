@@ -4,6 +4,22 @@
   const key = 'ccode_appearance_v1';
   // Adaptive presets use the same schema as the original fixed presets below.
   const adaptive = {
+    Orca: [
+      ['light','#ffffff','#0969da','#f5f5f5','#ffffff','#0a0a0a','#595959'],
+      ['dark','#0a0a0a','#58a6ff','#1c1c1c','#171717','#f0f0f0','#a8a8a8'],
+    ],
+    'Orca Mono': [
+      ['light','#ffffff','#171717','#f5f5f5','#ffffff','#0a0a0a','#595959'],
+      ['dark','#0a0a0a','#e5e5e5','#1b1b1b','#161616','#f0f0f0','#a6a6a6'],
+    ],
+    'Orca Dusk': [
+      ['light','#fafafa','#0b63d1','#f0f0f2','#ffffff','#111113','#585862'],
+      ['dark','#131316','#64a9ff','#1c1c21','#222228','#f2f2f5','#a9a9b5'],
+    ],
+    Classic: [
+      ['light','#fcfcfd','#3655d6','#f1f3f7','#ffffff','#18212f','#536174'],
+      ['dark','#181818','#6cb0ff','#202020','#2c2c2e','#ffffff','#a4a4a8'],
+    ],
     Lagoon: [
       ['light','#f5fbfb','#006c79','#deeff1','#ffffff','#102f36','#416069'],
       ['dark','#0c2027','#65dbe5','#102e36','#173942','#e1f8fa','#a2c6cd'],
@@ -37,7 +53,11 @@
       ['dark','#181c21','#c3d4e5','#20262e','#303943','#f2f6fa','#b5c2cf'],
     ],
   };
-  const adaptiveNames = { Lagoon:'潟湖', Pine:'松林', Matcha:'抹茶', Honey:'蜂蜜', Clay:'陶土', Rose:'玫瑰', Fjord:'峡湾', Slate:'岩灰' };
+  const adaptiveNames = {
+    Orca:'虎鲸 · Orca', 'Orca Mono':'虎鲸极简', 'Orca Dusk':'虎鲸曜石', Classic:'Ccode 经典',
+    Lagoon:'潟湖', Pine:'松林', Matcha:'抹茶', Honey:'蜂蜜', Clay:'陶土', Rose:'玫瑰', Fjord:'峡湾', Slate:'岩灰',
+  };
+  const orcaPresets = new Set(['Orca', 'Orca Mono', 'Orca Dusk']);
   const palettes = {
     // Mode, canvas, accent, sidebar, controls, foreground, secondary.
     'GitHub Light': ['light','#ffffff','#0969da','#f6f8fa','#ffffff','#1f2328','#59636e'],
@@ -55,7 +75,22 @@
     Paper: ['light', '#faf9f6', '#3655d6'],
     'High Contrast': ['dark', '#000000', '#ffd60a'],
   };
-  const fonts = ['inherit', 'system-ui', 'serif', 'monospace'];
+  const fonts = ['inherit', 'geist', 'system-ui', 'inter', 'serif', 'monospace'];
+  const fontStacks = {
+    geist: "'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif",
+    'system-ui': "-apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif",
+    inter: "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', sans-serif",
+    serif: "'Charter', 'Georgia', 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif",
+    monospace: "'Geist Mono', 'SF Mono', SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', ui-monospace, monospace",
+  };
+  const codeFonts = ['inherit', 'geist-mono', 'sf-mono', 'jetbrains-mono', 'cascadia-mono', 'fira-code'];
+  const codeFontStacks = {
+    'geist-mono': "'Geist Mono', 'SF Mono', SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, ui-monospace, monospace",
+    'sf-mono': "'SF Mono', SFMono-Regular, Menlo, Monaco, 'Geist Mono', ui-monospace, monospace",
+    'jetbrains-mono': "'JetBrains Mono', 'Geist Mono', 'SF Mono', Consolas, ui-monospace, monospace",
+    'cascadia-mono': "'Cascadia Mono', 'Cascadia Code', 'Geist Mono', Consolas, ui-monospace, monospace",
+    'fira-code': "'Fira Code', 'Geist Mono', 'SF Mono', Consolas, ui-monospace, monospace",
+  };
   const ranges = { size: [12,24,1,15], leading: [1.2,2.2,0.1,1.6], radius: [0,30,1,16], opacity: [70,100,1,100] };
   const colors = ['accent','chat','code','terminal'];
   let en = localStorage.getItem('cyberfox_lang') === 'en';
@@ -66,6 +101,7 @@
       if (colors.includes(name) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) continue;
       if (name === 'preset' && typeof v === 'string' && (Object.hasOwn(palettes,v) || Object.hasOwn(adaptive,v))) continue;
       if (name === 'font' && fonts.includes(v)) continue;
+      if (name === 'codeFont' && codeFonts.includes(v)) continue;
       if (name === 'motion' && typeof v === 'boolean') continue;
       if (Object.hasOwn(ranges,name) && Number.isFinite(v) && v >= ranges[name][0] && v <= ranges[name][1]) continue;
       throw Error();
@@ -94,7 +130,8 @@
   }
   function paint() {
     const dark = body.classList.contains('theme-dark');
-    const vars = resolvePalette(currentPreset(), dark);
+    const activePreset = currentPreset();
+    const vars = resolvePalette(activePreset, dark);
     const accent = prefs.accent || vars.link;
     if (accent) {
       vars.link = accent;
@@ -106,14 +143,27 @@
     for (const name of ['canvas','chrome','field','ink','secondary','link','action']) {
       body.style.setProperty('--' + name, vars[name] || '');
     }
+    if (orcaPresets.has(activePreset)) {
+      body.dataset.paletteFamily = activePreset === 'Orca Mono' ? 'orca-mono' : 'orca';
+    } else {
+      delete body.dataset.paletteFamily;
+    }
     if (window.ccodeNative) {
       body.dataset.customStyle = JSON.stringify(prefs);
       body.dataset.customCanvas = vars.canvas || '';
     }
     const css = [];
-    if (prefs.size || prefs.leading || prefs.font) {
+    const uiFontStack = prefs.font && prefs.font !== 'inherit' ? fontStacks[prefs.font] || prefs.font : '';
+    const monoFontStack = prefs.codeFont && prefs.codeFont !== 'inherit' ? codeFontStacks[prefs.codeFont] || '' : '';
+    if (uiFontStack) {
+      css.push('body{--ccode-font-sans:' + uiFontStack + ';--font:' + uiFontStack + ';--win-font:' + uiFontStack + ';--font-ui:' + uiFontStack + ';font-family:' + uiFontStack + '}');
+    }
+    if (monoFontStack) {
+      css.push('body{--ccode-font-mono:' + monoFontStack + ';--mono:' + monoFontStack + ';--win-mono:' + monoFontStack + '}');
+    }
+    if (prefs.size || prefs.leading || uiFontStack) {
       const rules = [prefs.size && 'font-size:'+prefs.size+'px', prefs.leading && 'line-height:'+prefs.leading,
-        prefs.font && 'font-family:'+prefs.font].filter(Boolean);
+        uiFontStack && 'font-family:'+uiFontStack].filter(Boolean);
       css.push('body .msg .b,body .msg .b p,#userInput{' + rules.join('!important;') + '!important}');
     }
     if (prefs.code) css.push('body .msg pre,body .msg pre code{--chat-code-bg:'+prefs.code+';background:'+prefs.code+'!important}');
@@ -146,7 +196,7 @@
     const sections = [...nav.querySelectorAll('[data-settings-section]')];
     const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity claude anthropic account login limits',
       usage:'额度 用量 统计 热力图 连续 峰值 token quota usage streak heatmap antigravity codex claude anthropic',
-      appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font language syntax',
+      appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 orca 虎鲸 geist 等宽 代码字体 界面风格 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font codefont style language syntax',
       mcp:'插件 plugins mcp',windows:'桌面 系统 热键 desktop startup hotkey'};
     function filter() {
       const query = search.value.trim().toLowerCase();
@@ -227,11 +277,32 @@
       }
       const font = document.createElement('select');
       font.id = 'appearance-font';
-      const fontLabels = [t('默认','Default'),t('系统','System'),t('衬线','Serif'),t('等宽','Mono')];
+      const fontLabels = [
+        t('默认（Geist · Orca）','Default (Geist · Orca)'),
+        'Geist',
+        t('系统无衬线','System UI'),
+        'Inter',
+        t('衬线阅读','Serif'),
+        t('等宽（Geist Mono）','Mono (Geist Mono)'),
+      ];
       fonts.forEach((value,i) => font.add(new Option(fontLabels[i],value)));
       font.value = prefs.font || fonts[0];
       font.onchange = () => { prefs.font = font.value; save(); };
-      row(t('对话字体','Font'),font);
+      row(t('界面与对话字体','Interface & chat font'),font);
+      const codeFont = document.createElement('select');
+      codeFont.id = 'appearance-code-font';
+      const codeFontLabels = [
+        t('默认（Geist Mono）','Default (Geist Mono)'),
+        'Geist Mono',
+        'SF Mono',
+        'JetBrains Mono',
+        'Cascadia Mono',
+        'Fira Code',
+      ];
+      codeFonts.forEach((value,i) => codeFont.add(new Option(codeFontLabels[i],value)));
+      codeFont.value = prefs.codeFont || codeFonts[0];
+      codeFont.onchange = () => { prefs.codeFont = codeFont.value; save(); };
+      row(t('代码与终端字体','Code & terminal font'),codeFont);
       if (palettes[currentPreset()]) fixed.open = true;
       syncSwatches();
       const labels = en ? ['Accent','Canvas','Code background','Terminal background','Text size','Line height','Corner radius','Composer opacity'] :
@@ -315,6 +386,16 @@
       replace(name ? {...rest,preset:name} : rest);
     }
     gallery.querySelector('#resetPalette').onclick = () => choosePalette(null);
+    const orcaBundleBtn = gallery.querySelector('#applyOrcaPreset');
+    if (orcaBundleBtn) {
+      orcaBundleBtn.onclick = () => {
+        const dark = body.classList.contains('theme-dark');
+        const {accent,chat,...rest} = prefs;
+        window.ccodeApplyChromeStyle?.('orca');
+        window.ccodeApplyCodeTheme?.(dark ? 'orca-dark' : 'orca-light');
+        replace({...rest, preset:'Orca', font:'geist', codeFont:'geist-mono'});
+      };
+    }
     function addSamples(id, names) {
       const grid = document.getElementById(id);
       for (const name of names) {

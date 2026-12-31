@@ -16,15 +16,16 @@
 <link rel="stylesheet" href="/static/folders.css?v=20261216-pill1">
 <link rel="stylesheet" href="/static/code-block.css?v=20261117-ui3">
 <link rel="stylesheet" href="/static/win-ui.css?v=compose3">
-<link rel="stylesheet" href="/static/tokens.css?v=cu-pointer4">
+<link rel="stylesheet" href="/static/tokens.css?v=ui-refresh2">
 <link rel="stylesheet" href="/static/settings.css?v=palette1">
 <link rel="stylesheet" href="/static/office.css?v=20261230-v26">
 <link rel="stylesheet" href="/static/console.css?v=palette1">
 <link rel="stylesheet" href="/static/components.css?v=surfaces1">
+<link rel="stylesheet" href="/static/orca-ui.css?v=orca1">
 </head>
 <body>
-<script src="/static/appearance.js?v=workspace2"></script>
-<script src="/static/personalize.js?v=palette1"></script>
+<script src="/static/appearance.js?v=orca1"></script>
+<script src="/static/personalize.js?v=orca1"></script>
 <div class="app">
   <!-- ═══ Top bar — spans the FULL window width (Codex chrome) ═══ -->
   <div class="agent-bar topbar">
@@ -699,7 +700,10 @@
           <div class="palette-heading">
             <span class="set-label" id="paletteLabel" data-i18n="palette_label">工作区配色</span>
             <span id="paletteValue" aria-live="polite"></span>
-            <button type="button" class="btn" id="resetPalette" data-i18n="palette_reset">恢复默认配色</button>
+            <div class="palette-heading-actions">
+              <button type="button" class="btn orca-preset-btn" id="applyOrcaPreset" data-i18n="palette_orca_preset">一键 Orca 预设</button>
+              <button type="button" class="btn" id="resetPalette" data-i18n="palette_reset">恢复默认配色</button>
+            </div>
           </div>
           <div class="ct-grid palette-samples" id="adaptivePalettes" role="group" aria-labelledby="paletteLabel"></div>
           <details>
@@ -715,6 +719,13 @@
             <small data-i18n="clear_hint">优先给出结论，简短回答简单问题，区分实测与估算。</small></span>
           <input type="checkbox" role="switch" checked id="clearReplies" style="width:20px;height:20px;flex:none;accent-color:var(--action)">
         </label>
+        <div class="row">
+          <span class="set-label" id="chromeStyleLabel" data-i18n="chrome_style">界面风格</span>
+          <div class="theme-toggle" role="group" aria-labelledby="chromeStyleLabel" id="chromeStyleToggle">
+            <button type="button" class="theme-pill" data-chrome-style="orca" aria-pressed="true" data-i18n="chrome_style_orca">Orca 静谧</button>
+            <button type="button" class="theme-pill" data-chrome-style="classic" aria-pressed="false" data-i18n="chrome_style_classic">Ccode 经典</button>
+          </div>
+        </div>
         <div class="row">
           <span class="set-label" id="densityLabel" data-i18n="density">界面密度</span>
           <div class="theme-toggle" role="group" aria-labelledby="densityLabel" id="densityToggle">
@@ -1021,7 +1032,7 @@
 <script src="/static/claude-account.js?v=20261214-claude1"></script>
 <script src="/static/accounts.js?v=20261215-compact2"></script>
 <script src="/static/usage-dashboard.js?v=surfaces1"></script>
-<script src="/static/app.js?v=20261230-v25plugins"></script>
+<script src="/static/app.js?v=orca1"></script>
 <script src="/static/history.js?v=20261209-win32"></script>
 <script src="/static/longform.js?v=20261219-pop1"></script>
 <script src="/static/artifacts.js?v=20261216-md1"></script>

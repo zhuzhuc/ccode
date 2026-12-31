@@ -95,6 +95,14 @@
     markSelection('#radiusToggle [data-radius]', 'radius', radius);
   }
 
+  function applyChromeStyle(value) {
+    const style = value === 'classic' ? 'classic' : 'orca';
+    if (style === 'orca') delete body.dataset.chromeStyle;
+    else body.dataset.chromeStyle = style;
+    try { localStorage.setItem('ccode_chrome_style', style); } catch {}
+    markSelection('#chromeStyleToggle [data-chrome-style]', 'chromeStyle', style);
+  }
+
   function applyTheme(value, systemDark = media.matches) {
     if (value === 'codex') {
       applyDensity('compact');
@@ -115,6 +123,8 @@
 
   const CODE_THEMES = [
     { id: 'auto', name: '跟随外观', nameEn: 'Auto', kind: 'auto' },
+    { id: 'orca-light', name: 'Orca Light', nameEn: 'Orca Light', kind: 'light' },
+    { id: 'orca-dark', name: 'Orca Dark', nameEn: 'Orca Dark', kind: 'dark' },
     { id: 'github-light', name: 'GitHub Light', nameEn: 'GitHub Light', kind: 'light' },
     { id: 'github-dark', name: 'GitHub Dark', nameEn: 'GitHub Dark', kind: 'dark' },
     { id: 'tokyo-night', name: 'Tokyo Night', nameEn: 'Tokyo Night', kind: 'dark' },
@@ -176,16 +186,19 @@
   window.ccodeApplyTheme = applyTheme;
   window.ccodeApplyDensity = applyDensity;
   window.ccodeApplyRadius = applyRadius;
+  window.ccodeApplyChromeStyle = applyChromeStyle;
   window.ccodeApplyCodeTheme = applyCodeTheme;
   window.ccodeRenderCodeThemePicker = renderCodeThemePicker;
   const stored = localStorage.getItem('cyberfox_theme');
   const density = localStorage.getItem('ccode_density');
   const storedRadius = localStorage.getItem('ccode_radius');
+  const storedChromeStyle = localStorage.getItem('ccode_chrome_style');
   const storedCodeTheme = localStorage.getItem('ccode.code_theme');
   const nativeTheme = window.ccodeNative?.initialTheme;
   const nativeDensity = window.ccodeNative?.initialDensity;
   applyDensity(density || nativeDensity || (stored === 'codex' ? 'compact' : 'standard'));
   applyRadius(storedRadius || 'standard');
+  applyChromeStyle(storedChromeStyle || 'orca');
   applyTheme(!density && nativeTheme === 'system' ? 'system' : stored || nativeTheme || 'system');
   applyCodeTheme(storedCodeTheme || 'auto');
 
@@ -196,6 +209,7 @@
     markSelection('#themeToggle [data-theme]', 'theme', body.dataset.theme);
     markSelection('#densityToggle [data-density]', 'density', body.dataset.density);
     markSelection('#radiusToggle [data-radius]', 'radius', body.dataset.radius || 'standard');
+    markSelection('#chromeStyleToggle [data-chrome-style]', 'chromeStyle', body.dataset.chromeStyle || 'orca');
     renderCodeThemePicker();
     shortcuts.syncDom(document);
     for (const button of document.querySelectorAll('#themeToggle [data-theme]')) {
@@ -206,6 +220,9 @@
     }
     for (const button of document.querySelectorAll('#radiusToggle [data-radius]')) {
       button.addEventListener('click', () => applyRadius(button.dataset.radius));
+    }
+    for (const button of document.querySelectorAll('#chromeStyleToggle [data-chrome-style]')) {
+      button.addEventListener('click', () => applyChromeStyle(button.dataset.chromeStyle));
     }
   }, { once: true });
 })();
