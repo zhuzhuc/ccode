@@ -279,6 +279,7 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   sandbox.ccodeComputerProgress({phase:'authorize', state:'running',
     cursor:{x:400, y:310, rel_x:.5, rel_y:.5, action:'preview', seq:2}}, 'c-hud');
   assert.equal(pointers.at(-1).action, 'move');
+  assert.equal(pointers.at(-1).animate, false);
   assert.equal(els.cuHudRipple.classList.contains('is-pop'), false);
 
   // 1. Default running state: preview + pointer only; minimal controls stay hidden
@@ -301,6 +302,7 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   assert.equal(els.cuHudCursor.hidden, false);
   assert.equal(pointers.at(-1).action, 'click');
   assert.equal(pointers.at(-1).x, 640);
+  assert.equal(pointers.at(-1).animate, true);
   resetPulse();
   assert.equal(pointers.at(-1).action, 'move');
   assert.equal(els.cuHudCursor.style.left, '42.0%');

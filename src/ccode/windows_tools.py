@@ -1266,20 +1266,52 @@ def list_displays() -> list[dict[str, Any]]:
     return displays
 
 
-def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
+def inspect_window_controls(hwnd: int, limit: int = 60, *, media: bool = False) -> list[dict[str, Any]]:
     """Inspect visible UI Automation controls for a Windows HWND without reading password values."""
     _require_windows()
+    # Player transport buttons can be hundreds of descendants past the playlist.
+    # Ask UIA for them and the focused field first, without raising the public limit.
+    priority = "$priority = @()"
+    if media:
+        priority = """
+$ae = [System.Windows.Automation.AutomationElement]
+$pc = [System.Windows.Automation.PropertyCondition]
+$names = [System.Windows.Automation.Condition[]]@(
+    foreach ($n in ('播放','暂停','上一首','下一首','Play','Pause','Previous','Next')) {
+        $pc::new($ae::NameProperty, $n)
+    }
+)
+$buttons = [System.Windows.Automation.AndCondition]::new(
+    $pc::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button),
+    [System.Windows.Automation.OrCondition]::new($names))
+$filter = [System.Windows.Automation.OrCondition]::new(
+    $pc::new($ae::HasKeyboardFocusProperty, $true), $buttons)
+$priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $filter)
+"""
+
     ps = (
         "Add-Type -AssemblyName UIAutomationClient\n"
         "Add-Type -AssemblyName UIAutomationTypes\n"
         f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([Int64]{int(hwnd)}))\n"
         "if ($null -eq $root) { Write-Output '[]'; exit 0 }\n"
         "$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)\n"
+        f"{priority}\n"
+        "$seen = @{}\n"
         "$out = New-Object System.Collections.ArrayList\n"
-        f"$max = [Math]::Min($all.Count, {int(max(1, min(limit, 120)))})\n"
+        f"$limit = {int(max(1, min(limit, 120)))}\n"
+        "$leading = [Math]::Min($priority.Count, $limit)\n"
+        "$max = $leading + [Math]::Min($all.Count, $limit)\n"
         "for ($i = 0; $i -lt $max; $i++) {\n"
         "  try {\n"
-        "    $el = $all.Item($i)\n"
+        "    if ($out.Count -ge $limit) { break }\n"
+        "    if ($i -lt $leading) { $el = $priority.Item($i) } else { $el = $all.Item($i - $leading) }\n"
+        "    $id = 'uia-' + ($i - $leading)\n"
+        "    if ($leading) {\n"
+        "      $rid = $el.GetRuntimeId() -join '.'\n"
+        "      if (!$rid -or $seen.ContainsKey($rid)) { continue }\n"
+        "      $seen[$rid] = $true\n"
+        "      $id = 'media-' + $rid\n"
+        "    }\n"
         "    $c = $el.Current\n"
         "    if ($c.IsOffscreen) { continue }\n"
         "    $r = $c.BoundingRectangle\n"
@@ -1313,7 +1345,7 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "    [void]$out.Add(@{\n"
         "      scrollable = ($offset -ge 0)\n"
         "      scroll_y = [Math]::Max(0.0, [double]$offset)\n"
-        "      control_id = ('uia-' + $i)\n"
+        "      control_id = $id\n"
         "      role = $role\n"
         "      class_name = $className\n"
         "      native_handle = [int]$c.NativeWindowHandle\n"

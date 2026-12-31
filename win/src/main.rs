@@ -675,7 +675,7 @@ fn main() {
         let _ = hud_proxy.send_event(AppEvent::Hud(action));
     });
     // A board refresh must not clear the active chat pointer.
-    let mut chat_cursor = ClusterCursorOverlayManager::new();
+    let mut chat_cursor = cursor_overlay::ChatCursor::new();
     let surface_sync_gen = Arc::new(AtomicU64::new(0));
     let surface_sync_armed = Arc::new(AtomicBool::new(false));
     let mut latest_snapshot = server.snapshot();
@@ -795,6 +795,12 @@ fn main() {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::RedrawEventsCleared => {
+                let now = std::time::Instant::now();
+                if chat_cursor.tick(now) {
+                    *control_flow = ControlFlow::WaitUntil(now + Duration::from_millis(16));
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -1629,7 +1635,11 @@ fn main() {
                             .get("cursor")
                             .cloned()
                             .and_then(|v| serde_json::from_value(v).ok());
-                        chat_cursor.update(item.as_slice());
+                        let animate = msg
+                            .pointer("/cursor/animate")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        chat_cursor.update(item, animate);
                     }
                     "clusterCursors" => {
                         let items: Vec<ClusterCursorItem> = msg

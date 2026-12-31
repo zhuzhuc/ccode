@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::Once;
+use std::time::Instant;
 
 use serde::Deserialize;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -27,7 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const OVERLAY_W: i32 = 164;
+const OVERLAY_W: i32 = 176;
+const TIP: i32 = 14;
 const OVERLAY_H: i32 = 34;
 const HTTRANSPARENT: LRESULT = -1;
 const MAX_CLUSTER_CURSORS: usize = 12;
@@ -49,6 +51,68 @@ pub struct ClusterCursorItem {
     pub x: f64,
     #[serde(default)]
     pub y: f64,
+}
+
+/// Animate the marker only. No cursor warping or synthetic OS input here.
+pub struct ChatCursor {
+    overlay: ClusterCursorOverlayManager,
+    current: Option<(f64, f64)>,
+    motion: Option<(Instant, (f64, f64), ClusterCursorItem)>,
+}
+
+impl ChatCursor {
+    pub fn new() -> Self {
+        Self {
+            overlay: ClusterCursorOverlayManager::new(),
+            current: None,
+            motion: None,
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.motion = None;
+        self.current = None;
+        self.overlay.shutdown();
+    }
+
+    fn draw(&mut self, frame: &ClusterCursorItem) {
+        self.current = Some((frame.x, frame.y));
+        self.overlay.update(std::slice::from_ref(frame));
+    }
+
+    pub fn update(&mut self, item: Option<ClusterCursorItem>, animate: bool) {
+        let Some(item) = item.filter(|i| i.x.is_finite() && i.y.is_finite()) else {
+            self.shutdown();
+            return;
+        };
+        self.motion = None;
+        if let Some(from) = self.current {
+            if animate && (item.x - from.0).hypot(item.y - from.1) > 4.0 {
+                self.motion = Some((Instant::now(), from, item));
+                return;
+            }
+        }
+        self.draw(&item);
+    }
+
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let Some((start, from, target)) = self.motion.as_ref() else {
+            return false;
+        };
+        let progress = now.duration_since(*start).as_secs_f64() / 0.18;
+        let mut frame = target.clone();
+        if progress < 1.0 {
+            let t = 1.0 - (1.0 - progress).powi(3);
+            frame.x = from.0 + (frame.x - from.0) * t;
+            frame.y = from.1 + (frame.y - from.1) * t;
+            frame.action = "move".into();
+            frame.label = "Ccode".into();
+        } else {
+            self.motion = None;
+        }
+        self.draw(&frame);
+        self.motion.is_some()
+    }
 }
 
 struct OverlayEntry {
@@ -81,8 +145,8 @@ impl ClusterCursorOverlayManager {
                 continue;
             }
             alive.insert(wid.to_string());
-            let pos_x = item.x.round() as i32 - 4;
-            let pos_y = item.y.round() as i32 - 4;
+            let pos_x = item.x.round() as i32 - TIP;
+            let pos_y = item.y.round() as i32 - TIP;
             let badge_text = compact_badge_text(&item.label, idx + 1);
             let rgb = parse_hex_rgb(&item.color);
             let clicking = matches!(item.action.as_str(), "click" | "visual_click");
@@ -397,7 +461,7 @@ fn composite_unicode_label_into_bgra(bgra: &mut [u8], w: i32, h: i32, text: &str
             SetTextColor(mem_dc, 0x00FF_FFFF);
             let mut wide = to_wide(text);
             let mut rc = RECT {
-                left: 30,
+                left: 40,
                 top: 7,
                 right: w - 8,
                 bottom: 27,
@@ -458,35 +522,35 @@ pub fn render_cursor_badge_bgra(
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let (r, g, b) = rgb;
 
-    // 1. Optional click halo around arrow tip (4, 4)
+    // 1. Optional click halo centered on the hotspot, with room for the entire ring
     if clicking {
-        for py in 0..22 {
-            for px in 0..22 {
-                let dx = (px - 6) as f32;
-                let dy = (py - 6) as f32;
+        for py in 0..=2 * TIP {
+            for px in 0..=2 * TIP {
+                let dx = (px - TIP) as f32;
+                let dy = (py - TIP) as f32;
                 let dist = (dx * dx + dy * dy).sqrt();
-                if (dist - 8.5).abs() <= 1.4 {
+                if (dist - 11.0).abs() <= 1.4 {
                     blend_pixel(&mut buf, w, h, px, py, r, g, b, 215);
                 }
             }
         }
     }
 
-    // 2. Crisp pointer triangle (tip at (4, 4)) with white rim
+    // 2. Crisp pointer triangle with white rim
     for row in 0..16 {
         let max_col = ((row as f32) * 0.72).ceil() as i32;
         for col in 0..=max_col {
             let on_edge = col == 0 || col == max_col || row == 15;
             if on_edge {
-                blend_pixel(&mut buf, w, h, 4 + col, 4 + row, 255, 255, 255, 255);
+                blend_pixel(&mut buf, w, h, TIP + col, TIP + row, 255, 255, 255, 255);
             } else {
-                blend_pixel(&mut buf, w, h, 4 + col, 4 + row, r, g, b, 250);
+                blend_pixel(&mut buf, w, h, TIP + col, TIP + row, r, g, b, 250);
             }
         }
     }
 
     // 3. Rounded capsule pill for worker label
-    let pill_x0 = 22;
+    let pill_x0 = 32;
     let pill_y0 = 7;
     let pill_h = 20;
     let visual_units: i32 = text
@@ -591,6 +655,50 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "shows a click-through pointer on an interactive Windows desktop"]
+    fn live_chat_pointer_moves_and_clears() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, IsWindow};
+        let mut cursor = ChatCursor::new();
+        let mut item = ClusterCursorItem {
+            worker_id: "chat".into(),
+            label: "Ccode".into(),
+            color: "#3454DB".into(),
+            action: "move".into(),
+            x: 360.0,
+            y: 240.0,
+        };
+        cursor.update(Some(item.clone()), false);
+        let hwnd = cursor.overlay.entries["chat"].hwnd;
+        let position = || unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+            (r.left + TIP, r.top + TIP)
+        };
+        assert_eq!(position(), (360, 240));
+        item.x = 720.0;
+        item.y = 510.0;
+        item.action = "click".into();
+        item.label = "Click".into();
+        cursor.update(Some(item), true);
+        let mut frames = 0;
+        while cursor.tick(Instant::now()) {
+            let (x, y) = position();
+            if x > 360 && x < 720 && y > 240 && y < 510 {
+                frames += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert!(frames > 1);
+        assert_eq!(position(), (720, 510));
+        assert!(cursor.overlay.entries["chat"].meta_key.ends_with("|true"));
+        println!("visible intermediate frames: {frames}");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        cursor.shutdown();
+        assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+    }
+
+    #[test]
     fn parses_hex_rgb_with_fallback() {
         assert_eq!(parse_hex_rgb("#10b981"), (0x10, 0xB9, 0x81));
         assert_eq!(parse_hex_rgb("invalid"), (0x3B, 0x82, 0xF6));
@@ -603,9 +711,12 @@ mod tests {
         // Bottom-right corner remains fully transparent
         let corner = ((OVERLAY_H - 1) * OVERLAY_W + (OVERLAY_W - 1)) as usize * 4;
         assert_eq!(buf[corner + 3], 0);
-        // Arrow tip at (4, 4) is opaque white
-        let tip = (4 * OVERLAY_W + 4) as usize * 4;
+        // Arrow tip is opaque white
+        let tip = (TIP * OVERLAY_W + TIP) as usize * 4;
         assert_eq!(buf[tip + 3], 255);
+        for (x, y) in [(TIP - 11, TIP), (TIP + 11, TIP), (TIP, TIP - 11)] {
+            assert_ne!(buf[((y * OVERLAY_W + x) * 4 + 3) as usize], 0);
+        }
     }
 
     #[test]

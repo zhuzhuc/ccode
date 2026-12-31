@@ -869,7 +869,11 @@ class SystemDesktopAdapter:
         if os.name == "nt":
             try:
                 from ccode import windows_tools
-                rows = windows_tools.inspect_window_controls(hwnd)
+                spec = resolve_app_spec(target.app.casefold().removesuffix(".exe"))
+                if spec.get("dynamic_title") and window_matches_app(target, spec):
+                    rows = windows_tools.inspect_window_controls(hwnd, media=True)
+                else:
+                    rows = windows_tools.inspect_window_controls(hwnd)
                 controls = []
                 for row in rows:
                     role_str = str(row.get("role") or "")

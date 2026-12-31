@@ -233,7 +233,8 @@
     desktopKey = key;
     if (clickTimer) clearTimeout(clickTimer);
     if (!show) return send(null);
-    const pointer = {workerId:'chat', label:'Ccode', color:'#3454DB', x:cur.x, y:cur.y, action:'move'};
+    const animate = cur.action !== 'preview' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const pointer = {animate, workerId:'chat', label:'Ccode', color:'#3454DB', x:cur.x, y:cur.y, action:'move'};
     if (['click', 'visual_click', 'click_point'].includes(cur.action)) {
       send({...pointer, action:'click', label:'Click'});
       clickTimer = setTimeout(() => {

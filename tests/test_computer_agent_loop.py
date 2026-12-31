@@ -169,6 +169,39 @@ def test_media_title_refresh_never_replays_click(tmp_path, stage):
         assert ctrl._session(CID).authorized_title == "Track 1"
 
 
+@pytest.mark.parametrize("app,priority", [
+    ("QQMusic.exe", True), ("cloudmusic.exe", True), ("QQMusicHelper.exe", False), ("other.exe", False),
+])
+def test_player_transport_controls_are_prioritized_before_limit(monkeypatch, app, priority):
+    from types import SimpleNamespace
+    from ccode import windows_tools
+    from ccode.computer_use import adapter as module
+
+    adapter = module.SystemDesktopAdapter()
+    win = replace(FakeDesktopAdapter().windows[0], app=app)
+    monkeypatch.setattr(adapter, "list_windows", lambda: [win])
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_tools, "_require_windows", lambda: None)
+    scripts = []
+
+    def simulate_query(script, timeout):
+        scripts.append(script)
+        return 0, json.dumps([dict(control_id="media-42", role="ControlType.Button",
+                                   name="播放", value="", sensitive=False, x=20, y=40, width=30, height=25)]), ""
+
+    monkeypatch.setattr(windows_tools, "_run_ps_hidden", simulate_query)
+    controls = adapter.inspect_controls(win.hwnd)
+    assert controls and controls[0].name == "播放"
+    script, = scripts
+    assert ("$priority = $root.FindAll" in script) == priority
+    assert "$limit = 60" in script
+    if priority:
+        assert "HasKeyboardFocusProperty" in script and "暂停" in script
+        assert script.index("$priority.Item") < script.index("$all.Item")
+        assert "GetRuntimeId" in script and "$seen.ContainsKey" in script
+
+
 def test_media_click_requires_matching_control_transition():
     from ccode.computer_use.feedback import Receipt
 
