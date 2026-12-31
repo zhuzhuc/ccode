@@ -645,6 +645,8 @@ function renderHistoryList(list, prependTo, threads) {
     box.innerHTML = '';
     const host = document.createElement('div');
     host.className = 'chat-vl-host';
+    host.style.display = 'flex';
+    host.style.flexDirection = 'column';
     host.dataset.virtualListHost = '1';
     box.appendChild(host);
     chatVirtualList = window.CCodeVirtualList.create({
@@ -659,6 +661,11 @@ function renderHistoryList(list, prependTo, threads) {
       threshold: CHAT_VIRTUAL_THRESHOLD,
       keyOf: (m, i) => (m && m.seq ? 'seq:' + m.seq : 'idx:' + i + ':' + (m?.type || '')),
       renderItem: (m) => buildHistoryMessageNode(m, box),
+      onRangeChange: () => {
+        if (!chatVirtualList || window.__ccodeVlDecorating) return;
+        window.__ccodeVlDecorating = true;
+        try { window.CcodeLongform?.decorate(); } finally { window.__ccodeVlDecorating = false; }
+      },
       renderImmediately: false,
     });
     if (!prependTo) {

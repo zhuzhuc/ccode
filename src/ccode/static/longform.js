@@ -82,7 +82,7 @@
     const cur = currentThread(all);
     const indices = userIndices(chatHistory);
     const hasBranches = all.some(thread => thread?.branch);
-    box.querySelectorAll('.msg.u').forEach((el, k) => {
+    box.querySelectorAll('.msg.u').forEach((el, domIdx) => {
       // Auto-fold overly long user pastes (>520 chars or >9 lines) so they don't dominate the viewport.
       if (!el.dataset.longUserReady) {
         const raw = el.dataset.rawText || el.querySelector(':scope > .b')?.textContent || '';
@@ -138,13 +138,18 @@
           });
         }
       }
-      bar.querySelector('.branch-nav')?.remove();
-      const siblings = hasBranches ? siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[indices[k]]?.seq) : [];
+      const existingNav = bar.querySelector('.branch-nav');
+      const k = userIndexOf(el, indices, domIdx);
+      const siblings = hasBranches && k >= 0 ? siblingsAt(all, cur, k, el.dataset.rawText || '', chatHistory[indices[k]]?.seq) : [];
       el.classList.toggle('has-branches', siblings.length > 1);
-      if (siblings.length < 2) return;
+      if (siblings.length < 2) { existingNav?.remove(); return; }
       const pos = Math.max(0, siblings.findIndex(t => t.id === currentThreadKey));
+      const branchSig = `${currentThreadKey}|${pos}|${siblings.map(t => t.id).join(',')}|${isZh() ? 'zh' : 'en'}`;
+      if (existingNav && existingNav.dataset && existingNav.dataset.branchSig === branchSig) return;
+      existingNav?.remove();
       const nav = document.createElement('span');
       nav.className = 'branch-nav';
+      if (nav.dataset) nav.dataset.branchSig = branchSig;
       nav.innerHTML =
         '<span class="branch-ico" aria-hidden="true">' + ICON_BRANCH + '</span>' +
         '<button type="button" class="branch-step" data-dir="-1" aria-label="' + (isZh() ? '上一个分支' : 'Previous branch') + '"' + (pos === 0 ? ' disabled' : '') + '>‹</button>' +
@@ -160,12 +165,31 @@
   }
 
   // ---- Inline editor ---------------------------------------------------------
-  function userIndexOf(el) {
+  function userIndexOf(el, indices, fallbackIdx = -1) {
+    if (!el) return -1;
+    const list = Array.isArray(indices) ? indices : userIndices(chatHistory);
+    if (el.dataset && el.dataset.vlIndex !== undefined && el.dataset.vlIndex !== '') {
+      const histIdx = Number(el.dataset.vlIndex);
+      if (Number.isInteger(histIdx) && histIdx >= 0) {
+        const idx = list.indexOf(histIdx);
+        if (idx >= 0) return idx;
+      }
+    }
+    const box = document.getElementById('chatMessages');
+    const vlHost = box?.querySelector('[data-virtual-list-host="1"]');
+    if (vlHost && !vlHost.contains(el)) {
+      const liveUsers = [...box.querySelectorAll(':scope > .msg.u')];
+      const livePos = liveUsers.indexOf(el);
+      if (livePos >= 0 && list.length >= liveUsers.length) {
+        return list.length - liveUsers.length + livePos;
+      }
+    }
+    if (fallbackIdx >= 0) return fallbackIdx;
     return [...document.querySelectorAll('#chatMessages .msg.u')].indexOf(el);
   }
 
   function startEdit(el) {
-    if (el.classList.contains('is-editing')) return;
+    if (!el || el.classList.contains('is-editing')) return;
     if (typeof isChatBusy === 'function' && isChatBusy()) { toast(busyMessage(), 'inf'); return; }
     document.querySelectorAll('#chatMessages .msg.u.is-editing').forEach(cancelEdit);
     const original = el.dataset.rawText || '';

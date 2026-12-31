@@ -177,4 +177,19 @@ test('redesigned app rail, persistent sidebar history, and categorized settings 
   assert.ok(groupCardCount >= 10, `expected grouped cards across all settings sections, got ${groupCardCount}`);
   assert.ok(!/orca|虎鲸/i.test(indexHtml), 'UI markup must remain brand-neutral');
   assert.ok(!/orca|虎鲸/i.test(modernCss), 'modern-ui.css must remain brand-neutral');
+
+  // Trajectory filters & Task Studio have no legacy blue inset bars and use quiet monochrome surfaces
+  const componentsCss = read('components.css');
+  assert.ok(!/#traceView \.tf-btn\[aria-pressed=true\]\s*\{\s*box-shadow:\s*inset 0 -2px/.test(componentsCss), 'trajectory filter pills must not render a blue bottom underline bar');
+  assert.ok(!/#taskStudio \.studio-task\[aria-current=true\][^\n]*inset 3px 0 var\(--link\)/.test(componentsCss), 'Task Studio active task row must not render a blue inset bar');
+  assert.ok(!/:is\(\.csel-menu,\.model-pop,\.slash-menu,\.mention-menu,\.workspace-dialog\)[\s\S]{0,220}inset 3px 0 var\(--link\)/.test(componentsCss), 'dropdown menus must not render a blue left inset bar');
+  assert.match(modernCss, /#traceView \.trace-bar \.tf-btn:is\(\.is-active, \[aria-pressed="true"\]\)/);
+  assert.match(modernCss, /#taskStudio \.studio-nav button\[aria-current="page"\]/);
+
+  // Vercel AI Elements, assistant-ui & Prompt Kit primitives + Official GitHub MCP Connector card
+  assert.match(modernCss, /@keyframes ccodeAiShimmer/);
+  assert.match(modernCss, /#chatScroll \.harness-thinking/);
+  assert.match(modernCss, /#chatScroll \.harness-steps/);
+  assert.match(modernCss, /\.gh-connector-card/);
+  assert.match(modernCss, /\.gh-device-code/);
 });

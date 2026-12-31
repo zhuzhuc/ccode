@@ -79,9 +79,36 @@ class McpPreflightRequest(BaseModel):
     args: list[str] = Field(default_factory=list, max_length=100)
     env: dict[str, str] = Field(default_factory=dict)
     url: str = Field(default="", max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict)
+    auth: dict[str, Any] = Field(default_factory=dict)
     permissions: list[str] = Field(default_factory=list, max_length=16)
     dependencies: dict[str, Any] = Field(default_factory=dict)
     check_http: StrictBool = True
+
+
+class GitHubMcpConfigureRequest(BaseModel):
+    mode: str | None = Field(default=None, max_length=16)
+    endpoint: str | None = Field(default=None, max_length=2048)
+    gh_host: str | None = Field(default=None, max_length=256)
+    oauth_client_id: str | None = Field(default=None, max_length=128)
+    toolsets: list[str] | None = Field(default=None, max_length=16)
+    readonly: StrictBool | None = None
+    local_command: str | None = Field(default=None, max_length=1024)
+    persist_token: StrictBool | None = None
+    reconnect: StrictBool = True
+
+
+class GitHubMcpPkceRequest(BaseModel):
+    oauth_client_id: str | None = Field(default=None, max_length=128)
+    client_secret: str = Field(default="", max_length=256)
+    scopes: list[str] | None = Field(default=None, max_length=16)
+    open_browser: StrictBool = True
+
+
+class GitHubMcpDeviceRequest(BaseModel):
+    oauth_client_id: str | None = Field(default=None, max_length=128)
+    scopes: list[str] | None = Field(default=None, max_length=16)
+    open_browser: StrictBool = True
 
 
 class McpImportRequest(BaseModel):
@@ -259,6 +286,89 @@ def router(get_manager: Callable[[], McpManager]) -> APIRouter:
             "permissions": list(cfg.permissions),
             "granted_permissions": list(cfg.granted_permissions),
         }
+
+    # ── Official GitHub MCP Connector (OAuth 2.1 + PKCE, Device Code Flow, Remote/Local) ──
+
+    @api.get("/api/mcp/github/status")
+    async def mcp_github_status() -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        return get_github_mcp_manager().status(get_manager())
+
+    @api.post("/api/mcp/github/configure")
+    async def mcp_github_configure(request: GitHubMcpConfigureRequest) -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        try:
+            return await get_github_mcp_manager().configure(
+                get_manager(),
+                mode=request.mode,
+                endpoint=request.endpoint,
+                gh_host=request.gh_host,
+                oauth_client_id=request.oauth_client_id,
+                toolsets=request.toolsets,
+                readonly=request.readonly,
+                local_command=request.local_command,
+                persist_token=request.persist_token,
+                reconnect=bool(request.reconnect),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not save GitHub MCP config: {exc.strerror}") from exc
+
+    @api.post("/api/mcp/github/auth/pkce")
+    async def mcp_github_auth_pkce(request: GitHubMcpPkceRequest | None = None) -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        req = request or GitHubMcpPkceRequest()
+        try:
+            return await get_github_mcp_manager().start_pkce_login(
+                get_manager(),
+                oauth_client_id=req.oauth_client_id,
+                client_secret=req.client_secret,
+                scopes=req.scopes,
+                open_browser=bool(req.open_browser),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"GitHub OAuth 2.1 启动失败：{exc}") from exc
+
+    @api.post("/api/mcp/github/auth/device")
+    async def mcp_github_auth_device(request: GitHubMcpDeviceRequest | None = None) -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        req = request or GitHubMcpDeviceRequest()
+        try:
+            return await get_github_mcp_manager().start_device_login(
+                get_manager(),
+                oauth_client_id=req.oauth_client_id,
+                scopes=req.scopes,
+                open_browser=bool(req.open_browser),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"GitHub Device Code 请求失败：{exc}") from exc
+
+    @api.post("/api/mcp/github/auth/gh-cli")
+    async def mcp_github_auth_gh_cli() -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        try:
+            return await get_github_mcp_manager().login_with_gh_cli(get_manager())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"GitHub CLI 登录导入失败：{exc}") from exc
+
+    @api.post("/api/mcp/github/auth/cancel")
+    async def mcp_github_auth_cancel() -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        mgr = get_github_mcp_manager()
+        await mgr.cancel_active_flow()
+        return mgr.status(get_manager())
+
+    @api.post("/api/mcp/github/logout")
+    async def mcp_github_logout() -> dict[str, Any]:
+        from ccode.github_mcp import get_github_mcp_manager
+        return await get_github_mcp_manager().logout(get_manager())
 
     # ── Skills v2.5: Bulk Export (registered BEFORE /api/skills/{skill_id}) & Update ──
 
