@@ -6695,6 +6695,8 @@ class McpConfigRequest(BaseModel):
     args: list[str] = Field(default_factory=list, max_length=100)
     env: dict[str, str] = Field(default_factory=dict)
     url: str = Field(default="", max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict)
+    auth: dict[str, Any] = Field(default_factory=dict)
     enabled: StrictBool = True
     version: str = Field(default="1.0.0", max_length=64)
     pinned_version: str = Field(default="", max_length=64)

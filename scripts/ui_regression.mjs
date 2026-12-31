@@ -165,7 +165,7 @@ async function checkWorkspaceViews() {
 async function checkAppearance() {
   await click('#irSettings');
   await click('[data-settings-section="appearance"]');
-  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 22);
+  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 28);
   await click('#themeToggle [data-theme="system"]');
   await evaluate("document.querySelector('[data-palette=Lagoon]').focus()");
   for (const type of ['keyDown','keyUp']) {

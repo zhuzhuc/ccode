@@ -1783,6 +1783,13 @@ body:not([data-chrome-style="classic"]) #settingsPanel {
   border: 1px solid var(--q-floating-border) !important;
   box-shadow: var(--q-shadow-floating) !important;
 }
+#settingsPanel.open {
+  visibility: visible !important;
+  transition: opacity 0.14s ease, transform 0.14s ease !important;
+}
+#settingsPanel.open :is(button, input, select, textarea) {
+  visibility: inherit;
+}
 body:not([data-chrome-style="classic"]) #settingsPanel .settings-sidebar {
   background: var(--chrome) !important;
   border-right-color: var(--q-hairline);
@@ -2576,6 +2583,840 @@ body:not([data-chrome-style="classic"]) .wcc-modal .wcc-tab.is-active .ui-icon {
   }
 }
 
+/* 14d. AI Agent Surfaces — Vercel AI Elements, assistant-ui & Prompt Kit Inspired Primitives
+   Covers: Reasoning / Shimmer, Chain-of-Thought Tool Call Cards, Files Changed, Approval
+   Confirmation Cards, Thread Messages & Branching, Starter Grid, Floating Composer & Menus */
+@keyframes ccodeAiShimmer {
+  0% { background-position: 180% 0; }
+  100% { background-position: -180% 0; }
+}
+
+/* Vercel AI Elements: <Reasoning> collapsible disclosure + monochrome shimmer */
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking {
+  margin: 0 0 10px !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking > summary {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: fit-content !important;
+  max-width: 100%;
+  min-height: 28px !important;
+  padding: 3px 9px 3px 7px !important;
+  border-radius: 8px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--secondary) !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking > summary:hover {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking .ht-dot {
+  width: 6px !important;
+  height: 6px !important;
+  border-radius: 999px !important;
+  background: var(--secondary) !important;
+  box-shadow: none !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking.is-thinking .ht-dot {
+  background: var(--ink) !important;
+  animation: harnessPulse 1.3s ease-in-out infinite !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking.is-thinking .ht-title,
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-pending .hp-shimmer {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ink) 42%, transparent) 0%,
+    var(--ink) 50%,
+    color-mix(in srgb, var(--ink) 42%, transparent) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: ccodeAiShimmer 2.1s linear infinite;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-pending {
+  padding: 6px 2px 10px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-pending .harness-orbit {
+  width: 7px;
+  height: 7px;
+  background: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking .ht-meta {
+  font-family: var(--ccode-font-mono);
+  font-size: 11px !important;
+  color: var(--secondary) !important;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking .ht-body {
+  margin: 6px 0 6px 10px !important;
+  padding: 4px 0 4px 14px !important;
+  border: 0 !important;
+  border-inline-start: 1.5px solid var(--q-hairline-strong) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--secondary) !important;
+  font-size: 12.5px !important;
+  line-height: 1.66 !important;
+}
+
+/* Vercel AI Elements: <ChainOfThought> & <Tool> Call Cards */
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-activity {
+  margin: 0 0 14px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-activity > summary {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: fit-content !important;
+  min-height: 28px !important;
+  padding: 3px 9px 3px 8px !important;
+  margin: 0 0 8px !important;
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 8px !important;
+  background: var(--q-settings-card) !important;
+  color: var(--secondary) !important;
+  font-size: 12px !important;
+  font-weight: 520 !important;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-activity > summary:hover {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline-strong) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-activity .ha-duration {
+  font-family: var(--ccode-font-mono);
+  font-size: 11px !important;
+  color: var(--secondary) !important;
+  opacity: 0.78;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-steps {
+  margin: 2px 0 6px 10px !important;
+  padding: 2px 0 2px 14px !important;
+  border-left: 1px solid var(--q-hairline-strong) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step {
+  padding: 0 !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step details {
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step details[open] {
+  border-color: var(--q-hairline);
+  background: var(--q-settings-card);
+  padding: 2px 4px 6px;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step details > summary {
+  min-height: 30px !important;
+  padding: 4px 8px !important;
+  gap: 8px !important;
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step details > summary:hover {
+  background: var(--q-row-hover);
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-icon {
+  width: 22px !important;
+  min-width: 22px !important;
+  height: 22px !important;
+  border-radius: 6px !important;
+  border: 1px solid var(--q-hairline) !important;
+  background: var(--q-pill-strip) !important;
+  color: var(--secondary) !important;
+  opacity: 1 !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step[data-status="running"] .hs-icon {
+  border-color: var(--q-hairline-strong) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-icon svg {
+  width: 13px !important;
+  height: 13px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-title {
+  font-size: 12.5px !important;
+  color: var(--secondary) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-file-name {
+  color: var(--ink) !important;
+  font-weight: 520;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--q-hairline-strong);
+  background: var(--q-pill-strip);
+  color: var(--ink);
+  font-family: var(--ccode-font-mono);
+  font-size: 11px;
+  font-weight: 540;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-status {
+  border: 1px solid var(--q-hairline);
+  background: var(--q-pill-strip) !important;
+  color: var(--secondary) !important;
+  font-size: 10.5px !important;
+  font-weight: 500;
+  padding: 2px 7px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step[data-status="failed"] .hs-status {
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent) !important;
+  color: var(--danger) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step[data-status="pending"] .hs-status {
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent) !important;
+  color: var(--warning) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-detail {
+  margin: 6px 8px 4px 30px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-output {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 9px !important;
+  background: var(--canvas) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-command {
+  border: 0 !important;
+  border-bottom: 1px solid var(--q-hairline) !important;
+  border-radius: 0 !important;
+  background: var(--q-pill-strip) !important;
+  color: var(--secondary) !important;
+  font-family: var(--ccode-font-mono) !important;
+  font-size: 11.5px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-step .hs-output pre {
+  font-family: var(--ccode-font-mono) !important;
+  font-size: 11.5px !important;
+  color: var(--ink) !important;
+}
+
+/* Vercel AI Elements: Files Changed & Verification Summary Cards */
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-changes,
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-verification {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 12px !important;
+  background: var(--q-settings-card) !important;
+  box-shadow: var(--q-shadow-xs);
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-changes .hc-header {
+  border-bottom-color: var(--q-hairline) !important;
+  padding: 9px 13px;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-changes .hc-review-btn {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 7px !important;
+  background: var(--canvas) !important;
+  color: var(--ink) !important;
+  font-size: 12px;
+  font-weight: 520;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-changes .hc-review-btn:hover {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline-strong) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-answer :not(pre) > code.md-file-code,
+body:not([data-chrome-style="classic"]) .app #chatScroll .text :not(pre) > code.md-file-code {
+  color: var(--ink) !important;
+  border: 1px solid var(--q-hairline) !important;
+  background: var(--q-inline-code-bg) !important;
+  border-radius: 6px !important;
+  padding: 1px 6px !important;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-answer :not(pre) > code.md-file-code:hover,
+body:not([data-chrome-style="classic"]) .app #chatScroll .text :not(pre) > code.md-file-code:hover {
+  border-color: var(--q-hairline-strong) !important;
+  background: var(--q-row-hover) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .harness-answer.is-streaming::after {
+  background: var(--ink) !important;
+  border-radius: 2px;
+}
+
+/* Vercel AI Elements & assistant-ui: <Confirmation> Approval Dock & Inline Consent */
+body:not([data-chrome-style="classic"]) .app #chatScroll .hs-approval button,
+body:not([data-chrome-style="classic"]) .app #composerApprovalDock button {
+  border-radius: 8px !important;
+  font-size: 12px !important;
+  font-weight: 520 !important;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .hs-approval .hs-allow {
+  background: var(--q-primary) !important;
+  color: var(--q-primary-fg) !important;
+  border-color: transparent !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .hs-approval .hs-allow:hover:not(:disabled) {
+  background: var(--q-primary-hover) !important;
+}
+body:not([data-chrome-style="classic"]) .app #composerApprovalDock:not([hidden]) {
+  border: 1px solid var(--q-floating-border) !important;
+  border-radius: 14px !important;
+  background: var(--q-composer-bg) !important;
+  box-shadow: var(--q-shadow-floating) !important;
+}
+
+/* assistant-ui: Branch Switcher, Inline Message Edit, Action Bar & Scroll-to-Bottom Pill */
+body:not([data-chrome-style="classic"]) .app #chatScroll .branch-nav {
+  border-color: var(--q-hairline) !important;
+  background: var(--q-pill-strip) !important;
+  color: var(--secondary) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .msg-edit {
+  border-color: var(--q-hairline-strong) !important;
+  background: var(--q-composer-bg) !important;
+  box-shadow: var(--q-shadow-floating) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .msg-edit-send {
+  background: var(--q-primary) !important;
+  color: var(--q-primary-fg) !important;
+  border-radius: 7px !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .msg-edit-send:hover {
+  background: var(--q-primary-hover) !important;
+}
+body:not([data-chrome-style="classic"]) .app #chatScroll .msg-tool.is-active {
+  background: var(--q-row-active) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app .chat-unread-pill,
+body:not([data-chrome-style="classic"]) .app #jumpLatest {
+  border: 1px solid var(--q-floating-border) !important;
+  background: var(--q-floating-bg) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink) !important;
+  box-shadow: var(--q-shadow-floating) !important;
+}
+body:not([data-chrome-style="classic"]) .app .harness-context-notice {
+  border-color: var(--q-hairline) !important;
+  background: var(--q-settings-card) !important;
+  color: var(--secondary) !important;
+}
+body:not([data-chrome-style="classic"]) .app .harness-context-notice .hcn-badge {
+  background: var(--q-pill-strip) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--q-hairline);
+}
+
+/* assistant-ui + Prompt Kit: Calm Monochrome Welcome Starter Grid (Overrides blue workspace-selection) */
+body:not([data-chrome-style="classic"]) .app .project-start-actions button,
+body:not([data-chrome-style="classic"]) .app .es-card {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 12px !important;
+  background: var(--q-settings-card) !important;
+  color: var(--ink) !important;
+  box-shadow: none !important;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+body:not([data-chrome-style="classic"]) .app .project-start-actions .project-start-primary {
+  background: var(--q-row-active) !important;
+  border-color: var(--q-hairline-strong) !important;
+}
+body:not([data-chrome-style="classic"]) .app .project-start-actions button:hover,
+body:not([data-chrome-style="classic"]) .app .es-card:hover {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline-strong) !important;
+  box-shadow: var(--q-shadow-xs) !important;
+  transform: translateY(-1px);
+}
+body:not([data-chrome-style="classic"]) .app .project-start-icon {
+  background: var(--q-pill-strip) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--q-hairline);
+}
+body:not([data-chrome-style="classic"]) .app .es-title {
+  color: var(--ink) !important;
+  font-weight: 480;
+}
+
+/* Prompt Kit: Floating Composer Polish (Zero harsh blue focus outline + sleek Follow-up Queue) */
+body:not([data-chrome-style="classic"]) .app #inputArea #composerMain {
+  border-radius: 18px !important;
+  outline: none !important;
+}
+body:not([data-chrome-style="classic"]) .app #inputArea #composerMain:focus-within {
+  outline: none !important;
+}
+body:not([data-chrome-style="classic"]) .app #inputArea .composer-foot :is(.cp-add, .cp-model, .cp-target, #attachFolderBtn) {
+  height: 28px !important;
+  border-radius: 7px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--secondary) !important;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #inputArea .composer-foot :is(.cp-add, .cp-model, .cp-target, #attachFolderBtn):hover {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #inputArea .cp-memory {
+  border-color: var(--q-hairline) !important;
+  background: var(--q-pill-strip) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #inputArea .cp-memory:hover {
+  border-color: var(--q-hairline-strong) !important;
+  background: var(--q-row-hover) !important;
+}
+body:not([data-chrome-style="classic"]) .app .followup-queue {
+  border: 1px solid var(--q-hairline) !important;
+  border-bottom: 0 !important;
+  border-radius: 16px 16px 0 0 !important;
+  background: var(--q-settings-card) !important;
+}
+body:not([data-chrome-style="classic"]) .app .followup-item + .followup-item {
+  border-top-color: var(--q-hairline) !important;
+}
+
+/* 14e. Plugins / Skills Hub & Official GitHub MCP OAuth Connector (Prompt Kit Card Craft) */
+body:not([data-chrome-style="classic"]) .app #extensionView {
+  background: var(--canvas);
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-symbol {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--q-pill-strip) !important;
+  color: var(--ink) !important;
+  box-shadow: inset 0 0 0 1px var(--q-hairline) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-tabs {
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--q-pill-strip);
+  border: 1px solid var(--q-hairline);
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-tabs button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-search {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 8px !important;
+  background: var(--q-settings-card) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-search:focus-within {
+  border-color: var(--q-hairline-strong) !important;
+  background: var(--canvas) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView :is(.extension-card, .ext-card, .skill-card, .plugin-card, .preset-card) {
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 12px !important;
+  background: var(--q-settings-card) !important;
+  box-shadow: var(--q-shadow-xs) !important;
+  transform: none !important;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView :is(.extension-card, .ext-card, .skill-card, .plugin-card, .preset-card):hover {
+  border-color: var(--q-hairline-strong) !important;
+  box-shadow: var(--q-shadow-sm) !important;
+  transform: none !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .extension-mark {
+  background: var(--q-pill-strip) !important;
+  border: 1px solid var(--q-hairline) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-button:not(.primary, .danger) {
+  border: 1px solid var(--q-hairline) !important;
+  background: var(--canvas) !important;
+  color: var(--ink) !important;
+  border-radius: 8px !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-button:not(.primary, .danger):hover:not(:disabled) {
+  background: var(--q-row-hover) !important;
+  border-color: var(--q-hairline-strong) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-text-button,
+body:not([data-chrome-style="classic"]) .workspace-dialog .wx-text-button {
+  color: var(--secondary) !important;
+  padding: 4px 8px !important;
+  border-radius: 6px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-text-button:hover:not(:disabled),
+body:not([data-chrome-style="classic"]) .workspace-dialog .wx-text-button:hover:not(:disabled) {
+  background: var(--q-row-hover) !important;
+  color: var(--ink) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-text-button.danger-text,
+body:not([data-chrome-style="classic"]) .workspace-dialog .wx-text-button.danger-text {
+  color: var(--danger) !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .wx-text-button.danger-text:hover:not(:disabled),
+body:not([data-chrome-style="classic"]) .workspace-dialog .wx-text-button.danger-text:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, transparent) !important;
+  color: var(--danger) !important;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-fieldset {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--q-hairline) !important;
+  border-radius: 10px !important;
+  background: var(--q-settings-card) !important;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-fieldset legend {
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--secondary);
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-checkboxes {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-option {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 7px 10px !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--q-hairline) !important;
+  background: var(--canvas) !important;
+  color: var(--ink) !important;
+  font-size: 12px !important;
+  font-weight: 480 !important;
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-option:hover {
+  border-color: var(--q-hairline-strong) !important;
+  background: var(--q-row-hover) !important;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-option input[type="checkbox"] {
+  width: 14px !important;
+  height: 14px !important;
+  margin: 0 !important;
+  flex: none !important;
+  accent-color: var(--ink);
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-option span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-option code {
+  margin-left: auto;
+  font-family: var(--ccode-font-mono);
+  font-size: 10.5px;
+  color: var(--secondary);
+  opacity: 0.78;
+}
+@media (max-width: 520px) {
+  body:not([data-chrome-style="classic"]) .workspace-dialog .plugin-perm-checkboxes {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* Official GitHub MCP OAuth Connector Hero Card */
+.gh-connector-wrap {
+  margin-bottom: 24px;
+}
+.gh-connector-card {
+  padding: 20px 22px !important;
+  gap: 14px;
+}
+.gh-conn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.gh-conn-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.gh-conn-mark {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 10px !important;
+}
+.gh-conn-mark svg {
+  width: 20px !important;
+  height: 20px !important;
+}
+.gh-conn-titles {
+  min-width: 0;
+  flex: 1;
+}
+.gh-conn-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.gh-conn-title-row h2 {
+  margin: 0 !important;
+  font-size: 15.5px !important;
+  font-weight: 620 !important;
+  letter-spacing: -0.02em;
+}
+.gh-proto-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--edge, var(--ui-line));
+  background: var(--wash, var(--ui-bar));
+  color: var(--secondary);
+  font-family: var(--ccode-font-mono);
+  font-size: 10.5px;
+  font-weight: 520;
+}
+.gh-conn-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--secondary);
+  max-width: 72ch;
+}
+.gh-conn-status-col {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.gh-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--edge, var(--ui-line));
+  background: var(--canvas);
+  color: var(--secondary);
+  font-size: 11.5px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.gh-status-pill .gh-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--secondary);
+  display: inline-block;
+}
+.gh-status-pill.is-connected {
+  border-color: color-mix(in srgb, var(--success) 34%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--success);
+}
+.gh-status-pill.is-connected .gh-dot {
+  background: var(--success);
+}
+.gh-status-pill.is-warn {
+  border-color: color-mix(in srgb, var(--warning) 34%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--warning);
+}
+.gh-status-pill.is-warn .gh-dot {
+  background: var(--warning);
+}
+.gh-status-pill.is-pending {
+  border-color: var(--q-hairline-strong, var(--edge));
+  color: var(--ink);
+}
+.gh-status-pill.is-pending .gh-dot {
+  background: var(--ink);
+  animation: harnessPulse 1.2s ease-in-out infinite;
+}
+.gh-conn-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--edge, var(--ui-line));
+  background: var(--canvas);
+}
+.gh-endpoint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ccode-font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.gh-endpoint-chip svg {
+  width: 13px;
+  height: 13px;
+  color: var(--secondary);
+  flex: none;
+}
+.gh-toolset-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.gh-toolset-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--edge, var(--ui-line));
+  background: var(--wash, var(--ui-bar));
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.gh-repo-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--ccode-font-mono);
+  font-size: 11px;
+  color: var(--secondary);
+  text-decoration: none;
+}
+.gh-repo-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.gh-repo-link svg {
+  width: 12px;
+  height: 12px;
+}
+.gh-flow-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--q-hairline-strong, var(--edge));
+  background: var(--canvas);
+}
+.gh-flow-banner.is-notice {
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--edge, var(--ui-line)));
+}
+.gh-flow-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.gh-flow-kicker {
+  font-family: var(--ccode-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--secondary);
+}
+.gh-device-code-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gh-device-code {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--q-hairline-strong, var(--edge));
+  background: var(--wash, var(--ui-bar));
+  color: var(--ink);
+  font-family: var(--ccode-font-mono);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+}
+.gh-loopback-uri {
+  font-family: var(--ccode-font-mono);
+  font-size: 11px;
+  color: var(--secondary);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--wash, var(--ui-bar));
+  border: 1px solid var(--edge, var(--ui-line));
+}
+.gh-flow-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--secondary);
+}
+.gh-conn-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+.gh-conn-actions .wx-button {
+  min-height: 32px !important;
+  padding: 0 12px !important;
+  font-size: 12px !important;
+  font-weight: 520 !important;
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .gh-conn-meta-row,
+body:not([data-chrome-style="classic"]) .app #extensionView .gh-flow-banner,
+body:not([data-chrome-style="classic"]) .app #extensionView .gh-status-pill:not(.is-connected, .is-warn) {
+  border-color: var(--q-hairline);
+}
+body:not([data-chrome-style="classic"]) .app #extensionView .gh-proto-pill,
+body:not([data-chrome-style="classic"]) .app #extensionView .gh-toolset-chip {
+  border-color: var(--q-hairline);
+  background: var(--q-pill-strip);
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog {
+  border: 1px solid var(--q-floating-border) !important;
+  background: var(--canvas) !important;
+  box-shadow: var(--q-shadow-floating) !important;
+}
+body:not([data-chrome-style="classic"]) .workspace-dialog-footer {
+  background: var(--canvas) !important;
+  border-top-color: var(--q-hairline) !important;
+}
+
 /* 15. Sleek Neutral Scrollbars */
 body:not([data-chrome-style="classic"]) :is(.sidebar-scroll, .chat, .settings-body, .settings-nav,
   .rb-body, .rb-sec-list, .cvt-tree, .cmdk-list, .csel-list, .extension-view,
@@ -2623,8 +3464,10 @@ body:not([data-chrome-style="classic"]) :is(button, input, select, textarea, sum
   body:not([data-chrome-style="classic"]) *,
   body:not([data-chrome-style="classic"]) *::before,
   body:not([data-chrome-style="classic"]) *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
   }
 }
 

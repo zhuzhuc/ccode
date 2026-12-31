@@ -27,9 +27,13 @@
     upgrade: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
     terminal: '<path d="m5 6 6 6-6 6m9 0h6"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z"/>',
+    github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
+    key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9m-3 3 2 2m-4.5-1.5 2 2"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"/>',
   };
   const icon = name => {
-    if (typeof window !== 'undefined' && window.CCodeUI && typeof window.CCodeUI.icon === 'function' && !['shield', 'history', 'upgrade'].includes(name)) {
+    if (typeof window !== 'undefined' && window.CCodeUI && typeof window.CCodeUI.icon === 'function' && !['shield', 'history', 'upgrade', 'github', 'key', 'copy', 'external'].includes(name)) {
       const rendered = window.CCodeUI.icon(name);
       if (rendered) return rendered;
     }
@@ -76,7 +80,8 @@
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  const state = {view: 'chat', query: '', filter: 'all', plugins: [], skills: [], loaded: false, error: '', busy: new Set(), selected: []};
+  const state = {view: 'chat', query: '', filter: 'all', plugins: [], skills: [], loaded: false, error: '', busy: new Set(), selected: [], githubMcp: null, githubBusy: false};
+  let githubPollTimer = null;
   try {
     const saved = JSON.parse(localStorage.getItem('ccode.selectedPlugins') || '[]');
     if (Array.isArray(saved) && saved.every(name => typeof name === 'string')) state.selected = [...new Set(saved)];
@@ -164,17 +169,75 @@
       refresh();
     } else if (view === 'chat') {
       updateTitle();
-      requestAnimationFrame(() => { positionChatRail(); $('userInput').focus(); });
+      requestAnimationFrame(() => {
+        positionChatRail();
+        if (state.view === 'chat' && !$('settingsPanel')?.classList.contains('open') && !$('taskStudio')?.open && !dialog()?.open) {
+          $('userInput').focus();
+        }
+      });
     }
+  }
+
+  function stopGitHubPoll() {
+    if (githubPollTimer) {
+      clearInterval(githubPollTimer);
+      githubPollTimer = null;
+    }
+  }
+
+  function ensureGitHubSelectedIfConnected(gh) {
+    if (gh?.authenticated && gh?.mcp_connected && !state.selected.includes('github')) {
+      state.selected.push('github');
+      savePlugins();
+    }
+  }
+
+  function startGitHubPoll() {
+    stopGitHubPoll();
+    githubPollTimer = setInterval(async () => {
+      if (state.view !== 'plugins' && !dialog().open) {
+        stopGitHubPoll();
+        return;
+      }
+      try {
+        const gh = await api('/api/mcp/github/status');
+        state.githubMcp = gh && typeof gh === 'object' ? gh : state.githubMcp;
+        const st = gh?.session?.status;
+        if (st === 'completed') {
+          stopGitHubPoll();
+          ensureGitHubSelectedIfConnected(gh);
+          await refresh();
+          const login = gh?.user?.login ? ` @${gh.user.login}` : '';
+          toast(text(`GitHub MCP 已登录${login}，Agent 现在可直接操控仓库/Issue/PR/Actions`, `Signed in to GitHub MCP${login}. Agent can now operate repos, issues, PRs & Actions.`), 'ok');
+        } else if (st === 'failed' || st === 'cancelled') {
+          stopGitHubPoll();
+          renderResults();
+          if (st === 'failed' && gh?.session?.error) toast(gh.session.error, 'err');
+        } else {
+          renderResults();
+        }
+      } catch (_) {
+        // Keep polling transiently if local server is busy.
+      }
+    }, 2000);
   }
 
   async function refresh() {
     const request = ++pageRequest;
     try {
-      const [plugins, skills] = await Promise.all([api('/api/mcp/servers'), api('/api/skills')]);
+      const [plugins, skills, gh] = await Promise.all([
+        api('/api/mcp/servers'),
+        api('/api/skills'),
+        api('/api/mcp/github/status').catch(() => null),
+      ]);
       if (request !== pageRequest) return;
       state.plugins = plugins.servers || [];
       state.skills = skills.skills || [];
+      if (gh && typeof gh === 'object' && ('repo_url' in gh || 'mode' in gh)) {
+        state.githubMcp = gh;
+        if (gh.session?.status === 'pending') startGitHubPoll();
+        else stopGitHubPoll();
+      }
       state.loaded = true;
       state.error = '';
       SKILLS_LIST = state.skills;
@@ -229,11 +292,298 @@
   const PLUGIN_PRESETS = [
     { name: 'filesystem', mark: 'folder', tagEn: 'Files', title: 'Filesystem', desc: { zh: '安全读写指定目录中的本地文件', en: 'Read and write files in allowed directories' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], tag: '文件', version: '1.0.0', permissions: ['filesystem'] },
     { name: 'fetch', mark: 'globe', tagEn: 'Web', title: 'Web Fetch', desc: { zh: '抓取网页并转换为干净的 Markdown', en: 'Fetch web pages and convert to Markdown' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-fetch'], tag: '网络', version: '1.0.0', permissions: ['network'] },
-    { name: 'github', mark: 'branch', tagEn: 'Code', title: 'GitHub', desc: { zh: '检索仓库、Issue、PR 与代码变更', en: 'Search repos, issues, PRs and code' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], tag: '开发', version: '1.0.0', permissions: ['network', 'env'] },
+    { name: 'github', mark: 'github', tagEn: 'OAuth 2.1', title: 'GitHub Official MCP', desc: { zh: '官方 GitHub MCP（OAuth PKCE / Device Code / api.githubcopilot.com/mcp），免手贴 PAT 操控仓库、Issue、PR 与 Actions', en: 'Official GitHub MCP with OAuth 2.1 PKCE, Device Code Flow & hosted api.githubcopilot.com/mcp endpoint' }, transport: 'http', url: 'https://api.githubcopilot.com/mcp', tag: '官方 OAuth', version: '1.0.0', permissions: ['network'] },
     { name: 'memory', mark: 'layers', tagEn: 'Memory', title: 'Knowledge Memory', desc: { zh: '跨会话持久化实体知识图谱记忆', en: 'Persistent knowledge-graph memory across sessions' }, transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], tag: '记忆', version: '1.0.0', permissions: ['filesystem'] },
     { name: 'sqlite', mark: 'database', tagEn: 'Data', title: 'SQLite', desc: { zh: '查询并分析本地 SQLite 数据库', en: 'Query and inspect local SQLite databases' }, transport: 'stdio', command: 'uvx', args: ['mcp-server-sqlite', '--db-path', './data.db'], tag: '数据', version: '1.0.0', permissions: ['filesystem'] },
     { name: 'local-http', mark: 'terminal', tagEn: 'HTTP', title: 'Custom HTTP MCP', desc: { zh: '连接本地或远程 HTTP/SSE MCP 服务', en: 'Connect to a local or remote HTTP MCP endpoint' }, transport: 'http', url: 'http://127.0.0.1:8000/mcp', tag: 'HTTP', version: '1.0.0', permissions: ['network'] },
   ];
+
+  const GITHUB_TOOLSET_LABELS = {
+    context: { zh: '上下文', en: 'Context' },
+    repos: { zh: '仓库代码', en: 'Repos' },
+    issues: { zh: 'Issues', en: 'Issues' },
+    pull_requests: { zh: 'Pull Requests', en: 'Pull Requests' },
+    actions: { zh: 'Actions CI', en: 'Actions' },
+    releases: { zh: 'Releases', en: 'Releases' },
+    code_security: { zh: '安全审计', en: 'Code Security' },
+  };
+
+  function githubConnectorSection() {
+    const gh = state.githubMcp || {
+      repo_url: 'https://github.com/github/github-mcp-server',
+      authenticated: false,
+      auth_method: 'none',
+      user: {},
+      mode: 'remote',
+      endpoint: 'https://api.githubcopilot.com/mcp',
+      gh_host: 'https://github.com',
+      oauth_client_id: '',
+      toolsets: ['context', 'repos', 'issues', 'pull_requests', 'actions'],
+      available_toolsets: ['context', 'repos', 'issues', 'pull_requests', 'actions', 'releases', 'code_security'],
+      readonly: false,
+      local_binary_available: false,
+      gh_cli_available: false,
+      mcp_connected: false,
+      mcp_tool_count: 0,
+      mcp_error: '',
+      session: null,
+    };
+    const busy = state.githubBusy;
+    const auth = Boolean(gh.authenticated);
+    const connected = Boolean(gh.mcp_connected);
+    const user = gh.user || {};
+    const session = gh.session || null;
+    const isPending = session?.status === 'pending';
+    const needsCid = session?.status === 'needs_client_id';
+    const methodLabelMap = {
+      oauth_pkce: 'OAuth 2.1 · PKCE',
+      device_flow: 'Device Code (RFC 8628)',
+      gh_cli: 'GitHub CLI (gh)',
+      local_native: 'Local Binary OAuth',
+    };
+    const methodLabel = methodLabelMap[gh.auth_method] || 'OAuth 2.1 · PKCE';
+    const modeChip = gh.mode === 'local'
+      ? text(`本地二进制 · ${gh.local_command || gh.local_binary || 'github-mcp-server'}`, `Local binary · ${gh.local_command || gh.local_binary || 'github-mcp-server'}`)
+      : text(`官方远程端点 · ${String(gh.endpoint || 'https://api.githubcopilot.com/mcp').replace(/^https?:\/\//, '')}`, `Hosted remote · ${String(gh.endpoint || 'https://api.githubcopilot.com/mcp').replace(/^https?:\/\//, '')}`);
+
+    const safeLogin = user.login ? esc(user.login) : '';
+    const statusBadge = auth
+      ? `<span class="gh-status-pill ${connected ? 'is-connected' : 'is-warn'}"><i class="gh-dot"></i>${connected
+        ? text(`已连接${safeLogin ? ` · @${safeLogin}` : ''} · ${gh.mcp_tool_count || 0} 个工具`, `Connected${safeLogin ? ` · @${safeLogin}` : ''} · ${gh.mcp_tool_count || 0} tools`)
+        : text(`已登录${safeLogin ? ` @${safeLogin}` : ''} · 待重连`, `Signed in${safeLogin ? ` @${safeLogin}` : ''} · Reconnect`)}</span>`
+      : isPending
+        ? `<span class="gh-status-pill is-pending"><i class="gh-dot"></i>${text('等待浏览器完成 GitHub 授权…', 'Waiting for GitHub authorization…')}</span>`
+        : `<span class="gh-status-pill"><i class="gh-dot"></i>${text('未登录 · 免手贴 PAT', 'Not signed in · Zero PAT setup')}</span>`;
+
+    let pendingHtml = '';
+    if (isPending && session.flow === 'device' && session.user_code) {
+      pendingHtml = `<div class="gh-flow-banner">
+        <div class="gh-flow-main">
+          <span class="gh-flow-kicker">${text('DEVICE CODE FLOW · RFC 8628', 'DEVICE CODE FLOW · RFC 8628')}</span>
+          <div class="gh-device-code-row">
+            <code class="gh-device-code">${esc(session.user_code)}</code>
+            <button type="button" class="wx-button" data-w-action="ghCopyCode" data-id="${esc(session.user_code)}">${icon('copy')}${text('复制设备码', 'Copy code')}</button>
+            <a class="wx-button primary" href="${esc(session.verification_uri || 'https://github.com/login/device')}" target="_blank" rel="noopener noreferrer">${icon('external')}${text('打开 GitHub 验证页', 'Open verification page')}</a>
+          </div>
+          <p class="gh-flow-sub">${text('在打开的 GitHub 页面中输入上方一次性验证码，授权完成后 Ccode 会自动拉起并连接 GitHub MCP。', 'Enter the one-time code above on GitHub. Ccode will automatically finish connecting once approved.')}</p>
+        </div>
+        <button type="button" class="wx-text-button" data-w-action="ghCancelFlow">${text('取消', 'Cancel')}</button>
+      </div>`;
+    } else if (isPending && session.flow === 'pkce') {
+      pendingHtml = `<div class="gh-flow-banner">
+        <div class="gh-flow-main">
+          <span class="gh-flow-kicker">${text('OAUTH 2.1 + PKCE 本地回环回调', 'OAUTH 2.1 + PKCE LOOPBACK CALLBACK')}</span>
+          <div class="gh-device-code-row">
+            ${session.authorize_url ? `<a class="wx-button primary" href="${esc(session.authorize_url)}" target="_blank" rel="noopener noreferrer">${icon('external')}${text('前往浏览器授权 GitHub', 'Open GitHub Sign-in')}</a>` : ''}
+            <code class="gh-loopback-uri">${esc(session.redirect_uri || 'http://127.0.0.1/oauth/callback')}</code>
+          </div>
+          <p class="gh-flow-sub">${text('已在 127.0.0.1 启动一次性回环回调服务，完成授权后将自动交换令牌并激活 GitHub MCP 工具。', 'Listening on a local 127.0.0.1 loopback callback. Tokens exchange automatically once approved.')}</p>
+        </div>
+        <button type="button" class="wx-text-button" data-w-action="ghCancelFlow">${text('取消', 'Cancel')}</button>
+      </div>`;
+    } else if (needsCid || (session?.status === 'failed' && session?.error)) {
+      pendingHtml = `<div class="gh-flow-banner is-notice">
+        <div class="gh-flow-main">
+          <span class="gh-flow-kicker">${needsCid ? text('需要 OAuth Client ID 或快捷登录方式', 'OAuth Client ID or Quick Connect') : text('授权未完成', 'Authorization incomplete')}</span>
+          <p class="gh-flow-sub">${esc(session.error || '')}</p>
+        </div>
+        <button type="button" class="wx-button" data-w-action="ghConfigure">${text('填写 --oauth-client-id', 'Configure Client ID')}</button>
+      </div>`;
+    }
+
+    const toolsets = Array.isArray(gh.toolsets) ? gh.toolsets : ['context', 'repos', 'issues', 'pull_requests', 'actions'];
+    const toolsetHtml = toolsets.map(ts => {
+      const lbl = GITHUB_TOOLSET_LABELS[ts];
+      return `<span class="gh-toolset-chip">${esc(lbl ? text(lbl.zh, lbl.en) : ts)}</span>`;
+    }).join('');
+
+    const actionsHtml = auth
+      ? `<button type="button" class="wx-button primary" data-w-action="ghReconnect" ${busy ? 'disabled' : ''}>${text('重新连接 MCP', 'Reconnect MCP')}</button>
+         <button type="button" class="wx-button" data-w-action="ghConfigure" ${busy ? 'disabled' : ''}>${icon('settings')}${text('端点与 Toolsets', 'Endpoint & Toolsets')}</button>
+         <button type="button" class="wx-text-button danger-text" data-w-action="ghLogout" ${busy ? 'disabled' : ''}>${text('退出登录', 'Sign out')}</button>`
+      : `<button type="button" class="wx-button primary" data-w-action="ghLoginPkce" ${busy ? 'disabled' : ''}>${icon('github')}${busy ? text('正在启动…', 'Starting…') : text('OAuth 2.1 浏览器登录', 'Sign in with OAuth 2.1')}</button>
+         <button type="button" class="wx-button" data-w-action="ghLoginDevice" ${busy ? 'disabled' : ''}>${icon('key')}${text('Device Code 登录', 'Device Code Flow')}</button>
+         ${gh.gh_cli_available ? `<button type="button" class="wx-button" data-w-action="ghLoginCli" ${busy ? 'disabled' : ''}>${icon('terminal')}${text('一键复用本机 gh 登录态', 'Use local gh auth')}</button>` : ''}
+         <button type="button" class="wx-button" data-w-action="ghConfigure" ${busy ? 'disabled' : ''}>${icon('settings')}${text('端点与 OAuth 配置', 'Configure')}</button>`;
+
+    return `<section class="gh-connector-wrap" aria-label="${text('官方 OAuth 连接器', 'Official OAuth Connectors')}">
+      <div class="extension-results-label">${text('官方 OAuth 连接器 · 登录即操控', 'Official OAuth Connectors')} <span>MCP OAuth 2.1</span></div>
+      <article class="extension-card gh-connector-card ${auth && connected ? 'is-connected' : ''}" data-gh-connector="official">
+        <div class="gh-conn-head">
+          <div class="gh-conn-identity">
+            <span class="extension-mark gh-conn-mark">${icon('github')}</span>
+            <div class="gh-conn-titles">
+              <div class="gh-conn-title-row">
+                <h2>GitHub Official MCP</h2>
+                <span class="gh-proto-pill">${esc(methodLabel)}</span>
+                ${gh.readonly ? `<span class="gh-proto-pill">${text('只读模式', 'Read-only')}</span>` : ''}
+              </div>
+              <p class="gh-conn-desc">${text('官方 github/github-mcp-server 集成：原生 OAuth 2.1 + PKCE 本地回调与 Device Code 兜底，支持远程托管端点 api.githubcopilot.com/mcp（免装二进制）与本地二进制。登录后 Agent 可直接操作代码仓库、Issues、PR 审阅/合并、GitHub Actions 日志与 Release。', 'Official github/github-mcp-server connector with native OAuth 2.1 + PKCE loopback, Device Code Flow fallback, and hosted api.githubcopilot.com/mcp endpoint. Operate repos, issues, PRs, Actions logs & Releases directly.')}</p>
+            </div>
+          </div>
+          <div class="gh-conn-status-col">
+            ${statusBadge}
+          </div>
+        </div>
+        <div class="gh-conn-meta-row">
+          <span class="gh-endpoint-chip" title="${esc(gh.endpoint || '')}">${icon(gh.mode === 'local' ? 'terminal' : 'globe')}<span>${esc(modeChip)}</span></span>
+          <div class="gh-toolset-row" aria-label="${text('已启用能力集', 'Active toolsets')}">${toolsetHtml}</div>
+          <a class="gh-repo-link" href="${esc(gh.repo_url || 'https://github.com/github/github-mcp-server')}" target="_blank" rel="noopener noreferrer">github-mcp-server ${icon('external')}</a>
+        </div>
+        ${pendingHtml}
+        ${auth && !connected && gh.mcp_error ? `<div class="plugin-error">${esc(gh.mcp_error)}</div>` : ''}
+        <div class="gh-conn-actions">${actionsHtml}</div>
+      </article>
+    </section>`;
+  }
+
+  function openGitHubMcpDialog() {
+    const gh = state.githubMcp || {
+      mode: 'remote',
+      endpoint: 'https://api.githubcopilot.com/mcp',
+      gh_host: 'https://github.com',
+      oauth_client_id: '',
+      toolsets: ['context', 'repos', 'issues', 'pull_requests', 'actions'],
+      available_toolsets: ['context', 'repos', 'issues', 'pull_requests', 'actions', 'releases', 'code_security'],
+      readonly: false,
+      local_command: '',
+      local_binary: '',
+      local_binary_available: false,
+      persist_token: true,
+    };
+    const chosenToolsets = new Set(Array.isArray(gh.toolsets) ? gh.toolsets : ['context', 'repos', 'issues', 'pull_requests', 'actions']);
+    const availToolsets = Array.isArray(gh.available_toolsets) ? gh.available_toolsets : Object.keys(GITHUB_TOOLSET_LABELS);
+    openDialog(text('配置 GitHub Official MCP', 'Configure GitHub Official MCP'), `
+      <p class="dialog-description">${text('支持官方托管远程端点（https://api.githubcopilot.com/mcp，免安装本地二进制）或本地 github-mcp-server stdio 二进制。OAuth 令牌不会写入 mcp.json。', 'Use GitHub’s hosted remote endpoint (https://api.githubcopilot.com/mcp, zero local binary) or a local github-mcp-server binary. OAuth tokens are never written to mcp.json.')}</p>
+      <form id="ghMcpConfigForm" class="workspace-form">
+        <label>${text('运行模式', 'Server mode')}
+          <select id="ghMcpMode">
+            <option value="remote" ${gh.mode !== 'local' ? 'selected' : ''}>${text('官方托管远程端点（推荐 · api.githubcopilot.com/mcp）', 'Official Hosted Remote Endpoint (Recommended)')}</option>
+            <option value="local" ${gh.mode === 'local' ? 'selected' : ''}>${text('本地官方 github-mcp-server 二进制（stdio / --oauth-client-id）', 'Local github-mcp-server Binary (stdio)')}</option>
+          </select>
+        </label>
+        <label id="ghMcpEndpointWrap">${text('远程 MCP 端点 URL', 'Remote MCP Endpoint URL')}
+          <input id="ghMcpEndpoint" type="url" value="${esc(gh.endpoint || 'https://api.githubcopilot.com/mcp')}" placeholder="https://api.githubcopilot.com/mcp">
+          <small>${text('官方默认地址：https://api.githubcopilot.com/mcp（只读端点 /mcp/readonly）。', 'Official default: https://api.githubcopilot.com/mcp.')}</small>
+        </label>
+        <label id="ghMcpLocalWrap" hidden>${text('本地二进制路径（可选）', 'Local Binary Path (optional)')}
+          <input id="ghMcpLocalCmd" spellcheck="false" value="${esc(gh.local_command || gh.local_binary || '')}" placeholder="github-mcp-server">
+          <small>${gh.local_binary_available ? text(`已自动检测到本机二进制：${esc(gh.local_binary)}`, `Detected local binary: ${esc(gh.local_binary)}`) : text('留空则从 PATH 查找 github-mcp-server（可从 github.com/github/github-mcp-server/releases 下载）。', 'Leave blank to use github-mcp-server from PATH.')}</small>
+        </label>
+        <div class="workspace-form-columns">
+          <label>${text('自定义 GitHub App Client ID（--oauth-client-id）', 'GitHub OAuth Client ID (--oauth-client-id)')}
+            <input id="ghMcpClientId" spellcheck="false" maxlength="128" value="${esc(gh.oauth_client_id || '')}" placeholder="Ov23li...">
+            <small>${text('用于自建 GitHub App / OAuth App 的 PKCE 本地回调与 Device Code Flow。', 'Used for PKCE loopback & Device Code Flow with your GitHub App / OAuth App.')}</small>
+          </label>
+          <label>${text('GitHub Host（--gh-host）', 'GitHub Host (--gh-host)')}
+            <input id="ghMcpHost" type="url" value="${esc(gh.gh_host || 'https://github.com')}" placeholder="https://github.com">
+            <small>${text('企业版 GHE 可填 https://your-ghe.example.com。', 'Set custom host for GitHub Enterprise Server.')}</small>
+          </label>
+        </div>
+        <fieldset class="plugin-perm-fieldset" id="ghMcpToolsets">
+          <legend>${text('启用工具集（X-MCP-Toolsets / --toolsets）', 'Enabled Toolsets (X-MCP-Toolsets / --toolsets)')}</legend>
+          <div class="plugin-perm-checkboxes">${availToolsets.map(ts => {
+            const lbl = GITHUB_TOOLSET_LABELS[ts];
+            return `<label class="plugin-perm-option"><input type="checkbox" data-gh-toolset="${esc(ts)}" ${chosenToolsets.has(ts) ? 'checked' : ''}><span>${esc(lbl ? text(lbl.zh, lbl.en) : ts)}</span><code>${esc(ts)}</code></label>`;
+          }).join('')}</div>
+        </fieldset>
+        <label class="workspace-checkbox"><input type="checkbox" id="ghMcpReadonly" ${gh.readonly ? 'checked' : ''}>${text('启用只读保护（X-MCP-Readonly: true，禁止 Agent 写入仓库/合并 PR）', 'Enable read-only mode (X-MCP-Readonly: true)')}</label>
+        <label class="workspace-checkbox"><input type="checkbox" id="ghMcpPersist" ${gh.persist_token !== false ? 'checked' : ''}>${text('在隔离目录（0o600）保存登录态（取消勾选则仅在内存中持有令牌）', 'Persist token in isolated 0o600 store (uncheck for memory-only mode)')}</label>
+      </form>`,
+      `<span class="dialog-spacer"></span><button class="wx-button" data-w-action="closeDialog">${text('取消', 'Cancel')}</button><button class="wx-button primary" type="submit" form="ghMcpConfigForm">${text('保存并应用', 'Save & Apply')}</button>`,
+      'ghMcpConfig'
+    );
+    const syncMode = () => {
+      const local = $('ghMcpMode')?.value === 'local';
+      if ($('ghMcpEndpointWrap')) $('ghMcpEndpointWrap').hidden = local;
+      if ($('ghMcpLocalWrap')) $('ghMcpLocalWrap').hidden = !local;
+    };
+    if ($('ghMcpMode')) $('ghMcpMode').onchange = syncMode;
+    syncMode();
+    if ($('ghMcpConfigForm')) {
+      $('ghMcpConfigForm').onsubmit = async event => {
+        event.preventDefault();
+        try {
+          setDialogBusy(true);
+          const toolsets = [...document.querySelectorAll('#ghMcpToolsets input[data-gh-toolset]:checked')].map(el => el.dataset.ghToolset);
+          const payload = {
+            mode: $('ghMcpMode').value,
+            endpoint: $('ghMcpEndpoint').value.trim(),
+            local_command: $('ghMcpLocalCmd').value.trim(),
+            oauth_client_id: $('ghMcpClientId').value.trim(),
+            gh_host: $('ghMcpHost').value.trim() || 'https://github.com',
+            toolsets,
+            readonly: Boolean($('ghMcpReadonly').checked),
+            persist_token: Boolean($('ghMcpPersist').checked),
+            reconnect: true,
+          };
+          const updated = await api('/api/mcp/github/configure', { method: 'POST', body: JSON.stringify(payload) });
+          state.githubMcp = updated;
+          ensureGitHubSelectedIfConnected(updated);
+          await refresh();
+          setDialogBusy(false);
+          closeDialog();
+          toast(text('GitHub MCP 配置已保存', 'GitHub MCP configuration saved'), 'ok');
+        } catch (error) {
+          setDialogBusy(false);
+          throwIfDialogError(error);
+        }
+      };
+    }
+  }
+
+  async function runGitHubAuthAction(kind) {
+    if (state.githubBusy) return;
+    state.githubBusy = true;
+    renderResults();
+    try {
+      if (kind === 'pkce') {
+        const res = await api('/api/mcp/github/auth/pkce', { method: 'POST', body: JSON.stringify({ open_browser: true }) });
+        state.githubMcp = res.connector || state.githubMcp;
+        if (res.status === 'pending') {
+          startGitHubPoll();
+          toast(text('已唤起浏览器进行 GitHub OAuth 2.1 + PKCE 授权', 'Opened browser for GitHub OAuth 2.1 + PKCE sign-in'), 'ok');
+        } else if (res.status === 'needs_client_id') {
+          toast(text('请先配置 --oauth-client-id，或点击「一键复用本机 gh 登录态」', 'Configure --oauth-client-id or use local gh auth'), 'warn');
+        }
+      } else if (kind === 'device') {
+        const res = await api('/api/mcp/github/auth/device', { method: 'POST', body: JSON.stringify({ open_browser: true }) });
+        state.githubMcp = res.connector || state.githubMcp;
+        if (res.status === 'pending') {
+          startGitHubPoll();
+          toast(text(`设备码已生成：${res.user_code || ''}，请在浏览器确认授权`, `Device code ready: ${res.user_code || ''}`), 'ok');
+        }
+      } else if (kind === 'gh_cli') {
+        const res = await api('/api/mcp/github/auth/gh-cli', { method: 'POST' });
+        state.githubMcp = res.connector || state.githubMcp;
+        ensureGitHubSelectedIfConnected(state.githubMcp);
+        await refresh();
+        const login = res.user?.login ? ` @${res.user.login}` : '';
+        toast(text(`已通过本机 gh CLI 连接 GitHub MCP${login}`, `Connected GitHub MCP via local gh CLI${login}`), 'ok');
+      } else if (kind === 'cancel') {
+        stopGitHubPoll();
+        state.githubMcp = await api('/api/mcp/github/auth/cancel', { method: 'POST' });
+        toast(text('已取消 GitHub 授权流程', 'Cancelled GitHub sign-in'), 'ok');
+      } else if (kind === 'logout') {
+        stopGitHubPoll();
+        state.githubMcp = await api('/api/mcp/github/logout', { method: 'POST' });
+        state.selected = state.selected.filter(item => item !== 'github');
+        savePlugins();
+        await refresh();
+        toast(text('已退出 GitHub MCP 并清除本地令牌', 'Signed out of GitHub MCP'), 'ok');
+      } else if (kind === 'reconnect') {
+        state.githubMcp = await api('/api/mcp/github/configure', { method: 'POST', body: JSON.stringify({ reconnect: true }) });
+        ensureGitHubSelectedIfConnected(state.githubMcp);
+        await refresh();
+        toast(text('已重新连接 GitHub Official MCP', 'Reconnected GitHub Official MCP'), 'ok');
+      }
+    } catch (error) {
+      toast(error.message, 'err');
+    } finally {
+      state.githubBusy = false;
+      renderResults();
+    }
+  }
 
   function presetsSection() {
     const installed = new Set(state.plugins.map(p => p.name));
@@ -272,10 +622,13 @@
         : plugins ? text('添加插件', 'Add plugin') : text('新建技能', 'Create skill');
       message.append(action);
       results.replaceChildren(message);
-      if (plugins && empty) results.insertAdjacentHTML('beforeend', presetsSection());
+      if (plugins && empty) {
+        results.insertAdjacentHTML('afterbegin', githubConnectorSection());
+        results.insertAdjacentHTML('beforeend', presetsSection());
+      }
       return;
     }
-    results.innerHTML = `<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid${plugins ? ' plugin-list' : ''}">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
+    results.innerHTML = `${plugins ? githubConnectorSection() : ''}<div class="extension-results-label">${plugins ? text('已配置', 'Configured') : text('可用 Skills', 'Available Skills')} <span>${entries.length}</span>${!plugins ? `<button class="wx-text-button" data-w-action="autoSkill">${selectedSkill() ? text('切换为 AI 自主规划', 'Switch to AI planning') : text('当前：AI 自主规划', 'Current: AI planning')}</button>` : ''}</div><div class="extension-grid${plugins ? ' plugin-list' : ''}">${entries.map(entry => plugins ? pluginCard(entry) : skillCard(entry)).join('')}</div>${plugins ? presetsSection() : ''}`;
   }
 
   function pluginCard(server) {
@@ -812,6 +1165,8 @@
       toggleSkill,
       exportPlugins,
       exportAllSkills,
+      githubConnectorSection,
+      openGitHubMcpDialog,
       state,
     },
   };
@@ -948,7 +1303,26 @@
         case 'addPlugin': pluginEditor(); break;
         case 'usePreset': {
           const preset = PLUGIN_PRESETS.find(p => p.name === button.dataset.preset);
+          if (preset?.name === 'github') {
+            openGitHubMcpDialog();
+            break;
+          }
           if (preset) pluginEditor({ name: preset.name, url: preset.url || '', command: preset.command || '', args: preset.args || [], version: preset.version || '1.0.0', permissions: preset.permissions || [], enabled: true, _isNewPreset: true });
+          break;
+        }
+        case 'ghLoginPkce': await runGitHubAuthAction('pkce'); break;
+        case 'ghLoginDevice': await runGitHubAuthAction('device'); break;
+        case 'ghLoginCli': await runGitHubAuthAction('gh_cli'); break;
+        case 'ghCancelFlow': await runGitHubAuthAction('cancel'); break;
+        case 'ghLogout': await runGitHubAuthAction('logout'); break;
+        case 'ghReconnect': await runGitHubAuthAction('reconnect'); break;
+        case 'ghConfigure': openGitHubMcpDialog(); break;
+        case 'ghCopyCode': {
+          const code = button.dataset.id || '';
+          if (code && navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(code);
+            toast(text(`已复制设备码 ${code}`, `Copied device code ${code}`), 'ok');
+          }
           break;
         }
         case 'editPlugin': pluginEditor(state.plugins.find(server => server.name === name)); break;
