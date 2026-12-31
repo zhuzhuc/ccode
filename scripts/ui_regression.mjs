@@ -362,8 +362,11 @@ try {
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   await stop(backend); await startBackend();
+  // Page.reload can resolve while the old document still reports 'complete'.
+  const oldOrigin = await evaluate('performance.timeOrigin');
   await cdp('Page.reload');
-  await waitFor(() => evaluate("document.readyState === 'complete' && typeof isChatBusy === 'function'"), 'reload');
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${oldOrigin} && document.readyState === 'complete'
+    && typeof isChatBusy === 'function' && !!document.querySelector('#userInput')`), 'new composer after reload');
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   pass('backend restart and page reload preserve model memory');
