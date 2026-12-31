@@ -282,6 +282,8 @@ class DesktopRun:
         self.title = ""
         from ccode.context_policy import target_id
         self.owner = target_id(request)
+        self.stage = "窗口授权"
+        self.dynamic_media = None
         self.model_called = False
         self.status = "failed"
         self._task_grant: _TaskGrant | None = None
@@ -431,6 +433,11 @@ class DesktopRun:
                     await asyncio.sleep(.12)
             self.generation = s.generation
             self._auto_launched_label = label
+            if spec.get("dynamic_title"):
+                self.dynamic_media = identity
+            # A local pointer doesn't require a screenshot or image sharing.
+            self.ctrl._record_cursor(s, win, win.x + win.width / 2, win.y + win.height / 2,
+                                     action="preview", label=win.app)
             self.report("authorize", f"已打开并锁定窗口 · {win.app}（{title or label}）")
             self.check()
             return await asyncio.to_thread(self.window)
@@ -751,7 +758,11 @@ class DesktopRun:
                 return "当前模型通道不接受图像，请切换至支持图片的模型，或手动接管完成操作。"
             if kind == "vision_probe":
                 return "图像测试未通过，请检查模型登录、服务连接及图片输入支持。未读取桌面。"
-            return "无法完成窗口观察或模型规划。请检查系统权限、模型图像支持与返回格式，未重放桌面操作。"
+            if self.stage == "模型规划" and isinstance(exc, ValueError):
+                return "模型未返回有效的桌面动作。请检查模型的结构化输出支持，未执行该计划。"
+            code = getattr(exc, "status_code", None)
+            category = f"HTTP {code}" if isinstance(code, int) else type(exc).__name__
+            return f"桌面任务在「{self.stage}」阶段失败（{category}）。未重放桌面操作。"
         finally:
             self._revoke_task_grant()
             self.public_text = None
@@ -885,8 +896,26 @@ class DesktopRun:
             raw_ocr = await asyncio.to_thread(self.ctrl.adapter.ocr_image, rec.path)
             targets = extract_ocr_grounding(cur_win, rec, raw_ocr)
             return rec, targets
+        refreshes = 0
+
+        async def refresh_media(before, after):
+            nonlocal refreshes
+            # Never reuse controls, pixels or decisions across a track change.
+            if (not self.dynamic_media or after.identity_fingerprint() != self.dynamic_media
+                    or geometry(before) != geometry(after) or not self._task_grant_valid(after)
+                    or self.pending_action or refreshes >= 2):
+                return False
+            refreshes += 1
+            self.report("wait", f"播放器标题已更新，重新观察同一窗口（{refreshes}/2）")
+            await asyncio.sleep(.2)
+            stable = await asyncio.to_thread(self.window, True)
+            if geometry(stable) != geometry(after):
+                return False
+            self.session.authorized_title = self.title = stable.title
+            return True
 
         for index in range(MAX_ACTIONS + 1):
+            self.stage = "窗口观察"
             self.check()
             self.report("observe", f"第 {index+1} 次观察 · {win.app}")
             t_win = time.monotonic()
@@ -896,6 +925,7 @@ class DesktopRun:
             win_id = win.identity_fingerprint()
             layout = await asyncio.to_thread(self.ctrl.adapter.list_displays)
             self.layout = repr(layout)
+            self.stage = "读取窗口控件"
             t_ctrl = time.monotonic()
             raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
             timer.record("controls_ms", (time.monotonic() - t_ctrl) * 1000.0)
@@ -1030,6 +1060,7 @@ class DesktopRun:
                         if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
                             raise Halt("敏感字段拥有焦点，请手动接管。")
                         controls = public_controls(raw_controls)
+            self.stage = "窗口截图与校验"
             t_cap = time.monotonic()
             frame = await asyncio.to_thread(self.capture) if want_images else None
             if frame is not None:
@@ -1038,6 +1069,8 @@ class DesktopRun:
             image = frame.path if frame else None
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title or geometry(current) != geometry(win):
+                if index < MAX_ACTIONS and await refresh_media(win, current):
+                    continue
                 raise Halt("观察期间窗口内容已切换，请检查后重新发起任务。")
             title_in_goal = win.title if win.title and win.title.casefold() in req.message.casefold() else ""
             observation = {"goal": req.message, "mode": "observe" if reread else kind, "verified_actions": list(self.completed),
@@ -1073,7 +1106,9 @@ class DesktopRun:
             self.check()
             self.report("planning", f"正在分析第 {index+1} 次观察 · {dest}")
             t_plan = time.monotonic()
+            self.stage = "模型规划"
             decision = await self.plan(observation, image)
+            self.stage = "执行前校验"
             timer.record("plan_ms", (time.monotonic() - t_plan) * 1000.0)
             _sync_stage_metrics()
             route_info = getattr(self.plan, "last_route", None)
@@ -1082,6 +1117,8 @@ class DesktopRun:
             self.check()
             current = await asyncio.to_thread(self.window, kind == "act")
             if current.title != win.title or geometry(current) != geometry(win):
+                if index < MAX_ACTIONS and await refresh_media(win, current):
+                    continue
                 raise Halt("模型分析期间窗口已切换，已丢弃旧计划。")
             if isinstance(decision, Finish):
                 if decision.action == "handoff":
@@ -1345,11 +1382,16 @@ class DesktopRun:
         self.report("execute", f"第 {len(self.completed)+1} 步 · {label}")
         guard_action()
 
+        loop = asyncio.get_running_loop()
+        self.stage = "桌面操作与验证"
+
         def dispatched(receipt):
             self.check()
             self.receipt = receipt
             self.performed.add(key)
             self.pending_action = {"action": action, "target": target[:100]}
+            if action in {"click", "visual_click", "click_point"}:
+                loop.call_soon_threadsafe(self.report, "execute", f"正在{label}，等待窗口反馈")
 
         verify_start = time.monotonic()
         lease = get_cursor_lease()
@@ -1362,7 +1404,6 @@ class DesktopRun:
                     )
             result = await asyncio.to_thread(_do_visual)
         else:
-            loop = asyncio.get_running_loop()
             def _do_action():
                 with lease.hold(self.worker_id):
                     return self.ctrl.execute_action(

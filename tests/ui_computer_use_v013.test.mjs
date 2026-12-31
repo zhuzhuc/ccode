@@ -230,12 +230,15 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
 
   const docListeners = {};
   const nativeUpdates = [];
+  const pointers = [];
+  let resetPulse;
   let panelOpened = 0;
   const sandbox = {
     globalThis: {},
     window: {
       addEventListener() {},
       ccodeNative: {
+        updateComputerCursor: item => pointers.push(item),
         hasNativeComputerHud: false,
         updateComputerHud: (payload) => nativeUpdates.push(payload),
       },
@@ -243,6 +246,8 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
     lang: 'zh',
     selectedProvider: 'deepseek',
     conversationId: 'c-hud',
+    setTimeout(fn) { resetPulse = fn; },
+    clearTimeout() {},
     document: {
       getElementById: (id) => els[id] || null,
       addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
@@ -271,6 +276,11 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   assert.equal(els.cuShareImage.disabled, false);
   assert.match(els.cuShareImageText.textContent, /目标窗口脱敏截图/);
 
+  sandbox.ccodeComputerProgress({phase:'authorize', state:'running',
+    cursor:{x:400, y:310, rel_x:.5, rel_y:.5, action:'preview', seq:2}}, 'c-hud');
+  assert.equal(pointers.at(-1).action, 'move');
+  assert.equal(els.cuHudRipple.classList.contains('is-pop'), false);
+
   // 1. Default running state: preview + pointer only; minimal controls stay hidden
   sandbox.ccodeComputerProgress({
     phase: 'execute',
@@ -289,6 +299,10 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   assert.equal(els.cuHudImg.hidden, false);
   assert.match(els.cuHudImg.src, /screenshots\/abc12345678901/);
   assert.equal(els.cuHudCursor.hidden, false);
+  assert.equal(pointers.at(-1).action, 'click');
+  assert.equal(pointers.at(-1).x, 640);
+  resetPulse();
+  assert.equal(pointers.at(-1).action, 'move');
   assert.equal(els.cuHudCursor.style.left, '42.0%');
   assert.equal(els.cuHudCursor.style.top, '35.0%');
   assert.equal(els.cuHudRipple.classList.contains('is-pop'), true);
@@ -348,6 +362,8 @@ test('Floating PiP HUD defaults to pure target-window preview, reveals minimal h
   sandbox.ccodeComputerProgress({ phase: 'end', status: 'completed', ok: true, state: 'running', summary: '桌面任务已完成' }, 'c-hud');
   assert.equal(els.cuFloatingHud.hidden, true);
   assert.equal(nativeUpdates.at(-1).visible, false);
+
+  assert.equal(pointers.at(-1), null);
 
   // 7. Native macOS bridge hides DOM HUD when hasNativeComputerHud=true
   sandbox.window.ccodeNative.hasNativeComputerHud = true;

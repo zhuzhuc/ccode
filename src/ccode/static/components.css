@@ -322,15 +322,11 @@ body .app #sidebar .usage-widget:hover { background: var(--ui-hover) !important;
   border-radius: var(--r-control);
 }
 .home-examples summary::-webkit-details-marker { display:none; }
-.home-examples summary::after {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-2px) rotate(45deg);
+@media (min-width: 981px) {
+  .app:has(#tbCmdkBar) .start-actions [data-card-kind=search] { display: none; }
 }
-.home-examples[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.home-examples summary::after { content: "+"; }
+.home-examples[open] summary::after { content: "−"; }
 .home-examples summary:hover { color: var(--link); }
 #homeTools .home-prompts { padding: 10px 0; }
 #homeTools .home-prompt-chip, #homeTools .home-recent-chip {
@@ -803,6 +799,26 @@ body .app #chatScroll .msg.u .b {
 #rightbar .cu-share { border-radius: var(--r-control); line-height: 1.6; }
 #rightbar .cu-preview-empty { padding-block: 22px; }
 #rightbar .sa-step-row, #rightbar .cu-tl-row { border-inline-start: 2px solid var(--win-accent-border); }
+#cuHudEmpty.has-position {
+  background: radial-gradient(circle, #94a3b833 1px, transparent 1px) center / 16px 16px, #121b2c;
+}
+#cuHudEmpty.has-position .cu-hud-radar { display: none; }
+#cuHudEmpty.has-position::after {
+  content: attr(data-caption);
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  font-size: 12px;
+  color: #e2e8f0;
+}
+body .app #cuHudRipple.is-pop {
+  animation-duration: 800ms;
+  animation-delay: 150ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  body .app #cuHudCursor { transition: none; }
+  body .app #cuHudRipple.is-pop { animation: none; opacity: .8; transform: none; }
+}
 #cuFloatingHud { border: 1px solid var(--win-accent-border); box-shadow: var(--ui-floating); }
 
 /* Code, browser, document, media and terminal chrome */
@@ -1128,6 +1144,11 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
   #promptLibrary .prompt-list > div { flex-wrap: wrap; }
 }
 
+/* Keep one entry for each tool while the navigation rail is present. */
+@media (min-width: 801px) {
+  body .app #tbBrowser, body .app #openWinControlBtn { display: none !important; }
+}
+
 /* Every preferences pane uses the same title, field rhythm and selected state. */
 #settingsPanel .settings-section-title {
   display: flex;
@@ -1139,7 +1160,49 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
   letter-spacing: -.02em;
   line-height: 1.35;
 }
-#settingsPanel .settings-section-title .ui-symbol { width: 38px; height: 38px; }
+@media (min-width: 721px) {
+  #settingsPanel {
+    display: grid !important;
+    grid-template-columns: 212px minmax(0, 1fr);
+    grid-template-rows: 72px minmax(0, 1fr) 48px;
+  }
+  #settingsPanel :is(.settings-layout, .settings-hdr, .settings-heading) { display: contents; }
+  #settingsPanel :is(#settingsTitle, #buildInfo, .settings-nav) {
+    grid-column: 1;
+    background: var(--chrome) !important;
+    border-right: 1px solid var(--ui-line);
+  }
+  #settingsPanel #settingsTitle { grid-row: 1; padding: 26px 24px 0; font-size: 19px; }
+  #settingsPanel #buildInfo { grid-row: 3; padding: 12px 20px; margin: 0 !important; width: 100%; font-size: 11px; }
+  #settingsPanel .settings-nav { grid-row: 2; padding: 0 14px; gap: 5px; }
+  #settingsPanel #settingsSearch { height: 38px !important; padding-inline: 12px !important; }
+  #settingsPanel .settings-header-icon { display: none; }
+  #settingsPanel .settings-close {
+    grid-area: 1 / 2;
+    justify-self: end;
+    align-self: center;
+    margin-right: 20px;
+    z-index: 3;
+    background: transparent;
+  }
+  #settingsPanel .settings-body { grid-area: 1 / 2 / -1 / 3; padding: 0 32px 32px; scroll-padding-top: 74px; }
+  #settingsPanel .settings-section-title {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--canvas);
+    min-height: 72px;
+    padding-right: 48px;
+    margin: 0 0 8px;
+    font-size: 20px;
+  }
+  #settingsPanel .row > :is(.theme-toggle,.lang-switch) { max-width: 324px; }
+  #settingsPanel .row > .lang-switch { max-width: 204px; }
+}
+#workspacePalettes summary { list-style: none; }
+#workspacePalettes summary::-webkit-details-marker { display: none; }
+#workspacePalettes summary::before { content: "+"; display: inline-block; margin-right: 7px; }
+#workspacePalettes details[open] summary::before { content: "−"; }
 #settingsPanel .settings-nav button {
   gap: 10px;
   padding: 10px 12px;
@@ -1150,8 +1213,9 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
 }
 #settingsPanel .settings-nav button[aria-pressed=true] {
   color: var(--ink) !important;
-  background: var(--ui-card) !important;
-  box-shadow: inset 3px 0 var(--link), var(--ui-raised) !important;
+  background: color-mix(in srgb, var(--link) 10%, var(--chrome)) !important;
+  box-shadow: none !important;
+  border: none !important;
 }
 #settingsPanel .settings-nav button[aria-pressed=true] .settings-nav-icon { color: var(--link); }
 #settingsPanel .settings-body .field-label { font-weight: 550; margin-bottom: 8px; font-size: 13px; }
@@ -1196,12 +1260,13 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
   font-weight: 600;
 }
 #settingsPanel #clearReplies {
-  appearance: none;
+  appearance: none !important;
   width: 38px !important;
   height: 22px !important;
-  border-radius: 20px;
-  border: 0;
-  padding: 3px;
+  min-height: 22px !important;
+  border-radius: 20px !important;
+  border: 0 !important;
+  padding: 3px !important;
   margin: 0;
   cursor: pointer;
   background: var(--secondary);
@@ -1218,7 +1283,7 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
 #settingsPanel #clearReplies:checked { background: var(--action); }
 #settingsPanel #clearReplies:checked::after { transform: translateX(16px); }
 @media (forced-colors: active) {
-  #settingsPanel #clearReplies { appearance: auto; }
+  #settingsPanel #clearReplies { appearance: auto !important; }
   #settingsPanel #clearReplies::after { display: none; }
 }
 #settingsPanel :is(.connection-card,.runtime-cap-card,.media-cache-card,.mcp-empty,.mcp-item),

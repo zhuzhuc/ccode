@@ -243,6 +243,7 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
     hasNativeComputerHud: true,
     updateComputerHud: (state) => post({{ type: 'computerHud', state: state || {{}} }}),
+    updateComputerCursor: (cursor) => post({{ type: 'computerCursor', cursor }}),
     hasNativeClusterCursors: true,
     updateClusterCursors: (cursors) => post({{ type: 'clusterCursors', cursors: Array.isArray(cursors) ? cursors : [] }}),
     quit: () => post({{ type: 'quitApp' }}),
@@ -673,6 +674,8 @@ fn main() {
     let mut computer_hud = ComputerHudManager::new(move |action| {
         let _ = hud_proxy.send_event(AppEvent::Hud(action));
     });
+    // A board refresh must not clear the active chat pointer.
+    let mut chat_cursor = ClusterCursorOverlayManager::new();
     let surface_sync_gen = Arc::new(AtomicU64::new(0));
     let surface_sync_armed = Arc::new(AtomicBool::new(false));
     let mut latest_snapshot = server.snapshot();
@@ -808,6 +811,7 @@ fn main() {
                         }
                         _ => {
                             save_window_prefs(&window, server.data_dir(), &mut prefs);
+                            chat_cursor.shutdown();
                             computer_hud.shutdown();
                             cluster_cursors.shutdown();
                             shell_guard.cleanup();
@@ -817,6 +821,7 @@ fn main() {
                     }
                 } else {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    chat_cursor.shutdown();
                     computer_hud.shutdown();
                     cluster_cursors.shutdown();
                     shell_guard.cleanup();
@@ -830,6 +835,7 @@ fn main() {
                 ..
             } => {
                 save_window_prefs(&window, server.data_dir(), &mut prefs);
+                chat_cursor.shutdown();
                 computer_hud.shutdown();
                 cluster_cursors.shutdown();
                 shell_guard.cleanup();
@@ -838,6 +844,7 @@ fn main() {
             }
 
             Event::LoopDestroyed => {
+                chat_cursor.shutdown();
                 computer_hud.shutdown();
                 cluster_cursors.shutdown();
                 shell_guard.cleanup();
@@ -932,6 +939,7 @@ fn main() {
                 }
                 ShellAction::QuitApp => {
                     save_window_prefs(&window, server.data_dir(), &mut prefs);
+                    chat_cursor.shutdown();
                     computer_hud.shutdown();
                     cluster_cursors.shutdown();
                     shell_guard.cleanup();
@@ -996,6 +1004,7 @@ fn main() {
                 ShellAction::EmergencyStop => {
                     // CU-06: Fire backend emergency stop immediately even when another app has focus.
                     cluster_cursors.shutdown();
+                    chat_cursor.shutdown();
                     computer_hud.mark_emergency_stopped();
                     if let Some(port) = latest_snapshot
                         .active_url
@@ -1084,6 +1093,7 @@ fn main() {
                 } => {
                     if !reset_emergency {
                         cluster_cursors.shutdown();
+                        chat_cursor.shutdown();
                         computer_hud.shutdown();
                     }
                     if let Some(port) = latest_snapshot
@@ -1614,6 +1624,13 @@ fn main() {
                             computer_hud.update(&payload);
                         }
                     }
+                    "computerCursor" => {
+                        let item: Option<ClusterCursorItem> = msg
+                            .get("cursor")
+                            .cloned()
+                            .and_then(|v| serde_json::from_value(v).ok());
+                        chat_cursor.update(item.as_slice());
+                    }
                     "clusterCursors" => {
                         let items: Vec<ClusterCursorItem> = msg
                             .get("cursors")
@@ -1624,6 +1641,7 @@ fn main() {
                     }
                     "quitApp" => {
                         save_window_prefs(&window, server.data_dir(), &mut prefs);
+                        chat_cursor.shutdown();
                         computer_hud.shutdown();
                         cluster_cursors.shutdown();
                         shell_guard.cleanup();

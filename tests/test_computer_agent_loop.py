@@ -124,6 +124,66 @@ def test_scoped_followup_can_act(desktop):
     assert len(desktop.adapter.click_calls) == 1
 
 
+@pytest.mark.parametrize("stage", ["observe", "planning", "unstable", "moved"])
+def test_media_title_refresh_never_replays_click(tmp_path, stage):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "Ready"
+    adapter.launch_app = lambda name: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    events = []
+    changes = 0
+
+    def change():
+        nonlocal changes
+        changes += 1
+        adapter.windows[0] = replace(win, title=f"Track {changes}", x=win.x + int(stage == "moved"))
+
+    inspect = adapter.inspect_controls
+
+    def read(hwnd):
+        if stage == "unstable" or (not changes and stage in {"observe", "moved"}):
+            change()
+        return inspect(hwnd)
+
+    adapter.inspect_controls = read
+
+    def progress(phase):
+        cursor = ctrl._session(CID).last_cursor
+        if cursor:
+            events.append((phase, cursor["action"]))
+        if stage == "planning" and phase == "planning" and not changes:
+            change()
+
+    decisions = [{"action": "click", "target": 1}, {"action": "done", "summary": "已确认"}]
+    if stage == "planning":
+        decisions.insert(0, {"action": "click", "target": 99})
+    reply, seen = drive(ctrl, request("打开qq音乐播放歌曲"), decisions, on_step=progress)
+    assert ("authorize", "preview") in events
+    if stage in {"unstable", "moved"}:
+        assert "观察期间" in reply and not adapter.click_calls and not seen
+        assert changes == (3 if stage == "unstable" else 1)
+    else:
+        assert reply == "已确认" and len(adapter.click_calls) == 1
+        assert ("execute", "click") in events
+        assert ctrl._session(CID).authorized_title == "Track 1"
+
+
+def test_media_click_requires_matching_control_transition():
+    from ccode.computer_use.feedback import Receipt
+
+    adapter = FakeDesktopAdapter()
+    win = replace(adapter.windows[0], app="QQMusic.exe", title="QQ音乐")
+    play = replace(adapter.controls[101][0], role="Button", name="播放")
+    receipt = Receipt.before("click", win, [play], play)
+    track = replace(win, title="Track 2")
+    pause = replace(play, name="暂停")
+    assert receipt.compare([pause], track)[0] == "verified"
+    for other in (play, replace(pause, sensitive=True), replace(pause, x=pause.x + 10)):
+        assert receipt.compare([other], track)[0] != "verified"
+    assert receipt.compare([pause], replace(track, pid=9999))[0] != "verified"
+
+
 def test_launch_waits_for_stable_window_and_executes_once(tmp_path):
     adapter = FakeDesktopAdapter()
     win = adapter.windows[0]

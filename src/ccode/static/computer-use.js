@@ -219,7 +219,31 @@
     if (controls) controls.hidden = !show;
   }
 
+  // Windows uses screen coordinates, independently of the scaled preview.
+  let desktopKey = '';
+  let clickTimer;
+  function syncDesktopCursor() {
+    const send = typeof window !== 'undefined' && window.ccodeNative?.updateComputerCursor;
+    if (typeof send !== 'function') return;
+    const cur = hudState.cursor;
+    const show = hudState.visible && hudState.active && !hudState.emergencyStopped
+      && hudState.state === 'running' && Number.isFinite(cur?.x) && Number.isFinite(cur?.y);
+    const key = show ? [activeCid(), generation, cur.seq, cur.x, cur.y].join('/') : '';
+    if (desktopKey === key) return;
+    desktopKey = key;
+    if (clickTimer) clearTimeout(clickTimer);
+    if (!show) return send(null);
+    const pointer = {workerId:'chat', label:'Ccode', color:'#3454DB', x:cur.x, y:cur.y, action:'move'};
+    if (['click', 'visual_click', 'click_point'].includes(cur.action)) {
+      send({...pointer, action:'click', label:'Click'});
+      clickTimer = setTimeout(() => {
+        if (desktopKey === key) send(pointer);
+      }, 520);
+    } else send(pointer);
+  }
+
   function renderFloatingHud() {
+    syncDesktopCursor();
     syncNativeHud();
     if (typeof document === 'undefined') return;
     const hud = document.getElementById('cuFloatingHud');
@@ -250,6 +274,8 @@
       : (zh ? 'Computer Use 窗口预览' : 'Computer Use window preview'));
 
     if (imgEl && emptyEl) {
+      emptyEl.classList?.toggle?.('has-position', !!hudState.cursor);
+      if (emptyEl.dataset) emptyEl.dataset.caption = zh ? '操作位置示意 · 未显示截图' : 'Pointer only · No screenshot';
       if (hudState.previewUrl) {
         const nextSrc = hudState.previewUrl.startsWith('data:')
           ? hudState.previewUrl
@@ -286,8 +312,8 @@
         const seq = Number(cur.seq || 0);
         if (rippleEl && seq > 0 && seq !== hudState.lastRippleSeq) {
           hudState.lastRippleSeq = seq;
-          if (cur.action !== 'preview') {
-            rippleEl.classList?.remove?.('is-pop');
+          rippleEl.classList?.remove?.('is-pop');
+          if (['click', 'visual_click', 'click_point'].includes(cur.action)) {
             void rippleEl.offsetWidth;
             rippleEl.classList?.add?.('is-pop');
           }
@@ -1236,6 +1262,8 @@
   globalThis.ccodeComputerProgress = (event, cid) => {
     if (activeCid() !== cid) return;
     if (hudState.emergencyStopped || event.state === 'emergency_stopped') {
+      hudState.emergencyStopped = true;
+      syncDesktopCursor();
       if (!pendingStatus) void refreshComputerPanel(false);
       return;
     }
@@ -1264,6 +1292,7 @@
       if (event.preview_height) hudState.previewH = event.preview_height;
     }
     if ('cursor' in event) hudState.cursor = event.cursor || null;
+    if (phase === 'launch' || phase === 'auto_mode') hudState.cursor = null;
     if (Array.isArray(event.pending_approvals)) {
       hudState.pendingApprovals = event.pending_approvals;
     }

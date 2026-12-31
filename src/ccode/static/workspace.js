@@ -866,7 +866,7 @@
   function fillLabels() {
     const labels = {plugins: text('插件', 'Plugins'), localWorkspace: text('本地工作区', 'Local workspace'), private: text('仅在本地保存', 'Saved on this device')};
     document.querySelectorAll('[data-workspace-label]').forEach(el => { el.textContent = labels[el.dataset.workspaceLabel] || ''; });
-    $('mcpManageBtn').textContent = text('管理插件 →', 'Manage plugins →');
+    $('mcpManageBtn').textContent = text('管理插件', 'Manage plugins');
     $('threadSearchInput').placeholder = text('搜索对话…', 'Search conversations…');
   }
 
