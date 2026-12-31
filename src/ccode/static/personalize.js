@@ -189,24 +189,28 @@
   document.addEventListener('DOMContentLoaded', () => {
     const panel = document.querySelector('#settings-appearance .block-body');
     if (!panel) return;
+    const searchWrap = document.createElement('div');
+    searchWrap.className = 'settings-search-wrap';
+    searchWrap.innerHTML = '<svg class="settings-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
     const search = document.createElement('input');
     search.id = 'settingsSearch';
     search.type = 'search';
+    searchWrap.append(search);
     const nav = document.querySelector('.settings-nav');
-    nav.prepend(search);
+    nav.prepend(searchWrap);
     const empty = document.getElementById('settingsEmpty');
     const sections = [...nav.querySelectorAll('[data-settings-section]')];
-    const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity claude anthropic account login limits',
+    const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity claude anthropic account login limits proxy 代理',
       usage:'额度 用量 统计 热力图 连续 峰值 token quota usage streak heatmap antigravity codex claude anthropic',
       appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 light dark 明暗 极简 静谧 geist 等宽 代码字体 界面风格 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font codefont style language syntax',
-      mcp:'插件 plugins mcp',windows:'桌面 系统 热键 desktop startup hotkey'};
+      mcp:'插件 plugins mcp server',scan:'扫描 目标 url 步骤 代理 scan target steps proxy',windows:'桌面 系统 热键 托盘 desktop startup hotkey tray'};
     function filter() {
       const query = search.value.trim().toLowerCase();
       let first;
       for (const button of sections) {
         const section = document.getElementById(button.getAttribute('aria-controls'));
         const words = [button.textContent, keywords[button.dataset.settingsSection],
-          ...Array.from(section.querySelectorAll('label,h4,.set-label,.win-set-info,button,option'),el=>el.textContent)].join(' ').toLowerCase();
+          ...Array.from(section.querySelectorAll('label,h4,h5,.set-label,.field-label,.settings-section-desc,.win-set-info,button,option'),el=>el.textContent)].join(' ').toLowerCase();
         const match = query.split(/\s+/).every(word=>words.includes(word));
         button.classList.toggle('filtered-out',!match);
         if (match && !button.hidden) first ||= button;
@@ -346,6 +350,8 @@
       });
       const motion = document.createElement('input');
       motion.type = 'checkbox';
+      motion.className = 'settings-switch';
+      motion.setAttribute('role', 'switch');
       motion.checked = !!prefs.motion;
       motion.onchange = () => { prefs.motion = motion.checked; save(); };
       row(t('减少动态效果','Reduce motion'),motion);

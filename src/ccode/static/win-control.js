@@ -1928,7 +1928,11 @@
       const original = el.textContent;
       localized.push(() => { el.textContent = tx(original, english); });
     }
-    const toggleList = h('div', 'win-set-list');
+    const toggleGroup = h('section', 'settings-group');
+    const toggleGroupTitle = h('h5', 'settings-group-title', isMacPlatform ? '窗口与菜单栏行为' : '窗口与系统集成');
+    localize(toggleGroupTitle, isMacPlatform ? 'Window & menu bar' : 'Window & system integration');
+    const toggleList = h('div', 'win-set-list settings-group-card');
+    toggleGroup.append(toggleGroupTitle, toggleList);
 
     const addSwitch = (key, title, desc, onClick, nativeOnly = false) => {
       if (nativeOnly && !native) return;
@@ -2101,9 +2105,15 @@
     });
     themeRow.append(themeInfo, themeJump);
     toggleList.append(themeRow);
-    body.append(toggleList);
+    body.append(toggleGroup);
 
+      const actsGroup = h('section', 'settings-group');
+      const actsTitle = h('h5', 'settings-group-title', '快捷操作与维护');
+      localize(actsTitle, 'Quick actions & maintenance');
+      const actsCard = h('div', 'settings-group-card settings-group-card-pad');
       const acts = h('div', 'win-set-actions');
+      actsCard.append(acts);
+      actsGroup.append(actsTitle, actsCard);
       window.ccodeSyncSettingsSelects?.();
     const actionLabels = {
       [`打开 ${OS_NAME} 操控中心`]: `Open ${OS_NAME} Control Center`,
@@ -2135,7 +2145,7 @@
         addAct('清理渲染缓存并重启', () => native.clearCacheAndRestart?.());
       }
     }
-    body.append(acts);
+    body.append(actsGroup);
     refreshDesktopLabels = () => localized.forEach(apply => apply());
     refreshDesktopLabels();
     syncNativeStateUI();

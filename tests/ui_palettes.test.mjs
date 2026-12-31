@@ -144,3 +144,34 @@ test('Light/Dark presets, bundled Geist fonts, quiet chrome style, and grouped s
   const invalidCodeFont = loadPreferences({ preset: 'Light / Dark', codeFont: 'evil-font' }, false);
   assert.deepEqual(invalidCodeFont.saved, {});
 });
+
+test('redesigned app rail, persistent sidebar history, and categorized settings shell keep invariants', () => {
+  const appJs = read('app.js');
+  const workspaceJs = read('workspace.js');
+
+  // Far-left rail utility dock & theme switcher
+  assert.match(indexHtml, /id="irThemeToggle"/);
+  assert.match(indexHtml, /class="ir-divider"/);
+  assert.match(modernCss, /#iconRail \.ir-btn:is\(:hover, :focus-visible\) \.rail-label/);
+
+  // Persistent sidebar search bar & collapsible Pinned / Recents sections
+  assert.match(indexHtml, /<div class="thread-search" id="threadSearchBox">/);
+  assert.match(indexHtml, /id="pinnedFoldBtn"/);
+  assert.match(indexHtml, /id="recentsFoldBtn"/);
+  assert.match(workspaceJs, /function isPersistentSearch\(/);
+  assert.match(appJs, /function fmtThreadTime\(/);
+  assert.match(appJs, /function projectMonogram\(/);
+  assert.match(appJs, /class="thread-corner"/);
+  assert.match(appJs, /class="thread-sub"/);
+
+  // Full-height Settings sidebar + breadcrumb header + grouped cards across tabs
+  assert.match(indexHtml, /class="settings-sidebar"/);
+  assert.match(indexHtml, /id="settingsBackBtn"/);
+  assert.match(indexHtml, /class="settings-nav-group"/);
+  assert.match(indexHtml, /id="settingsBreadcrumbCurrent"/);
+  assert.match(indexHtml, /id="settingsModelAccountsGroup"/);
+  const groupCardCount = (indexHtml.match(/class="settings-group-card/g) || []).length;
+  assert.ok(groupCardCount >= 10, `expected grouped cards across all settings sections, got ${groupCardCount}`);
+  assert.ok(!/orca|虎鲸/i.test(indexHtml), 'UI markup must remain brand-neutral');
+  assert.ok(!/orca|虎鲸/i.test(modernCss), 'modern-ui.css must remain brand-neutral');
+});
