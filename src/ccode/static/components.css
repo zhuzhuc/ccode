@@ -513,8 +513,8 @@ body .app #chatScroll .msg.u .b {
 #traceView :is(.tr-dur,.tr-badge,.tl-lbl) { font-size: 12px; font-variant-numeric: tabular-nums; }
 #traceView .trace-search-wrap { border-radius: var(--r-control); background: var(--field); }
 #traceView .trace-search-wrap:focus-within { border-color: var(--link); box-shadow: var(--ui-focus); }
-#traceView .tf-btn { padding: 7px 10px; font-size: 13px; }
-#traceView .tf-btn[aria-pressed=true] { box-shadow: inset 0 -2px var(--link); }
+#traceView .tf-btn { padding: 5px 10px; font-size: 12.5px; box-shadow: none; }
+#traceView .tf-btn[aria-pressed=true] { box-shadow: none; }
 #traceInspector { border-inline-start: 1px solid var(--ui-line); background: var(--ui-card); }
 #traceView .trace-bar { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
 #traceView .trace-filters { min-width: 0; }
@@ -1303,7 +1303,7 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
 
 /* Task studio, review, memory, evaluations and project settings */
 #taskStudio .studio-list { background: var(--ui-bar); }
-#taskStudio .studio-task.selected { background: var(--ui-tint); border-color: var(--win-accent-border); }
+#taskStudio .studio-task.selected { background: var(--ui-card); border-color: var(--ui-line); }
 #taskStudio :is(.studio-card,.studio-output,.studio-diff,.studio-memory-form) {
   border-radius: var(--r-card);
   border-color: var(--ui-line);
@@ -1352,7 +1352,7 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
 }
 #taskStudio .studio-close:hover, #settingsPanel .settings-close:hover { background: var(--ui-tint); color: var(--ink); }
 #taskStudio .studio-nav { flex-wrap: wrap; gap: 6px; background: var(--canvas); padding: 0 24px 14px; border-bottom: 1px solid var(--ui-line); }
-#taskStudio .studio-nav button[aria-current=page] { background: var(--ui-tint); box-shadow: none; color: var(--link); }
+#taskStudio .studio-nav button[aria-current=page] { background: var(--field); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ink); }
 #taskStudio .studio-grid.is-empty { display: flex; flex-direction: column; }
 #taskStudio .studio-grid.is-empty :is(.studio-list,.studio-review) { display: none; }
 #taskStudio .studio-grid.is-empty .studio-detail { display: grid; align-content: center; flex: 1; }
@@ -1362,7 +1362,7 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
 #taskStudio .studio-card h3 { font-size: 15px; }
 #taskStudio .studio-card p, #taskStudio .studio-timeline li { font-size: 13px; line-height: 1.65; }
 #taskStudio .studio-task { border-radius: var(--r-control); padding: 12px; }
-#taskStudio .studio-task[aria-current=true] { background: var(--ui-tint); box-shadow: inset 3px 0 var(--link); }
+#taskStudio .studio-task[aria-current=true] { background: var(--ui-card); box-shadow: inset 0 0 0 1px var(--ui-line); }
 #taskStudio .studio-timeline { border-color: var(--win-accent-border); }
 #taskStudio .studio-timeline li::before { background: var(--link); }
 #taskStudio .studio-metrics { flex-wrap: wrap; gap: 16px 24px; }
