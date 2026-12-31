@@ -36,7 +36,7 @@ def test_index_and_core_static_load() -> None:
         assert client.get("/static/workspace.js").status_code == 200
         assert client.get("/static/ui-components.js").status_code == 200
         assert client.get("/static/components.css").status_code == 200
-        assert client.get("/static/orca-ui.css").status_code == 200
+        assert client.get("/static/modern-ui.css").status_code == 200
         assert client.get("/static/vendor/fonts/Geist-Variable.woff2").status_code == 200
         assert client.get("/static/vendor/fonts/GeistMono-Latin.woff2").status_code == 200
 

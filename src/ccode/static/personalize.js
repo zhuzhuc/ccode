@@ -4,15 +4,15 @@
   const key = 'ccode_appearance_v1';
   // Adaptive presets use the same schema as the original fixed presets below.
   const adaptive = {
-    Orca: [
+    'Light / Dark': [
       ['light','#ffffff','#0969da','#f5f5f5','#ffffff','#0a0a0a','#595959'],
       ['dark','#0a0a0a','#58a6ff','#1c1c1c','#171717','#f0f0f0','#a8a8a8'],
     ],
-    'Orca Mono': [
+    Mono: [
       ['light','#ffffff','#171717','#f5f5f5','#ffffff','#0a0a0a','#595959'],
       ['dark','#0a0a0a','#e5e5e5','#1b1b1b','#161616','#f0f0f0','#a6a6a6'],
     ],
-    'Orca Dusk': [
+    Dusk: [
       ['light','#fafafa','#0b63d1','#f0f0f2','#ffffff','#111113','#585862'],
       ['dark','#131316','#64a9ff','#1c1c21','#222228','#f2f2f5','#a9a9b5'],
     ],
@@ -54,12 +54,14 @@
     ],
   };
   const adaptiveNames = {
-    Orca:'虎鲸 · Orca', 'Orca Mono':'虎鲸极简', 'Orca Dusk':'虎鲸曜石', Classic:'Ccode 经典',
+    'Light / Dark':'Light / Dark', Mono:'极简黑白', Dusk:'曜石深灰', Classic:'经典蓝',
     Lagoon:'潟湖', Pine:'松林', Matcha:'抹茶', Honey:'蜂蜜', Clay:'陶土', Rose:'玫瑰', Fjord:'峡湾', Slate:'岩灰',
   };
-  const orcaPresets = new Set(['Orca', 'Orca Mono', 'Orca Dusk']);
+  const quietPresets = new Set(['Light / Dark', 'Mono', 'Dusk', 'Light', 'Dark']);
   const palettes = {
     // Mode, canvas, accent, sidebar, controls, foreground, secondary.
+    Light: ['light','#ffffff','#0969da','#f5f5f5','#ffffff','#0a0a0a','#595959'],
+    Dark: ['dark','#0a0a0a','#58a6ff','#1c1c1c','#171717','#f0f0f0','#a8a8a8'],
     'GitHub Light': ['light','#ffffff','#0969da','#f6f8fa','#ffffff','#1f2328','#59636e'],
     'GitHub Dark': ['dark','#0d1117','#58a6ff','#010409','#161b22','#e6edf3','#9198a1'],
     'GitHub Dimmed': ['dark','#22272e','#65adff','#1c2128','#2d333b','#d1d7e0','#adbac7'],
@@ -143,8 +145,8 @@
     for (const name of ['canvas','chrome','field','ink','secondary','link','action']) {
       body.style.setProperty('--' + name, vars[name] || '');
     }
-    if (orcaPresets.has(activePreset)) {
-      body.dataset.paletteFamily = activePreset === 'Orca Mono' ? 'orca-mono' : 'orca';
+    if (quietPresets.has(activePreset)) {
+      body.dataset.paletteFamily = activePreset === 'Mono' ? 'mono' : 'neutral';
     } else {
       delete body.dataset.paletteFamily;
     }
@@ -196,7 +198,7 @@
     const sections = [...nav.querySelectorAll('[data-settings-section]')];
     const keywords = {model:'模型 账号 登录 额度 api key ollama gpt codex google antigravity claude anthropic account login limits',
       usage:'额度 用量 统计 热力图 连续 峰值 token quota usage streak heatmap antigravity codex claude anthropic',
-      appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 orca 虎鲸 geist 等宽 代码字体 界面风格 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font codefont style language syntax',
+      appearance:'备份 恢复 快捷键 更新 代码配色 语法高亮 light dark 明暗 极简 静谧 geist 等宽 代码字体 界面风格 backup restore shortcut update 外观 主题 颜色 语言 字体 字号 密度 theme palette font codefont style language syntax',
       mcp:'插件 plugins mcp',windows:'桌面 系统 热键 desktop startup hotkey'};
     function filter() {
       const query = search.value.trim().toLowerCase();
@@ -258,10 +260,18 @@
       empty.querySelector('strong').textContent = t('没有匹配的设置','No matching settings');
       empty.querySelector('button').textContent = t('清除搜索','Clear search');
       box.replaceChildren();
+      let currentCard = null;
       function group(text) {
+        const sec = document.createElement('section');
+        sec.className = 'settings-group';
         const h = document.createElement('h5');
+        h.className = 'settings-group-title';
         h.textContent = text;
-        box.append(h);
+        const card = document.createElement('div');
+        card.className = 'settings-group-card';
+        sec.append(h, card);
+        box.append(sec);
+        currentCard = card;
       }
       group(t('配色与字体','Colors and font'));
       function row(label, control) {
@@ -273,12 +283,12 @@
           label = text;
         }
         line.append(label, control);
-        box.append(line);
+        (currentCard || box).append(line);
       }
       const font = document.createElement('select');
       font.id = 'appearance-font';
       const fontLabels = [
-        t('默认（Geist · Orca）','Default (Geist · Orca)'),
+        t('默认（Geist）','Default (Geist)'),
         'Geist',
         t('系统无衬线','System UI'),
         'Inter',
@@ -341,7 +351,7 @@
       row(t('减少动态效果','Reduce motion'),motion);
       const actions = document.createElement('div');
       actions.className = 'appearance-actions';
-      box.append(actions);
+      (currentCard || box).append(actions);
       function action(label,fn) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -375,7 +385,14 @@
         file.click();
       });
       action(t('重置自定义外观','Reset style'), () => replace({}));
-      window.ccodeDesktopOptions?.(box,group,row,value=>replace(validate(value)));
+      window.ccodeDesktopOptions?.(
+        {
+          append(...nodes) { (currentCard || box).append(...nodes); },
+        },
+        group,
+        row,
+        value => replace(validate(value))
+      );
     }
     window.ccodeRefreshAppearance = render;
     const gallery = document.getElementById('workspacePalettes');
@@ -386,14 +403,14 @@
       replace(name ? {...rest,preset:name} : rest);
     }
     gallery.querySelector('#resetPalette').onclick = () => choosePalette(null);
-    const orcaBundleBtn = gallery.querySelector('#applyOrcaPreset');
-    if (orcaBundleBtn) {
-      orcaBundleBtn.onclick = () => {
+    const defaultBundleBtn = gallery.querySelector('#applyLightDarkPreset');
+    if (defaultBundleBtn) {
+      defaultBundleBtn.onclick = () => {
         const dark = body.classList.contains('theme-dark');
         const {accent,chat,...rest} = prefs;
-        window.ccodeApplyChromeStyle?.('orca');
-        window.ccodeApplyCodeTheme?.(dark ? 'orca-dark' : 'orca-light');
-        replace({...rest, preset:'Orca', font:'geist', codeFont:'geist-mono'});
+        window.ccodeApplyChromeStyle?.('quiet');
+        window.ccodeApplyCodeTheme?.(dark ? 'dark' : 'light');
+        replace({...rest, preset:'Light / Dark', font:'geist', codeFont:'geist-mono'});
       };
     }
     function addSamples(id, names) {
