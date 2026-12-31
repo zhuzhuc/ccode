@@ -745,28 +745,49 @@
     await refresh(); toast(text('Skill 已删除', 'Skill deleted'), 'ok');
   }
 
+  function isPersistentSearch() {
+    return document.body?.dataset?.chromeStyle !== 'classic';
+  }
+
+  function syncSearchBoxState() {
+    const box = $('threadSearchBox');
+    const input = $('threadSearchInput');
+    if (!box || !input) return;
+    box.classList.toggle('has-value', Boolean(input.value.trim()));
+  }
+
   function searchThreads() {
     const box = $('threadSearchBox'); box.hidden = false;
     document.querySelector('.app').classList.remove('sidebar-hidden');
     if (innerWidth <= 800) openSidebar();
     $('wsSearch').setAttribute('aria-expanded', 'true');
+    syncSearchBoxState();
     $('threadSearchInput').focus();
+    $('threadSearchInput').select?.();
   }
 
   let threadSearchTimer;
   function flushThreadSearch() {
     clearTimeout(threadSearchTimer);
     threadSearchTimer = null;
+    syncSearchBoxState();
     renderThreadList();
   }
   function closeThreadSearch() {
     clearTimeout(threadSearchTimer);
     threadSearchTimer = null;
     const box = $('threadSearchBox');
-    if (box.hidden) return false;
-    box.hidden = true;
-    $('threadSearchInput').value = '';
-    $('wsSearch').setAttribute('aria-expanded', 'false');
+    const input = $('threadSearchInput');
+    const hadValue = Boolean(input?.value);
+    if (!isPersistentSearch()) {
+      if (box.hidden) return false;
+      box.hidden = true;
+      $('wsSearch').setAttribute('aria-expanded', 'false');
+    } else if (!hadValue) {
+      return false;
+    }
+    if (input) input.value = '';
+    syncSearchBoxState();
     return true;
   }
 
@@ -808,16 +829,19 @@
     const scheduleSearch = event => {
       clearTimeout(threadSearchTimer);
       threadSearchTimer = null;
+      syncSearchBoxState();
       if (event.isComposing) return;
       if (!event.target.value.trim()) return flushThreadSearch();
       threadSearchTimer = setTimeout(flushThreadSearch, 100);
     };
     $('threadSearchInput').oninput = scheduleSearch;
     $('threadSearchInput').addEventListener('compositionend', scheduleSearch);
+    syncSearchBoxState();
     $('threadSearchClose').onclick = () => {
       if (!closeThreadSearch()) return;
       renderThreadList();
-      $('wsSearch').focus();
+      if (isPersistentSearch()) $('threadSearchInput').focus();
+      else $('wsSearch').focus();
     };
     $('skillImportInput').onchange = event => { importFile(event.target.files[0]); event.target.value = ''; };
     if ($('pluginImportInput')) {
@@ -827,14 +851,19 @@
     dialog().addEventListener('click', event => { if (event.target === dialog()) { const rect = dialog().getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog(); } });
     $('sidebar').addEventListener('keydown', event => {
       if ($('threadSearchBox').hidden || event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        $('threadSearchClose').click();
-        return;
-      }
       const input = $('threadSearchInput');
       const fromInput = event.target === input;
+      if (event.key === 'Escape') {
+        if (input?.value.trim() || !isPersistentSearch()) {
+          event.preventDefault();
+          event.stopPropagation();
+          $('threadSearchClose').click();
+        } else if (fromInput) {
+          event.preventDefault();
+          input.blur();
+        }
+        return;
+      }
       if (fromInput && event.key === 'Enter' && !input.value.trim()) return;
       if (!['ArrowDown', 'ArrowUp'].includes(event.key) && !(fromInput && event.key === 'Enter')) return;
       if (fromInput && threadSearchTimer) flushThreadSearch();
