@@ -8,7 +8,7 @@
 
 <br><br>
 
-**Local-First Cross-Platform AI Coding & Workspace Desktop Assistant**
+**An AI coding assistant for your local workspace**
 
 Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) · Local FastAPI Agent Runtime
 
@@ -16,17 +16,50 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 <br>
 
-[![Beta Release](https://img.shields.io/github/v/release/zhuzhuc/ccode?include_prereleases&label=Beta%20Release&color=4f8fff)](https://github.com/zhuzhuc/ccode/releases)
-[![macOS](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?logo=apple)](https://github.com/zhuzhuc/ccode/releases)
-[![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078d4?logo=windows)](https://github.com/zhuzhuc/ccode/releases)
+[![Release](https://img.shields.io/github/v/release/zhuzhuc/ccode?label=Release&color=4f8fff)](https://github.com/zhuzhuc/ccode/releases/latest)
+[![macOS](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?logo=apple)](https://github.com/zhuzhuc/ccode/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078d4?logo=windows)](https://github.com/zhuzhuc/ccode/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
 
+
+**[Download the latest release](https://github.com/zhuzhuc/ccode/releases/latest)** · [Quick start](#quick-start) · [Run from source](#run-from-source--local-development)
+
 </div>
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/welcome-en-dark.png">
+  <img src="docs/screenshots/welcome-en-light.png" alt="Ccode welcome screen with a demo workspace, four task cards and prompt suggestions" width="100%">
+</picture>
 
-## Visual Preview
+## Download and install
+
+[Release notes for v0.1.3.19](https://github.com/zhuzhuc/ccode/releases/tag/v0.1.3.19) · [SHA-256 checksums](https://github.com/zhuzhuc/ccode/releases/download/v0.1.3.19/SHA256SUMS.txt)
+
+| Platform | Installer | Archive | Requirements |
+| --- | --- | --- | --- |
+| Windows x64 | [Setup EXE](https://github.com/zhuzhuc/ccode/releases/download/v0.1.3.19/ccode-v0.1.3.19-windows-x64-setup.exe) | [Portable ZIP](https://github.com/zhuzhuc/ccode/releases/download/v0.1.3.19/ccode-v0.1.3.19-windows-x64.zip) | Windows 10 or 11, Python 3.12 included |
+| macOS Apple Silicon | [Disk image](https://github.com/zhuzhuc/ccode/releases/download/v0.1.3.19/ccode-v0.1.3.19-macos-arm64.dmg) | [App ZIP](https://github.com/zhuzhuc/ccode/releases/download/v0.1.3.19/ccode-v0.1.3.19-macos-arm64.zip) | macOS 14+ and Python 3.10+ |
+
+On Windows, run the installer or extract the portable ZIP and open `ccode.exe`. On macOS, drag the ad-hoc signed `ccode.app` into Applications. The app creates a dedicated Python environment at first launch.
+
+## Quick start
+
+1. Open **Settings → Model**. Sign in to a supported provider, enter an API key, or select a local Ollama model.
+2. Start a new chat, expand **More examples**, and choose **Open project** to select a folder.
+3. Select **Review the branch diff**. The card fills the composer so you can narrow the request before sending. Try “Review the login flow only. Identify missing tests and leave the files unchanged.”
+4. Expand a tool call to compare its inputs and results. Click a local file in the sources row to inspect it beside the conversation. For GitHub tasks, connect the official GitHub MCP server in **Plugins**.
+
+## Appearance and layout
+
+Choose **Hybrid**, **Elements**, **Editorial**, **Precision**, or **Classic** in the appearance settings. Switch the settings panel between Split, Sheet, and Inspector layouts. Adjust session tools, tool cards, and prompt suggestions independently.
+
+![Appearance settings with five interface styles and three panel layouts](docs/screenshots/appearance-en.png)
+
+Choose from **28 workspace palettes**. The code viewer and chat share **17 syntax themes** plus **Auto**.
+
+<details>
+<summary>More workspace screenshots</summary>
 
 ### Dark Workspace · Split-Pane Code Viewer (Tokyo Night)
 
@@ -42,12 +75,6 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 ![Ccode Account Quota and 365-Day Token Usage Dashboard](docs/screenshots/settings-usage-dark.png)
 
-### Appearance and theme previews
-
-> Open **Settings → Appearance** to choose a workspace palette. Eight palettes adapt to light and dark mode. Expand **Fixed light and dark palettes** for the 14 original presets.
-
-![Lagoon workspace palette in dark mode](docs/screenshots/settings-appearance.png)
-
 [Light workspace](docs/screenshots/ui-workspace.png) · [Dark plugin manager](docs/screenshots/ui-plugins.png) · [Preview the syntax themes](docs/screenshots/settings-code-themes.png)
 
 ### Native Image, Office & File Explorer Preview
@@ -56,50 +83,28 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 ![Ccode Native Image Preview and File Explorer](docs/screenshots/image-preview.png)
 
----
+</details>
 
 ## Key Features
 
 - **Native macOS & Windows Desktop Clients (Zero Electron)**
-  - **macOS**: Built with SwiftUI + WKWebView (~3.7 MB DMG), featuring native folder selection, drag-and-drop, macOS Keychain isolation, unified shortcuts, and a zero-white-flash boot animation synced to your theme.
-  - **Windows**: Built with Rust (`tao` + `wry`) + embedded `WebView2Loader.dll` and an automatically trimmed standalone Python 3.12 runtime (~32 MB Setup EXE) that runs out of the box—complete with native theme sync and configurable close-button behavior.
+  - **macOS**: Built with SwiftUI + WKWebView, featuring native folder selection, drag-and-drop, macOS Keychain isolation, unified shortcuts, and a zero-white-flash boot animation synced to your theme.
+  - **Windows**: Built with Rust (`tao` + `wry`) + embedded `WebView2Loader.dll` and an automatically trimmed standalone Python 3.12 runtime that runs out of the box—complete with native theme sync and configurable close-button behavior.
 - **Multi-Model & Multi-Account Orchestration**
   - Supports **Claude (Anthropic)** (OAuth 2.0 PKCE login, Claude Code CLI credential import, `claude setup-token` / API key, extended thinking), **Codex (ChatGPT)**, **Antigravity** (separate file-based sign-in for each account slot), **Ollama** (local models with `15m` keep-alive), **DeepSeek**, and **Custom OpenAI-Compatible** endpoints.
   - Up to **3 isolated account slots (`#1 / #2 / #3`)** per provider with automatic local proxy sync (Clash / v2rayN / system proxy).
 - **Fast Time-To-First-Token (TTFT) & Cross-Model Continuity**
   - Background boot prewarming, conversation-affinity warm session pools, TTL account/auth caching, and seamless conversation + file-read context preservation when switching models mid-thread.
 - **Split-Pane Code Editor, Syntax Themes & Built-in Office Suite**
-  - The code viewer and chat blocks share **15 syntax themes** plus **Auto**. Preview them in Settings or switch from the viewer status bar without changing your workspace palette.
   - Built-in **`office-suite` MCP & Skills** for reading and generating Word (`.docx`), Excel (`.xlsx`/`.xls`), PowerPoint (`.pptx`), and PDF files, paired with right-panel previews for Office docs, PDFs, web links, binaries, and images.
 - **Account Quota & Token Analytics**
   - Local SQLite token ledger powering KPI summary cards, 365-day contribution heatmaps, weekly bar charts, cumulative trend curves, and live multi-account quota progress bars with reset countdowns.
 - **Codex-Style Permission Dock & Task Workbench**
   - Clean bottom permission approval dock (`Allow once / Allow for session / Deny`, `Enter`/`Esc` shortcuts, and revocable session grants) for file reads and terminal commands.
   - **Task Workbench** with timestamped execution timeline replay, workspace file diff review & one-click revert, Git worktree isolation, project memory management, and Leave Workspace support.
-
----
-
-## Download Beta Release
-
-Download the latest macOS or Windows Beta package from [**GitHub Releases**](https://github.com/zhuzhuc/ccode/releases):
-
-| Platform | Recommended Installer | Portable Archive | Requirements |
-| --- | --- | --- | --- |
-| **macOS (Apple Silicon)** | `ccode-*-macos-arm64.dmg` | `ccode-*-macos-arm64.zip` | macOS 14+ & Python 3.10+ (auto-creates a dedicated venv on first launch) |
-| **Windows (x64)** | `ccode-*-windows-x64-setup.exe` | `ccode-*-windows-x64.zip` | Windows 10/11 x64 (bundles standalone Python 3.12 & WebView2 loader—zero setup) |
-
-### macOS First-Launch Note
-
-Beta builds use ad-hoc signing. After dragging `ccode.app` into `/Applications`, if macOS Gatekeeper warns about an unverified developer, run once in Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/ccode.app
-```
-
-### Windows Installation
-
-- **Installer (`-setup.exe`)**: Run the Inno Setup wizard for a per-user installation (no admin privileges required; supports clean upgrades).
-- **Portable ZIP**: Extract `ccode-*-windows-x64.zip` and launch `ccode.exe` directly, or run `Install-ccode.ps1` inside the folder to create Start Menu and Desktop shortcuts.
+- **GitHub and desktop tools**
+  - Connect the official GitHub MCP server to inspect issues, review pull requests, and investigate failed Actions jobs within your granted permissions.
+  - Browse pages in the built-in browser or open the Computer Use panel to check desktop permissions, preview activity, and stop a task.
 
 ---
 
@@ -173,14 +178,14 @@ ccode/
 ├── assets/branding/          # Official Ccode Light & Dark brand logos and app icons
 ├── docs/screenshots/         # README showcase screenshots (synthetic demo data only)
 ├── scripts/                  # macOS/Windows build & regression scripts
-└── tests/                    # Python pytest suite (378+) & Node UI tests (104+)
+└── tests/                    # Python and Node.js regression tests
 ```
 
 ---
 
 ## Privacy & Responsible Use
 
-- **Local-First Storage**: Conversations, task snapshots, token ledgers, and archived tool logs stay strictly on your machine (macOS: `~/Library/Application Support/CyberFox`; Windows: `%LOCALAPPDATA%\ccode`; override via `CCODE_DATA_DIR`).
+- **Local-First Storage**: Conversations, task snapshots, token ledgers, and archived tool logs are stored locally (macOS: `~/Library/Application Support/CyberFox`; Windows: `%LOCALAPPDATA%\ccode`; override via `CCODE_DATA_DIR`). Remote providers and tools may receive prompts, file contents, or screenshots included in a request.
 - **Authorized Use Only**: Built-in terminal, local inspection, and authorized web/CTF testing tools are intended strictly for environments you own or have explicit written permission to test. Terminal `safe` mode and Git worktree isolation are approval/workflow guards, not OS-level sandboxes.
 
 ---
