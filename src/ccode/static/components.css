@@ -1160,42 +1160,8 @@ body dialog:is(#officeReader,#ocrResult,#promptLibrary,#restoreConfirm,.workspac
   letter-spacing: -.02em;
   line-height: 1.35;
 }
+#settingsPanel .settings-section-title .ui-symbol { width: 38px; height: 38px; }
 @media (min-width: 721px) {
-  #settingsPanel {
-    display: grid !important;
-    grid-template-columns: 212px minmax(0, 1fr);
-    grid-template-rows: 72px minmax(0, 1fr) 48px;
-  }
-  #settingsPanel :is(.settings-layout, .settings-hdr, .settings-heading) { display: contents; }
-  #settingsPanel :is(#settingsTitle, #buildInfo, .settings-nav) {
-    grid-column: 1;
-    background: var(--chrome) !important;
-    border-right: 1px solid var(--ui-line);
-  }
-  #settingsPanel #settingsTitle { grid-row: 1; padding: 26px 24px 0; font-size: 19px; }
-  #settingsPanel #buildInfo { grid-row: 3; padding: 12px 20px; margin: 0 !important; width: 100%; font-size: 11px; }
-  #settingsPanel .settings-nav { grid-row: 2; padding: 0 14px; gap: 5px; }
-  #settingsPanel #settingsSearch { height: 38px !important; padding-inline: 12px !important; }
-  #settingsPanel .settings-header-icon { display: none; }
-  #settingsPanel .settings-close {
-    grid-area: 1 / 2;
-    justify-self: end;
-    align-self: center;
-    margin-right: 20px;
-    z-index: 3;
-    background: transparent;
-  }
-  #settingsPanel .settings-body { grid-area: 1 / 2 / -1 / 3; padding: 0 32px 32px; scroll-padding-top: 74px; }
-  #settingsPanel .settings-section-title {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: var(--canvas);
-    min-height: 72px;
-    padding-right: 48px;
-    margin: 0 0 8px;
-    font-size: 20px;
-  }
   #settingsPanel .row > :is(.theme-toggle,.lang-switch) { max-width: 324px; }
   #settingsPanel .row > .lang-switch { max-width: 204px; }
 }
