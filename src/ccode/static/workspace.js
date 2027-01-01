@@ -594,6 +594,7 @@
   }
 
   function renderResults() {
+    window.ccodeSetGitHubStatus?.(state.githubMcp);
     const results = $('extensionResults');
     if (!results || state.view === 'chat') return;
     if (state.error) {
@@ -1172,6 +1173,13 @@
   };
 
   document.addEventListener('DOMContentLoaded', () => {
+    // Don't wait for the full plugins page to load before decorating the welcome view.
+    if (window.ccodeSetGitHubStatus) api('/api/mcp/github/status').then(gh => {
+      if (!state.githubMcp) {
+        state.githubMcp = gh;
+        window.ccodeSetGitHubStatus(gh);
+      }
+    }).catch(() => {});
     document.body.dataset.workspaceView = 'chat';
     fillIcons(); updateSelection(); updateTitle();
     $('composerSkill').onclick = openSkillPicker;

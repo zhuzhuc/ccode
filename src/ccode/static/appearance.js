@@ -100,6 +100,7 @@
     if (style === 'quiet') delete body.dataset.chromeStyle;
     else body.dataset.chromeStyle = style;
     try { localStorage.setItem('ccode_chrome_style', style); } catch {}
+    window.ccodeSyncLegacyStyle?.(style);
     markSelection('#chromeStyleToggle [data-chrome-style]', 'chromeStyle', style);
   }
 

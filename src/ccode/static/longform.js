@@ -126,6 +126,12 @@
         edit.innerHTML = ICON_EDIT;
         edit.addEventListener('click', ev => { ev.stopPropagation(); startEdit(el); });
         bar.appendChild(edit);
+        if (typeof edit.cloneNode === 'function') {
+          const quick = edit.cloneNode(true);
+          quick.className = 'msg-u-btn s7-edit';
+          quick.addEventListener('click', () => edit.click());
+          el.appendChild(quick);
+        }
         el.appendChild(bar);
         const bubble = el.querySelector(':scope > .b');
         if (bubble && !bubble.dataset.dblEditBound) {

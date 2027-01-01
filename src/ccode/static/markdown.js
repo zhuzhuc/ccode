@@ -319,13 +319,15 @@
   // syntax highlighting, pure-CSS line numbers, run-in-terminal for shell blocks,
   // safe sandboxed SVG preview, and fold/word-wrap controls for long blocks.
   function codeBlock(language, code) {
-    const langRaw = String(language || '').trim();
+    const info = String(language || '').trim();
+    const file = info.match(/^(\S+)\s+(?:(?:file|path|title)=)?["']?([^"']+\.\w+)["']?$/i);
+    const langRaw = file ? file[1] : info;
+    const fileTag = file ? '<span class="s7-code-path">' + escape(file[2]) + '</span>' : '';
     const langLow = langRaw.toLowerCase();
     const body = String(code || '');
     const lines = body ? body.split('\n') : [];
     const lineCount = lines.length;
     const isLong = lineCount >= LONG_CODE_LINES;
-    const hasWideLine = lines.some(l => l.length >= 100);
     const isDiff = langLow === 'diff' || langLow === 'patch';
     const defaultLinenos = !isDiff && lineCount >= 6;
     const svgUri = (langLow === 'svg' || ((langLow === 'xml' || langLow === 'html') && /^\s*<svg\b/i.test(body)))
@@ -344,9 +346,7 @@
     const lineNoBtn = lineCount >= 3
       ? '<button type="button" data-linenos-code class="' + (defaultLinenos ? 'is-on' : '') + '" aria-pressed="' + String(defaultLinenos) + '" title="切换行号">行号</button>'
       : '';
-    const wrapBtn = (isLong || hasWideLine)
-      ? '<button type="button" data-wrap-code aria-pressed="false" title="切换自动换行">换行</button>'
-      : '';
+    const wrapBtn = '<button type="button" data-wrap-code aria-pressed="false" title="切换自动换行">换行</button>';
     const foldBtn = isLong
       ? '<button type="button" data-fold-code aria-expanded="false" title="展开或折叠长代码块">展开</button>'
       : '';
@@ -358,7 +358,7 @@
       : '';
     const cls = ['md-code', isLong ? 'is-long-code is-code-collapsed' : '', defaultLinenos ? 'has-linenos' : '', svgUri ? 'has-svg-preview' : ''].filter(Boolean).join(' ');
     return '<div class="' + cls + '" data-lines="' + lineCount + '" data-lang="' + escape(svgUri ? 'svg' : (langLow || 'text')) + '"><div class="md-code-head"><span class="md-code-lang">' +
-      escape(svgUri ? 'svg' : (langRaw || 'code')) + lineBadge + '</span><span class="md-code-actions">' + sidebarBtn + runBtn + lineNoBtn + wrapBtn + foldBtn +
+      escape(svgUri ? 'svg' : (langRaw || 'code')) + fileTag + lineBadge + '</span><span class="md-code-actions">' + sidebarBtn + runBtn + lineNoBtn + wrapBtn + foldBtn +
       '<button type="button" data-copy-code aria-label="复制代码">复制</button></span></div>' + svgPreview + '<pre><code>' +
       renderHighlightedCode(body, langRaw) + '</code></pre>' + foldBar + '</div>';
   }

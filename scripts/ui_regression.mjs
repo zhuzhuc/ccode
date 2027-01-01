@@ -162,6 +162,38 @@ async function checkWorkspaceViews() {
   pass('keyboard navigation, right panel labels and narrow workspace layouts');
 }
 
+async function checkScheme7() {
+  const missing = await evaluate(`['wsCodeBtn','irSettings','rightbarTabs','terminalDrawer','browserPane',
+    'computerPanel','agentBoardView','extensionView','taskStudio','officeReader','composerMain','promptSuggestions']
+    .filter(id=>!document.getElementById(id))`);
+  assert.deepEqual(missing, []);
+  const choose = (key, value) => evaluate(`document.querySelector('[data-pref="${key}"] [data-choice="${value}"]').click()`);
+  for (const [key, values] of Object.entries({
+    ui_skin:['elements','editorial','precision','classic','hybrid'],
+    settings_layout:['sheet','inspector','split'],
+    topbar_tools:['compact','expanded'],
+    prompt_suggestions:['0','1']
+  })) {
+    for (const value of values) {
+      await choose(key,value);
+      assert.deepEqual(await evaluate(`[document.body.getAttribute('data-${key.replaceAll('_','-')}'),localStorage.getItem('ccode_${key}')]`),[value,value]);
+      if (key === 'prompt_suggestions') assert.equal(await evaluate('document.querySelector("#promptSuggestions").hidden'), value === '0');
+    }
+  }
+  const result = await evaluate(`(() => {
+    const input = document.getElementById('userInput'), before = chatHistory.length;
+    const old = input.value;
+    input.value = 'draft';
+    document.querySelector('#promptSuggestions button').click();
+    const filled = input.value;
+    input.value = old;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    return [filled.startsWith('draft') && filled.length > 5, before === chatHistory.length];
+  })()`);
+  assert.deepEqual(result,[true,true]);
+  pass('Scheme 7 switches skins and layouts in place; suggestions append without sending');
+}
+
 async function checkAppearance() {
   await click('#irSettings');
   await click('[data-settings-section="appearance"]');
@@ -299,6 +331,7 @@ try {
   await cdp('Page.navigate', {url:base});
   await waitFor(() => evaluate("!!document.querySelector('#userInput') && typeof sendMessage === 'function' && document.readyState === 'complete'"), 'UI ready');
   await checkWorkspaceViews();
+  await checkScheme7();
   await checkAppearance();
   await configure();
   await send('hello'); await idle();

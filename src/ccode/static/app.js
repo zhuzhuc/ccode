@@ -1581,6 +1581,7 @@ function setupLangSwitch() {
       window.CCodeShortcuts?.syncDom?.(document);
       window.ccodeRefreshDesktopI18n?.();
       window.ccodeRefreshAppearance?.();
+      window.ccodeRefreshScheme?.();
       window.ccodeRenderCodeThemePicker?.();
       refreshModelFavorites(getModel());
       $('settingsClose').setAttribute('aria-label', lang === 'zh' ? '关闭设置' : 'Close settings');
@@ -3193,8 +3194,9 @@ function setupEvents() {
     const button=event.target.closest('[data-copy-code]');
     if(!button)return;
     const text=button.closest('.md-code')?.querySelector('code')?.textContent||'';
-    await copyText(text);button.textContent=t('copied');
-    setTimeout(()=>button.textContent=lang==='zh'?'复制':'Copy',1200);
+    await copyText(text);button.textContent='✓ ' + t('copied');
+    clearTimeout(button._resetCopy);
+    button._resetCopy=setTimeout(()=>button.textContent=lang==='zh'?'复制':'Copy',1500);
   });
   $('sendBtn').addEventListener('click', () => { if ((chatRequestActive || activeRunId) && !$('userInput').value.trim()) stopActiveTask(); else sendMessage(); });
   $('composerStopBtn').addEventListener('click', stopActiveTask);
@@ -5756,6 +5758,7 @@ function addMessageTools(el, type, text, ts) {
     stamp +
     '<button class="msg-tool" type="button" data-msg-action="copy" title="' + esc(t('copy')) + '" aria-label="' + esc(t('copy')) + '">' + copyIcon() + '</button>' +
     feedback +
+    (type === 'agent' ? '<button class="msg-tool s7-export" type="button" data-msg-action="markdown" title="' + (lang === 'zh' ? '导出 Markdown' : 'Export Markdown') + '">↓ MD</button>' : '') +
     '<button class="msg-tool" type="button" data-msg-action="quote" title="' + esc(t('quote')) + '" aria-label="' + esc(t('quote')) + '">' + quoteIcon() + '</button>';
   tools.addEventListener('click', async e => {
     const btn = e.target.closest('.msg-tool');
@@ -5765,11 +5768,16 @@ function addMessageTools(el, type, text, ts) {
     if (btn.dataset.msgAction === 'copy') {
       await copyText(text);
       btn.classList.add('copied');
+      btn.dataset.feedback = '✓ ' + t('copied');
+      clearTimeout(btn._resetCopy);
       btn.setAttribute('title', t('copied'));
-      setTimeout(() => {
+      btn._resetCopy = setTimeout(() => {
+        delete btn.dataset.feedback;
         btn.classList.remove('copied');
         btn.setAttribute('title', t('copy'));
-      }, 900);
+      }, 1500);
+    } else if (btn.dataset.msgAction === 'markdown') {
+      await window.ccodeExportFile({filename:'reply.md',content:text,mime:'text/markdown'});
     } else if (btn.dataset.msgAction === 'quote') {
       quoteToComposer(text);
     } else if (btn.dataset.msgAction === 'up' || btn.dataset.msgAction === 'down') {

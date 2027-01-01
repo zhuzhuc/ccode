@@ -385,7 +385,7 @@ class HarnessTurn {
     }
     this._reasoningEl.classList.remove('is-thinking');
     const titleEl = this._reasoningEl.querySelector('.ht-title');
-    if (titleEl) titleEl.textContent = this._activityLabel || 'Thinking';
+    if (titleEl) titleEl.textContent = this._activityLabel || (document.body?.dataset?.uiSkin && document.body.dataset.uiSkin !== 'classic' && lang === 'zh' ? '深度思考' : 'Thinking');
     const prevEl = this._reasoningEl.querySelector('.ht-preview');
     if (prevEl) { prevEl.textContent = ''; prevEl.hidden = true; }
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
@@ -421,7 +421,7 @@ class HarnessTurn {
     const prevEl = this._reasoningEl.querySelector('.ht-preview');
     const metaEl = this._reasoningEl.querySelector('.ht-meta');
     const bodyEl = this._reasoningEl.querySelector('.ht-body');
-    if (titleEl) titleEl.textContent = (this._activityLabel || 'Thinking') + (isLive ? '…' : '');
+    if (titleEl) titleEl.textContent = (this._activityLabel || (document.body?.dataset?.uiSkin && document.body.dataset.uiSkin !== 'classic' && lang === 'zh' ? '深度思考' : 'Thinking')) + (isLive ? '…' : '');
     if (prevEl) {
       if (isLive) {
         const lastLine = combined.slice(combined.lastIndexOf('\n') + 1);
@@ -617,11 +617,11 @@ class HarnessTurn {
       item = document.createElement('li');
       item.className = 'harness-step';
       item.innerHTML = '<details><summary><span class="hs-icon">' + stepIconFor(merged) + '</span><span class="hs-title"></span><span class="hs-status"></span>' + harnessIcons.chevron + '</summary><div class="hs-approval" hidden></div><div class="hs-detail"><p class="hs-reason"></p><div class="hs-output"><div class="hs-out-actions"><button type="button" class="hs-out-btn hs-inspect" title="' + (lang === 'zh' ? '放大查看输出' : 'Expand output') + '" aria-label="放大查看输出"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button><button type="button" class="hs-out-btn hs-copy" title="' + (lang === 'zh' ? '复制输出' : 'Copy output') + '" aria-label="复制输出">' + harnessIcons.copy + '</button></div><pre></pre></div></div></details>';
-      item.querySelector('.hs-copy')?.addEventListener('click', () => copyText(this.steps.get(key)?.output || ''));
+      item.querySelector('.hs-copy')?.addEventListener('click', () => copyText(this.steps.get(key)?.output || this.steps.get(key)?.diff || ''));
       item.querySelector('.hs-inspect')?.addEventListener('click', () => {
         const cur = this.steps.get(key);
         if (cur && typeof openOutputViewer === 'function') {
-          openOutputViewer(cur.summary || cur.tool || 'output', cur.output || cur.command || '');
+          openOutputViewer(cur.summary || cur.tool || 'output', cur.output || cur.diff || cur.command || '');
         }
       });
       item.querySelector('summary').addEventListener('click', ev => {
@@ -656,6 +656,7 @@ class HarnessTurn {
       });
       this.root.querySelector('.harness-steps').appendChild(item);
       this.rows.set(key, item);
+      if (document.body?.dataset?.uiSkin === 'elements') item.querySelector('details').open = true;
       this.events.push({call_id:key});
     }
     const running = merged.status === 'running', pending = merged.status === 'pending';
@@ -738,7 +739,7 @@ class HarnessTurn {
     const history = merged.subagent_id && Array.isArray(merged.timeline) ? merged.timeline.map(e =>
       [subagentState(e.status, lang === 'zh'), fmtStepDur(e.active_ms), e.attempt ? '#' + e.attempt : '',
         e.tokens != null ? e.tokens + ' tok' : ''].filter(Boolean).join(' · ')).join('\n') : '';
-    const rawOut = [history, merged.output].filter(Boolean).join('\n\n');
+    const rawOut = [history, merged.output, typeof merged.diff === 'string' && merged.diff !== merged.output ? merged.diff : ''].filter(Boolean).join('\n\n');
     const truncated = rawOut.length > HS_OUTPUT_MAX_CHARS;
     const shownOut = truncated
       ? rawOut.slice(0, HS_OUTPUT_MAX_CHARS) + (lang === 'zh' ? `\n… [已截断至 ${HS_OUTPUT_MAX_CHARS} 字符，完整输出共 ${rawOut.length} 字符]` : `\n… [Truncated to ${HS_OUTPUT_MAX_CHARS} of ${rawOut.length} chars]`)
@@ -747,6 +748,7 @@ class HarnessTurn {
     const preText = shownOut || (running ? (lang === 'zh' ? '命令正在执行…' : 'Command is running…') : '');
     preEl.textContent = preText;
     preEl.hidden = !preText;
+    window.ccodeStepDetails?.(item,merged,isShellStep,command,preEl);
     let fullBtn = outBox.querySelector('.hs-open-full');
     if (truncated && typeof openOutputViewer === 'function') {
       if (!fullBtn) {
@@ -1207,6 +1209,7 @@ class HarnessTurn {
     if ((!this.steps.size && !this.events.length) || !this.activity?.querySelector) return;
     const zh = typeof lang === 'undefined' || lang === 'zh';
     const values = [...this.steps.values()];
+    window.ccodePlanProgress?.(this.activity,values);
     const pending = values.some(s => s.status === 'pending');
     const failed = values.filter(s => s.status === 'failed').length;
     const runningStep = [...values].reverse().find(s => s.status === 'running') || null;
@@ -1577,6 +1580,7 @@ class HarnessTurn {
     else this.renderAnswerText();
     if(directory) this.answerEl.appendChild(renderDirectory(directory));
     else bindListedNames(this.answerEl, [...this.steps.values()]);
+    window.ccodeTurnSources?.(this.answerEl,this.steps.values());
     addMessageTools(this.answerEl, 'agent', this.text, this.completedAt);
     const tools = this.answerEl.querySelector('.msg-tools');
     if (tools) {

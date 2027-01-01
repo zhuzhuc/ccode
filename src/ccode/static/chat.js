@@ -1562,6 +1562,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
   if (!model) { toast(t('select_model'), 'err'); return; }
   activeAccountTurn = typeof selectedProvider !== 'undefined' && ['codex','antigravity','claude'].includes(selectedProvider);
   chatRequestActive = true;
+  window.ccodeUpdatePrompts?.();
   renderFollowups();
   setRunControls(false);
   const effectiveMode = options.mode || chatMode || 'agent';
@@ -1886,6 +1887,7 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
     }
     approvals.abort();
     chatRequestActive = false;
+    window.ccodeUpdatePrompts?.();
     activeAccountTurn = false;
     globalThis.CcodeHistoryPages?.refresh();
     setRunControls(!!activeRunId);
