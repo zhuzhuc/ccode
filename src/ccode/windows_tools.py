@@ -425,10 +425,54 @@ def _process_name_for_pid(pid: int) -> str:
         k32.CloseHandle(handle)
 
 
+def _hosts_calculator(hwnd: int) -> bool:
+    """Identify packaged Calculator by its visible child, never by the frame title."""
+    user, kernel = ctypes.windll.user32, ctypes.windll.kernel32
+    callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    kernel.OpenProcess.restype = wt.HANDLE
+    found = False
+
+    @callback
+    def visit(child, _):
+        nonlocal found
+        if not user.IsWindowVisible(child):
+            return True
+        pid = wt.DWORD()
+        user.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        handle = kernel.OpenProcess(0x1000, False, pid.value)
+        if not handle:
+            return True
+        try:
+            buf = ctypes.create_unicode_buffer(256)
+            size = wt.DWORD(len(buf))
+            if kernel.GetApplicationUserModelId(wt.HANDLE(handle), ctypes.byref(size), buf) == 0:
+                found = buf.value.casefold() == "microsoft.windowscalculator_8wekyb3d8bbwe!app"
+        finally:
+            kernel.CloseHandle(wt.HANDLE(handle))
+        return not found
+
+    if hasattr(kernel, "GetApplicationUserModelId"):
+        user.EnumChildWindows(wt.HWND(hwnd), visit, 0)
+    return found
+
+
+def _enable_window_dpi(u32):
+    """Use physical pixels before the first window sample, not midway through a task."""
+    try:
+        # Ensure per-monitor DPI awareness v2 where supported (no-op if already set)
+        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            u32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 def list_windows(query: str = "") -> list[dict[str, Any]]:
     """Enumerate visible top-level Windows desktop windows with 64-bit safe ctypes."""
     _require_windows()
     u32 = ctypes.windll.user32
+    _enable_window_dpi(u32)
     dwmapi = getattr(ctypes.windll, "dwmapi", None)
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -482,6 +526,8 @@ def list_windows(query: str = "") -> list[dict[str, Any]]:
         pid = wt.DWORD(0)
         u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         proc_name = _process_name_for_pid(pid.value)
+        if proc_name.casefold() == "applicationframehost.exe" and _hosts_calculator(hwnd):
+            proc_name = "CalculatorApp.exe"
         if q and q not in title.lower() and q not in proc_name.lower() and q != str(pid.value):
             return True
         rect = wt.RECT()
@@ -1194,28 +1240,24 @@ def is_elevated() -> bool:
         return False
 
 
+# GetMonitorInfoW is shared by all worker threads. Its ctypes pointer type
+# must not change while another worker is inside EnumDisplayMonitors.
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+        ("szDevice", wt.WCHAR * 32),
+    ]
+
+
 def list_displays() -> list[dict[str, Any]]:
     """Enumerate Windows monitors with DPI-aware coordinates and per-monitor scale factor."""
     _require_windows()
     u32 = ctypes.windll.user32
     shcore = getattr(ctypes.windll, "shcore", None)
-    try:
-        # Ensure per-monitor DPI awareness v2 where supported (no-op if already set)
-        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except Exception:
-        try:
-            u32.SetProcessDPIAware()
-        except Exception:
-            pass
-
-    class _MONITORINFOEXW(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wt.DWORD),
-            ("rcMonitor", wt.RECT),
-            ("rcWork", wt.RECT),
-            ("dwFlags", wt.DWORD),
-            ("szDevice", wt.WCHAR * 32),
-        ]
+    _enable_window_dpi(u32)
 
     MONITORENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
     u32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
@@ -1266,25 +1308,75 @@ def list_displays() -> list[dict[str, Any]]:
     return displays
 
 
-def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
+def native_player_controls(hwnd: int, pid: int) -> list[dict[str, Any]]:
+    """Read only allowlisted transport controls through the native desktop client."""
+    exe = os.environ.get("CCODE_DESKTOP_EXE")
+    if not exe or not Path(exe).is_absolute() or Path(exe).name.lower() not in {"ccode.exe", "ccode-preview.exe"}:
+        return []
+    result = subprocess.run(
+        [exe, "--media-controls", str(int(hwnd)), str(int(pid))],
+        capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW,
+    )
+    if result.returncode or not result.stdout:
+        return []
+    rows = json.loads(result.stdout)
+    return rows[:60] if isinstance(rows, list) else []
+
+
+def inspect_window_controls(hwnd: int, limit: int = 60, *, media: bool = False) -> list[dict[str, Any]]:
     """Inspect visible UI Automation controls for a Windows HWND without reading password values."""
     _require_windows()
+    # Player transport buttons can be hundreds of descendants past the playlist.
+    # Ask UIA for them and the focused field first, without raising the public limit.
+    priority = "$priority = @()"
+    if media:
+        priority = """
+$ae = [System.Windows.Automation.AutomationElement]
+$pc = [System.Windows.Automation.PropertyCondition]
+$names = [System.Windows.Automation.Condition[]]@(
+    foreach ($n in ('播放','暂停','上一首','下一首','Play','Pause','Previous','Next')) {
+        $pc::new($ae::NameProperty, $n)
+    }
+)
+$buttons = [System.Windows.Automation.AndCondition]::new(
+    $pc::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button),
+    [System.Windows.Automation.OrCondition]::new($names))
+$filter = [System.Windows.Automation.OrCondition]::new(
+    $pc::new($ae::HasKeyboardFocusProperty, $true), $buttons)
+$priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $filter)
+"""
+
     ps = (
+        "Add-Type -AssemblyName WindowsBase\n"
         "Add-Type -AssemblyName UIAutomationClient\n"
         "Add-Type -AssemblyName UIAutomationTypes\n"
         f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([Int64]{int(hwnd)}))\n"
         "if ($null -eq $root) { Write-Output '[]'; exit 0 }\n"
         "$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)\n"
+        f"{priority}\n"
+        "$seen = @{}\n"
         "$out = New-Object System.Collections.ArrayList\n"
-        f"$max = [Math]::Min($all.Count, {int(max(1, min(limit, 120)))})\n"
+        f"$limit = {int(max(1, min(limit, 120)))}\n"
+        "$leading = [Math]::Min($priority.Count, $limit)\n"
+        "$max = $leading + [Math]::Min($all.Count, $limit)\n"
         "for ($i = 0; $i -lt $max; $i++) {\n"
         "  try {\n"
-        "    $el = $all.Item($i)\n"
+        "    if ($out.Count -ge $limit) { break }\n"
+        "    if ($i -lt $leading) { $el = $priority[$i] } else { $el = $all[$i - $leading] }\n"
+        "    $id = 'uia-' + ($i - $leading)\n"
+        "    if ($leading) {\n"
+        "      $rid = $el.GetRuntimeId() -join '.'\n"
+        "      if (!$rid -or $seen.ContainsKey($rid)) { continue }\n"
+        "      $seen[$rid] = $true\n"
+        "      $id = 'media-' + $rid\n"
+        "    }\n"
         "    $c = $el.Current\n"
         "    if ($c.IsOffscreen) { continue }\n"
         "    $r = $c.BoundingRectangle\n"
         "    if ([double]::IsInfinity($r.Width) -or [double]::IsInfinity($r.Height) -or $r.Width -le 0 -or $r.Height -le 0) { continue }\n"
         "    $role = [string]$c.ControlType.ProgrammaticName\n"
+        "    if ($c.AutomationId -in @('CalculatorResults','CalculatorExpression')) { $id = 'display-' + $c.AutomationId }\n"
+        "    if ($c.AutomationId -match '^(num[0-9]|plus|minus|multiply|divide|equal|clear|decimal)Button$') { $id = 'key-' + $c.AutomationId }\n"
         "    $className = [string]$c.ClassName\n"
         "    $isPw = [bool]$c.IsPassword\n"
         "    $val = ''\n"
@@ -1313,7 +1405,7 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "    [void]$out.Add(@{\n"
         "      scrollable = ($offset -ge 0)\n"
         "      scroll_y = [Math]::Max(0.0, [double]$offset)\n"
-        "      control_id = ('uia-' + $i)\n"
+        "      control_id = $id\n"
         "      role = $role\n"
         "      class_name = $className\n"
         "      native_handle = [int]$c.NativeWindowHandle\n"
@@ -1327,12 +1419,17 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         "      enabled = [bool]$c.IsEnabled\n"
         "      sensitive = $isPw\n"
         "    })\n"
-        "  } catch {}\n"
+        "  } catch { if (!$firstIssue) { $firstIssue = $_.Exception.GetType().Name + ':' + $_.InvocationInfo.ScriptLineNumber } }\n"
         "}\n"
+        "if (!$out.Count) { [Console]::Error.WriteLine(('UIA:{0}:{1}:{2}' -f $all.Count,$leading,$firstIssue)) }\n"
         "$out | ConvertTo-Json -Compress\n"
     )
     rc, out, _err = _run_ps_hidden(ps, timeout=8)
     if rc != 0 or not out.strip():
+        import logging
+        import re
+        counts = re.search(r"UIA:\d+:\d+:[A-Za-z0-9:]*", _err)
+        logging.getLogger(__name__).warning("Control discovery empty (rc=%d, %s)", rc, counts[0] if counts else "no data")
         return []
     try:
         parsed = json.loads(out.strip())
@@ -1342,6 +1439,18 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
         for row in rows:
             handle = row.pop("native_handle", 0)
             class_name = row.pop("class_name", "").lower()
+            # The managed UIA client sometimes reports a native WinForms
+            # push button as Pane. Preserve the child HWND for scoped dispatch.
+            if handle and row.get("role") in {"ControlType.Button", "ControlType.Pane"}:
+                ui = ctypes.windll.user32
+                native_class = ctypes.create_unicode_buffer(256)
+                ui.GetClassNameW(wt.HWND(handle), native_class, len(native_class))
+                cls = native_class.value.lower()
+                if ((cls == "button" or cls.startswith("windowsforms10.button."))
+                        and ui.IsChild(wt.HWND(hwnd), wt.HWND(handle))
+                        and (ui.GetWindowLongW(wt.HWND(handle), -16) & 15) in (0, 1)):
+                    row["native_handle"] = handle
+                    row["role"] = "ControlType.Button"
             # Legacy Win32 edit fields sometimes expose their content as a Pane's Name.
             if class_name == "edit":
                 style = ctypes.windll.user32.GetWindowLongW(wt.HWND(handle), -16) if handle else 0
@@ -1356,7 +1465,9 @@ def inspect_window_controls(hwnd: int, limit: int = 60) -> list[dict[str, Any]]:
             elif row["value"] and row["name"].startswith(row["value"]):
                 row["name"] = ""
         return rows
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Control mapping failed (%s)", type(exc).__name__)
         return []
 
 

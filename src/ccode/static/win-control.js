@@ -2085,26 +2085,6 @@
         true
       );
     }
-    // Unified theme lives in Settings → 外观与语言 (跟随系统 / 浅色 / 深色)
-    const themeRow = h('div', 'win-set-row');
-    const themeInfo = h('div', 'win-set-info');
-    themeInfo.append(
-      h('strong', '', '主题与外观同步'),
-      h('span', '', '原生窗口、启动页与工作区共用「外观与语言」中的「跟随系统 / 浅色 / 深色」设置')
-    );
-    const themeJump = h('button', 'wcc-btn', '前往外观设置 →');
-    localize(themeInfo.firstChild, 'Shared theme');
-    localize(themeInfo.lastChild, 'The app window, startup screen and workspace use the same appearance settings.');
-    localize(themeJump, 'Appearance →');
-    themeJump.type = 'button';
-    themeJump.addEventListener('click', () => {
-      window.ccodeClearSettingsSearch?.();
-      const tab = document.querySelector('[data-settings-section="appearance"]');
-      tab?.click();
-      tab?.focus();
-    });
-    themeRow.append(themeInfo, themeJump);
-    toggleList.append(themeRow);
     body.append(toggleGroup);
 
       const actsGroup = h('section', 'settings-group');

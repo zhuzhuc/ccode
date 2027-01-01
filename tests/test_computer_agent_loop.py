@@ -124,6 +124,179 @@ def test_scoped_followup_can_act(desktop):
     assert len(desktop.adapter.click_calls) == 1
 
 
+@pytest.mark.parametrize("stage", ["observe", "planning", "unstable", "moved"])
+def test_media_title_refresh_never_replays_click(tmp_path, stage):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "Ready"
+    adapter.launch_app = lambda name: win
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    events = []
+    changes = 0
+
+    def change():
+        nonlocal changes
+        changes += 1
+        adapter.windows[0] = replace(win, title=f"Track {changes}", x=win.x + int(stage == "moved"))
+
+    inspect = adapter.inspect_controls
+
+    def read(hwnd):
+        if stage == "unstable" or (not changes and stage in {"observe", "moved"}):
+            change()
+        return inspect(hwnd)
+
+    adapter.inspect_controls = read
+
+    def progress(phase):
+        cursor = ctrl._session(CID).last_cursor
+        if cursor:
+            events.append((phase, cursor["action"]))
+        if stage == "planning" and phase == "planning" and not changes:
+            change()
+
+    decisions = [{"action": "click", "target": 1}, {"action": "done", "summary": "已确认"}]
+    if stage == "planning":
+        decisions.insert(0, {"action": "click", "target": 99})
+    reply, seen = drive(ctrl, request("打开qq音乐播放歌曲"), decisions, on_step=progress)
+    assert ("authorize", "preview") in events
+    if stage in {"unstable", "moved"}:
+        assert "观察期间" in reply and not adapter.click_calls and not seen
+        assert changes == (3 if stage == "unstable" else 1)
+    else:
+        assert reply == "已确认" and len(adapter.click_calls) == 1
+        assert ("execute", "click") in events
+        assert ctrl._session(CID).authorized_title == "Track 1"
+
+
+@pytest.mark.parametrize("app,priority", [
+    ("QQMusic.exe", True), ("cloudmusic.exe", True), ("QQMusicHelper.exe", False), ("other.exe", False),
+])
+def test_player_transport_controls_are_prioritized_before_limit(monkeypatch, app, priority):
+    from types import SimpleNamespace
+    from ccode import windows_tools
+    from ccode.computer_use import adapter as module
+
+    adapter = module.SystemDesktopAdapter()
+    win = replace(FakeDesktopAdapter().windows[0], app=app)
+    monkeypatch.setattr(adapter, "list_windows", lambda: [win])
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_tools, "_require_windows", lambda: None)
+    scripts = []
+
+    def simulate_query(script, timeout):
+        scripts.append(script)
+        return 0, json.dumps([dict(control_id="media-42", role="ControlType.Button",
+                                   name="播放", value="", sensitive=False, x=20, y=40, width=30, height=25)]), ""
+
+    monkeypatch.setattr(windows_tools, "_run_ps_hidden", simulate_query)
+    controls = adapter.inspect_controls(win.hwnd)
+    assert controls and controls[0].name == "播放"
+    script, = scripts
+    assert ("$priority = $root.FindAll" in script) == priority
+    assert "$limit = 60" in script
+    if priority:
+        assert "HasKeyboardFocusProperty" in script and "暂停" in script
+        assert script.index("$priority[") < script.index("$all[")
+        assert "GetRuntimeId" in script and "$seen.ContainsKey" in script
+
+
+@pytest.mark.parametrize("scale", [1, 1.5])
+def test_native_player_rejects_virtualized_frame(monkeypatch, scale):
+    from types import SimpleNamespace
+    from ccode import windows_tools
+    from ccode.computer_use import adapter as module
+
+    adapter = module.SystemDesktopAdapter()
+    win = replace(FakeDesktopAdapter().windows[0], app="QQMusic.exe",
+                  x=-11, y=-11, width=2582, height=1550)
+    monkeypatch.setattr(adapter, "list_windows", lambda: [win])
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_tools, "inspect_window_controls", lambda *a, **k: [])
+    def native(hwnd, pid):
+        assert (hwnd, pid) == (win.hwnd, win.pid)
+        return [dict(control_id="transport", role="ControlType.Button", name="播放",
+                     frame=[round(n / scale) for n in (win.x, win.y, win.width, win.height)],
+                     x=1415, y=1427, width=60, height=45)]
+    monkeypatch.setattr(windows_tools, "native_player_controls", native)
+    controls = adapter.inspect_controls(win.hwnd)
+    assert [c.name for c in controls] == (["播放"] if scale == 1 else [])
+
+
+def test_ordered_buttons_use_fresh_ids_and_only_unambiguous_names():
+    from ccode.computer_use.agent_loop import ordered_button_ids
+    from ccode.computer_use.planner import _ollama_decision_schema
+    original = FakeDesktopAdapter().controls[101][0]
+    controls = [replace(original, name=name, role="ControlType.Button", control_id=name)
+                for name in ("Three", "Two", "Plus", "Equals")]
+    goal = "在计算器窗口依次点击 Two Plus Three Equals"
+    assert ordered_button_ids(goal, controls, []) == [2, 3, 1, 4]
+    first = [{"action": "click", "target": "Two"}]
+    assert ordered_button_ids(goal, controls[::-1], first) == [2, 4, 1]
+    assert ordered_button_ids(goal, controls + [controls[0]], []) is None
+    assert ordered_button_ids(goal, controls, [{"action": "click", "target": "Three"}]) is None
+    schema = _ollama_decision_schema({"mode": "act", "next_button_id": 2})
+    assert schema["$defs"]["Click"]["properties"]["target"]["enum"] == [2]
+
+
+def test_calculator_expression_change_verifies_an_unfocused_button():
+    from ccode.computer_use.feedback import Receipt
+    adapter = FakeDesktopAdapter()
+    win = replace(adapter.windows[0], app="CalculatorApp.exe")
+    plus = replace(adapter.controls[101][0], role="Button", name="Plus", focused=False)
+    display = replace(plus, role="Text", control_id="display-CalculatorExpression", name="2")
+    receipt = Receipt.before("click", win, [plus, display], plus)
+    results = replace(display, control_id="display-CalculatorResults")
+    initial = Receipt.before("click", win, [plus, results], plus)
+    assert initial.compare([plus, results, replace(display, name="2 +")], win)[0] == "verified"
+    assert initial.compare([plus, display], win)[0] != "verified"
+    assert receipt.compare([plus, replace(display, name="2 +")], win)[0] == "verified"
+    for other in (display, replace(display, sensitive=True, name="2 +"),
+                  replace(display, name="2 +", control_id="another")):
+        assert receipt.compare([plus, other], win)[0] != "verified"
+    assert receipt.compare([plus, display], replace(win, pid=9999))[0] != "verified"
+
+
+def test_media_click_requires_matching_control_transition():
+    from ccode.computer_use.feedback import Receipt
+
+    adapter = FakeDesktopAdapter()
+    win = replace(adapter.windows[0], app="QQMusic.exe", title="QQ音乐")
+    play = replace(adapter.controls[101][0], role="Button", name="播放")
+    receipt = Receipt.before("click", win, [play], play)
+    track = replace(win, title="Track 2")
+    pause = replace(play, name="暂停")
+    assert receipt.compare([pause], track)[0] == "verified"
+    assert receipt.compare([replace(play, focused=not play.focused)], win)[0] != "verified"
+    for other in (play, replace(pause, sensitive=True), replace(pause, x=pause.x + 10)):
+        assert receipt.compare([other], track)[0] != "verified"
+    assert receipt.compare([pause], replace(track, pid=9999))[0] != "verified"
+
+
+@pytest.mark.parametrize("before,after", [("播放", "暂停"), ("暂停", "播放")])
+def test_single_toggle_stops_after_verified_transition(tmp_path, before, after):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "Ready"
+    adapter.launch_app = lambda name: win
+    button = replace(adapter.controls[101][0], role="Button", name=before)
+    adapter.controls[101] = [button]
+
+    def click(x, y, **kwargs):
+        adapter.click_calls.append((x, y))
+        adapter.controls[101] = [replace(button, name=after)]
+        return True
+
+    adapter.click = click
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request(f"打开QQ音乐，只点击一次{before}按钮"),
+                        [{"action": "click", "target": 1}])
+    assert len(seen) == len(adapter.click_calls) == 1
+    assert f"按钮已切换为「{after}」" in reply
+
+
 def test_launch_waits_for_stable_window_and_executes_once(tmp_path):
     adapter = FakeDesktopAdapter()
     win = adapter.windows[0]

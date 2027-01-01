@@ -168,6 +168,12 @@ def geometry(win):
     return win.identity_fingerprint(), win.display_id, win.x, win.y, win.width, win.height
 
 
+def _calculator_display(controls):
+    return {c.control_id: digest(c.name + "\0" + c.value) for c in controls
+            if c.visible and not c.sensitive and c.control_id in
+            {"display-CalculatorResults", "display-CalculatorExpression"}}
+
+
 @dataclass(frozen=True)
 class Receipt:
     action: str
@@ -179,13 +185,28 @@ class Receipt:
     offset: float
     delta: int
     visible: tuple
+    playback: tuple = ()
+    calculator: tuple = ()
 
     @classmethod
     def before(cls, action, win, controls, ctrl, *, text="", delta=0):
+        playback = ()
+        if action == "click" and ctrl and ctrl.role.lower().endswith("button"):
+            from .adapter import resolve_app_spec, window_matches_app
+            opposite = {"play": "pause", "pause": "play", "播放": "暂停", "暂停": "播放"}.get(
+                (ctrl.name or "").strip().casefold())
+            if opposite:
+                spec = resolve_app_spec(win.app.removesuffix(".exe"))
+                if spec.get("dynamic_title") and window_matches_app(win, spec):
+                    playback = (ctrl.role, ctrl.center(), opposite)
+        calculator = ()
+        if (action == "click" and ctrl and ctrl.role.lower().endswith("button")
+                and win.app.casefold() == "calculatorapp.exe"):
+            calculator = tuple(_calculator_display(controls).items())
         return cls(action, geometry(win), digest(win.title), ctrl.control_id if ctrl else "",
                    digest((ctrl.value or "") + text) if ctrl else b"", bool(ctrl and ctrl.focused),
                    ctrl.scroll_y if ctrl else 0, delta,
-                   tuple((c.control_id, c.y) for c in controls if c.visible))
+                   tuple((c.control_id, c.y) for c in controls if c.visible), playback, calculator)
 
     def observe(self, adapter):
         win = next((w for w in adapter.list_windows() if geometry(w) == self.window), None)
@@ -204,11 +225,30 @@ class Receipt:
         control = matches[0] if matches else None
         if control and control.sensitive:
             return "sensitive", self.offset
+        # Starting playback can update the track title and button together.
+        # A changed title alone is never evidence of a successful click.
+        if (self.playback and control and control.visible and control.enabled
+                and (control.role, control.center(), (control.name or "").strip().casefold()) == self.playback):
+            return "verified", self.offset
+        if self.playback:
+            # Focus and tooltip changes alone are not transport state changes.
+            return "unchanged", self.offset
         if digest(win.title) != self.title:
             return "window_changed", self.offset
         if self.control and (not control or not control.visible):
             return "missing", self.offset
         if self.action == "click":
+            if self.calculator and control.enabled:
+                display = _calculator_display(controls)
+                previous = dict(self.calculator)
+                # The expression row is hidden before the first binary operator.
+                # Require the same results row to still exist when it appears.
+                if ("display-CalculatorResults" in previous and "display-CalculatorResults" in display
+                        and "display-CalculatorExpression" not in previous
+                        and "display-CalculatorExpression" in display):
+                    return "verified", self.offset
+                if any(key in display and display[key] != value for key, value in self.calculator):
+                    return "verified", self.offset
             if not control.enabled or self.focused != control.focused or digest(control.value or "") != self.value:
                 return "verified", self.offset
         elif self.action == "type_text":

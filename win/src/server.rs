@@ -441,6 +441,9 @@ impl BootContext {
     }
 
     fn probe_existing_server(&self) -> Option<(String, String)> {
+        if is_preview() {
+            return None;
+        }
         let record = self.read_port_record();
         let mut ports = Vec::new();
         if let Some(ref rec) = record {
@@ -543,6 +546,11 @@ impl BootContext {
             }
         }
 
+        if is_preview() {
+            if let Some(repo) = self.server_dir.parent() {
+                push_unique(repo.join(".venv/Scripts/python.exe"), "project venv".into());
+            }
+        }
         // 2. Provisioned dedicated venv under %LOCALAPPDATA%\CyberFox\venv
         push_unique(self.venv_python(), "ccode venv".into());
 
@@ -771,7 +779,9 @@ impl BootContext {
 
     fn spawn_server(&self, python: &Path) {
         let preferred_port = self.read_port_record().map(|r| r.port).unwrap_or(8765);
-        let requested_port = if can_bind(8765) {
+        let requested_port = if is_preview() {
+            0
+        } else if can_bind(8765) {
             8765
         } else if preferred_port != 8765 && can_bind(preferred_port) {
             preferred_port
@@ -807,6 +817,9 @@ impl BootContext {
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
 
+        if let Ok(exe) = std::env::current_exe() {
+            cmd.env("CCODE_DESKTOP_EXE", exe);
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
@@ -1487,7 +1500,19 @@ fn decode_chunked(body: &str) -> String {
     out
 }
 
+/// Run a development binary next to an installed build without sharing
+/// its webview profile, server token, port or saved conversations.
+pub fn is_preview() -> bool {
+    cfg!(debug_assertions)
+        && std::env::current_exe().ok().is_some_and(|p| {
+            p.file_stem().is_some_and(|name| name == "ccode-preview")
+        })
+}
+
 pub fn resolve_data_dir() -> PathBuf {
+    if is_preview() {
+        return std::env::current_exe().unwrap().with_file_name("preview-data");
+    }
     for key in ["CCODE_DATA_DIR", "CYBERFOX_DATA_DIR"] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();

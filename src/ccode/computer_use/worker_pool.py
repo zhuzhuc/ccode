@@ -343,6 +343,7 @@ class ComputerWorkerPool:
         computer_images: bool = False,
         label: str = "",
         node_id: str = "",
+        parent_cid: str = "",
         planner_factory: Callable[[ChatRequest, str], Any] | None = None,
     ) -> CursorWorker:
         clean_goal = (goal or "").strip()
@@ -350,6 +351,9 @@ class ComputerWorkerPool:
             raise ValueError("请填写该鼠标 Worker 的执行目标。")
         if self.ctrl.is_emergency_stopped():
             raise PermissionError("当前处于全局紧急停止状态，请先解除急停。")
+        if parent_cid and self.ctrl.sandbox and (
+                self.ctrl.sandbox.is_fail_closed or self.ctrl.sandbox.get_mode(parent_cid) != "computer_use"):
+            raise PermissionError("请先在当前对话选择 Computer Use 模式。")
 
         from ccode.api_models import ChatRequest
         from ccode.key_pool import get_key_pool_router
@@ -466,6 +470,7 @@ class ComputerWorkerPool:
                 _report_cb,
                 planner=planner,
                 parallel_worker=True,
+                parent_cid=parent_cid,
                 worker_id=worker.worker_id,
             )
             try:

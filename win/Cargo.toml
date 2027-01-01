@@ -18,6 +18,7 @@ tao = "0.34"
 wry = "0.53"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = ["Win32_UI_Accessibility", "Win32_System_Com", "Win32_Foundation"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

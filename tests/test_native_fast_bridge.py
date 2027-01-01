@@ -34,6 +34,11 @@ def test_mc07_macos_list_displays_in_process_under_20ms():
 
 
 def test_mc07_macos_click_prefers_in_process_fast_path(monkeypatch):
+    # Isolate both platform selectors. On Windows the adapter checks os.name
+    # before sys.platform and would otherwise dispatch a real desktop click.
+    from types import SimpleNamespace
+    from ccode.computer_use import adapter as adapter_module
+    monkeypatch.setattr(adapter_module, "os", SimpleNamespace(name="posix", environ={}))
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv("CCODE_SMOOTH_CURSOR", raising=False)
     calls: list[tuple[float, float, str, bool]] = []

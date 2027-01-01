@@ -870,7 +870,22 @@ class SystemDesktopAdapter:
         if os.name == "nt":
             try:
                 from ccode import windows_tools
-                rows = windows_tools.inspect_window_controls(hwnd)
+                spec = resolve_app_spec(target.app.casefold().removesuffix(".exe"))
+                if spec.get("dynamic_title") and window_matches_app(target, spec):
+                    # Keep the transport identity stable across Play/Pause even
+                    # when the managed provider appears midway through startup.
+                    rows = windows_tools.native_player_controls(hwnd, target.pid)
+                    if rows:
+                        # Reject virtualized coordinates or a changed frame before targeting input.
+                        expected = (target.x, target.y, target.width, target.height)
+                        if any(len(row.get("frame", ())) != 4 or
+                               any(abs(a - b) > 2 for a, b in zip(row["frame"], expected))
+                               for row in rows):
+                            return []
+                    else:
+                        rows = windows_tools.inspect_window_controls(hwnd, media=True)
+                else:
+                    rows = windows_tools.inspect_window_controls(hwnd)
                 controls = []
                 for row in rows:
                     role_str = str(row.get("role") or "")
@@ -904,8 +919,9 @@ class SystemDesktopAdapter:
                         )
                     )
                 return controls
-            except Exception:
-                pass
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Windows controls unavailable (%s)", type(exc).__name__)
         if sys.platform.startswith("linux"):
             try:
                 from .linux_adapter import LinuxDesktopAdapter
@@ -1038,6 +1054,32 @@ class SystemDesktopAdapter:
             '}'
             'const pt = $.CGPointMake(__tx, __ty);'
         )
+
+    def background_button(self, win: WindowInfo, ctrl: UIControl) -> bool:
+        """Only native push buttons in the authorized process can bypass the physical cursor."""
+        if (os.name != "nt" or os.environ.get("CCODE_DISABLE_BG_CONTROL") == "1"
+                or win.minimized or not ctrl.native_handle or not ctrl.name
+                or not ctrl.role.casefold().endswith("button") or ctrl.sensitive
+                or not ctrl.visible or not ctrl.enabled):
+            return False
+        import ctypes
+        import ctypes.wintypes as wt
+        ui = ctypes.windll.user32
+        child = wt.HWND(ctrl.native_handle)
+        pid = wt.DWORD()
+        ui.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        if (pid.value != win.pid or not ui.IsChild(wt.HWND(win.hwnd), child)
+                or not ui.IsWindowEnabled(child) or not ui.IsWindowVisible(child)):
+            return False
+        cls = ctypes.create_unicode_buffer(256)
+        ui.GetClassNameW(child, cls, len(cls))
+        if not re.fullmatch(r"(?:Button|WindowsForms10\.BUTTON\..+)", cls.value, re.I):
+            return False
+        rect = wt.RECT()
+        x, y = ctrl.center()
+        return bool(ui.GetWindowRect(child, ctypes.byref(rect))
+                    and rect.left <= x < rect.right and rect.top <= y < rect.bottom
+                    and (ui.GetWindowLongW(child, -16) & 15) in (0, 1))
 
     def invoke_control(self, win: WindowInfo, ctrl: UIControl) -> bool:
         """MC-10: Focus-free background control activation without stealing physical pointer or foreground focus.
@@ -1452,11 +1494,34 @@ class SystemDesktopAdapter:
 
         def _focus(chosen: WindowInfo) -> WindowInfo | None:
             identity = chosen.identity_fingerprint()
+            if os.name == "nt" and spec.get("dynamic_title") and chosen.hwnd not in before_hwnds:
+                # Cold launches can activate an untitled startup window. Wait for
+                # the player frame to settle before the one initial focus request.
+                stable = 0
+                last_frame = None
+                settle_deadline = min(deadline, time.monotonic() + 5.0)
+                while time.monotonic() < settle_deadline:
+                    time.sleep(0.12)
+                    windows = self.list_windows()
+                    current = next((w for w in windows if w.hwnd == chosen.hwnd), None)
+                    if current is None or current.identity_fingerprint() != identity:
+                        return None
+                    if any(w.active and w.pid != chosen.pid and
+                           not any(old.active and old.hwnd == w.hwnd for old in before_wins)
+                           for w in windows):
+                        return None
+                    frame = (current.x, current.y, current.width, current.height, current.title, current.active)
+                    stable = stable + 1 if frame == last_frame else 1
+                    last_frame = frame
+                    if stable >= 20:
+                        chosen = current
+                        break
+                else:
+                    return None
             if not chosen.active or chosen.minimized:
                 if not self.focus_window(chosen.hwnd):
                     return None
-            # Restoring a minimized window on Windows can take several
-            # foreground updates. Poll the original handle without refocusing.
+            # Poll the original handle without refocusing.
             for attempt in range(12):
                 if attempt:
                     time.sleep(0.15 if sys.platform == "darwin" else 0.12)
@@ -1566,7 +1631,7 @@ class SystemDesktopAdapter:
             if matched_new:
                 matched_new.sort(key=lambda w: (not w.active, w.minimized, -(w.width * w.height)))
                 focused = _focus(matched_new[0])
-                if focused is not None:
+                if focused is not None or (os.name == "nt" and spec.get("dynamic_title")):
                     return focused
             matched_any = [w for w in now_wins if _matches(w)]
             if matched_any:

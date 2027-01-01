@@ -772,6 +772,7 @@
         if (form.id === 'abClusterPromptForm') {
           const fd = new FormData(form);
           const res = await postJson('/api/computer/cluster/dispatch', {
+            conversation_id: typeof conversationId === 'string' && conversationId || 'default',
             prompt: String(fd.get('prompt') || '').trim(),
             provider: String(fd.get('provider') || 'openai').trim(),
             model: String(fd.get('model') || 'gpt-4o').trim(),
@@ -793,6 +794,7 @@
             model: String(fd.get('model') || 'gpt-4o').trim(),
             computer_images: fd.get('computer_images') === 'on',
           };
+          payload.conversation_id = typeof conversationId === 'string' && conversationId || 'default';
           const res = await postJson('/api/computer/workers/spawn', payload);
           state.drawer = '';
           if (res?.worker?.id) state.selectedId = res.worker.id;

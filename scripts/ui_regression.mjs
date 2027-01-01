@@ -95,9 +95,10 @@ async function checkWorkspaceViews() {
     await waitFor(() => evaluate("document.querySelector('.home-title')?.offsetHeight > 0"), 'new conversation');
     assert.ok(await evaluate(`(() => {
       const field = document.querySelector('#composerMain').getBoundingClientRect();
-      const actions = document.querySelectorAll('#homeTools .start-actions button');
+      const actions = [...document.querySelectorAll('#homeTools .start-actions button')].filter(b => b.offsetWidth);
+      const hasSearch = !!document.querySelector('#tbCmdkBar')?.offsetWidth;
       return document.querySelector('.home-title').getBoundingClientRect().bottom < field.top &&
-        actions.length === 4 && Array.from(actions).every(button => {
+        actions.length === (hasSearch ? 3 : 4) && actions.every(button => {
           const rect = button.getBoundingClientRect();
           return rect.top > field.bottom && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
         });
@@ -361,9 +362,11 @@ try {
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   await stop(backend); await startBackend();
-  await evaluate("window.__beforeReload = true");
+  // Page.reload can resolve while the old document still reports 'complete'.
+  const oldOrigin = await evaluate('performance.timeOrigin');
   await cdp('Page.reload');
-  await waitFor(() => evaluate("!window.__beforeReload && document.readyState === 'complete' && !!document.querySelector('#userInput') && typeof isChatBusy === 'function'"), 'reload');
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${oldOrigin} && document.readyState === 'complete'
+    && typeof isChatBusy === 'function' && !!document.querySelector('#userInput')`), 'new composer after reload');
   await send('请告诉我暗号'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.includes('orange-42')"));
   pass('backend restart and page reload preserve model memory');

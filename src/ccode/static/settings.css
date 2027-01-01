@@ -110,9 +110,9 @@ body.theme-dark #settingsPanel select {
 #settingsPanel .row button:not(.csel-trigger)[aria-pressed=true] {color:var(--ink)!important; background:var(--canvas)!important; box-shadow:0 1px 4px #0002!important}
 #settingsPanel h5 {font-size:14px; margin:24px 0 4px; color:var(--ink)}
 #settingsPanel output {margin-left:10px; color:var(--secondary); font:12px ui-monospace,monospace}
-#settingsPanel input:is([type=color],[type=checkbox],[type=range]) {padding:0!important; margin:0; cursor:pointer; accent-color:var(--link); box-shadow:none!important; background:transparent!important; border:none!important}
+#settingsPanel input:is([type=color],[type=checkbox],[type=range]):not([role=switch]) {padding:0!important; margin:0; cursor:pointer; accent-color:var(--link); box-shadow:none!important; background:transparent!important; border:none!important}
 #settingsPanel input[type=color] {width:42px; height:32px}
-#settingsPanel input[type=checkbox] {width:18px; height:18px; appearance:auto!important}
+#settingsPanel input[type=checkbox]:not([role=switch]) {width:18px; height:18px; appearance:auto!important}
 #settingsPanel .win-set-info {min-width:0; flex:1}
 #settingsPanel .win-set-switch {flex-shrink:0}
 #settingsPanel .mcp-empty {padding:32px 12px; margin:16px 0; border-radius:12px; background:var(--wash); color:var(--secondary); text-align:center}
@@ -136,7 +136,7 @@ body.theme-dark #settingsPanel select {
 #settingsPanel .row > :is(select,.csel-trigger,.theme-toggle,.lang-switch,input) {margin:0!important}
 #settingsPanel .row > input[type=color] {width:44px!important; min-width:0!important; height:30px!important; flex:none!important}
 #settingsPanel .row > input[type=color]::-webkit-color-swatch {border-radius:6px; border:1px solid var(--edge)}
-#settingsPanel .row > input[type=checkbox] {width:18px!important; min-width:0!important; height:18px!important; flex:none!important}
+#settingsPanel .row > input[type=checkbox]:not([role=switch]) {width:18px!important; min-width:0!important; height:18px!important; flex:none!important}
 #settingsPanel .row > input[type=range] {width:60%!important; min-width:0!important; flex:none!important}
 #settingsPanel .win-set-actions {padding:0; border:none}
 #settingsPanel .win-set-info :is(strong,span) {line-height:1.55; font-size:13px}

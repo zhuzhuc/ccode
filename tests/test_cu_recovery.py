@@ -316,6 +316,24 @@ def test_single_action_skips_cluster_enumeration():
     assert detect_parallel_desktop_tasks("点击保存按钮", lambda: pytest.fail("unnecessary window scan")) == []
 
 
+def test_chat_cluster_passes_parent_scope(ctrl, monkeypatch):
+    import asyncio
+    from ccode import web
+    from ccode.computer_use import cluster_orchestrator as cluster
+
+    async def dispatch(pool, tasks, **kwargs):
+        assert kwargs["parent_cid"] == CID
+        assert len(tasks) == 2
+        return {"summary": "ok", "completed": 2, "ok": True}
+
+    monkeypatch.setattr(web, "computer_use", ctrl)
+    monkeypatch.setattr(web, "conversations", {CID: []})
+    monkeypatch.setattr(cluster, "run_parallel_cluster_task", dispatch)
+    result = asyncio.run(web._desktop_turn(
+        request("同时在计算器窗口点击数字；在记事本窗口点击菜单"), "act"))
+    assert result["status"] == "completed" and result["tool_calls"] == 2
+
+
 @pytest.mark.parametrize("control", ["stop", "takeover", "emergency_stop", "pause"])
 def test_preflight_control_wins_before_cluster_dispatch(ctrl, monkeypatch, control):
     import asyncio
