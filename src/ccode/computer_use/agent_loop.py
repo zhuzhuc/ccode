@@ -743,6 +743,9 @@ class DesktopRun:
             if self.pending_action:
                 self.save_checkpoint()
                 return "操作结果待确认，请重新查看结果。未重复执行。"
+            from ccode.llm import LlmTruncatedError
+            if isinstance(exc, LlmTruncatedError):
+                return "桌面模型输出达到长度限制，未执行不完整的操作。请切换到指令型视觉模型后重试。"
             # Provider errors can contain screenshots, control names or request payloads.
             if getattr(exc, "status_code", None) in {401, 403}:
                 return "当前模型未登录或没有调用权限，请检查账号和模型授权后重试。"
@@ -1081,7 +1084,11 @@ class DesktopRun:
                            "visual_click": can_act and bool(frame) and index < MAX_ACTIONS,
                            "controls": [{"id": i, "role": c.role[:60], "name": c.name[:100],
                                          "focused": c.focused, "scrollable": c.scrollable,
-                                         "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)]}
+                                         "scroll_y": c.scroll_y} for i, c in enumerate(controls, 1)
+                                # Keep original indexes and hit-test guards; a title bar button
+                                # or static label is not a numbered target on a visual canvas.
+                                if not c.control_id.startswith("ax-chrome-")
+                                and not (frame and c.role == "AXStaticText")]}
             if ocr_targets:
                 observation["ocr_blocks"] = [
                     {
@@ -1100,6 +1107,10 @@ class DesktopRun:
             if allow_batch and can_act and not reread and index < MAX_ACTIONS - 1:
                 observation["allow_batch"] = True
                 observation["max_batch_steps"] = min(pool_cfg.max_chunk_actions, MAX_ACTIONS - index)
+            if digits and self.completed and not reread:
+                observation["result_format"] = (
+                    f"If all requested steps are verified and the final result is visible, "
+                    f"return done with exactly {digits} digits as summary. Do not wait on static text.")
             if reread:
                 observation.update(can_act=False, visual_click=False, switch_window=False,
                     verification=f"Read again from left to right, counting repeated digits. Return exactly {digits} digits.")

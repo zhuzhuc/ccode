@@ -649,6 +649,139 @@ pymupdf==1.26.7 \
     --hash=sha256:7c9645b6f5452629c747690190350213d3e5bbdb6b2eca227d82702b327f6eee \
     --hash=sha256:e419b609996434a14a80fa060adec72c434a1cca6a511ec54db9841bc5d51b3c
     # via ccode
+pyobjc-core==12.2.2 ; python_full_version < '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:122e6ad302a2abf5d4d4adb0156db751600ddf2768441696cba17b31323085e7 \
+    --hash=sha256:2062e8ad30a310441cd022544a897553408bebeaa7820d5edba3c96fd7fd693b \
+    --hash=sha256:2c7ef3d2f865b4b3ebb14ec3556f7a3e8abb6d130c67275cd9daa08dbd6e4e4e \
+    --hash=sha256:3772b406edb3ff78171530a17cda1c4a7817f87b87ded0d8715b3fa664df16db \
+    --hash=sha256:3906452339cd06a3bb07df103c2511d4cb0f7a22d8771c0b802eba15d9a642b6 \
+    --hash=sha256:56c6c39f1de059fcbb174ebca5525505fc8feaa89be2a28c329bf09b6b25ee75 \
+    --hash=sha256:59a77038ebe0ab1240f61c341e7fb67b8674f2b4cd41bc71a6472511a12b50f7 \
+    --hash=sha256:89acc6bc13aaa6e3f52b0ce652ede7e201edb6bf062741b246b0c5a44582f25f \
+    --hash=sha256:950bd2d9c74634398c4e3d24ef2f213d4e23d705083697464fa67afedc53c1ad \
+    --hash=sha256:b9cdd686e32db8e451feb19f8a85bc4cd52c2893103881d04aca51e1f35371d1
+    # via
+    #   pyobjc-framework-cocoa
+    #   pyobjc-framework-coreml
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-vision
+pyobjc-core==13.1 ; python_full_version >= '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:0882594c79adee620a30dcb9ef370dcc2d40c43d5039aa44432b2d36b5af00ff \
+    --hash=sha256:1afdf8c1b153c34f21fe1ec55638752bc319e44cc323b56c3ff330e8e2b4b80c \
+    --hash=sha256:3eaf6cff348f9237ab6a8052aaae028390283ef9f5832edd3d69ef474b5de73a \
+    --hash=sha256:46f7e1cbc9280c2ec6affb8d7ff463912c8f19b4718ae94add0f392340180125 \
+    --hash=sha256:5ac9595e3025dbcd6a048ea8e96719c0aee409afb16be48ac40e15e8fdabb438 \
+    --hash=sha256:91dfc1f50fa16753817eeb6b7fbd5de1290e3ebfe1bbfce677fe914de8365122 \
+    --hash=sha256:b622a421f9a0b8d892dc38209e7ef590d2b4a9661885c7641486c71432df6a50 \
+    --hash=sha256:cdcabc26fbffa9b2266b52f451e87afff385171a9a164d6c6d7e3ab6390dcd5c \
+    --hash=sha256:fd73c9020389c325d2045992134a8d89f8f554b46084c8ff36fe05a54bc9996e
+    # via
+    #   pyobjc-framework-cocoa
+    #   pyobjc-framework-coreml
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-vision
+pyobjc-framework-cocoa==12.2.2 ; python_full_version < '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:0e8ace0d44a00d281281a723d17fcd05eea7544a38a6a512e1fd018ddb7aece2 \
+    --hash=sha256:5a751c8033a3b51f7996f0327e0675eb44dcfdfe7920fae01e3d78b662723fff \
+    --hash=sha256:600b1723184ca094931330e79355274949965460e23de38628d601b5a967baf9 \
+    --hash=sha256:851dca4c16e70b405e5cd5a8c166cf7c445ae54a4cdd95ce9a523803172f32d1 \
+    --hash=sha256:875f2aad73963faa81a6b36ae674fd494a4658d6d999e1075e0e2aca3d2391df \
+    --hash=sha256:889d7bbd4ba2d4941078bfbbfb882138e51dbead27df006abfe0f2e0d49b5b2e \
+    --hash=sha256:8fe5b2e79c9530f667b4e58a87a3a15ea62f86a5d19eec405517ecbd4f454868 \
+    --hash=sha256:c96c0ef69a71afbbb0e6a7d594b455c5fe47d62e0db376ee7a2b4b828c16ace9 \
+    --hash=sha256:de69c5933750f3a4599ed962eccd92b6a71914c7e4318dacc7895738a8ae60d7 \
+    --hash=sha256:e106f395531e67694376b0f1184612cbeea3ec8b9bf56b55ef41d026171d2a2d
+    # via
+    #   pyobjc-framework-coreml
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-vision
+pyobjc-framework-cocoa==13.1 ; python_full_version >= '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:1316e2863994355be6d57cf63a7f370484adcfb068610e69d1c3d2640d6c5e66 \
+    --hash=sha256:18d3e550dcffd708169edc127d781e62957d5f02f6d3dde7759e9fd4ad5c7812 \
+    --hash=sha256:2f373dedbfffc236ed2f6278b45ea5f053940e621a486b2e9f4d23a06b06ba22 \
+    --hash=sha256:4af70d588f5b49bec29ee4b5252d14e401289d5d9928821c6fc387a108830f9a \
+    --hash=sha256:4c30986901fa658a1160343993520a010dfbc44e35ab53ebb7852379d8c14ff1 \
+    --hash=sha256:62094842ff8c139d9468b7278c8e49659beffd8b24f7743c542913b5222d45d0 \
+    --hash=sha256:72f64c1990c424ccaa5ebc3014860220003b28269c41e35b0ad9f104e84baa43 \
+    --hash=sha256:97c0be3d7142597a7d895fe5e79721e9d2500a472136c017f0cbf27b18d3dda1 \
+    --hash=sha256:a1c1de3cdb469d66a7514a4c038f41eb8410f8ae1bbaf5fc56a297cd1607bf7a
+    # via
+    #   pyobjc-framework-coreml
+    #   pyobjc-framework-quartz
+    #   pyobjc-framework-vision
+pyobjc-framework-coreml==12.2.2 ; python_full_version < '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:20dba373eac775cb487d28a92d02e78903d464367d67dd69aa17543515234183 \
+    --hash=sha256:3e6abe134634adbcc0c1e843826e42df86e63beb3bc7e8e4a914e93179ae1e75 \
+    --hash=sha256:47b635a2ccc1c2b365b3e0d5a7ff1c5b03c351a9f350418a2d458dad00114429 \
+    --hash=sha256:5971bdf03ed6002ab6e913ac8003077172d8423cc13206246f343518d1515e10 \
+    --hash=sha256:70ae22934f2432677bbbcee04a21db2b0301056cd8390e61101fb59e1d374174 \
+    --hash=sha256:7b263a80158d4380b208ffb8cbf3b276ed4daf3753723dbbd7e561a25ee2048b \
+    --hash=sha256:94c129d9c1955eafc6783683ccaa08590f4cd7ef229515c8a28324032351871b \
+    --hash=sha256:b3711abe3380c3343d57dfa490578ef3c87ca0cdc8a403d81bc35e750ef48d49 \
+    --hash=sha256:be7700e4acd57fea051454a5456fa78aa9fea21da952ba561a704f8e0d7daff2 \
+    --hash=sha256:ce8b402e0d82084b179d9434904a61325064c2cc3149c0949cf0adbf03ea8e97
+    # via pyobjc-framework-vision
+pyobjc-framework-coreml==13.1 ; python_full_version >= '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:084939dbf2f38c73bad1b1e1dfd1decf2b5b516f4cf22efca289a61750e40f07 \
+    --hash=sha256:12bab792715ff41fdedb45133322a7e2003d27fb1f016dd007813cae2ae59a26 \
+    --hash=sha256:222bcecbcb56cbc65098d28a26309b2955fb8c42f2784fbd7c73cb3ea9e162ed \
+    --hash=sha256:3da65a8f1f25511e206254c97d530ee7e2a759e9169300027c21645d31636fbd \
+    --hash=sha256:5ca1481498af75ebf287ca46fbed265105b48056a8dcafb6bcf5b8bc22139af4 \
+    --hash=sha256:746af48c6e964d6773678e07015c149b5c5e4ad4fa3a3187223505260f40a113 \
+    --hash=sha256:75fa60e465650c049f1135f7802998d67bb44661df347c6a66669d09dba23961 \
+    --hash=sha256:7e2ed526e5612f040a6efe262620fc29d28300469d9ba2e58a9570516f9f96b3 \
+    --hash=sha256:b6112f771495eafc7dbbe1fd17fe5e89aa315be09c2eece22ea4a68e1bc244de
+    # via pyobjc-framework-vision
+pyobjc-framework-quartz==12.2.2 ; python_full_version < '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:0ec9751904ef975bf0789d760dc4fadcb400edc4ffe4a736eb54971968babe5c \
+    --hash=sha256:1f7f3d9010e38f03ea1fa266664c10ea349cd7492bd603b403584f49d713dbed \
+    --hash=sha256:4b01e325b0cdc121e78730dde9756e971b23069bf141cd62efbcaac76d7b6dbb \
+    --hash=sha256:63f6f0f3233dcf650aac1374781e78961b0b17b33e3351953bacf8bd0c430593 \
+    --hash=sha256:7f668979d0c7320bf8f7ed6e030da578f93ab0f5dd619b295ec735cd8d5faa34 \
+    --hash=sha256:810f97b210cfd93704d240860286dfd6df09f9f1c52525fc5c2166723aea3f9e \
+    --hash=sha256:8f58c589b5a76ba98f186b1f3b19fb1c8b730e82351f81fb62e6194f64a71622 \
+    --hash=sha256:cee63b891c2b6b7ccf98f233175411529f3e80286f58438793b3634af79858f1 \
+    --hash=sha256:d89a5f47c079b5c340d2b1cbb83eb6c4c92d4bb17cd4daf7d8c02c91a49f5399 \
+    --hash=sha256:ebf8167ca2096cf3a05199decfa517be0df4c56048f49cf132bd6b1a6ab9c086
+    # via
+    #   ccode
+    #   pyobjc-framework-vision
+pyobjc-framework-quartz==13.1 ; python_full_version >= '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:00c8a1d2b3927b6cdff43af3cbbe1e19cb78c8eefd277f66ec9b35cfd575537a \
+    --hash=sha256:08ac31f4193e8f433cadc53d4e3681cc39021c5846de75424a317e51d20885b1 \
+    --hash=sha256:3c7fc8e00b447f301eb9cd8162e51baaf49c3aa47e70420fed4630eee5812d1f \
+    --hash=sha256:41aefcddb9db7c8247c6a71c77d01906b21ca2245fdf1638361b03b3e1df6b1f \
+    --hash=sha256:48d197fa1ae5c277c0339a922f35155bf64cffe834892dbdecf724e21e613125 \
+    --hash=sha256:65dd5606ca56b5b3fec2b5dff88df24fc4cd937da22eb0b3b18df9868e39459e \
+    --hash=sha256:9f863103b14b05e59ea6de90b598c71f2c61edf7e8c6cd9160ca109789f6a2bd \
+    --hash=sha256:a0cedaea6c500fa991c99153a8e6ff6ac9e5ca74269dbda980c81a6216c6461f \
+    --hash=sha256:c7806ed9f79778b2668c79ce8dc1bc540bfc1de0f77a143eea289dcc078ffb77
+    # via
+    #   ccode
+    #   pyobjc-framework-vision
+pyobjc-framework-vision==12.2.2 ; python_full_version < '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:1fcb99d44ef4df33a7582467e0cd059515f1137ccecb3648ac8a59272851506a \
+    --hash=sha256:306e536e12d3565e53649818e3324e801fbb1696ea75ba751852dffbacba8b14 \
+    --hash=sha256:5330038fb3ac4f4678279026914dcf36c24ec1188ce7f2128ecaffb1d0909434 \
+    --hash=sha256:60b61390c250640b0dbc1b88861bb80edf6dfa699e90b91a5b4bfd37d4a71b99 \
+    --hash=sha256:66eab9ecdc741f4ee72cc287c5ffccfe6f81fcdd8544bec98e5cc6c50b901865 \
+    --hash=sha256:6dd4c8a804a89585ae170f0b5eb5265538d75fc76092e9f33a67386304d19aed \
+    --hash=sha256:a6bf78e8dca145c6a78fd8d5f925b6da54649a60a1464b81ff405bca4a08406b \
+    --hash=sha256:a6df26a9dd18dcf86d094a0fd33eee536701d06d20b996040ee47425e3f86b2b \
+    --hash=sha256:bd02315e62b16397f5fbcd0dcc23744bdf86c9ce5ff94970a2befbf14a8c2ea7 \
+    --hash=sha256:c323455ddabc5fab868c00797fedd5e338688054c776cd6a7801d36f045e9d26
+    # via ccode
+pyobjc-framework-vision==13.1 ; python_full_version >= '3.11' and sys_platform == 'darwin' \
+    --hash=sha256:010fcff659e2eefa2dea1711cb0b74f93cb680939d981ff6f4393de943fe3a9b \
+    --hash=sha256:547bc4a10f00f4b739bfc2e3ccc2453f6b941eec93274232798ae1961935eea6 \
+    --hash=sha256:8519420d7040f4d90cae77fef385d8498434614a1bf4908544d6d5e7a7bcd0c3 \
+    --hash=sha256:8ad35e8cb84b66c31830d1ae3073ee5dad54795031420ae81d483d899e6a414b \
+    --hash=sha256:ac29a490dedf362f44eeaea1ca777c23c698b7b22bd3f0fd6d4535bbe0e858e7 \
+    --hash=sha256:b849a406f24c1b2627eaa11af13749b7c9807c442331aa16a6beea9c8645ab85 \
+    --hash=sha256:d35b585a1e77513faac0dae1185cd040c23c94bf9949a67808fb7097e081378d \
+    --hash=sha256:e3a6697324f004f57c32c6449e360e1d15daa98dbca45f85f2e07f9c17fef593 \
+    --hash=sha256:f122e8fe9ae25b1b727c2deb0e89165d4736644936a9b35e2be106484c5fd8b4
+    # via ccode
 python-docx==1.2.0 \
     --hash=sha256:3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7 \
     --hash=sha256:7bc9d7b7d8a69c9c02ca09216118c86552704edc23bac179283f2e38f86220ce

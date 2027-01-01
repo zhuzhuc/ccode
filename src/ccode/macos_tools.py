@@ -502,6 +502,67 @@ def format_system_overview(info: dict[str, Any]) -> str:
 
 # ---- Desktop Windows & Running Apps ----
 
+def _mac_window_snapshot() -> list[dict[str, Any]]:
+    """Read fresh CG bounds and foreground owner; never reuse an authorization snapshot."""
+    import objc
+    from AppKit import NSWorkspace, NSRunningApplication
+    from Quartz import (CGWindowListCopyWindowInfo, kCGWindowListOptionAll,
+                        kCGWindowListExcludeDesktopElements)
+
+    with objc.autorelease_pool():
+        workspace = NSWorkspace.sharedWorkspace()
+        front = workspace.frontmostApplication()
+        front_pid = front.processIdentifier() if front else -1
+        windows = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, 0)
+        if not windows:
+            raise RuntimeError("CoreGraphics snapshot unavailable")
+        by_pid = {}
+        for item in windows:
+            if item.get("kCGWindowLayer") != 0 or item.get("kCGWindowAlpha", 0) <= 0:
+                continue
+            bounds = item.get("kCGWindowBounds", {})
+            width, height = bounds.get("Width", 0), bounds.get("Height", 0)
+            if width < 120 or height < 60:
+                continue
+            pid = int(item["kCGWindowOwnerPID"])
+            by_pid.setdefault(pid, []).append(dict(
+                hwnd=int(item["kCGWindowNumber"]), ax_title=str(item.get("kCGWindowName") or ""),
+                x=float(bounds["X"]), y=float(bounds["Y"]), width=float(width), height=float(height),
+                other_space=not bool(item.get("kCGWindowIsOnscreen"))))
+        result = []
+        # NSWorkspace.runningApplications may lag when the backend has no AppKit
+        # run loop. Resolve new CG owners directly and confirm focus independently.
+        pids = set(by_pid) | {int(app.processIdentifier()) for app in workspace.runningApplications()}
+        first_visible = None
+        for owner, owned in by_pid.items():
+            if any(not row["other_space"] for row in owned):
+                first_visible = owner
+                break
+        if first_visible != front_pid:
+            raise RuntimeError("Foreground owner needs a fresh workspace query")
+        for app_pid in pids:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(app_pid)
+            if not app or app.isTerminated() or app.activationPolicy() != 0:
+                continue
+            pid = int(app.processIdentifier())
+            name = str(app.localizedName() or app.bundleIdentifier() or "App")
+            rows = by_pid.get(pid, [])
+            visible = [r for r in rows if not r["other_space"]]
+            selected = sorted(visible or rows, key=lambda r: r["width"] * r["height"], reverse=True)
+            if not selected:
+                selected = [dict(hwnd=pid*1000, ax_title="", x=0, y=0, width=0, height=0, other_space=False)]
+            for index, row in enumerate(selected[:8]):
+                result.append(dict(**row, pid=pid, process=name, title=row["ax_title"] or name,
+                                   window_id=row["hwnd"] if rows else None,
+                                   legacy_hwnd=pid*1000 + (index+1 if rows else 0),
+                                   active=pid == front_pid and index == 0 and not row["other_space"],
+                                   minimized=bool(app.isHidden()), maximized=False))
+        if not result:
+            raise RuntimeError("NSWorkspace unavailable")
+        return result
+
+
 def list_windows(query: str = "", *, force_refresh: bool = False) -> list[dict[str, Any]]:
     """Enumerate visible macOS desktop windows quickly via CoreGraphics + NSWorkspace (no slow System Events loop)."""
     global _WINDOWS_CACHE
@@ -515,8 +576,26 @@ def list_windows(query: str = "", *, force_refresh: bool = False) -> list[dict[s
             if cached and (now - cached[0]) < 1.2:
                 wins = [dict(w) for w in cached[1]]
     if wins is None:
-        # Pure CoreGraphics + NSWorkspace: ~120ms vs 2,100ms+ with System Events AppleScript IPC.
-        jxa = r"""
+        try:
+            wins = _mac_window_snapshot()
+        except Exception:
+            wins = _mac_windows_jxa()
+        wins.sort(key=lambda w: (not w.get("active", False), str(w.get("process", "")).lower()))
+        with _WINDOWS_LOCK:
+            _WINDOWS_CACHE = (time.monotonic(), [dict(w) for w in wins])
+    if q:
+        wins = [
+            w for w in wins
+            if q in str(w.get("title", "")).lower()
+            or q in str(w.get("process", "")).lower()
+            or q in str(w.get("pid", ""))
+        ]
+    return wins[:40]
+
+
+def _mac_windows_jxa() -> list[dict[str, Any]]:
+    # Preserve the JXA fallback in older packaged runtimes.
+    jxa = r"""
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 var ws = $.NSWorkspace.sharedWorkspace;
@@ -593,21 +672,21 @@ for (var k = 0; k < regularApps.length; k++) {
     for (var idx = 0; idx < lim; idx++) {
       var cw = rows[idx];
       out.push({
-        hwnd: cw.id,
-        window_id: cw.id,
-        legacy_hwnd: a.pid * 1000 + idx + 1,
-        ax_title: cw.name,
-        pid: a.pid,
-        process: a.name,
-        title: cw.name || a.name,
-        x: cw.x,
-        y: cw.y,
-        width: cw.w,
-        height: cw.h,
-        active: a.active && idx === 0 && !fromOtherSpace,
-        minimized: a.hidden,
-        maximized: false,
-        other_space: fromOtherSpace
+    hwnd: cw.id,
+    window_id: cw.id,
+    legacy_hwnd: a.pid * 1000 + idx + 1,
+    ax_title: cw.name,
+    pid: a.pid,
+    process: a.name,
+    title: cw.name || a.name,
+    x: cw.x,
+    y: cw.y,
+    width: cw.w,
+    height: cw.h,
+    active: a.active && idx === 0 && !fromOtherSpace,
+    minimized: a.hidden,
+    maximized: false,
+    other_space: fromOtherSpace
       });
     }
   } else {
@@ -632,26 +711,16 @@ for (var k = 0; k < regularApps.length; k++) {
 }
 JSON.stringify(out);
 """
-        rc, out, _ = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], timeout=4.0)
-        wins = []
-        if rc == 0 and out.strip():
-            try:
-                parsed = json.loads(out.strip())
-                if isinstance(parsed, list):
-                    wins = parsed
-            except json.JSONDecodeError:
-                wins = []
-        wins.sort(key=lambda w: (not w.get("active", False), str(w.get("process", "")).lower()))
-        with _WINDOWS_LOCK:
-            _WINDOWS_CACHE = (time.monotonic(), [dict(w) for w in wins])
-    if q:
-        wins = [
-            w for w in wins
-            if q in str(w.get("title", "")).lower()
-            or q in str(w.get("process", "")).lower()
-            or q in str(w.get("pid", ""))
-        ]
-    return wins[:40]
+    rc, out, _ = _run_cmd(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], timeout=4.0)
+    wins = []
+    if rc == 0 and out.strip():
+        try:
+            parsed = json.loads(out.strip())
+            if isinstance(parsed, list):
+                wins = parsed
+        except json.JSONDecodeError:
+            wins = []
+    return wins
 
 
 def _find_desktop_window(windows: list[dict[str, Any]], hwnd: int) -> dict[str, Any] | None:

@@ -115,3 +115,92 @@ test('stable sequence cursors keep repeated branch text separate across pages', 
   assert.deepEqual(Array.from(core.siblingsAt(threads,b,0,'继续',203).map(t=>t.id)),['parent','late']);
   assert.equal(core.forkPlan([{type:'user',text:'继续',seq:203}],0).userSeq,203);
 });
+
+test('decorate maps virtualized data-vl-index and live trailing user messages to real turn indices', () => {
+  const history = [];
+  for (let i = 0; i < 200; i++) {
+    history.push({ type: 'user', text: 'turn ' + i, seq: i * 2 + 1 });
+    history.push({ type: 'agent', text: 'reply ' + i, seq: i * 2 + 2 });
+  }
+  history.push({ type: 'user', text: 'live turn 200', seq: 401 });
+
+  const makeEl = (text, vlIndex) => {
+    const classes = new Set(['msg', 'u']);
+    const children = [];
+    const el = {
+      dataset: vlIndex !== undefined ? { rawText: text, vlIndex: String(vlIndex) } : { rawText: text },
+      classList: {
+        add: (...cs) => cs.forEach(c => classes.add(c)),
+        remove: (...cs) => cs.forEach(c => classes.delete(c)),
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+      },
+      children,
+      appendChild: (c) => { children.push(c); return c; },
+      querySelector: (sel) => {
+        if (sel === ':scope > .msg-u-actions') return children.find(c => c.className === 'msg-u-actions') || null;
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    return el;
+  };
+
+  const makeGeneric = (tag) => {
+    const children = [];
+    return {
+      tagName: tag, className: '', innerHTML: '', title: '', type: '',
+      dataset: {},
+      setAttribute() {}, addEventListener() {},
+      appendChild(c) { children.push(c); return c; },
+      prepend(c) { children.unshift(c); return c; },
+      querySelector(sel) {
+        if (sel === '.branch-nav') return children.find(c => c.className === 'branch-nav') || null;
+        return null;
+      },
+      querySelectorAll() { return []; },
+      remove() {},
+      children,
+    };
+  };
+
+  const vlEl198 = makeEl('turn 198', 396);
+  const vlEl199 = makeEl('turn 199', 398);
+  const liveEl200 = makeEl('live turn 200');
+  const vlHost = { contains: (el) => el === vlEl198 || el === vlEl199 };
+  const box = {
+    querySelector: (sel) => (sel === '[data-virtual-list-host="1"]' ? vlHost : null),
+    querySelectorAll: (sel) => {
+      if (sel === '.msg.u') return [vlEl198, vlEl199, liveEl200];
+      if (sel === ':scope > .msg.u') return [liveEl200];
+      return [];
+    },
+  };
+
+  const parent = { id: 't-parent', branch: null };
+  const branch198 = { id: 't-b198', branch: { root: 't-parent', parent: 't-parent', turn: 198, source_seq: 397, origText: 'turn 198', editedText: 'edited 198', created: 100 } };
+  const branch200 = { id: 't-b200', branch: { root: 't-parent', parent: 't-parent', turn: 200, source_seq: 401, origText: 'live turn 200', editedText: 'edited 200', created: 200 } };
+
+  const context = vm.createContext({
+    lang: 'zh',
+    chatHistory: history,
+    currentThreadKey: 't-parent',
+    readThreads: () => [parent, branch198, branch200],
+    loadThread() {},
+    document: {
+      readyState: 'loading',
+      addEventListener() {},
+      getElementById: (id) => (id === 'chatMessages' ? box : null),
+      createElement: makeGeneric,
+      querySelectorAll: () => [vlEl198, vlEl199, liveEl200],
+    },
+    setTimeout,
+  });
+  context.window = context;
+  vm.runInContext(readFileSync(new URL('../src/ccode/static/longform.js', import.meta.url), 'utf8'), context);
+  context.CcodeLongform.decorate([parent, branch198, branch200]);
+
+  assert.equal(vlEl198.classList.contains('has-branches'), true, 'virtualized turn 198 matches branch at turn 198');
+  assert.equal(vlEl199.classList.contains('has-branches'), false, 'virtualized turn 199 has no branch');
+  assert.equal(liveEl200.classList.contains('has-branches'), true, 'live trailing turn 200 matches branch at turn 200');
+});

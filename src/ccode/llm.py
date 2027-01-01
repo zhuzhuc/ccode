@@ -715,6 +715,10 @@ class OllamaProvider(LLMProvider):
             "keep_alive": "15m",
             "options": {"temperature": 0.1 if tools else 0.7, "num_predict": budget},
         }
+        if not tools and getattr(self, "desktop_json", False):
+            # Dedicated planner client only. Keep normal chat/tool calls unchanged.
+            payload["format"] = self.desktop_json
+            payload["options"]["temperature"] = 0
         if tools:
             payload["tools"] = tools
         think_flag = self._ollama_think_param()

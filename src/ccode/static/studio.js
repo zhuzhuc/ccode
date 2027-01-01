@@ -245,10 +245,14 @@
   const title = el('h1', '任务工作台'); title.id = 'studioTitle';
   brand.className = 'studio-brand';
   brand.append(window.CCodeUI.symbol('tasks'), title);
+  const closeWrap = el('div', undefined, 'studio-hdr-right');
+  const escHint = el('kbd', 'Esc', 'studio-esc-hint');
+  escHint.setAttribute('aria-hidden', 'true');
   const closeButton = button('', () => dialog.close(), 'studio-close');
   closeButton.setAttribute('aria-label', '关闭任务工作台');
   closeButton.innerHTML = window.CCodeUI.icon('close');
-  header.append(brand, closeButton);
+  closeWrap.append(escHint, closeButton);
+  header.append(brand, closeWrap);
   const nav = el('nav', undefined, 'studio-nav'); nav.setAttribute('aria-label', '工作台视图');
   const notice = el('p', '', 'studio-notice'); notice.setAttribute('role', 'status');
   const content = el('div', undefined, 'studio-content');

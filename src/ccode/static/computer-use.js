@@ -159,6 +159,25 @@
     }
   }
 
+  function displayCursor() {
+    const marker = hudState.pendingApprovals?.find(card => card.visual_target)?.visual_target;
+    if (marker && hudState.previewUrl?.endsWith('/' + marker.shot_id)) {
+      return {rel_x: marker.x / 1000, rel_y: marker.y / 1000, action: 'planned'};
+    }
+    return hudState.cursor;
+  }
+
+  function positionCursor(img, cursor, cur, iw = hudState.previewW, ih = hudState.previewH) {
+    // Match object-fit: contain, including horizontal and vertical letterboxing.
+    const w = img?.clientWidth, h = img?.clientHeight;
+    iw ||= img?.naturalWidth;
+    ih ||= img?.naturalHeight;
+    const scale = w && h && iw && ih ? Math.min(w / iw, h / ih) : 0;
+    const percent = (x, fraction) => (50 + (Math.max(0, Math.min(1, x)) - 0.5) * fraction * 100).toFixed(1) + '%';
+    cursor.style.left = percent(cur.rel_x, scale ? iw * scale / w : 1);
+    cursor.style.top = percent(cur.rel_y, scale ? ih * scale / h : 1);
+  }
+
   function syncNativeHud() {
     if (typeof window === 'undefined' || typeof window.ccodeNative?.updateComputerHud !== 'function') return;
     const stKey = hudState.emergencyStopped ? 'emergency_stopped' : (hudState.state || 'idle');
@@ -177,15 +196,7 @@
         previewTs: hudState.previewTs || 0,
         previewWidth: hudState.previewW || 0,
         previewHeight: hudState.previewH || 0,
-        cursor: hudState.cursor ? {
-          x: hudState.cursor.x,
-          y: hudState.cursor.y,
-          rel_x: hudState.cursor.rel_x,
-          rel_y: hudState.cursor.rel_y,
-          action: hudState.cursor.action,
-          label: hudState.cursor.label,
-          seq: hudState.cursor.seq,
-        } : null,
+        cursor: displayCursor(),
         conversationId: activeCid(),
         emergencyStopped: !!hudState.emergencyStopped,
       });
@@ -282,7 +293,12 @@
           ? hudState.previewUrl
           : `${hudState.previewUrl}?t=${Math.floor(hudState.previewTs || Date.now())}`;
         if (nextSrc !== lastHudImgSrc) {
+          imgEl.onload = () => {
+            const cur = displayCursor();
+            if (cur && cursorEl && !imgEl.hidden) positionCursor(imgEl, cursorEl, cur);
+          };
           imgEl.onerror = () => {
+            if (cursorEl) cursorEl.hidden = true;
             imgEl.hidden = true;
             emptyEl.hidden = false;
           };
@@ -297,24 +313,18 @@
       }
     }
     if (cursorEl) {
-      const marker = hudState.pendingApprovals?.find(card => card.visual_target)?.visual_target;
-      const planned = marker && hudState.previewUrl?.endsWith('/' + marker.shot_id);
-      const cur = planned ? {rel_x: marker.x / 1000, rel_y: marker.y / 1000} : hudState.cursor;
-      cursorEl.classList?.toggle?.('is-planned', Boolean(planned));
-      cursorEl.title = planned ? '计划落点，尚未点击' : '当前操作位置';
-      if (cur && typeof cur.rel_x === 'number' && typeof cur.rel_y === 'number') {
-        const leftPct = Math.max(2, Math.min(98, cur.rel_x * 100));
-        const topPct = Math.max(2, Math.min(98, cur.rel_y * 100));
+      const cur = displayCursor();
+      const planned = cur?.action === 'planned';
+      cursorEl.classList?.toggle?.('is-planned', planned);
+      cursorEl.title = planned ? (zh ? '计划落点，尚未点击' : 'Planned target') : (zh ? '当前操作位置' : 'Current position');
+      if (cur && !imgEl?.hidden && Number.isFinite(cur.rel_x) && Number.isFinite(cur.rel_y)) {
         cursorEl.hidden = false;
-        if (cursorEl.style) {
-          cursorEl.style.left = `${leftPct.toFixed(1)}%`;
-          cursorEl.style.top = `${topPct.toFixed(1)}%`;
-        }
+        positionCursor(imgEl, cursorEl, cur);
         const seq = Number(cur.seq || 0);
         if (rippleEl && seq > 0 && seq !== hudState.lastRippleSeq) {
           hudState.lastRippleSeq = seq;
           rippleEl.classList?.remove?.('is-pop');
-          if (['click', 'visual_click', 'click_point'].includes(cur.action)) {
+          if (['click', 'visual_click', 'click_point', 'double_click', 'right_click'].includes(cur.action)) {
             void rippleEl.offsetWidth;
             rippleEl.classList?.add?.('is-pop');
           }
@@ -400,6 +410,13 @@
     const handle = document.getElementById('cuHudStage') || hud;
     if (!hud || !handle) return;
     window.addEventListener?.('resize', () => clampHud(hud));
+    const image = document.getElementById('cuHudImg');
+    if (image && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        const cur = displayCursor(), cursor = document.getElementById('cuHudCursor');
+        if (cur && cursor && !image.hidden) positionCursor(image, cursor, cur);
+      }).observe(image);
+    }
     if (window.ResizeObserver) {
       const observer = new window.ResizeObserver(() => clampHud(hud));
       const sidebar = document.getElementById('sidebar');
@@ -645,14 +662,9 @@
         const ocrWarnHtml = prev.ocr_redaction_warning
           ? `<div class="cu-preview-warn">${escapeHtml(zh ? 'OCR 脱敏不可用，当前仅按控件遮挡，请核对画面' : 'OCR redaction unavailable (controls-only masking). Check preview.')}</div>`
           : '';
-        let curHtml = '';
-        if (cur && typeof cur.rel_x === 'number' && typeof cur.rel_y === 'number') {
-          const lx = Math.max(2, Math.min(98, cur.rel_x * 100)).toFixed(1);
-          const ty = Math.max(2, Math.min(98, cur.rel_y * 100)).toFixed(1);
-          curHtml = `<div class="cu-hud-cursor" style="left:${lx}%;top:${ty}%" aria-hidden="true">` +
-            `<svg class="cu-hud-cursor-svg" width="16" height="20" viewBox="0 0 18 22" fill="none">` +
-            `<path d="M2 1.8L15.6 11.4L9.7 12.6L12.5 19.2L9.7 20.4L6.9 13.7L2.6 17.5V1.8Z" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/></svg></div>`;
-        }
+        const pointer = document.getElementById('cuHudCursor')?.querySelector?.('svg');
+        const curHtml = pointer && Number.isFinite(cur?.rel_x) && Number.isFinite(cur?.rel_y)
+          ? '<div class="cu-hud-cursor" hidden aria-hidden="true">' + pointer.outerHTML + '</div>' : '';
         previewWrap.innerHTML =
           `<div class="cu-preview-stage">` +
           `<img class="cu-preview-img" src="${escapeHtml(prev.url)}?t=${Math.floor(prev.created_at || Date.now())}" alt="授权窗口预览">` +
@@ -661,6 +673,16 @@
           `<div class="cu-preview-badge-row">${sharedBadge}</div>` +
           ocrWarnHtml +
           `<div class="cu-preview-meta"><span>${escapeHtml(prev.app || '')} · ${prev.width}×${prev.height}</span><span>${escapeHtml(maskNote)}</span></div>`;
+        const image = previewWrap.querySelector?.('.cu-preview-img');
+        const cursor = previewWrap.querySelector?.('.cu-hud-cursor');
+        if (image && cursor) {
+          const place = () => {
+            positionCursor(image, cursor, cur, prev.width, prev.height);
+            cursor.hidden = false;
+          };
+          image.onload = place;
+          if (image.complete && image.naturalWidth) place();
+        }
       } else {
         previewWrap.innerHTML = `<div class="cu-preview-empty">${escapeHtml(zh ? '授权指定窗口后，此处显示隐私脱敏预览' : 'Authorize a window to inspect a privacy-redacted preview')}</div>`;
       }

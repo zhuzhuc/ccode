@@ -60,9 +60,10 @@ def test_native_two_windows(tmp_path):
     codes = [str(100000 + secrets.randbelow(900000)) for _ in labels]
     live = os.getenv("CCODE_VISION_MODEL")
     sides = [secrets.randbits(1) if live else 1 for _ in labels]
+    native_ollama = live and os.getenv("CCODE_VISION_PROVIDER") == "ollama"
     req = ChatRequest(conversation_id="canvas", sandbox_mode="computer_use", stream=True,
-        provider="custom", model=live or "fixture", api_key="local-test-only",
-        ollama_url="http://127.0.0.1:18786/v1", computer_images=True,
+        provider="ollama" if native_ollama else "custom", model=live or "fixture", api_key="local-test-only",
+        ollama_url="http://127.0.0.1:18786" if native_ollama else "http://127.0.0.1:18786/v1", computer_images=True,
         message="@computer Click the blue tile in Atlas, then after seeing its receipt switch to Beacon "
                 "and click the blue tile in Beacon. Once Beacon displays a receipt, answer only its six digits.")
     observed = []
@@ -76,7 +77,14 @@ def test_native_two_windows(tmp_path):
         assert image and image.is_file()
         observed.append(state["current_app"])
         if live:
-            decision = await model(state, image)
+            start = time.monotonic()
+            try:
+                decision = await model(state, image)
+            except Exception as exc:
+                print("live error", type(exc).__name__, flush=True)
+                raise
+            print("live", live, "screenshot_bytes", image.stat().st_size,
+                  "inference_seconds", round(time.monotonic() - start, 2), flush=True)
         else:
             decision = DECISION.validate_python(next(decisions))
         print("decision", decision.action, flush=True)
@@ -84,6 +92,8 @@ def test_native_two_windows(tmp_path):
 
     def report(phase, _):
         print(phase, flush=True)
+        if live and phase == "authorize":
+            raise AssertionError("Live planner requested an unresolved window; no manual selection allowed")
         if phase == "approval":
             card, = ctrl.approvals.pending_for("canvas")
             assert card["action"] in {"observe", "switch_window", "visual_click"}
@@ -118,6 +128,8 @@ def test_native_two_windows(tmp_path):
         reply = asyncio.run(run.run(intent(req)))
         assert run.status == "completed" and reply == codes[1], reply
         assert len(observed) == 4
+        if live:
+            print("Matched random Beacon receipt, observations:", len(observed), flush=True)
         assert all((tmp_path / title / "clicks").read_text().splitlines() == ["blue"] for title in labels)
         ctrl.takeover("canvas")
         assert "接管" in asyncio.run(DesktopRun(ctrl, req, report).run("preview"))

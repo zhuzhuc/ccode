@@ -316,3 +316,50 @@ test('v2.5 page toolbars, plugin editor preflight, stats drawer, and export/impo
   assert.ok(patchCall, 'toggleSkill must PATCH /api/skills/{id}');
   assert.deepEqual(JSON.parse(patchCall.options.body), { enabled: false });
 });
+
+test('Official GitHub MCP OAuth Connector renders PKCE, Device Code Flow, and authenticated status safely', () => {
+  const { ws } = createWorkspaceHarness();
+  const { githubConnectorSection, state } = ws._v25;
+
+  // Signed-out state with Device Code Flow pending
+  state.githubMcp = {
+    repo_url: 'https://github.com/github/github-mcp-server',
+    authenticated: false,
+    auth_method: 'none',
+    mode: 'remote',
+    endpoint: 'https://api.githubcopilot.com/mcp',
+    toolsets: ['context', 'repos', 'issues', 'pull_requests', 'actions'],
+    readonly: false,
+    gh_cli_available: true,
+    mcp_connected: false,
+    mcp_tool_count: 0,
+    session: {
+      flow: 'device',
+      status: 'pending',
+      user_code: 'WDJB-MJHT',
+      verification_uri: 'https://github.com/login/device',
+    },
+  };
+  const pendingHtml = githubConnectorSection();
+  assert.match(pendingHtml, /GitHub Official MCP/);
+  assert.match(pendingHtml, /api\.githubcopilot\.com\/mcp/);
+  assert.match(pendingHtml, /WDJB-MJHT/);
+  assert.match(pendingHtml, /data-w-action="ghLoginPkce"/);
+  assert.match(pendingHtml, /data-w-action="ghLoginDevice"/);
+  assert.match(pendingHtml, /data-w-action="ghLoginCli"/);
+
+  // Authenticated state escapes login and shows connected tools + sign-out
+  state.githubMcp = {
+    ...state.githubMcp,
+    authenticated: true,
+    auth_method: 'oauth_pkce',
+    user: { login: 'octo<script>' },
+    mcp_connected: true,
+    mcp_tool_count: 24,
+    session: { status: 'completed' },
+  };
+  const authedHtml = githubConnectorSection();
+  assert.match(authedHtml, /@octo&lt;script&gt;/);
+  assert.match(authedHtml, /24 个工具/);
+  assert.match(authedHtml, /data-w-action="ghLogout"/);
+});

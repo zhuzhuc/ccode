@@ -50,7 +50,7 @@ VALID_PERMISSIONS: tuple[str, ...] = (
     "mutating",
 )
 _VALID_PERMISSION_SET = frozenset(VALID_PERMISSIONS)
-_SECRET_ENV_RE = re.compile(r"(?:KEY|TOKEN|SECRET|PASS)", re.I)
+_SECRET_ENV_RE = re.compile(r"(?:KEY|TOKEN|SECRET|PASS|AUTH|COOKIE)", re.I)
 REDACTED_ENV_VALUE = "***REDACTED***"
 MAX_VERSION_HISTORY = 10
 DEFAULT_CIRCUIT_THRESHOLD = 5
@@ -136,6 +136,18 @@ def sanitize_history_entry(entry: dict[str, Any]) -> dict[str, Any]:
         saved_at_num = float(saved_at) if saved_at is not None else time.time()
     except (TypeError, ValueError):
         saved_at_num = time.time()
+    raw_headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+    safe_headers = {
+        str(k): str(v)
+        for k, v in raw_headers.items()
+        if str(k) and not is_secret_env_key(str(k))
+    }
+    raw_auth = entry.get("auth") if isinstance(entry.get("auth"), dict) else {}
+    safe_auth = {
+        str(k): v
+        for k, v in raw_auth.items()
+        if str(k) and not is_secret_env_key(str(k))
+    }
     return {
         "version": str(entry.get("version") or "1.0.0").strip() or "1.0.0",
         "command": str(entry.get("command") or ""),
@@ -143,6 +155,8 @@ def sanitize_history_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "env_keys": env_keys,
         "env": safe_env,
         "url": str(entry.get("url") or ""),
+        "headers": safe_headers,
+        "auth": safe_auth,
         "permissions": normalize_permissions(entry.get("permissions")),
         "dependencies": normalize_dependencies(entry.get("dependencies")),
         "saved_at": saved_at_num,
@@ -157,6 +171,8 @@ def _make_history_snapshot(cfg: "McpServerConfig") -> dict[str, Any]:
         "env_keys": sorted(cfg.env.keys()),
         "env": {k: v for k, v in cfg.env.items() if not is_secret_env_key(k)},
         "url": cfg.url,
+        "headers": {k: v for k, v in (cfg.headers or {}).items() if not is_secret_env_key(k)},
+        "auth": {k: v for k, v in (cfg.auth or {}).items() if not is_secret_env_key(k)},
         "permissions": list(cfg.permissions),
         "dependencies": dict(cfg.dependencies),
         "saved_at": time.time(),
@@ -242,6 +258,8 @@ class McpServerConfig:
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    auth: dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
     version: str = "1.0.0"
     pinned_version: str = ""
@@ -252,6 +270,12 @@ class McpServerConfig:
 
     def to_dict(self, *, redact_secrets: bool = False) -> dict[str, Any]:
         env_out = redact_env(self.env) if redact_secrets else dict(self.env)
+        headers_out = redact_env(self.headers) if redact_secrets else dict(self.headers)
+        auth_out = (
+            {str(k): v for k, v in (self.auth or {}).items() if not is_secret_env_key(str(k))}
+            if isinstance(self.auth, dict)
+            else {}
+        )
         history_out = [
             sanitize_history_entry(item)
             for item in (self.version_history or [])[-MAX_VERSION_HISTORY:]
@@ -263,6 +287,8 @@ class McpServerConfig:
             "args": list(self.args),
             "env": env_out,
             "url": self.url,
+            "headers": headers_out,
+            "auth": auth_out,
             "enabled": self.enabled,
             "version": self.version or "1.0.0",
             "pinned_version": self.pinned_version or "",
@@ -280,12 +306,20 @@ class McpServerConfig:
             for item in raw_history
             if isinstance(item, dict)
         ][-MAX_VERSION_HISTORY:]
+        raw_auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
+        safe_auth = {
+            str(k): v
+            for k, v in raw_auth.items()
+            if str(k) and not is_secret_env_key(str(k))
+        }
         return cls(
             name=str(data.get("name") or "").strip(),
             command=str(data.get("command") or ""),
             args=[str(a) for a in (data.get("args") or [])],
             env={str(k): str(v) for k, v in (data.get("env") or {}).items()},
             url=str(data.get("url") or ""),
+            headers={str(k): str(v) for k, v in (data.get("headers") or {}).items() if str(k).strip()},
+            auth=safe_auth,
             enabled=bool(data.get("enabled", True)),
             version=str(data.get("version") or "1.0.0").strip() or "1.0.0",
             pinned_version=str(data.get("pinned_version") or "").strip(),
@@ -634,6 +668,18 @@ class McpStdioClient(_BaseClient):
             return self._proc
         env = dict(os.environ)
         env.update(self.cfg.env or {})
+        if (
+            isinstance(self.cfg.auth, dict)
+            and self.cfg.auth.get("type") == "github_oauth"
+            and not env.get("GITHUB_PERSONAL_ACCESS_TOKEN")
+        ):
+            try:
+                from ccode.github_mcp import get_github_mcp_manager
+                gh_token = get_github_mcp_manager().get_access_token()
+                if gh_token:
+                    env["GITHUB_PERSONAL_ACCESS_TOKEN"] = gh_token
+            except Exception:
+                pass
         cmd_exe = self.cfg.command
         extra: dict[str, Any] = {}
         if os.name == "nt":
@@ -819,13 +865,75 @@ class McpHttpClient(_BaseClient):
         self._client = make_client(self.cfg.url, timeout=DEFAULT_TIMEOUT)
         return self._client
 
+    def _build_headers(self, *, include_accept: bool = True) -> dict[str, str]:
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if include_accept:
+            headers["Accept"] = "application/json, text/event-stream"
+        for k, v in (self.cfg.headers or {}).items():
+            if str(k).strip() and str(v) != REDACTED_ENV_VALUE:
+                headers[str(k).strip()] = str(v)
+        has_auth = any(k.lower() == "authorization" for k in headers)
+        if not has_auth and isinstance(self.cfg.auth, dict) and self.cfg.auth.get("type") == "github_oauth":
+            try:
+                from ccode.github_mcp import get_github_mcp_manager
+                token = get_github_mcp_manager().get_access_token()
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                    has_auth = True
+            except Exception:
+                pass
+        if not has_auth:
+            env_token = str(
+                (self.cfg.env or {}).get("MCP_BEARER_TOKEN")
+                or (self.cfg.env or {}).get("GITHUB_PERSONAL_ACCESS_TOKEN")
+                or ""
+            ).strip()
+            if env_token and env_token != REDACTED_ENV_VALUE:
+                headers["Authorization"] = f"Bearer {env_token}"
+        if self._session_id:
+            headers["mcp-session-id"] = self._session_id
+        return headers
+
+    @staticmethod
+    def _parse_sse_jsonrpc(body: str, expected_id: int | None = None) -> dict[str, Any] | None:
+        parsed_msgs: list[dict[str, Any]] = []
+        buf: list[str] = []
+        for raw_line in (body or "").splitlines():
+            line = raw_line.strip()
+            if line.startswith("data:"):
+                buf.append(line[5:].strip())
+            elif not line and buf:
+                candidate = "\n".join(buf).strip()
+                buf.clear()
+                if candidate and candidate != "[DONE]":
+                    with contextlib.suppress(json.JSONDecodeError):
+                        obj = json.loads(candidate)
+                        if isinstance(obj, dict):
+                            parsed_msgs.append(obj)
+        if buf:
+            candidate = "\n".join(buf).strip()
+            if candidate and candidate != "[DONE]":
+                with contextlib.suppress(json.JSONDecodeError):
+                    obj = json.loads(candidate)
+                    if isinstance(obj, dict):
+                        parsed_msgs.append(obj)
+        if not parsed_msgs:
+            return None
+        if expected_id is not None:
+            for item in reversed(parsed_msgs):
+                if item.get("id") == expected_id:
+                    return item
+        for item in reversed(parsed_msgs):
+            if "result" in item or "error" in item:
+                return item
+        return parsed_msgs[-1]
+
     async def _request(self, method: str, params: dict[str, Any] | None, timeout: float = DEFAULT_TIMEOUT) -> Any:
         client = await self._ensure_client()
         self._next_id += 1
-        payload = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}}
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        if self._session_id:
-            headers["mcp-session-id"] = self._session_id
+        req_id = self._next_id
+        payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+        headers = self._build_headers(include_accept=True)
         task = asyncio.create_task(client.post(self.cfg.url, json=payload, headers=headers, timeout=timeout))
         self._inflight.add(task)
         try:
@@ -839,19 +947,18 @@ class McpHttpClient(_BaseClient):
         sid = response.headers.get("mcp-session-id")
         if sid:
             self._session_id = sid
+        if response.status_code in {401, 403} and isinstance(self.cfg.auth, dict) and self.cfg.auth.get("type") == "github_oauth":
+            raise McpError(
+                f"GitHub OAuth 未授权或令牌已失效（HTTP {response.status_code}），请在插件页重新登录 GitHub。"
+            )
         if response.status_code >= 400:
             raise McpError(f"HTTP {response.status_code}: {response.text[:200]}")
         try:
             msg = response.json()
         except ValueError:
-            # Some servers answer with an SSE envelope; pull the data line out.
-            data_line = next((l[5:].strip() for l in response.text.splitlines() if l.startswith("data:")), "")
-            if not data_line:
+            msg = self._parse_sse_jsonrpc(response.text, expected_id=req_id)
+            if msg is None:
                 raise McpError(f"non-JSON response: {response.text[:160]}")
-            try:
-                msg = json.loads(data_line)
-            except json.JSONDecodeError as e:
-                raise McpError(f"bad JSON in SSE data: {e}") from e
         if not isinstance(msg, dict):
             raise McpError("malformed JSON-RPC response")
         if "error" in msg:
@@ -865,7 +972,7 @@ class McpHttpClient(_BaseClient):
         client = await self._ensure_client()
         payload = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         task = asyncio.create_task(
-            client.post(self.cfg.url, json=payload, headers={"Content-Type": "application/json"})
+            client.post(self.cfg.url, json=payload, headers=self._build_headers(include_accept=True))
         )
         self._inflight.add(task)
         try:

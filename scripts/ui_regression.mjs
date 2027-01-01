@@ -166,7 +166,7 @@ async function checkWorkspaceViews() {
 async function checkAppearance() {
   await click('#irSettings');
   await click('[data-settings-section="appearance"]');
-  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 22);
+  assert.equal(await evaluate("document.querySelectorAll('#workspacePalettes [data-palette]').length"), 28);
   await click('#themeToggle [data-theme="system"]');
   await evaluate("document.querySelector('[data-palette=Lagoon]').focus()");
   for (const type of ['keyDown','keyUp']) {
@@ -719,7 +719,7 @@ try {
   // Conversation branching: edit an earlier user message and fork a sibling branch.
   const origThread = await evaluate('currentThreadKey');
   const origCount = await evaluate('chatHistory.length');
-  await evaluate("CcodeLongform.startEdit(document.querySelectorAll('#chatMessages .msg.u')[198])");
+  await evaluate("(() => { const us = document.querySelectorAll('#chatMessages .msg.u'); CcodeLongform.startEdit(us[us.length - 2]); })()");
   await waitFor(() => evaluate("!!document.querySelector('.msg.u.is-editing .msg-edit-input')"), 'inline branch editor visible');
   await field('.msg.u.is-editing .msg-edit-input', '分支问题：请记住暗号 cobalt-99 并继续');
   await click('.msg.u.is-editing .msg-edit-branch');

@@ -10,12 +10,22 @@ const I = {
     tagline:'自主渗透测试 Agent',
     pinned:'置顶', no_pinned:'暂无置顶会话', pin:'置顶', unpin:'取消置顶', projects:'项目', recents:'最近',
     nav_history:'全部历史', nav_studio:'任务工作台', ws_code:'代码', ws_find:'搜索', ws_compact:'压缩', ws_export:'导出', ws_keys:'快捷键',
-    nav_chat:'对话', nav_tools:'工具', nav_plugins:'插件', nav_skills:'技能', nav_board:'看板', nav_browser:'浏览器', nav_settings:'设置', nav_desktop:'桌面',
+    nav_chat:'对话', nav_tools:'工具', nav_plugins:'插件', nav_skills:'技能', nav_board:'看板', nav_browser:'浏览器', nav_settings:'设置', nav_desktop:'桌面', nav_theme:'明暗切换',
     view_chat:'对话', view_trace:'执行轨迹', trace_duration:'耗时', trace_turns:'对话', trace_calls:'工具', trace_subcalls:'子步骤',
     panel_artifacts:'产物', panel_outputs:'输出', panel_sources:'来源', panel_tools:'工具', panel_agents:'子代理', panel_computer:'桌面',
-    palette_label:'工作区配色', palette_fixed:'固定明暗的配色', palette_reset:'恢复默认配色',
+    palette_label:'工作区配色', palette_fixed:'固定明暗的配色', palette_reset:'恢复默认配色', palette_light_dark_preset:'应用 Light / Dark 预设',
+    settings_grp_general:'通用与外观', settings_grp_layout:'布局与圆角', settings_grp_code:'代码高亮',
+    settings_back:'返回对话', settings_nav_general:'常规', settings_nav_tools:'扩展与系统',
+    settings_grp_connection:'提供商与连接', settings_grp_model_output:'模型与输出', settings_grp_accounts:'账号与网络', settings_grp_diagnostics:'能力诊断与缓存',
+    settings_grp_mcp:'已连接的 MCP 服务器', settings_grp_scan:'扫描目标与执行策略',
+    settings_desc_model:'选择模型提供商、配置密钥或账号登录，并检查当前模型的真实能力。',
+    settings_desc_usage:'查看本机及关联账号的 Token 消耗趋势、额度窗口与缓存命中率。',
+    settings_desc_appearance:'定制明暗主题、界面风格、配色预设、字体排版与代码语法高亮。',
+    settings_desc_mcp:'管理已接入的外部 MCP 工具服务，使其无缝并入 Agent 工具台。',
+    settings_desc_scan:'配置默认扫描目标 URL、步骤上限、技能剧本与 HTTP 代理。',
+    settings_desc_windows:'调整桌面端窗口关闭行为、开机启动、菜单集成与渲染策略。',
     code_palette:'代码配色主题', code_palette_hint:'用于代码查看器和对话中的代码块',
-    clear_replies:'清晰回复', clear_hint:'优先给出结论，简短回答简单问题，区分实测与估算。', language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', density:'界面密度', density_standard:'标准', density_compact:'紧凑', radius_style:'圆角风格', radius_standard:'标准', radius_soft:'圆润', radius_sharp:'利落', theme_light:'浅色', theme_dark:'深色', manage_plugins:'管理插件', clear_chat:'清除对话',
+    clear_replies:'清晰回复', clear_hint:'优先给出结论，简短回答简单问题，区分实测与估算。', language:'语言', theme:'主题', appearance:'外观与语言', usage_quota:'额度与用量', usage_quota_title:'账号额度与 Token 统计', theme_system:'跟随系统', chrome_style:'界面风格', chrome_style_quiet:'静谧极简', chrome_style_classic:'经典', density:'界面密度', density_standard:'标准', density_compact:'紧凑', radius_style:'圆角风格', radius_standard:'标准', radius_soft:'圆润', radius_sharp:'利落', theme_light:'Light', theme_dark:'Dark', manage_plugins:'管理插件', clear_chat:'清除对话',
     clear_history:'清空', delete:'删除',
     model_config:'模型配置', provider:'提供商', custom_provider:'自定义', model:'模型',
     scope_mode:'目标范围不受主机白名单限制，仅检查 URL 格式。',
@@ -180,12 +190,22 @@ const I = {
     tagline:'Autonomous Pentest Agent',
     pinned:'Pinned', no_pinned:'No pinned chats', pin:'Pin', unpin:'Unpin', projects:'Projects', recents:'Recents',
     nav_history:'All chats', nav_studio:'Task studio', ws_code:'Code', ws_find:'Find', ws_compact:'Compact', ws_export:'Export', ws_keys:'Shortcuts',
-    nav_chat:'Chat', nav_tools:'Tools', nav_plugins:'Plugins', nav_skills:'Skills', nav_board:'Board', nav_browser:'Browser', nav_settings:'Settings', nav_desktop:'Desktop',
+    nav_chat:'Chat', nav_tools:'Tools', nav_plugins:'Plugins', nav_skills:'Skills', nav_board:'Board', nav_browser:'Browser', nav_settings:'Settings', nav_desktop:'Desktop', nav_theme:'Light / Dark',
     view_chat:'Chat', view_trace:'Trajectory', trace_duration:'Duration', trace_turns:'Turns', trace_calls:'Calls', trace_subcalls:'Subcalls',
     panel_artifacts:'Artifacts', panel_outputs:'Outputs', panel_sources:'Sources', panel_tools:'Tools', panel_agents:'Agents', panel_computer:'Desktop',
-    palette_label:'Workspace palette', palette_fixed:'Fixed light and dark palettes', palette_reset:'Default palette',
+    palette_label:'Workspace palette', palette_fixed:'Fixed Light and Dark palettes', palette_reset:'Default palette', palette_light_dark_preset:'Apply Light / Dark',
+    settings_grp_general:'General & theme', settings_grp_layout:'Layout & corners', settings_grp_code:'Code highlighting',
+    settings_back:'Back to app', settings_nav_general:'General', settings_nav_tools:'Integrations',
+    settings_grp_connection:'Provider & connection', settings_grp_model_output:'Model & output', settings_grp_accounts:'Accounts & proxy', settings_grp_diagnostics:'Capabilities & cache',
+    settings_grp_mcp:'Connected MCP servers', settings_grp_scan:'Target & execution policy',
+    settings_desc_model:'Configure model providers, credentials, account sign-in, and inspect live capabilities.',
+    settings_desc_usage:'Track token consumption trends, quota windows, and prompt cache hit rates.',
+    settings_desc_appearance:'Customize Light and Dark themes, chrome style, typography, density, and syntax themes.',
+    settings_desc_mcp:'Connect external MCP tool servers and expose them inside the Agent workbench.',
+    settings_desc_scan:'Configure default target URL, step budget, skill playbook, and inspection proxy.',
+    settings_desc_windows:'Manage native window close behavior, login startup, shell integration, and rendering.',
     code_palette:'Code theme', code_palette_hint:'Used in the code viewer and chat code blocks',
-    clear_replies:'Clear replies', clear_hint:'Lead with the answer, keep simple replies short and distinguish results from estimates.', language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', density:'Density', density_standard:'Standard', density_compact:'Compact', radius_style:'Corner Radius', radius_standard:'Standard', radius_soft:'Soft', radius_sharp:'Sharp', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
+    clear_replies:'Clear replies', clear_hint:'Lead with the answer, keep simple replies short and distinguish results from estimates.', language:'Language', theme:'Theme', appearance:'Appearance', usage_quota:'Quota & Usage', usage_quota_title:'Account Quotas & Token Usage', theme_system:'System', chrome_style:'Interface style', chrome_style_quiet:'Quiet', chrome_style_classic:'Classic', density:'Density', density_standard:'Standard', density_compact:'Compact', radius_style:'Corner Radius', radius_standard:'Standard', radius_soft:'Soft', radius_sharp:'Sharp', theme_light:'Light', theme_dark:'Dark', manage_plugins:'Manage plugins', clear_chat:'Clear chat',
     clear_history:'Clear', delete:'Delete',
     model_config:'Model Config', provider:'Provider', custom_provider:'Custom', model:'Model',
     scope_mode:'No host allowlist is enforced; URLs are checked for format only.',
@@ -625,6 +645,8 @@ function renderHistoryList(list, prependTo, threads) {
     box.innerHTML = '';
     const host = document.createElement('div');
     host.className = 'chat-vl-host';
+    host.style.display = 'flex';
+    host.style.flexDirection = 'column';
     host.dataset.virtualListHost = '1';
     box.appendChild(host);
     chatVirtualList = window.CCodeVirtualList.create({
@@ -639,6 +661,11 @@ function renderHistoryList(list, prependTo, threads) {
       threshold: CHAT_VIRTUAL_THRESHOLD,
       keyOf: (m, i) => (m && m.seq ? 'seq:' + m.seq : 'idx:' + i + ':' + (m?.type || '')),
       renderItem: (m) => buildHistoryMessageNode(m, box),
+      onRangeChange: () => {
+        if (!chatVirtualList || window.__ccodeVlDecorating) return;
+        window.__ccodeVlDecorating = true;
+        try { window.CcodeLongform?.decorate(); } finally { window.__ccodeVlDecorating = false; }
+      },
       renderImmediately: false,
     });
     if (!prependTo) {
@@ -818,18 +845,77 @@ function threadProjectPath(th) {
   try { return th.conv_id ? (localStorage.getItem('ccode_folder_' + th.conv_id) || '') : ''; } catch { return ''; }
 }
 
-function threadRowHtml(th) {
+function fmtThreadTime(value) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return lang === 'zh' ? '刚刚' : 'now';
+  const delta = Math.max(0, Date.now() - date.getTime());
+  const minute = 60000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (delta < minute) return lang === 'zh' ? '刚刚' : 'now';
+  if (delta < hour) return Math.floor(delta / minute) + 'm';
+  if (delta < day) return Math.floor(delta / hour) + 'h';
+  if (delta < 7 * day) return Math.floor(delta / day) + 'd';
+  return date.toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' });
+}
+
+function projectMonogram(label) {
+  const clean = String(label || '').trim();
+  if (!clean) return 'WS';
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function threadSnippetText(th) {
+  const title = String(th?.title || '').trim();
+  let raw = String(th?.summary || '').trim();
+  if (!raw && Array.isArray(th?.messages) && th.messages.length) {
+    const last = th.messages.slice().reverse().find(m => m && (m.type === 'agent' || m.type === 'result' || m.t === 'agent' || m.t === 'result'));
+    if (last) raw = String(last.text || last.x || '').replace(/[`*_#>-]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  if (!raw) return '';
+  if (raw === title || raw === '已保存的对话' || raw === 'Saved conversation') return '';
+  return raw.slice(0, 68);
+}
+
+function threadRowHtml(th, opts = {}) {
   const active = th.id === currentThreadKey ? ' active' : '';
   const current = active ? ' aria-current="true"' : '';
   const pinOn = th.pinned ? ' on' : '';
   const pinLabel = th.archived ? (lang === 'zh' ? '取消归档' : 'Unarchive') : th.pinned ? t('unpin') : t('pin');
-  return '<div class="thread-item' + active + (th.branch ? ' is-branch' : '') + '" role="button" tabindex="0"' + current + ' data-thread-id="' + esc(th.id) + '" title="' + esc(th.title || '') + '">' +
-    (th.branch ? '<span class="thread-branch" title="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '" aria-label="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7"/></svg></span>' : '') +
-    '<span class="thread-title">' + esc(th.title || '') + '</span>' +
-    '<span class="thread-time">' + esc(fmtRunTime(th.updated_at)) + '</span>' +
-    '<button class="thread-edit" type="button" data-thread-edit="' + esc(th.id) + '" title="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '" aria-label="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>' +
-    '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + (th.archived ? '↑' : pinIcon()) + '</button>' +
-    '<button class="thread-del" type="button" data-thread-del="' + esc(th.id) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&#215;</button>' +
+  const snippet = threadSnippetText(th);
+  const projPath = threadProjectPath(th);
+  const projName = projPath ? (projPath.split(/[\\/]/).filter(Boolean).pop() || '') : '';
+  const showProjChip = Boolean(opts.showFolderChip && projName);
+  const hasSub = Boolean(snippet || showProjChip);
+  const leadHtml = th.branch
+    ? '<span class="thread-lead is-branch" title="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '" aria-label="' + esc(lang === 'zh' ? '对话分支' : 'Branch') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7"/></svg></span>'
+    : th.pinned
+      ? '<span class="thread-lead is-pinned" aria-hidden="true">' + pinIcon() + '</span>'
+      : '<span class="thread-lead is-dot" aria-hidden="true"></span>';
+  const subHtml = hasSub
+    ? '<div class="thread-sub">' +
+        (showProjChip ? '<span class="thread-chip">' + esc(projName) + '</span>' : '') +
+        (snippet ? '<span class="thread-snippet">' + esc(snippet) + '</span>' : '') +
+      '</div>'
+    : '';
+  return '<div class="thread-item' + active + (th.branch ? ' is-branch' : '') + (hasSub ? ' has-sub' : '') + '" role="button" tabindex="0"' + current + ' data-thread-id="' + esc(th.id) + '" title="' + esc(th.title || '') + '">' +
+    leadHtml +
+    '<div class="thread-main">' +
+      '<div class="thread-top">' +
+        '<span class="thread-title">' + esc(th.title || '') + '</span>' +
+        '<span class="thread-corner">' +
+          '<span class="thread-time" title="' + esc(fmtRunTime(th.updated_at)) + '">' + esc(fmtThreadTime(th.updated_at)) + '</span>' +
+          '<span class="thread-actions">' +
+            '<button class="thread-edit" type="button" data-thread-edit="' + esc(th.id) + '" title="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '" aria-label="' + esc(lang === 'zh' ? '重命名' : 'Rename') + '"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>' +
+            '<button class="thread-pin' + pinOn + '" type="button" data-thread-pin="' + esc(th.id) + '" title="' + esc(pinLabel) + '" aria-label="' + esc(pinLabel) + '">' + (th.archived ? '↑' : pinIcon()) + '</button>' +
+            '<button class="thread-del" type="button" data-thread-del="' + esc(th.id) + '" title="' + esc(t('delete')) + '" aria-label="' + esc(t('delete')) + '">&#215;</button>' +
+          '</span>' +
+        '</span>' +
+      '</div>' +
+      subHtml +
+    '</div>' +
   '</div>';
 }
 
@@ -841,7 +927,7 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
   if (!list.length) {
     html = emptyKey ? '<div class="project-thread-empty">' + t(emptyKey) + '</div>' : '';
   } else if (!grouped) {
-    html = list.map(threadRowHtml).join('');
+    html = list.map(th => threadRowHtml(th, { showFolderChip: true })).join('');
   } else {
     const groups = new Map();
     const loose = [];
@@ -864,8 +950,8 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
     const rank = new Map(order.map((path,i) => [path,i]));
     const sorted = [...groups].sort(([a],[b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
     if (sorted.length) {
-      const folderSecTitle = lang === 'zh' ? '项目文件夹' : 'Project folders';
-      const folderSecTip = lang === 'zh' ? '按工作目录归类的文件夹对话（可拖动排序）' : 'Chats grouped by workspace folder (drag to reorder)';
+      const folderSecTitle = lang === 'zh' ? '项目' : 'Projects';
+      const folderSecTip = lang === 'zh' ? '按工作目录归类的项目对话（可拖动排序）' : 'Chats grouped by workspace folder (drag to reorder)';
       html += '<div class="thread-sec-label is-folders" title="' + esc(folderSecTip) + '">'
         + '<span class="tsl-text">' + folderSecTitle + '</span>'
         + '<span class="tsl-rule" aria-hidden="true"></span>'
@@ -873,24 +959,24 @@ function renderThreadItems(el, list, emptyKey, grouped = false) {
         + '</div>';
       for (const [proj, items] of sorted) {
         const label = proj.split(/[\\/]/).filter(Boolean).pop() || proj;
+        const mono = projectMonogram(label);
         const isCollapsed = !!collapsed[proj];
-        html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><svg class="tp-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><svg class="tp-folder-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="tp-label">' + esc(label) + '</span><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(threadRowHtml).join('') + '</div></div>';
+        html += '<div class="thread-proj-group' + (isCollapsed ? ' is-collapsed' : '') + '" data-proj="' + esc(proj) + '"><button type="button" class="thread-proj-hdr" title="' + esc(proj) + '" aria-expanded="' + (!isCollapsed) + '"><span class="tp-monogram" aria-hidden="true">' + esc(mono) + '</span><span class="tp-label">' + esc(label) + '</span><svg class="tp-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span class="tp-count">' + items.length + '</span></button><div class="thread-proj-items">' + items.map(th => threadRowHtml(th, { showFolderChip: false })).join('') + '</div></div>';
       }
       if (loose.length) {
         const looseTitle = lang === 'zh' ? '其他对话' : 'Other chats';
         const looseTip = lang === 'zh' ? '未关联项目文件夹的独立对话' : 'Standalone chats not tied to a folder';
         html += '<div class="thread-loose-sec">'
           + '<div class="thread-sec-label is-loose" role="separator" title="' + esc(looseTip) + '">'
-          + '<svg class="tsl-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
           + '<span class="tsl-text">' + looseTitle + '</span>'
           + '<span class="tsl-rule" aria-hidden="true"></span>'
           + '<span class="tsl-count">' + loose.length + '</span>'
           + '</div>'
-          + '<div class="thread-loose-items">' + loose.map(threadRowHtml).join('') + '</div>'
+          + '<div class="thread-loose-items">' + loose.map(th => threadRowHtml(th, { showFolderChip: false })).join('') + '</div>'
           + '</div>';
       }
     } else {
-      html += loose.map(threadRowHtml).join('');
+      html += loose.map(th => threadRowHtml(th, { showFolderChip: false })).join('');
     }
   }
   const hasProjGroups = Boolean(grouped && list.length && list.some(th => threadProjectPath(th)));
@@ -1045,6 +1131,7 @@ function renderThreadList(saved) {
   }
   const sec = $('pinnedSec');
   if (sec) sec.hidden = pinned.length === 0;
+  if ($('pinnedCount')) $('pinnedCount').textContent = pinned.length ? String(pinned.length) : '';
   renderThreadItems($('pinnedList'), pinned, 'no_pinned');
   renderThreadItems(el, recent, query ? (list.length ? null : 'no_thread_matches') : 'no_threads', !query);
   if (previousIndex < 0 || focused.isConnected) return;
@@ -1788,14 +1875,19 @@ window.ccodeExportFile = async function ({
 };
 
 function selectSettingsSection(section) {
+  let activeLabel = '';
   document.querySelectorAll('[data-settings-section]').forEach(button => {
     const active = button.dataset.settingsSection === section;
     button.setAttribute('aria-pressed', String(active));
+    if (active) activeLabel = button.textContent.trim();
     const panel = $(button.getAttribute('aria-controls'));
     if (panel) panel.hidden = !active;
   });
+  const crumb = $('settingsBreadcrumbCurrent');
+  if (crumb) crumb.textContent = activeLabel || t('settings');
   const body = $('settingsPanel')?.querySelector('.settings-body');
   if (body) body.scrollTop = 0;
+  $('settingsHeader')?.classList.remove('is-scrolled');
   if (section === 'usage') window.ccodeRenderUsageDashboard?.({ refresh: false });
   if (section === 'appearance') window.ccodeRenderCodeThemePicker?.();
 }
@@ -1804,6 +1896,15 @@ function setupSettingsNavigation() {
   document.querySelectorAll('[data-settings-section]').forEach(button => {
     button.addEventListener('click', () => selectSettingsSection(button.dataset.settingsSection));
   });
+  if ($('settingsBackBtn')) $('settingsBackBtn').addEventListener('click', closeSettings);
+  if ($('settingsTitle')) $('settingsTitle').addEventListener('click', () => selectSettingsSection('model'));
+  const body = $('settingsPanel')?.querySelector('.settings-body');
+  const header = $('settingsHeader');
+  if (body && header) {
+    body.addEventListener('scroll', () => {
+      header.classList.toggle('is-scrolled', body.scrollTop > 4);
+    }, { passive: true });
+  }
 }
 
 // ---- Provider UI ----
@@ -1925,6 +2026,8 @@ function openSettings(focusId) {
   closeSidebar();
   if ($('settingsPanel')) $('settingsPanel').classList.add('open');
   if ($('settingsOverlay')) $('settingsOverlay').classList.add('open');
+  $('irSettings')?.classList.add('on');
+  $('irSettings')?.setAttribute('aria-pressed', 'true');
   void window.ccodeSyncCustomVisionPref?.();
   void window.ccodeRefreshMediaCache?.();
   requestAnimationFrame(() => {
@@ -1942,6 +2045,8 @@ function closeSettings() {
   if (wasOpen && settingsReturnFocus?.isConnected) settingsReturnFocus.focus();
   if ($('settingsPanel')) $('settingsPanel').classList.remove('open');
   if ($('settingsOverlay')) $('settingsOverlay').classList.remove('open');
+  $('irSettings')?.classList.remove('on');
+  $('irSettings')?.setAttribute('aria-pressed', 'false');
 }
 
 function setupMobileSidebar() {
@@ -1971,7 +2076,7 @@ function setupMobileSidebar() {
     if ($('settingsPanel')?.classList.contains('open')) {
       e.preventDefault();
       closeSettings();
-    } else if ($('threadSearchBox')?.hidden !== false) {
+    } else if ($('threadSearchBox')?.hidden !== false || document.activeElement !== $('threadSearchInput')) {
       closeSidebar();
     }
   });
@@ -2256,7 +2361,43 @@ function setupIconRail() {
     });
   };
   wirePanelSec('irTools', 'tools');
+  wire('irThemeToggle', () => {
+    const next = document.body.classList.contains('theme-dark') ? 'light' : 'dark';
+    if (typeof window.ccodeApplyTheme === 'function') window.ccodeApplyTheme(next);
+  });
   wire('irSettings', () => openSettings());
+
+  // Roving arrow-key navigation within the vertical app rail
+  rail.addEventListener('keydown', e => {
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    const items = [...rail.querySelectorAll('.ir-btn')].filter(b => !b.hidden && b.getClientRects().length);
+    const idx = items.indexOf(document.activeElement);
+    if (idx < 0 || !items.length) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0
+      : e.key === 'End' ? items.length - 1
+      : (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  });
+
+  // Sidebar section fold toggles (Pinned / Recents)
+  const wireFold = (btnId, secId, storageKey) => {
+    const btn = $(btnId);
+    const sec = $(secId);
+    if (!btn || !sec) return;
+    const apply = collapsed => {
+      sec.classList.toggle('is-folded', collapsed);
+      btn.setAttribute('aria-expanded', String(!collapsed));
+    };
+    try { apply(localStorage.getItem(storageKey) === '1'); } catch {}
+    btn.addEventListener('click', () => {
+      const next = !sec.classList.contains('is-folded');
+      apply(next);
+      try { localStorage.setItem(storageKey, next ? '1' : '0'); } catch {}
+    });
+  };
+  wireFold('pinnedFoldBtn', 'pinnedSec', 'ccode.fold.pinned');
+  wireFold('recentsFoldBtn', 'recentsSec', 'ccode.fold.recents');
 }
 
 // ---- Top bar (Codex full-width chrome) ----

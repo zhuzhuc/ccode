@@ -792,6 +792,7 @@ class SystemDesktopAdapter:
                 '      let subrole = "";'
                 '      try { subrole = String(e.subrole() || ""); } catch (_) {}'
                 '      const isSecure = /secure/i.test(role + " " + subrole);'
+                '      const windowChrome = /^AX(Close|Minimize|Zoom|FullScreen)Button$/.test(subrole);'
                 '      const rawEnabled = e.enabled();'
                 '      let enabled = rawEnabled === true;'
                 # TextEdit omits AXEnabled. Never override an explicit false.
@@ -821,7 +822,7 @@ class SystemDesktopAdapter:
                 '          }'
                 '        }'
                 '      } catch (_) {}'
-                '      out.push({control_id: "ax-" + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure, multiline, scrollable, scroll_y, scroll_max_y});'
+                '      out.push({control_id: (windowChrome ? "ax-chrome-" : "ax-") + i, role, name, value: val, x: pos[0], y: pos[1], width: sz[0], height: sz[1], focused, enabled, sensitive: isSecure, multiline, scrollable, scroll_y, scroll_max_y});'
                 '    } catch (_) {}'
                 '  }'
                 '} catch (_) {}'
@@ -934,7 +935,7 @@ class SystemDesktopAdapter:
                 "req.recognitionLevel = .accurate\n"
                 "req.recognitionLanguages = [\"zh-Hans\", \"en-US\"]\n"
                 "let handler = VNImageRequestHandler(cgImage: cg, options: [:])\n"
-                "try? handler.perform([req])\n"
+                "try handler.perform([req])\n"
                 "var out: [[String: Any]] = []\n"
                 "for obs in (req.results ?? []) {\n"
                 "  if let top = obs.topCandidates(1).first {\n"
@@ -944,24 +945,16 @@ class SystemDesktopAdapter:
                 "}\n"
                 "if let data = try? JSONSerialization.data(withJSONObject: out), let s = String(data: data, encoding: .utf8) { print(s) } else { print(\"[]\") }\n"
             )
+            from .native_bridge import mac_vision_rows
             try:
-                r = subprocess.run(["swift", "-", str(image_path)], input=swift_src, capture_output=True, text=True, timeout=15, check=False)
-                if r.returncode == 0 and r.stdout.strip():
-                    rows = json.loads(r.stdout.strip())
-                    return [
-                        OCRBlock(
-                            text=str(row.get("text") or ""),
-                            confidence=float(row.get("confidence") or 0.0),
-                            x=float(row.get("x") or 0.0),
-                            y=float(row.get("y") or 0.0),
-                            width=float(row.get("width") or 0.0),
-                            height=float(row.get("height") or 0.0),
-                            sensitive=is_sensitive_ocr_text(str(row.get("text") or "")),
-                        )
-                        for row in rows
-                    ]
+                rows = mac_vision_rows(p)
             except Exception:
-                pass
+                # Older bundles may only have the Swift runtime. Signal failures
+                # to capture_preview instead of claiming OCR redaction succeeded.
+                r = subprocess.run(["swift", "-", str(p)], input=swift_src, capture_output=True,
+                                   text=True, timeout=15, check=True)
+                rows = json.loads(r.stdout)
+            return [OCRBlock(**row, sensitive=is_sensitive_ocr_text(row["text"])) for row in rows]
         if os.name == "nt":
             try:
                 from ccode import windows_tools
