@@ -425,6 +425,37 @@ def _process_name_for_pid(pid: int) -> str:
         k32.CloseHandle(handle)
 
 
+def _hosts_calculator(hwnd: int) -> bool:
+    """Identify packaged Calculator by its visible child, never by the frame title."""
+    user, kernel = ctypes.windll.user32, ctypes.windll.kernel32
+    callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    kernel.OpenProcess.restype = wt.HANDLE
+    found = False
+
+    @callback
+    def visit(child, _):
+        nonlocal found
+        if not user.IsWindowVisible(child):
+            return True
+        pid = wt.DWORD()
+        user.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        handle = kernel.OpenProcess(0x1000, False, pid.value)
+        if not handle:
+            return True
+        try:
+            buf = ctypes.create_unicode_buffer(256)
+            size = wt.DWORD(len(buf))
+            if kernel.GetApplicationUserModelId(wt.HANDLE(handle), ctypes.byref(size), buf) == 0:
+                found = buf.value.casefold() == "microsoft.windowscalculator_8wekyb3d8bbwe!app"
+        finally:
+            kernel.CloseHandle(wt.HANDLE(handle))
+        return not found
+
+    if hasattr(kernel, "GetApplicationUserModelId"):
+        user.EnumChildWindows(wt.HWND(hwnd), visit, 0)
+    return found
+
+
 def _enable_window_dpi(u32):
     """Use physical pixels before the first window sample, not midway through a task."""
     try:
@@ -495,6 +526,8 @@ def list_windows(query: str = "") -> list[dict[str, Any]]:
         pid = wt.DWORD(0)
         u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         proc_name = _process_name_for_pid(pid.value)
+        if proc_name.casefold() == "applicationframehost.exe" and _hosts_calculator(hwnd):
+            proc_name = "CalculatorApp.exe"
         if q and q not in title.lower() and q not in proc_name.lower() and q != str(pid.value):
             return True
         rect = wt.RECT()

@@ -149,7 +149,10 @@ impl ClusterCursorOverlayManager {
             let pos_y = item.y.round() as i32 - TIP;
             let badge_text = compact_badge_text(&item.label, idx + 1);
             let rgb = parse_hex_rgb(&item.color);
-            let clicking = matches!(item.action.as_str(), "click" | "visual_click");
+            let clicking = matches!(
+                item.action.as_str(),
+                "click" | "visual_click" | "click_point" | "double_click" | "right_click"
+            );
             let meta_key = format!("{badge_text}|{:02x}{:02x}{:02x}|{clicking}", rgb.0, rgb.1, rgb.2);
 
             let needs_redraw = match self.entries.get(wid) {
@@ -696,6 +699,55 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
         cursor.shutdown();
         assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+    }
+
+    #[test]
+    #[ignore = "shows three click-through pointers on an interactive Windows desktop"]
+    fn live_cluster_moves_clicks_and_retires_independently() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, IsWindowVisible};
+        let mut overlay = ClusterCursorOverlayManager::new();
+        let mut items: Vec<_> = ["#3454DB", "#10B981", "#CA5380"]
+            .iter()
+            .enumerate()
+            .map(|(i, color)| ClusterCursorItem {
+                worker_id: format!("worker-{i}"),
+                label: format!("Test {}", i + 1),
+                color: color.to_string(),
+                action: "move".into(),
+                x: 220.0 + 180.0 * i as f64,
+                y: 240.0,
+            })
+            .collect();
+        overlay.update(&items);
+        let handles: Vec<_> = items.iter().map(|it| overlay.entries[&it.worker_id].hwnd).collect();
+        assert_eq!(handles.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        for frame in 1..=24 {
+            for (i, it) in items.iter_mut().enumerate() {
+                it.y += (i + 1) as f64 * 3.0;
+                if frame == 24 {
+                    it.action = ["click", "double_click", "right_click"][i].into();
+                }
+            }
+            overlay.update(&items);
+            for (it, &hwnd) in items.iter().zip(&handles) {
+                let entry = &overlay.entries[&it.worker_id];
+                assert_eq!(entry.hwnd, hwnd);
+                assert_eq!(entry.meta_key.ends_with("|true"), frame == 24);
+                unsafe {
+                    let mut r: RECT = std::mem::zeroed();
+                    assert_ne!(IsWindowVisible(hwnd), 0);
+                    assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+                    assert_eq!((r.left + TIP, r.top + TIP), (it.x as i32, it.y as i32));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        overlay.update(&items[1..]);
+        assert_eq!(unsafe { IsWindow(handles[0]) }, 0);
+        assert_eq!(overlay.entries.len(), 2);
+        overlay.shutdown();
+        assert!(handles.iter().all(|&h| unsafe { IsWindow(h) } == 0));
     }
 
     #[test]

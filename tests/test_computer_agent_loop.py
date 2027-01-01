@@ -202,6 +202,29 @@ def test_player_transport_controls_are_prioritized_before_limit(monkeypatch, app
         assert "GetRuntimeId" in script and "$seen.ContainsKey" in script
 
 
+@pytest.mark.parametrize("scale", [1, 1.5])
+def test_native_player_rejects_virtualized_frame(monkeypatch, scale):
+    from types import SimpleNamespace
+    from ccode import windows_tools
+    from ccode.computer_use import adapter as module
+
+    adapter = module.SystemDesktopAdapter()
+    win = replace(FakeDesktopAdapter().windows[0], app="QQMusic.exe",
+                  x=-11, y=-11, width=2582, height=1550)
+    monkeypatch.setattr(adapter, "list_windows", lambda: [win])
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_tools, "inspect_window_controls", lambda *a, **k: [])
+    def native(hwnd, pid):
+        assert (hwnd, pid) == (win.hwnd, win.pid)
+        return [dict(control_id="transport", role="ControlType.Button", name="播放",
+                     frame=[round(n / scale) for n in (win.x, win.y, win.width, win.height)],
+                     x=1415, y=1427, width=60, height=45)]
+    monkeypatch.setattr(windows_tools, "native_player_controls", native)
+    controls = adapter.inspect_controls(win.hwnd)
+    assert [c.name for c in controls] == (["播放"] if scale == 1 else [])
+
+
 def test_media_click_requires_matching_control_transition():
     from ccode.computer_use.feedback import Receipt
 
@@ -212,9 +235,32 @@ def test_media_click_requires_matching_control_transition():
     track = replace(win, title="Track 2")
     pause = replace(play, name="暂停")
     assert receipt.compare([pause], track)[0] == "verified"
+    assert receipt.compare([replace(play, focused=not play.focused)], win)[0] != "verified"
     for other in (play, replace(pause, sensitive=True), replace(pause, x=pause.x + 10)):
         assert receipt.compare([other], track)[0] != "verified"
     assert receipt.compare([pause], replace(track, pid=9999))[0] != "verified"
+
+
+@pytest.mark.parametrize("before,after", [("播放", "暂停"), ("暂停", "播放")])
+def test_single_toggle_stops_after_verified_transition(tmp_path, before, after):
+    adapter = FakeDesktopAdapter()
+    win = adapter.windows[0]
+    win.app, win.title = "QQMusic.exe", "Ready"
+    adapter.launch_app = lambda name: win
+    button = replace(adapter.controls[101][0], role="Button", name=before)
+    adapter.controls[101] = [button]
+
+    def click(x, y, **kwargs):
+        adapter.click_calls.append((x, y))
+        adapter.controls[101] = [replace(button, name=after)]
+        return True
+
+    adapter.click = click
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=adapter)
+    reply, seen = drive(ctrl, request(f"打开QQ音乐，只点击一次{before}按钮"),
+                        [{"action": "click", "target": 1}])
+    assert len(seen) == len(adapter.click_calls) == 1
+    assert f"按钮已切换为「{after}」" in reply
 
 
 def test_launch_waits_for_stable_window_and_executes_once(tmp_path):

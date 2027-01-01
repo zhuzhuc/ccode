@@ -1210,7 +1210,7 @@ class DesktopRun:
                 raise Halt("检测到重复操作，已停止以避免重复输入。")
             previous = decision
             t_act = time.monotonic()
-            await self.act(
+            playback = await self.act(
                 decision,
                 controls,
                 win,
@@ -1221,6 +1221,10 @@ class DesktopRun:
             )
             timer.record("exec_ms", (time.monotonic() - t_act) * 1000.0)
             _sync_stage_metrics()
+            if playback and re.search(r"[只仅]点击(?:一次|1次)", req.message):
+                # The verified receipt already witnessed the same button toggling.
+                # A second plan could undo the user's explicit single click.
+                return f"已点击一次「{self.completed[-1]['target']}」，按钮已切换为「{playback[-1]}」。"
 
     async def act(self, decision, controls, win, scope, frame, *, ocr_targets=None, local_ocr_frame=None):
         from .planner import Click, ClickPoint, Hotkey, Scroll, TypeText, VisualClick
@@ -1430,10 +1434,12 @@ class DesktopRun:
         self.check()
         if not result.get("verified"):
             raise Halt(result.get("reason") or "未验证到操作结果，请检查窗口。不会重复执行。")
+        playback = getattr(self.receipt, "playback", ())
         self.receipt = self.pending_action = None
         if action in {"type_text", "type_point"}:
             self.public_text = None
         self.performed.add(key)
         self.completed.append({"action": action, "target": target[:100]})
         self.report("verified", f"第 {len(self.completed)} 步已验证 · {label}")
+        return playback
 

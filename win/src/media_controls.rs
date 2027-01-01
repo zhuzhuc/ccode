@@ -17,6 +17,7 @@ fn inspect(hwnd: usize, pid: i32) -> Result<Vec<serde_json::Value>> {
         if root.CurrentProcessId()? != pid {
             return Ok(rows);
         }
+        let frame = root.CurrentBoundingRectangle()?;
         let elements = root.FindAll(TreeScope_Descendants, &client.CreateTrueCondition()?)?;
         for i in 0..elements.Length()?.min(2048) {
             let Ok(el) = elements.GetElement(i) else {
@@ -43,6 +44,7 @@ fn inspect(hwnd: usize, pid: i32) -> Result<Vec<serde_json::Value>> {
             rows.push(serde_json::json!({
                 "control_id": format!("transport-{}-{}", r.left, r.top),
                 "role": "ControlType.Button", "name": name,
+                "frame": [frame.left, frame.top, frame.right-frame.left, frame.bottom-frame.top],
                 "x": r.left, "y": r.top, "width": r.right-r.left, "height":r.bottom-r.top
             }));
         }
@@ -59,6 +61,11 @@ pub fn run(args: &[String]) {
         return;
     }
     unsafe {
+        use windows_sys::Win32::UI::HiDpi::{
+            SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
+        // This helper exits before Tao initializes the main window's DPI context.
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
             return;
         }

@@ -219,6 +219,9 @@ class Receipt:
         if (self.playback and control and control.visible and control.enabled
                 and (control.role, control.center(), (control.name or "").strip().casefold()) == self.playback):
             return "verified", self.offset
+        if self.playback:
+            # Focus and tooltip changes alone are not transport state changes.
+            return "unchanged", self.offset
         if digest(win.title) != self.title:
             return "window_changed", self.offset
         if self.control and (not control or not control.visible):
