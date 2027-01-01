@@ -2,6 +2,7 @@
 
 mod cursor_overlay;
 mod hud_overlay;
+mod media_controls;
 mod server;
 mod shell_ext;
 mod startup;
@@ -437,6 +438,10 @@ fn webview_theme(prefs: &WinPrefs) -> wry::Theme {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--media-controls") {
+        media_controls::run(&args[2..]);
+        return;
+    }
     let check_startup_window = args.iter().any(|a| a == "--check-startup-window");
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
     let start_minimized = args.iter().any(|a| a == "--minimized");
@@ -468,7 +473,12 @@ fn main() {
         if let Some(ref target) = pending_target {
             let _ = fs::write(&handoff_file, target.to_string_lossy().as_bytes());
         }
-        match SingleInstanceGuard::acquire("Local\\ccode-windows-single-instance") {
+        let mutex_name = if server::is_preview() {
+            "Local\\ccode-windows-preview"
+        } else {
+            "Local\\ccode-windows-single-instance"
+        };
+        match SingleInstanceGuard::acquire(mutex_name) {
             Some(guard) => {
                 let _ = fs::remove_file(&handoff_file);
                 Some(guard)
@@ -528,7 +538,7 @@ fn main() {
     let shell_proxy = proxy.clone();
     let mut shell_guard = NativeShellGuard::install(
         hwnd,
-        !check_startup_window && !smoke_test,
+        !check_startup_window && !smoke_test && !server::is_preview(),
         prefs.close_to_tray,
         move |action| {
             let _ = shell_proxy.send_event(AppEvent::Shell(action));

@@ -198,7 +198,7 @@ def test_player_transport_controls_are_prioritized_before_limit(monkeypatch, app
     assert "$limit = 60" in script
     if priority:
         assert "HasKeyboardFocusProperty" in script and "暂停" in script
-        assert script.index("$priority.Item") < script.index("$all.Item")
+        assert script.index("$priority[") < script.index("$all[")
         assert "GetRuntimeId" in script and "$seen.ContainsKey" in script
 
 

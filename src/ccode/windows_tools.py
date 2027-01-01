@@ -425,10 +425,23 @@ def _process_name_for_pid(pid: int) -> str:
         k32.CloseHandle(handle)
 
 
+def _enable_window_dpi(u32):
+    """Use physical pixels before the first window sample, not midway through a task."""
+    try:
+        # Ensure per-monitor DPI awareness v2 where supported (no-op if already set)
+        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            u32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 def list_windows(query: str = "") -> list[dict[str, Any]]:
     """Enumerate visible top-level Windows desktop windows with 64-bit safe ctypes."""
     _require_windows()
     u32 = ctypes.windll.user32
+    _enable_window_dpi(u32)
     dwmapi = getattr(ctypes.windll, "dwmapi", None)
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -1199,14 +1212,7 @@ def list_displays() -> list[dict[str, Any]]:
     _require_windows()
     u32 = ctypes.windll.user32
     shcore = getattr(ctypes.windll, "shcore", None)
-    try:
-        # Ensure per-monitor DPI awareness v2 where supported (no-op if already set)
-        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except Exception:
-        try:
-            u32.SetProcessDPIAware()
-        except Exception:
-            pass
+    _enable_window_dpi(u32)
 
     class _MONITORINFOEXW(ctypes.Structure):
         _fields_ = [
@@ -1266,6 +1272,21 @@ def list_displays() -> list[dict[str, Any]]:
     return displays
 
 
+def native_player_controls(hwnd: int, pid: int) -> list[dict[str, Any]]:
+    """Read only allowlisted transport controls through the native desktop client."""
+    exe = os.environ.get("CCODE_DESKTOP_EXE")
+    if not exe or not Path(exe).is_absolute() or Path(exe).name.lower() not in {"ccode.exe", "ccode-preview.exe"}:
+        return []
+    result = subprocess.run(
+        [exe, "--media-controls", str(int(hwnd)), str(int(pid))],
+        capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW,
+    )
+    if result.returncode or not result.stdout:
+        return []
+    rows = json.loads(result.stdout)
+    return rows[:60] if isinstance(rows, list) else []
+
+
 def inspect_window_controls(hwnd: int, limit: int = 60, *, media: bool = False) -> list[dict[str, Any]]:
     """Inspect visible UI Automation controls for a Windows HWND without reading password values."""
     _require_windows()
@@ -1290,6 +1311,7 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
 """
 
     ps = (
+        "Add-Type -AssemblyName WindowsBase\n"
         "Add-Type -AssemblyName UIAutomationClient\n"
         "Add-Type -AssemblyName UIAutomationTypes\n"
         f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([Int64]{int(hwnd)}))\n"
@@ -1304,7 +1326,7 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
         "for ($i = 0; $i -lt $max; $i++) {\n"
         "  try {\n"
         "    if ($out.Count -ge $limit) { break }\n"
-        "    if ($i -lt $leading) { $el = $priority.Item($i) } else { $el = $all.Item($i - $leading) }\n"
+        "    if ($i -lt $leading) { $el = $priority[$i] } else { $el = $all[$i - $leading] }\n"
         "    $id = 'uia-' + ($i - $leading)\n"
         "    if ($leading) {\n"
         "      $rid = $el.GetRuntimeId() -join '.'\n"
@@ -1359,12 +1381,17 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
         "      enabled = [bool]$c.IsEnabled\n"
         "      sensitive = $isPw\n"
         "    })\n"
-        "  } catch {}\n"
+        "  } catch { if (!$firstIssue) { $firstIssue = $_.Exception.GetType().Name + ':' + $_.InvocationInfo.ScriptLineNumber } }\n"
         "}\n"
+        "if (!$out.Count) { [Console]::Error.WriteLine(('UIA:{0}:{1}:{2}' -f $all.Count,$leading,$firstIssue)) }\n"
         "$out | ConvertTo-Json -Compress\n"
     )
     rc, out, _err = _run_ps_hidden(ps, timeout=8)
     if rc != 0 or not out.strip():
+        import logging
+        import re
+        counts = re.search(r"UIA:\d+:\d+:[A-Za-z0-9:]*", _err)
+        logging.getLogger(__name__).warning("Control discovery empty (rc=%d, %s)", rc, counts[0] if counts else "no data")
         return []
     try:
         parsed = json.loads(out.strip())
@@ -1388,7 +1415,9 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
             elif row["value"] and row["name"].startswith(row["value"]):
                 row["name"] = ""
         return rows
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Control mapping failed (%s)", type(exc).__name__)
         return []
 
 

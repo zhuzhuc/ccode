@@ -325,6 +325,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tao",
+ "windows",
  "windows-sys 0.59.0",
  "wry",
 ]

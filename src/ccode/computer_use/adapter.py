@@ -872,6 +872,8 @@ class SystemDesktopAdapter:
                 spec = resolve_app_spec(target.app.casefold().removesuffix(".exe"))
                 if spec.get("dynamic_title") and window_matches_app(target, spec):
                     rows = windows_tools.inspect_window_controls(hwnd, media=True)
+                    if not rows:
+                        rows = windows_tools.native_player_controls(hwnd, target.pid)
                 else:
                     rows = windows_tools.inspect_window_controls(hwnd)
                 controls = []
@@ -907,8 +909,9 @@ class SystemDesktopAdapter:
                         )
                     )
                 return controls
-            except Exception:
-                pass
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Windows controls unavailable (%s)", type(exc).__name__)
         if sys.platform.startswith("linux"):
             try:
                 from .linux_adapter import LinuxDesktopAdapter
