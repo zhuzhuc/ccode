@@ -73,6 +73,63 @@ class _DualWindowAdapter:
         return True
 
 
+def test_parallel_worker_rechecks_parent_authority(tmp_path):
+    from ccode.computer_use.agent_loop import DesktopRun, Halt
+    from test_computer_agent_loop import request
+
+    ctrl = ComputerUseController(base_dir=tmp_path, adapter=_DualWindowAdapter())
+    modes = {"parent": "computer_use"}
+    ctrl.sandbox = SimpleNamespace(is_fail_closed=False, get_mode=modes.get)
+    run = DesktopRun(ctrl, request("在计算器窗口点击按钮"), lambda *args: None,
+                     parallel_worker=True, parent_cid="parent")
+    run.check(authorizing=True)
+    modes["parent"] = "read_only"
+    with pytest.raises(Halt):
+        run.check(authorizing=True)
+    modes["parent"] = "computer_use"
+    ctrl.pause("parent")
+    with pytest.raises(Halt):
+        run.check(authorizing=True)
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_native_worker_clicks_overlap_without_physical_fallback(tmp_path, reject):
+    import threading
+
+    adapter = _DualWindowAdapter()
+    for win in adapter.wins.values():
+        win.active = False
+    gate = threading.Barrier(2, timeout=4)
+    invoked = set()
+
+    def invoke(win, control):
+        gate.wait()
+        invoked.add(win.hwnd)
+        if reject:
+            return False
+        adapter.clicked_hwnds.add(win.hwnd)
+        return True
+
+    adapter.background_button = lambda win, c: c.control_id == f"btn-{win.hwnd}"
+    adapter.invoke_control = invoke
+
+    async def run():
+        pool = ComputerWorkerPool(ComputerUseController(base_dir=tmp_path, adapter=adapter))
+
+        async def plan(obs, img):
+            return Click(action="click", target=1)
+
+        workers = [pool.spawn(goal=f"在 {w.app} 窗口只点击一次按钮", hwnd=w.hwnd,
+                              planner_factory=lambda req, wid: plan) for w in adapter.wins.values()]
+        await asyncio.gather(*(w.task for w in workers))
+        assert all(w.status == ("failed" if reject else "completed") for w in workers)
+
+    asyncio.run(run())
+    assert invoked == {101, 202}
+    assert not adapter.clicks
+    assert not any(w.active for w in adapter.wins.values())
+
+
 def test_parallel_workers_overlap_planning_on_distinct_windows_and_guard_duplicate_hwnd(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("ccode.key_pool._dpapi_protect", lambda _: None)
     monkeypatch.setattr("ccode.key_pool._keychain_set", lambda _k, _v: False)

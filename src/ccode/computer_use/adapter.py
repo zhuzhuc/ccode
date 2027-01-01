@@ -1055,6 +1055,32 @@ class SystemDesktopAdapter:
             'const pt = $.CGPointMake(__tx, __ty);'
         )
 
+    def background_button(self, win: WindowInfo, ctrl: UIControl) -> bool:
+        """Only native push buttons in the authorized process can bypass the physical cursor."""
+        if (os.name != "nt" or os.environ.get("CCODE_DISABLE_BG_CONTROL") == "1"
+                or win.minimized or not ctrl.native_handle or not ctrl.name
+                or not ctrl.role.casefold().endswith("button") or ctrl.sensitive
+                or not ctrl.visible or not ctrl.enabled):
+            return False
+        import ctypes
+        import ctypes.wintypes as wt
+        ui = ctypes.windll.user32
+        child = wt.HWND(ctrl.native_handle)
+        pid = wt.DWORD()
+        ui.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        if (pid.value != win.pid or not ui.IsChild(wt.HWND(win.hwnd), child)
+                or not ui.IsWindowEnabled(child) or not ui.IsWindowVisible(child)):
+            return False
+        cls = ctypes.create_unicode_buffer(256)
+        ui.GetClassNameW(child, cls, len(cls))
+        if not re.fullmatch(r"(?:Button|WindowsForms10\.BUTTON\..+)", cls.value, re.I):
+            return False
+        rect = wt.RECT()
+        x, y = ctrl.center()
+        return bool(ui.GetWindowRect(child, ctypes.byref(rect))
+                    and rect.left <= x < rect.right and rect.top <= y < rect.bottom
+                    and (ui.GetWindowLongW(child, -16) & 15) in (0, 1))
+
     def invoke_control(self, win: WindowInfo, ctrl: UIControl) -> bool:
         """MC-10: Focus-free background control activation without stealing physical pointer or foreground focus.
 

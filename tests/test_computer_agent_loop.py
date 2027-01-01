@@ -225,6 +225,40 @@ def test_native_player_rejects_virtualized_frame(monkeypatch, scale):
     assert [c.name for c in controls] == (["播放"] if scale == 1 else [])
 
 
+def test_ordered_buttons_use_fresh_ids_and_only_unambiguous_names():
+    from ccode.computer_use.agent_loop import ordered_button_ids
+    from ccode.computer_use.planner import _ollama_decision_schema
+    original = FakeDesktopAdapter().controls[101][0]
+    controls = [replace(original, name=name, role="ControlType.Button", control_id=name)
+                for name in ("Three", "Two", "Plus", "Equals")]
+    goal = "在计算器窗口依次点击 Two Plus Three Equals"
+    assert ordered_button_ids(goal, controls, []) == [2, 3, 1, 4]
+    first = [{"action": "click", "target": "Two"}]
+    assert ordered_button_ids(goal, controls[::-1], first) == [2, 4, 1]
+    assert ordered_button_ids(goal, controls + [controls[0]], []) is None
+    assert ordered_button_ids(goal, controls, [{"action": "click", "target": "Three"}]) is None
+    schema = _ollama_decision_schema({"mode": "act", "next_button_id": 2})
+    assert schema["$defs"]["Click"]["properties"]["target"]["enum"] == [2]
+
+
+def test_calculator_expression_change_verifies_an_unfocused_button():
+    from ccode.computer_use.feedback import Receipt
+    adapter = FakeDesktopAdapter()
+    win = replace(adapter.windows[0], app="CalculatorApp.exe")
+    plus = replace(adapter.controls[101][0], role="Button", name="Plus", focused=False)
+    display = replace(plus, role="Text", control_id="display-CalculatorExpression", name="2")
+    receipt = Receipt.before("click", win, [plus, display], plus)
+    results = replace(display, control_id="display-CalculatorResults")
+    initial = Receipt.before("click", win, [plus, results], plus)
+    assert initial.compare([plus, results, replace(display, name="2 +")], win)[0] == "verified"
+    assert initial.compare([plus, display], win)[0] != "verified"
+    assert receipt.compare([plus, replace(display, name="2 +")], win)[0] == "verified"
+    for other in (display, replace(display, sensitive=True, name="2 +"),
+                  replace(display, name="2 +", control_id="another")):
+        assert receipt.compare([plus, other], win)[0] != "verified"
+    assert receipt.compare([plus, display], replace(win, pid=9999))[0] != "verified"
+
+
 def test_media_click_requires_matching_control_transition():
     from ccode.computer_use.feedback import Receipt
 

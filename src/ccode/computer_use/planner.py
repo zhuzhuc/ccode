@@ -107,6 +107,9 @@ Do not claim success from intention. Check the latest observation after each ver
 
 
 def planner_prompt(observation: dict) -> str:
+    if observation.get("next_button_id"):
+        target = observation["next_button_id"]
+        return PROMPT.replace("<actions>", f'Only the next requested button is allowed: {{"action":"click","target":{target}}}.')
     actions = []
     ocr_blocks = observation.get("ocr_blocks") or []
     if observation.get("mode") == "act":
@@ -151,6 +154,10 @@ def planner_prompt(observation: dict) -> str:
 
 
 def _ollama_decision_schema(observation: dict) -> dict:
+    if observation.get("next_button_id"):
+        schema = TypeAdapter(Union[Click, Wait, Finish]).json_schema()
+        schema["$defs"]["Click"]["properties"]["target"]["enum"] = [observation["next_button_id"]]
+        return schema
     """Constrain local decoding to currently offered actions, then validate as usual."""
     choices = [Finish, Wait]
     if observation.get("mode") == "act":

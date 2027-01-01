@@ -893,6 +893,7 @@ class ComputerUseController:
         self, sess: ComputerSession, generation: int, sent: bool, label: str,
         changed: Callable[[list[UIControl], WindowInfo], bool], *,
         on_wait: Callable[[str], None] | None, cancel_event: threading.Event | None,
+        background_only: bool = False,
     ) -> tuple[bool, str]:
         """Poll only local observations; never dispatch input from verification."""
         if not sent:
@@ -922,7 +923,7 @@ class ComputerUseController:
                     return False, stopped
                 if time.monotonic() >= deadline:
                     break
-            current, error = self._verify_authorized_window(sess, require_focused=True, allow_refocus=False)
+            current, error = self._verify_authorized_window(sess, require_focused=not background_only, allow_refocus=False)
             if error or not current or current.minimized or interrupted():
                 return False, error or stopped
             try:
@@ -948,6 +949,7 @@ class ComputerUseController:
         on_wait: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
         on_dispatch=None,
+        background_only: bool = False,
     ) -> dict[str, Any]:
         started = time.monotonic()
         self._check_sandbox_ready(conversation_id, action)
@@ -1006,7 +1008,10 @@ class ComputerUseController:
         scope = f"{sess.authorized_app}#{sess.authorized_hwnd}" if sess.authorized_hwnd else "desktop"
 
         generation = sess.generation
-        win, err = self._verify_authorized_window(sess, require_focused=True)
+        if background_only and (act != "click" or not before_input or not approval_token
+                                or p.get("double") or p.get("button", "left") != "left"):
+            return {"ok": False, "reason": "并行后台操作只支持已授权的按钮单击。"}
+        win, err = self._verify_authorized_window(sess, require_focused=not background_only)
         if err or win is None:
             entry = self._record_step(sess, action=act, target=target_label, status="paused", started=started, failure_reason=err or "窗口状态异常")
             return {"ok": False, "paused": True, "state": sess.state, "reason": entry.failure_reason, "timeline_entry": entry.to_dict()}
@@ -1046,6 +1051,8 @@ class ComputerUseController:
             px, py = logical_to_physical(cx, cy, disp)
             if before_input:
                 before_input(ctrl)
+            if background_only and not self.adapter.background_button(win, ctrl):
+                return {"ok": False, "reason": "后台按钮已失效，未发送输入。"}
             self._record_cursor(sess, win, cx, cy, action="click", label=ctrl.name or ctrl.control_id)
             receipt = Receipt.before(act, win, controls_before, ctrl)
             if on_dispatch:
@@ -1059,14 +1066,15 @@ class ComputerUseController:
                     bg_used = bool(invoke(win, ctrl))
                 except Exception:
                     bg_used = False
-            clicked = True if bg_used else self.adapter.click(cx, cy, button=button, double=double)
+            clicked = bg_used or (not background_only and self.adapter.click(cx, cy, button=button, double=double))
 
             def changed(controls, current):
                 status, _ = receipt.compare(controls, current)
                 return status == "verified"
 
             verified, reason = self._verify_input_feedback(
-                sess, generation, clicked, "点击", changed, on_wait=on_wait, cancel_event=cancel_event)
+                sess, generation, clicked, "点击", changed, on_wait=on_wait, cancel_event=cancel_event,
+                background_only=background_only)
             mode_note = "（后台无焦点直控）" if bg_used else ""
             entry = self._record_step(
                 sess,

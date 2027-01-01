@@ -1240,21 +1240,24 @@ def is_elevated() -> bool:
         return False
 
 
+# GetMonitorInfoW is shared by all worker threads. Its ctypes pointer type
+# must not change while another worker is inside EnumDisplayMonitors.
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+        ("szDevice", wt.WCHAR * 32),
+    ]
+
+
 def list_displays() -> list[dict[str, Any]]:
     """Enumerate Windows monitors with DPI-aware coordinates and per-monitor scale factor."""
     _require_windows()
     u32 = ctypes.windll.user32
     shcore = getattr(ctypes.windll, "shcore", None)
     _enable_window_dpi(u32)
-
-    class _MONITORINFOEXW(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wt.DWORD),
-            ("rcMonitor", wt.RECT),
-            ("rcWork", wt.RECT),
-            ("dwFlags", wt.DWORD),
-            ("szDevice", wt.WCHAR * 32),
-        ]
 
     MONITORENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
     u32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, MONITORENUMPROC, wt.LPARAM]
@@ -1372,6 +1375,8 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
         "    $r = $c.BoundingRectangle\n"
         "    if ([double]::IsInfinity($r.Width) -or [double]::IsInfinity($r.Height) -or $r.Width -le 0 -or $r.Height -le 0) { continue }\n"
         "    $role = [string]$c.ControlType.ProgrammaticName\n"
+        "    if ($c.AutomationId -in @('CalculatorResults','CalculatorExpression')) { $id = 'display-' + $c.AutomationId }\n"
+        "    if ($c.AutomationId -match '^(num[0-9]|plus|minus|multiply|divide|equal|clear|decimal)Button$') { $id = 'key-' + $c.AutomationId }\n"
         "    $className = [string]$c.ClassName\n"
         "    $isPw = [bool]$c.IsPassword\n"
         "    $val = ''\n"
@@ -1434,6 +1439,18 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
         for row in rows:
             handle = row.pop("native_handle", 0)
             class_name = row.pop("class_name", "").lower()
+            # The managed UIA client sometimes reports a native WinForms
+            # push button as Pane. Preserve the child HWND for scoped dispatch.
+            if handle and row.get("role") in {"ControlType.Button", "ControlType.Pane"}:
+                ui = ctypes.windll.user32
+                native_class = ctypes.create_unicode_buffer(256)
+                ui.GetClassNameW(wt.HWND(handle), native_class, len(native_class))
+                cls = native_class.value.lower()
+                if ((cls == "button" or cls.startswith("windowsforms10.button."))
+                        and ui.IsChild(wt.HWND(hwnd), wt.HWND(handle))
+                        and (ui.GetWindowLongW(wt.HWND(handle), -16) & 15) in (0, 1)):
+                    row["native_handle"] = handle
+                    row["role"] = "ControlType.Button"
             # Legacy Win32 edit fields sometimes expose their content as a Pane's Name.
             if class_name == "edit":
                 style = ctypes.windll.user32.GetWindowLongW(wt.HWND(handle), -16) if handle else 0

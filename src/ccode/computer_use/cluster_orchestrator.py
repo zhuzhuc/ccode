@@ -192,6 +192,7 @@ async def run_parallel_cluster_task(
     planner_factory: Callable[..., Any] | None = None,
     on_event: Callable[[str, str, dict[str, Any]], None] | None = None,
     wait: bool = True,
+    parent_cid: str = "",
 ) -> dict[str, Any]:
     """Spawn parallel CursorWorkers for each task, optionally wait for all to complete, and aggregate a report."""
     if not tasks:
@@ -215,6 +216,7 @@ async def run_parallel_cluster_task(
                 computer_images=bool(item.get("computer_images", computer_images)),
                 label=str(item.get("label") or ""),
                 planner_factory=planner_factory,
+                parent_cid=parent_cid,
             )
             spawned.append(w)
         except Exception as exc:

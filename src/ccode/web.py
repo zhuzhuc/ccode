@@ -3185,10 +3185,10 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
             cluster_res = await run_parallel_cluster_task(
                 computer_workers,
                 parallel_tasks,
+                parent_cid=cid,
                 provider=request.provider,
                 model=request.model,
                 api_key=request.api_key or "",
-                base_url=request.base_url or "",
                 ollama_url=request.ollama_url or "",
                 computer_images=bool(request.computer_images),
                 on_event=lambda ph, sm, ex: report(
@@ -4901,6 +4901,7 @@ async def api_computer_worker_detail(worker_id: str) -> dict[str, object]:
 async def api_computer_worker_spawn(body: dict[str, Any]) -> dict[str, object]:
     try:
         worker = computer_workers.spawn(
+            parent_cid=str(body.get("conversation_id") or "default"),
             goal=str(body.get("goal") or ""),
             hwnd=int(body.get("hwnd") or 0),
             app=str(body.get("app") or ""),
@@ -4946,6 +4947,7 @@ async def api_computer_cluster_dispatch(body: dict[str, Any]) -> dict[str, objec
         return await run_parallel_cluster_task(
             computer_workers,
             tasks,
+            parent_cid=str(body.get("conversation_id") or "default"),
             provider=str(body.get("provider") or "openai"),
             model=str(body.get("model") or "gpt-4o"),
             api_key=str(body.get("api_key") or ""),
