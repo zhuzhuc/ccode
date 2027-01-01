@@ -372,6 +372,7 @@ function t(key) { return (I[lang] && I[lang][key]) || key; }
 
 function updateLang(initial = false) {
   lang = localStorage.getItem('cyberfox_lang') || 'zh';
+  window.CCodeScheme?.refresh();
   // Update lang switch UI
   document.querySelectorAll('#langSwitch [data-lang]').forEach(button => {
     const active = button.dataset.lang === lang;
@@ -3193,8 +3194,8 @@ function setupEvents() {
     const button=event.target.closest('[data-copy-code]');
     if(!button)return;
     const text=button.closest('.md-code')?.querySelector('code')?.textContent||'';
-    await copyText(text);button.textContent=t('copied');
-    setTimeout(()=>button.textContent=lang==='zh'?'复制':'Copy',1200);
+    await copyText(text);button.textContent='✓ ' + t('copied');
+    setTimeout(()=>button.textContent=lang==='zh'?'复制':'Copy',1500);
   });
   $('sendBtn').addEventListener('click', () => { if ((chatRequestActive || activeRunId) && !$('userInput').value.trim()) stopActiveTask(); else sendMessage(); });
   $('composerStopBtn').addEventListener('click', stopActiveTask);
@@ -3931,33 +3932,28 @@ function drawGreeting(threads = readThreads()) {
   ];
 
   const projectName = project.split(/[\\/]/).filter(Boolean).pop() || project;
-  const heading = project
-    ? (zh ? '继续处理 ' : 'Continue with ') + projectName
-    : (zh ? '今天想做什么？' : 'What would you like to do?');
+  const heading = zh ? '你好，今天想推进什么？' : 'Hello, what shall we work on today?';
   msgs.innerHTML =
     '<section class="empty-thread project-start home-redesign">' +
       '<div class="empty-inner">' +
-        '<svg class="home-mark" width="72" height="64" viewBox="0 0 72 64" aria-hidden="true">' +
-          '<defs><linearGradient id="fold" x1="0" x2="1" y1="0" y2="1">' +
-            '<stop stop-color="var(--link)"/><stop offset="1" stop-color="var(--action)"/></linearGradient></defs>' +
-          '<g fill="none" stroke="url(#fold)" stroke-width="9" stroke-linecap="round">' +
-            '<path opacity=".24" d="M56 13a21 21 0 1 0 0 38"/>' +
-            '<path opacity=".52" d="M46 13a21 21 0 1 0 0 38"/>' +
-            '<path d="M36 13a21 21 0 1 0 0 38"/>' +
-          '</g></svg>' +
         '<h1 class="home-title">' + esc(heading) + '</h1>' +
+        '<div class="welcome-status"></div>' +
+        '<div class="welcome-grid"></div>' +
+        '<div id="homeTools"></div>' +
       '</div>' +
     '</section>';
   msgs.querySelector('.project-start').dataset.project = project;
+  window.CCodeScheme?.welcome(projectName);
 
-  // Keep the actual composer mounted so drafts, attachments and IME focus survive layout changes.
+  // The composer stays mounted to preserve drafts, attachments and IME focus.
   const tools = $('homeTools');
   tools.innerHTML =
-    '<div class="start-actions"></div>' +
-    '<details class="home-examples"><summary>' + (zh ? '任务示例' : 'Task examples') + '</summary>' +
+    '<details class="home-examples"><summary>' + (zh ? '查看更多示例指令（代码重构 · 浏览器自动化 · Office 文档分析 · Computer Use）' : 'More examples · Refactoring · Browser automation · Office · Computer Use') + '</summary>' +
+      '<div class="start-actions"></div>' +
       '<div class="home-prompts" role="group" aria-label="' + (zh ? '快速开始提示' : 'Quick prompts') + '"></div>' +
       '<div class="home-quick-modes" role="group" aria-label="' + (zh ? '快捷工作流' : 'Quick workflows') + '"' + (project ? '' : ' hidden') + '></div>' +
     '</details>';
+  window.CCodeScheme?.examples(tools.querySelector('.home-prompts'));
   const group = tools.querySelector('.start-actions');
   for (const action of actions) {
     const button = document.createElement('button');
@@ -5769,7 +5765,7 @@ function addMessageTools(el, type, text, ts) {
       setTimeout(() => {
         btn.classList.remove('copied');
         btn.setAttribute('title', t('copy'));
-      }, 900);
+      }, 1500);
     } else if (btn.dataset.msgAction === 'quote') {
       quoteToComposer(text);
     } else if (btn.dataset.msgAction === 'up' || btn.dataset.msgAction === 'down') {

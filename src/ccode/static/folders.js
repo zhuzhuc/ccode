@@ -447,7 +447,10 @@
     badge.title = value ? (english() ? `Workspace: ${value} (click to switch or detach)` : `当前工作区：${value}（点击切换或退出）`) : '';
     const greeting = document.querySelector('#chatMessages .project-start');
     if (typeof drawGreeting === 'function' && greeting && greeting.dataset.project !== (value || '')) drawGreeting();
-    if (contextConversation !== conversation() || contextPath !== value) refreshContext();
+    if (contextConversation !== conversation() || contextPath !== value) {
+      refreshContext();
+      if (!greeting) window.CCodeScheme?.context();
+    }
   }
   async function restoreProject(cid) {
     const revision = revisions.get(cid) || 0;

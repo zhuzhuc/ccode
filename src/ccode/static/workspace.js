@@ -235,6 +235,7 @@
       state.skills = skills.skills || [];
       if (gh && typeof gh === 'object' && ('repo_url' in gh || 'mode' in gh)) {
         state.githubMcp = gh;
+        window.CCodeScheme?.github(gh);
         if (gh.session?.status === 'pending') startGitHubPoll();
         else stopGitHubPoll();
       }

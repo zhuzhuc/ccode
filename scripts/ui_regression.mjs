@@ -95,22 +95,25 @@ async function checkWorkspaceViews() {
     await waitFor(() => evaluate("document.querySelector('.home-title')?.offsetHeight > 0"), 'new conversation');
     assert.ok(await evaluate(`(() => {
       const field = document.querySelector('#composerMain').getBoundingClientRect();
-      const actions = [...document.querySelectorAll('#homeTools .start-actions button')].filter(b => b.offsetWidth);
-      const hasSearch = !!document.querySelector('#tbCmdkBar')?.offsetWidth;
+      const actions = [...document.querySelectorAll('.welcome-grid button')].filter(b => b.offsetWidth);
       return document.querySelector('.home-title').getBoundingClientRect().bottom < field.top &&
-        actions.length === (hasSearch ? 3 : 4) && actions.every(button => {
+        actions.length === 4 && actions.every(button => {
           const rect = button.getBoundingClientRect();
-          return rect.top > field.bottom && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+          return rect.top > 0 && rect.bottom < field.top && rect.left >= 0 && rect.right <= innerWidth;
         });
     })()`), 'greeting, input and shortcuts do not overlap');
   }
   await checkWelcome();
+  await click('.scenario');
+  assert.ok(await evaluate("document.querySelector('#userInput').value.includes('GitHub Actions') && !isChatBusy()"));
+  await field('#userInput', '');
   await click('.home-examples summary');
+  assert.equal(await evaluate("document.querySelectorAll('#homeTools .start-actions button').length"), 4);
   assert.ok(await evaluate("document.querySelector('.home-prompt-chip').offsetHeight > 0"));
   await click('.home-examples summary');
   await switchTab('chatViewTabs', 'ArrowRight', 39, 'data-chat-subview=trace');
   assert.equal(await evaluate('document.body.dataset.chatSubview'), 'trace');
-  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.equal(await evaluate("document.querySelector('#homeTools')?.offsetHeight || 0"), 0);
   assert.ok(await evaluate("document.querySelector('#traceFeed .ui-empty')?.offsetWidth > 0"));
   await switchTab('chatViewTabs', 'ArrowLeft', 37, 'data-chat-subview=chat');
   await evaluate('openRightbar()');
@@ -304,7 +307,7 @@ try {
   await configure();
   await send('hello'); await idle();
   assert.ok(await evaluate("chatHistory.at(-1).text.startsWith('Hello!')"));
-  assert.equal(await evaluate("document.querySelector('#homeTools').offsetHeight"), 0);
+  assert.equal(await evaluate("document.querySelector('#homeTools')?.offsetHeight || 0"), 0);
   assert.ok(await evaluate("document.querySelector('#composerMain').getBoundingClientRect().bottom > innerHeight * 0.85"));
   assert.equal(await evaluate("document.querySelectorAll('.turn-foot,.turn-detail,.chat-steps,.task-done,.working').length"), 0);
   assert.equal(await evaluate("document.querySelectorAll('.harness-activity:not([hidden])').length"), 0);
@@ -658,6 +661,13 @@ try {
 
 
   const verificationResult = await evaluate(`(() => {
+    const sample = new HarnessTurn({restored:true});
+    const unsafe = '<img src=x onerror=alert(1)>';
+    sample.step({tool:'terminal_run',command:unsafe,output:unsafe,ok:true,status:'completed'});
+    const output = sample.root.querySelector('.hs-output.has-result');
+    if (!output || output.querySelector('img') || !output.querySelector('.hs-command').textContent.includes(unsafe)
+        || output.querySelector('pre').textContent !== unsafe) throw new Error('unsafe tool details');
+    sample.root.remove();
     const states = ['failed', 'not_verified', 'passed'];
     const rows = states.map(status => {
       const view = new HarnessTurn({restored:true});

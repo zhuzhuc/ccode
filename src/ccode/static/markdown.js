@@ -325,7 +325,6 @@
     const lines = body ? body.split('\n') : [];
     const lineCount = lines.length;
     const isLong = lineCount >= LONG_CODE_LINES;
-    const hasWideLine = lines.some(l => l.length >= 100);
     const isDiff = langLow === 'diff' || langLow === 'patch';
     const defaultLinenos = !isDiff && lineCount >= 6;
     const svgUri = (langLow === 'svg' || ((langLow === 'xml' || langLow === 'html') && /^\s*<svg\b/i.test(body)))
@@ -344,9 +343,7 @@
     const lineNoBtn = lineCount >= 3
       ? '<button type="button" data-linenos-code class="' + (defaultLinenos ? 'is-on' : '') + '" aria-pressed="' + String(defaultLinenos) + '" title="切换行号">行号</button>'
       : '';
-    const wrapBtn = (isLong || hasWideLine)
-      ? '<button type="button" data-wrap-code aria-pressed="false" title="切换自动换行">换行</button>'
-      : '';
+    const wrapBtn = '<button type="button" data-wrap-code aria-pressed="false" title="切换自动换行">换行</button>';
     const foldBtn = isLong
       ? '<button type="button" data-fold-code aria-expanded="false" title="展开或折叠长代码块">展开</button>'
       : '';

@@ -374,7 +374,7 @@ class HarnessTurn {
       : (this._thinkingStartTs ? Date.now() - this._thinkingStartTs : 0);
     const bits = [];
     if (ms >= 1000) bits.push(formatTurnDuration(ms));
-    if (!this._activityLabel && charCount > 0) bits.push(zh ? `${charCount.toLocaleString()} 字` : `${charCount.toLocaleString()} chars`);
+    if (charCount > 0) bits.push(zh ? `${charCount.toLocaleString()} 字` : `${charCount.toLocaleString()} chars`);
     return bits.join(' · ');
   }
   settleThinking() {
@@ -617,6 +617,7 @@ class HarnessTurn {
       item = document.createElement('li');
       item.className = 'harness-step';
       item.innerHTML = '<details><summary><span class="hs-icon">' + stepIconFor(merged) + '</span><span class="hs-title"></span><span class="hs-status"></span>' + harnessIcons.chevron + '</summary><div class="hs-approval" hidden></div><div class="hs-detail"><p class="hs-reason"></p><div class="hs-output"><div class="hs-out-actions"><button type="button" class="hs-out-btn hs-inspect" title="' + (lang === 'zh' ? '放大查看输出' : 'Expand output') + '" aria-label="放大查看输出"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button><button type="button" class="hs-out-btn hs-copy" title="' + (lang === 'zh' ? '复制输出' : 'Copy output') + '" aria-label="复制输出">' + harnessIcons.copy + '</button></div><pre></pre></div></div></details>';
+      if (globalThis.document?.body?.dataset?.uiSkin === 'elements') item.querySelector('details').open = true;
       item.querySelector('.hs-copy')?.addEventListener('click', () => copyText(this.steps.get(key)?.output || ''));
       item.querySelector('.hs-inspect')?.addEventListener('click', () => {
         const cur = this.steps.get(key);
@@ -710,6 +711,7 @@ class HarnessTurn {
               : (lang === 'zh' ? '失败' : 'Failed');
     const stepDurTag = (!running && !pending && merged.duration_ms != null && merged.duration_ms >= 100) ? ` · ${fmtStepDur(merged.duration_ms)}` : '';
     const statusEl = item.querySelector('.hs-status');
+    if (merged.duration_ms > 0) statusEl.style?.setProperty?.('--elapsed', Math.min(100, merged.duration_ms / 100) + '%');
     const agentLabel = merged.subagent_id && merged.status !== 'completed' && subagentState(merged.status, lang === 'zh');
     statusEl.textContent = (agentLabel || statusLabel) + stepDurTag;
     const exit=merged.exit_code ?? String(merged.output || '').match(/\[exit (-?\d+)\s*[·\]]/)?.[1];
@@ -747,6 +749,15 @@ class HarnessTurn {
     const preText = shownOut || (running ? (lang === 'zh' ? '命令正在执行…' : 'Command is running…') : '');
     preEl.textContent = preText;
     preEl.hidden = !preText;
+    // Keep the command and output nodes in place for inspectors and copy controls.
+    outBox.classList?.toggle?.('has-result', Boolean(rawOut && command.textContent));
+    if (outBox.dataset) outBox.dataset.resultLabel = lang === 'zh' ? '输出 · RESULT' : 'RESULT';
+    if (command.dataset) command.dataset.paramsLabel = lang === 'zh' ? '参数 · PARAMETERS' : 'PARAMETERS';
+    if (this.planCount && this.root.querySelector('.harness-plan')) {
+      const completed = [...this.steps.values()].filter(s => s.status === 'completed' && s.ok !== false).length;
+      const plan = this.root.querySelector('.harness-plan');
+      plan.dataset.progress = completed + ' / ' + this.steps.size + (lang === 'zh' ? ' 个工具已完成' : ' tools completed');
+    }
     let fullBtn = outBox.querySelector('.hs-open-full');
     if (truncated && typeof openOutputViewer === 'function') {
       if (!fullBtn) {
@@ -1187,7 +1198,7 @@ class HarnessTurn {
     if (wasEmpty && this.steps.size) {
       const vals = [...this.steps.values()];
       const stillActive = vals.some(s => s.status === 'running' || s.status === 'pending' || s.status === 'failed');
-      if (!stillActive) this.activity.open = false;
+      if (!stillActive && globalThis.document?.body?.dataset?.uiSkin !== 'elements') this.activity.open = false;
       this.updateHeading();
     }
     if (this._trailingTimer) return;
@@ -1367,11 +1378,12 @@ class HarnessTurn {
     }
     const values = [...this.steps.values()];
     const allComputer = values.length > 0 && values.every(s => s.tool === 'computer_use' || s.tool === 'computer_use_task' || s.type === 'computer');
+    globalThis.CCodeScheme?.sources(this.answerEl, values, this.changes);
     const hasStepProblem = values.some(s => ['failed', 'denied', 'cancelled', 'pending'].includes(s.status));
     // Antigravity + Claude + Codex ergonomics: keep healthy traces (and desktop turns whose
     // single explanation is rendered directly in the reply bubble) cleanly collapsed by default.
     if (!this._userToggledActivity) {
-      this.activity.open = (allComputer && Boolean(this.text)) ? false : hasStepProblem;
+      this.activity.open = (allComputer && Boolean(this.text)) ? false : hasStepProblem || globalThis.document?.body?.dataset?.uiSkin === 'elements';
     }
     this.activity.dataset.state = status;
     this.updateHeading();

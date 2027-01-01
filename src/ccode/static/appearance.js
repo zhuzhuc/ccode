@@ -225,7 +225,7 @@
       button.addEventListener('click', () => applyRadius(button.dataset.radius));
     }
     for (const button of document.querySelectorAll('#chromeStyleToggle [data-chrome-style]')) {
-      button.addEventListener('click', () => applyChromeStyle(button.dataset.chromeStyle));
+      button.addEventListener('click', () => window.CCodeScheme ? window.CCodeScheme.select('uiSkin', button.dataset.chromeStyle === 'classic' ? 'classic' : 'hybrid') : applyChromeStyle(button.dataset.chromeStyle));
     }
   }, { once: true });
 })();
