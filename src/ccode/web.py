@@ -2143,6 +2143,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     reads_token = policy.file_reads.set(reads)
     effective_media_ids: list[str] = []
     new_image_ids: list[str] = []
+
+    async def sync_loaded_window():
+        if request.provider == "ollama" and model_limit["context_source"] in {"unknown", "ollama/show"}:
+            loaded = await OllamaProvider.loaded_window(request.ollama_url, request.model)
+            if loaded:
+                policy.active_limit.set(loaded)  # restored by limit_token in finally
+
     try:
         try:
             task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
@@ -2391,11 +2398,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             has_provider_usage = bool(real_in > 0 or real_out > 0)
             # A cold Ollama catalog reports the model maximum, not the loaded window.
             # Resolve only after inference and before measuring this turn's history.
-            if (request.provider == "ollama" and has_provider_usage
-                    and model_limit["context_source"] in {"unknown", "ollama/show"}):
-                loaded = await OllamaProvider.loaded_window(request.ollama_url, request.model)
-                if loaded:
-                    policy.active_limit.set(loaded)  # restored by limit_token in finally
+            if has_provider_usage:
+                await sync_loaded_window()
             win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
             win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
             tokens_estimated = not has_provider_usage
@@ -2546,6 +2550,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         except Exception as exc:
             _chat_finishing.add(cid)
             err_info = runtime.errors.classify(exc, provider=request.provider, model=request.model)
+            if err_info.code in {"output_truncated", "context_length_exceeded"}:
+                await sync_loaded_window()
             runtime.health.record_failure(request.provider, active_slot, error=err_info, model=request.model)
             runtime.streams.interrupt(cid, reason=err_info.category, error=err_info)
             if task_id is not None:

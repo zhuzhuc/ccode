@@ -341,3 +341,21 @@ def test_custom_provider_normalizes_url_parses_flexible_models_and_reports_http_
     monkeypatch.setattr(llm, 'make_client', lambda url=None, timeout=8.0, **kw: httpx.AsyncClient(transport=fake_transport(404, {'message': 'not found'})))
     with pytest.raises(llm.LlmError, match='HTTP 404.*手动输入'):
         asyncio.run(p.list_models())
+
+
+def test_output_truncation_not_classified_as_account_quota():
+    from fastapi import HTTPException
+    from ccode.runtime.errors import ErrorManager
+
+    manager = ErrorManager()
+    with pytest.raises(llm.LlmTruncatedError) as truncated:
+        llm.check_generation({"done_reason": "length"}, budget=256)
+    direct = truncated.value
+    wrapped = HTTPException(400, detail=str(direct))
+    wrapped.__cause__ = direct
+    for error in (direct, wrapped):
+        info = manager.classify(error, provider="ollama")
+        assert (info.category, info.code, info.status_code) == ("model", "output_truncated", 400)
+        assert not info.retryable and "额度" not in info.recovery_hint
+    quota = manager.classify(HTTPException(429, detail="账号已达到上限"), provider="ollama")
+    assert (quota.category, quota.code, quota.status_code) == ("quota", "quota_exceeded", 429)
