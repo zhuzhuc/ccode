@@ -2,7 +2,7 @@
 from __future__ import annotations
 from ccode.output_logs import preview
 from ccode.subagents.control import checkpoint as agent_checkpoint
-from ccode.llm import generation_mode
+from ccode.llm import LlmTruncatedError, generation_mode
 import json
 import asyncio
 import os
@@ -2072,6 +2072,8 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                 "usage": getattr(client, "usage", None)}
     except HTTPException:
         raise
+    except LlmTruncatedError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
     except Exception as e:
         if request.provider == "ollama" and "prompt is longer than the context length" in str(e).lower():
             raise HTTPException(400, "Ollama 上下文空间不足，请缩小文件读取范围或调大 Ollama 的上下文窗口。") from e

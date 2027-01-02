@@ -133,6 +133,16 @@ class ErrorManager:
             status_code = int(exc.status_code)
             raw_msg = str(exc.detail or f"HTTP {status_code}")
 
+        # The provider's recovery message contains “上限”; that is an output
+        # budget, not an account quota. Preserve the typed cause across HTTP.
+        from ccode.llm import LlmTruncatedError
+        if isinstance(exc, LlmTruncatedError) or isinstance(exc.__cause__, LlmTruncatedError):
+            return RuntimeErrorInfo(
+                category="model", code="output_truncated", status_code=400,
+                message=raw_msg, retryable=False, provider=provider, model=model, tool=tool,
+                recovery_hint="请提高最大输出长度或拆分任务后重试；未执行被截断的工具调用。",
+            )
+
         low = raw_msg.lower()
 
         if provider == "ollama" and ("prompt is longer than the context length" in low

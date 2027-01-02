@@ -2142,6 +2142,14 @@ async def chat(request: ChatRequest) -> dict[str, object]:
     reads = {}
     reads_token = policy.file_reads.set(reads)
     effective_media_ids: list[str] = []
+    new_image_ids: list[str] = []
+
+    async def sync_loaded_window():
+        if request.provider == "ollama" and model_limit["context_source"] in {"unknown", "ollama/show"}:
+            loaded = await OllamaProvider.loaded_window(request.ollama_url, request.model)
+            if loaded:
+                policy.active_limit.set(loaded)  # restored by limit_token in finally
+
     try:
         try:
             task_id = await asyncio.to_thread(studio.start, request, request.folder_path or _terminal(cid).cwd)
@@ -2201,14 +2209,14 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             if not effective_media_ids and not office_attachment and not browser_kind and not desktop_kind:
                 prev_media = _recent_turn_media.get(cid)
                 if prev_media and prev_media.get("owner") == key and not switched:
-                    turns_since = max(0, (history_start - int(prev_media.get("history_len") or 0)) // 2)
+                    turns_since = (history_start - prev_media["history_len"]) // 2
                     ref_visual = bool(re.search(
                         r"图|照片|截图|画面|上面|刚才|这张|那张|里面|左上|右上|左下|右下|框|文字|字|颜色|视频|帧|"
                         r"\b(?:image|picture|photo|screenshot|frame|video|above|it|this|that)\b",
                         request.message or "",
                         re.I,
                     ))
-                    if turns_since <= 2 and (turns_since <= 1 or ref_visual):
+                    if 0 <= turns_since <= 2 and (turns_since <= 1 or ref_visual):
                         carry_ids = [
                             mid for mid in (prev_media.get("image_ids") or [])[:2]
                             if mid in files and files[mid].file_path.is_file()
@@ -2298,11 +2306,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                     request._office_text = (request._office_text + "\n\n" + fallback_ctx).strip() if request._office_text else fallback_ctx
                     _progress_add(cid, {"type": "attachment", "tool": "read_attachment", "summary": "当前模型不支持像素视觉，已回退本机 OCR 与媒体元数据提取", "ok": True})
                 if not is_memory_carry:
-                    img_ids = [mid for mid in ordered_media_ids if detect_media_kind(files[mid].filename, files[mid].file_type) == "image"]
-                    if img_ids:
-                        _recent_turn_media[cid] = {"image_ids": img_ids[:2], "history_len": history_start + 2, "owner": key}
-                        if len(_recent_turn_media) > 128:
-                            _recent_turn_media.pop(next(iter(_recent_turn_media)))
+                    new_image_ids = [mid for mid in ordered_media_ids
+                                     if detect_media_kind(files[mid].filename, files[mid].file_type) == "image"][:2]
             if browser_kind:
                 result = await _browser_turn(request, browser_kind)
             elif desktop_kind:
@@ -2384,8 +2389,6 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             else:
                 total_chars = sum(len(str(m.get("content", ""))) for m in all_msgs)
                 rounds = sum(1 for m in all_msgs if m.get("role") == "user")
-            win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
-            win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
             step_count = len(result.get("steps") or []) or int(result.get("tool_calls") or 0)
             raw_usage = result.get("usage") or {}
             real_in = int(raw_usage.get("prompt_tokens") or 0)
@@ -2393,6 +2396,12 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             real_cached = int(raw_usage.get("cached_tokens") or 0)
             eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
             has_provider_usage = bool(real_in > 0 or real_out > 0)
+            # A cold Ollama catalog reports the model maximum, not the loaded window.
+            # Resolve only after inference and before measuring this turn's history.
+            if has_provider_usage:
+                await sync_loaded_window()
+            win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
+            win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
             tokens_estimated = not has_provider_usage
             usage_source = "provider" if has_provider_usage else "estimated"
             out_tokens = real_out if has_provider_usage else max(1, len(task_response) // 3)
@@ -2541,6 +2550,8 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         except Exception as exc:
             _chat_finishing.add(cid)
             err_info = runtime.errors.classify(exc, provider=request.provider, model=request.model)
+            if err_info.code in {"output_truncated", "context_length_exceeded"}:
+                await sync_loaded_window()
             runtime.health.record_failure(request.provider, active_slot, error=err_info, model=request.model)
             runtime.streams.interrupt(cid, reason=err_info.category, error=err_info)
             if task_id is not None:
@@ -2578,6 +2589,11 @@ async def chat(request: ChatRequest) -> dict[str, object]:
                     else:
                         # Compatibility for in-process extensions supplying a list.
                         conversation_store.save(cid, history)
+                    # Publish carry-over only after the actual source turn is saved.
+                    if new_image_ids and len(history) > history_start and task_status not in {"failed", "cancelled"}:
+                        _recent_turn_media[cid] = {"image_ids": new_image_ids, "history_len": len(history), "owner": key}
+                        if len(_recent_turn_media) > 128:
+                            _recent_turn_media.pop(next(iter(_recent_turn_media)))
                     if display_result and history and history[-1].get('role') == 'assistant':
                         conversation_store.decorate(cid, len(history), display_result)
         finally:
@@ -5220,6 +5236,9 @@ async def rewind_chat(conversation_id: str, request: ForkRequest) -> dict[str, o
         if request.user_text and cut == len(source):
             raise ValueError('未找到原始用户消息；请读取完整历史后再修改发送')
         conversation_store.truncate(conversation_id, cut)
+        media = _recent_turn_media.get(conversation_id)
+        if media and cut < media["history_len"]:
+            _recent_turn_media.pop(conversation_id, None)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     kept = conversation_store.open_history(conversation_id)
@@ -6226,6 +6245,7 @@ async def clear_conversation(conversation_id: str) -> dict[str, str]:
             pass
         logs.delete_session()
         conversation_store.delete(conversation_id)
+        _recent_turn_media.pop(conversation_id, None)
         project_store.clear(conversation_id)
         conversations.pop(conversation_id, None)
         _read_session_grants.pop(conversation_id, None)

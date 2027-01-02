@@ -746,3 +746,40 @@ def test_m09_m10_m11_memory_notes_crud_cjk_search_and_share_scope(isolated_env, 
     assert "secret-local-only" not in ctx_str
     assert "secret-office-att" not in ctx_str
     assert "secret-media-att" not in ctx_str
+
+
+def test_ollama_loaded_window_replaces_cold_catalog_for_this_model_only(isolated_env, monkeypatch):
+    url = "http://127.0.0.1:11434"
+    model = "small-vl"
+    key = policy.owner("ollama", model, url)
+    policy.record_limit("ollama", model, {"context_length": 262144}, "ollama/show", url)
+    llm._OLLAMA_MODELS_CACHE[url] = (0, [])
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.return_value = SimpleNamespace(status_code=200, json=lambda: {"models": [
+        {"name": "other", "context_length": 8192},
+        {"name": model + ":latest", "context_length": 4096},
+    ]})
+    monkeypatch.setattr(llm, "client_session", lambda *_: client)
+    assert asyncio.run(llm.OllamaProvider.loaded_window(url + "/", model)) == 4096
+    assert policy.limit_for(key, {}) == {"context_tokens": 4096, "context_source": "ollama/ps"}
+    assert policy.limit_for(policy.owner("ollama", "other", url), {})["context_tokens"] is None
+    assert url not in llm._OLLAMA_MODELS_CACHE
+
+
+def test_ollama_loaded_window_unavailable_preserves_fallback(isolated_env, monkeypatch):
+    url = "http://127.0.0.1:11434"
+    model = "small-vl:4b"
+    original = policy.record_limit("ollama", model, {"context_length": 65536}, "ollama/show", url)
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.side_effect = [
+        asyncio.TimeoutError(),
+        SimpleNamespace(status_code=404),
+        SimpleNamespace(status_code=200, json=lambda: {"models": [{"name": "small-vl:2b", "context_length": 4096}]}),
+        SimpleNamespace(status_code=200, json=lambda: {"models": [None, {"name": model, "context_length": 0}]}),
+    ]
+    monkeypatch.setattr(llm, "client_session", lambda *_: client)
+    for _ in range(4):
+        assert asyncio.run(llm.OllamaProvider.loaded_window(url, model)) is None
+    assert policy.limit_for(policy.owner("ollama", model, url), {}) == original
