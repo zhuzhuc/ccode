@@ -1170,13 +1170,60 @@ class SystemDesktopAdapter:
             return native_bridge.linux_click_window(0, x, y, button=button, double=double)
         return False
 
+    def _win_type_via_clipboard(self, win: WindowInfo, text: str, *, sensitive: bool = False) -> bool:
+        """Safe UTF-8/CJK/multiline paste on Windows with foreground verification and clipboard save/restore."""
+        if sensitive or not text or os.name != "nt":
+            return False
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            from ccode import windows_tools
+
+            u32 = ctypes.windll.user32
+            u32.GetForegroundWindow.restype = wt.HWND
+            if win.hwnd and int(u32.GetForegroundWindow() or 0) != int(win.hwnd):
+                return False
+            saved: str | None = None
+            try:
+                saved = windows_tools.clipboard_get()
+            except Exception:
+                saved = None
+            normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+            try:
+                windows_tools.clipboard_set(normalized)
+                if win.hwnd and int(u32.GetForegroundWindow() or 0) != int(win.hwnd):
+                    return False
+                res = windows_tools.send_input_action("hotkey", keys="ctrl+v")
+                if not res.get("ok"):
+                    return False
+                time.sleep(0.12)
+                return True
+            finally:
+                if saved is not None:
+                    try:
+                        windows_tools.clipboard_set(saved)
+                    except Exception:
+                        pass
+        except Exception:
+            return False
+
     def type_into_control(self, win: WindowInfo, ctrl: UIControl, text: str) -> bool:
         """Insert literal text at the selection, not via the user's active IME."""
         if not ctrl.focused or ctrl.sensitive or not ctrl.enabled or not ctrl.visible:
             return False
-        if os.name == "nt" and ctrl.native_handle:
-            from ccode.windows_tools import append_edit_text
-            return append_edit_text(win.hwnd, ctrl.native_handle, text)
+        if os.name == "nt":
+            if ctrl.native_handle:
+                from ccode.windows_tools import append_edit_text
+                if append_edit_text(win.hwnd, ctrl.native_handle, text):
+                    return True
+            has_newline = "\n" in text or "\r" in text
+            if has_newline:
+                if not (ctrl.multiline or any(k in (ctrl.role or "").lower() for k in ("document", "textarea"))):
+                    return False
+                return self._win_type_via_clipboard(win, text, sensitive=ctrl.sensitive)
+            if len(text) > 80:
+                return self._win_type_via_clipboard(win, text, sensitive=ctrl.sensitive)
+            return self.type_text(text, sensitive=ctrl.sensitive)
         if sys.platform != "darwin":
             return "\n" not in text and "\r" not in text and self.type_text(text)
         data = dict(pid=win.pid, rect=[win.x, win.y, win.width, win.height],
@@ -1641,6 +1688,60 @@ class SystemDesktopAdapter:
                     return focused
         return None
 
+    def open_file_in_app(self, app_query: str, file_path: Path) -> bool:
+        """Open a local draft file directly in the requested desktop editor (Notepad / TextEdit / Notes)."""
+        path = Path(file_path).resolve()
+        if not path.is_file():
+            return False
+        spec = resolve_app_spec(app_query or "Notepad")
+        if os.name == "nt":
+            import shutil
+            exe_candidates: list[str] = []
+            for p_str in spec.get("win_paths", ()):
+                expanded = os.path.expandvars(p_str)
+                if os.path.isfile(expanded):
+                    exe_candidates.append(expanded)
+            for exe_name in spec.get("win_exes", ()):
+                found = shutil.which(exe_name)
+                if found:
+                    exe_candidates.append(found)
+                elif exe_name.lower().endswith(".exe"):
+                    exe_candidates.append(exe_name)
+            for exe in exe_candidates:
+                try:
+                    subprocess.Popen([exe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return True
+                except OSError:
+                    continue
+            try:
+                os.startfile(str(path))  # type: ignore[attr-defined]
+                return True
+            except OSError:
+                return False
+        if sys.platform == "darwin":
+            mac_app = spec.get("mac_app") or "TextEdit"
+            try:
+                res = subprocess.run(
+                    ["/usr/bin/open", "-a", mac_app, str(path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                return res.returncode == 0
+            except Exception:
+                return False
+        if sys.platform.startswith("linux"):
+            import shutil
+            opener = shutil.which("xdg-open")
+            if opener:
+                try:
+                    subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return True
+                except OSError:
+                    return False
+        return False
+
 
 _APP_CATALOG: tuple[dict[str, Any], ...] = (
     {
@@ -1912,6 +2013,56 @@ def _platform_spec(entry):
         return entry
     names = (name, *_MAC_NAMES.get(name, ()))
     return {**entry, "label": entry["label"] if name == "QQMusic" else name, "match": tuple(n.lower() for n in names)}
+
+
+_EDITOR_CATALOG_LABELS = frozenset({"Notepad", "TextEdit", "Notes"})
+
+
+def is_text_editor_spec(spec: dict[str, Any] | None) -> bool:
+    """Return True only for catalogued plain-text editors (Notepad / TextEdit / Notes)."""
+    if not isinstance(spec, dict) or spec.get("uncatalogued"):
+        return False
+    return (
+        str(spec.get("label") or "") in _EDITOR_CATALOG_LABELS
+        or str(spec.get("mac_app") or "") in _EDITOR_CATALOG_LABELS
+    )
+
+
+def match_catalog_app_prefix(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Match the longest known catalog app alias at the start of `text`.
+
+    Prevents slicing into a longer ASCII identifier such as 'Notepad++' or 'CodeMirror'.
+    """
+    src = (text or "").lstrip()
+    if not src:
+        return None
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for entry in _APP_CATALOG:
+        spec = _platform_spec(entry)
+        names = set(entry["aliases"]) | {entry["label"]}
+        if entry.get("mac_app"):
+            names.add(str(entry["mac_app"]))
+        if sys.platform == "darwin":
+            names.update(spec.get("match", ()))
+        for name in names:
+            clean = str(name or "").strip()
+            if clean:
+                candidates.append((clean, spec))
+    candidates.sort(key=lambda item: -len(item[0]))
+    for alias, spec in candidates:
+        parts = re.findall(r"[A-Za-z0-9]+|[^\sA-Za-z0-9]+", alias)
+        if not parts:
+            continue
+        pattern = r"\s*".join(re.escape(part) for part in parts)
+        m = re.match(pattern, src, re.I)
+        if not m:
+            continue
+        matched = m.group(0)
+        rest = src[m.end():]
+        if matched and matched[-1].isascii() and matched[-1].isalnum() and rest and re.match(r"[A-Za-z0-9_+.-]", rest):
+            continue
+        return matched, spec
+    return None
 
 
 def resolve_app_spec(raw: str) -> dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from pathlib import Path
 from typing import Annotated, Literal, Union
 
@@ -104,6 +105,32 @@ then inspect the new observation. Never retry a previous input just because a pa
 Never invent controls. For observation only, never act. Do not repeat an action without evidence.
 Hand off on ambiguity, authentication, payment, deletion, sending, or unsupported actions.
 Do not claim success from intention. Check the latest observation after each verified action."""
+
+
+DRAFT_PROMPT = (
+    "You are a focused writing assistant creating plain-text content to be placed into a local text editor "
+    "(such as Notepad or TextEdit). Output ONLY the requested content itself — no preface, no explanations, "
+    "no meta commentary, and no Markdown code fences. Use clean paragraphs separated by blank lines. "
+    "Write in the user's language."
+)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MAX_DRAFT_CHARS = 24000
+
+
+def sanitize_draft_text(raw: str) -> str:
+    """Clean model-generated draft prose into safe plain text for Notepad/TextEdit."""
+    text = _THINK_BLOCK_RE.sub("", str(raw or "")).strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            text = "\n".join(lines[1:-1]).strip()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CTRL_CHARS_RE.sub("", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > MAX_DRAFT_CHARS:
+        text = text[:MAX_DRAFT_CHARS].rstrip()
+    return text
 
 
 def planner_prompt(observation: dict) -> str:
@@ -268,6 +295,102 @@ class DesktopPlanner:
         self.worker_id = worker_id or getattr(request, "conversation_id", "") or "default"
         self.usage = {}
         self.last_route: dict = {}
+        self._draft_client = None
+
+    def _accumulate_usage(self, usage: dict | None) -> None:
+        if not isinstance(usage, dict):
+            return
+        for key, value in usage.items():
+            if isinstance(value, (int, float)):
+                self.usage[key] = self.usage.get(key, 0) + value
+
+    async def generate_draft(self, goal: str, *, app_label: str = "Notepad") -> str:
+        """Generate clean plain-text prose for an explicit editor-composition task (isolated from desktop observations)."""
+        req = self.request
+        user_prompt = (
+            f"用户指令：{goal.strip()}\n"
+            f"目标编辑器：{app_label}\n"
+            "请直接输出完整的纯文本正文（可直接放入记事本/文本编辑器），不要添加额外说明或代码块标记。"
+        )
+        messages = [
+            {"role": "system", "content": DRAFT_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ]
+        router = self._active_router()
+        if router is not None and req.provider not in {"codex", "claude"}:
+            from ccode.llm import create_llm
+
+            cfg = router.get_config()
+            default_base = req.ollama_url if req.provider in {"custom", "ollama"} else ""
+            target_provider, target_model, target_base = router.resolve_channel_target(
+                "slow",
+                default_provider=req.provider,
+                default_model=req.model,
+                default_base_url=default_base,
+            )
+            timeout_s = max(90.0, float(cfg.step_timeout_s))
+
+            async def _invoke(lease):
+                client = create_llm(
+                    provider=lease.provider,
+                    model=lease.model,
+                    api_key=lease.api_key,
+                    base_url=lease.base_url if lease.provider in {"custom", "ollama"} else "",
+                )
+                client.reasoning_effort = getattr(req, "reasoning_effort", None) or "low"
+                response = await asyncio.wait_for(client.chat_tools(messages, []), timeout=timeout_s)
+                usage = dict(getattr(client, "usage", {}) or {})
+                tokens_used = int(usage.get("total_tokens") or (
+                    int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+                ))
+                return (response.get("content", ""), usage), tokens_used
+
+            (raw, usage), _, route_meta = await router.execute_with_failover(
+                channel="slow",
+                preferred_provider=target_provider,
+                default_model=target_model,
+                default_base_url=target_base,
+                default_api_key=req.api_key,
+                worker_id=self.worker_id,
+                max_attempts=3,
+                call_fn=_invoke,
+            )
+            self.last_route = route_meta
+            self._accumulate_usage(usage)
+            return sanitize_draft_text(raw)
+
+        if req.provider in {"codex", "claude"}:
+            from ccode.api_models import ChatRequest
+            turn = ChatRequest(
+                message=user_prompt,
+                provider=req.provider,
+                model=req.model,
+                mode="ask",
+                use_tools=False,
+                reasoning_effort=req.reasoning_effort,
+                codex_effort=req.codex_effort,
+            )
+            if req.provider == "codex":
+                from ccode import codex_provider
+                raw, usage = await codex_provider.generate(turn, [], lambda _: None, desktop_prompt=DRAFT_PROMPT)
+            else:
+                from ccode import claude_provider
+                raw, usage = await claude_provider.generate(turn, [], lambda _: None, desktop_prompt=DRAFT_PROMPT)
+            self._accumulate_usage(usage)
+            return sanitize_draft_text(raw)
+
+        from ccode.llm import create_llm
+        if self._draft_client is None:
+            self._draft_client = create_llm(
+                provider=req.provider,
+                model=req.model,
+                api_key=req.api_key,
+                base_url=req.ollama_url if req.provider in {"custom", "ollama"} else "",
+            )
+            self._draft_client.reasoning_effort = getattr(req, "reasoning_effort", None) or "low"
+        response = await self._draft_client.chat_tools(messages, [])
+        self._accumulate_usage(getattr(self._draft_client, "usage", None))
+        return sanitize_draft_text(response.get("content", ""))
 
     def _active_router(self):
         if self._router is not None:

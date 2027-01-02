@@ -34,12 +34,12 @@ Native macOS (`SwiftUI + WKWebView`) · Native Windows (`Rust + Edge WebView2`) 
 
 ## Download and install
 
-[Release notes for v2.0.0](https://github.com/zhuzhuc/ccode/releases/tag/v2.0.0) · [SHA-256 checksums](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/SHA256SUMS.txt)
+[Release notes for v2.0.1](https://github.com/zhuzhuc/ccode/releases/tag/v2.0.1) · [SHA-256 checksums](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/SHA256SUMS.txt)
 
 | Platform | Installer | Archive | Requirements |
 | --- | --- | --- | --- |
-| Windows x64 | [Setup EXE](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-windows-x64-setup.exe) | [Portable ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-windows-x64.zip) | Windows 10 or 11, Python 3.12 included |
-| macOS Apple Silicon | [Disk image](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-macos-arm64.dmg) | [App ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-macos-arm64.zip) | macOS 14+ and Python 3.10+ |
+| Windows x64 | [Setup EXE](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-windows-x64-setup.exe) | [Portable ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-windows-x64.zip) | Windows 10 or 11, Python 3.12 included |
+| macOS Apple Silicon | [Disk image](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-macos-arm64.dmg) | [App ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-macos-arm64.zip) | macOS 14+ and Python 3.10+ |
 
 On Windows, run the installer or extract the portable ZIP and open `ccode.exe`. On macOS, drag the ad-hoc signed `ccode.app` into Applications. The app creates a dedicated Python environment at first launch.
 

@@ -297,6 +297,7 @@ class Action(BaseModel):
     width: int | None = None
     height: int | None = None
     reveal: bool = False
+    app: str | None = None
     title: str | None = None
     # Office Suite (Word / Excel / PPT / PDF) arguments
     subtitle: str | None = None
@@ -1048,7 +1049,7 @@ class ToolRegistry(TerminalTools, WindowsToolsMixin, MacOSToolsMixin):
                 {"tool": "win_window_control", "description": "Control a Windows desktop window: focus, minimize, maximize, restore, close, or move/resize by query or hwnd.", "args": {"action": "focus|minimize|maximize|restore|close|move", "query": "Notepad", "hwnd": 0, "x": 100, "y": 100, "width": 1200, "height": 800}},
                 {"tool": "win_process_list", "description": "List running Windows processes sorted by memory usage (PID, name, RAM MB, CPU, window title).", "args": {"query": ""}},
                 {"tool": "win_process_kill", "description": "Terminate a non-critical Windows user process by PID or process name.", "args": {"pid": 0, "query": "notepad"}},
-                {"tool": "win_open", "description": "Open a Windows app (notepad, calc, explorer, taskmgr, settings), file, folder, URL, or reveal a path in Explorer (reveal=true).", "args": {"path": "notepad", "reveal": False}},
+                {"tool": "win_open", "description": "Open a Windows app (notepad, calc, explorer, taskmgr, settings), file, folder, URL, open a file with a specific app (e.g. app='notepad'), or reveal a path in Explorer (reveal=true).", "args": {"path": "notepad", "app": "", "reveal": False}},
                 {"tool": "win_clipboard", "description": "Read or write UTF-8 text on the Windows clipboard (action='get' or 'set').", "args": {"action": "get|set", "content": ""}},
                 {"tool": "win_screenshot", "description": "Capture the Windows desktop or a specific window (optional hwnd) as a PNG image.", "args": {"hwnd": 0}},
                 {"tool": "win_notify", "description": "Display a native Windows desktop notification toast/balloon.", "args": {"title": "ccode", "message": "任务已完成"}},

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.0)'
+        description: 'Release tag (e.g. v2.0.1)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.0.1'
 
 permissions:
   contents: write
@@ -175,7 +175,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## ${RELEASE_TITLE}
 
-          Ccode 2.0 更新了任务执行视图与代码分屏，并提供任务完成提示音和关闭窗口偏好设置。
+          Ccode 2.0.1 修复了桌面应用名称解析，新增记事本/文本编辑器的工作区草稿保存打开与 Computer Use 实时创作写入双路径，并补齐 Windows 11 新版记事本多行输入与回读校验。
 
           ### 下载说明
 
@@ -192,10 +192,10 @@ jobs:
 
           ### 本次核心更新（${TAG}）
 
-          - **思考与执行** 提高文字对比度，增加思考波形和执行动画，展开后可查看各步输出与耗时。
-          - **代码分屏** 放大文件名、行号和代码文字，统一文件树、标签页和聊天引用中的文件图标。
-          - **任务提醒** 任务成功完成时播放一次提示音，可在设置中关闭。
-          - **窗口管理** 关闭窗口时可选择最小化或退出，也可以记住选择并在桌面设置中修改。
+          - **应用名与意图解析**：修复「打开系统的记事本写一篇…」「打开Notepad写一篇…」误把整句识别为应用名的问题，自动剥离前置定语并按目录别名精准边界切分。
+          - **工作区草稿打开（路径 1）**：在工作区/办公模式下请求打开记事本或文本编辑创作长文时，自动生成纯文本并防覆盖保存为 `.txt` 文件，直接调用系统记事本 / TextEdit 打开。
+          - **Computer Use 实时写入（路径 2）**：在 Computer Use 模式下支持受控长文草稿生成（自动剔除 `<think>` 思考块）、自动聚焦编辑区并实时写入窗口，保留非编辑器和逐字输入的安全原文约束。
+          - **Windows 11 记事本兼容**：识别 `ControlType.Document` / `RichEditD2DPT` 多行编辑区，支持剪贴板备份还原粘贴、超 120 字前缀 SHA-256 回读校验及保存星号（`*`）标题变化兼容。
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

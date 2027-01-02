@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from .feedback import Receipt, geometry
-from .adapter import is_sensitive_control, is_sensitive_ocr_text, resolve_app_spec, window_matches_app
+from .adapter import (
+    is_sensitive_control,
+    is_sensitive_ocr_text,
+    is_text_editor_spec,
+    match_catalog_app_prefix,
+    resolve_app_spec,
+    window_matches_app,
+)
 from .safety import classify_action_risk, normalize_hotkey_keys
 
 if TYPE_CHECKING:
@@ -47,7 +54,25 @@ _SHOT = re.compile(r"^(?:(?:请|帮我|给我|对|为|一下|当前|这个|已�
 _DESKTOP_PREFIX = re.compile(r"^@(?:computer\b|电脑操控)\s*[:：]?\s*", re.I)
 _LAUNCH_APP = re.compile(
     r"(?:^|[\s，,。；;])(?:请|帮我|给我|先)?(?:打开|启动|(?P<run>运行)|拉起|(?:open|launch)(?=\s))\s*(?:一下)?\s*"
-    r"(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,28})",
+    r"(?P<app>[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._+-]{0,36})",
+    re.I,
+)
+_LAUNCH_MODIFIER = re.compile(
+    r"^(?:(?:"
+    r"(?:系统|电脑|本机|Windows|Win(?:dows)?\s*1[01]|macOS|Mac|苹果)(?:自带|内置|默认|里|上)?的|"
+    r"(?:系统|电脑|本机|Windows|Win(?:dows)?\s*1[01]|macOS|Mac|苹果)(?:自带|内置|默认|里|上)|"
+    r"本机|"
+    r"(?:自带|内置|默认|桌面上?)的|"
+    r"(?:the\s+)?(?:system|built-?in|default|native)\s+"
+    r")\s*)+",
+    re.I,
+)
+_LAUNCH_TAIL_BOUNDARY = re.compile(
+    r"^(?:$|[\s，,。；;：:！!？?、]|"
+    r"(?:并|并且|然后|接着|继续|再|后|帮我|给我|来|去|在|把|用|截个图|截张图|截个屏|截图|截屏|截一张图|"
+    r"我看看|给我看|看看|看下|看一下|查|查看|查询|搜一下|搜索|播放|暂停|下一首|上一首|切歌|选择|选中|"
+    r"输入(?!法)|键入|点击|点一下|双击|右键|填写|写(?!字板)|写作|创作|撰写|起草|生成|新建|记录|记下|编辑|粘贴|画|算|计算|"
+    r"关闭|最小化|最大化|返回|确认|取消|打开菜单|保存|存为|存成|登录|登陆))",
     re.I,
 )
 _LAUNCH_NON_APPS = re.compile(
@@ -66,28 +91,79 @@ _ACT = re.compile(r"点击|单击|点开|点一下|双击|右键|按下|快捷�
 _LOOK = re.compile(r"截图|截屏|截个图|截张图|截个屏|截一张图|(?:查看|看看|看下|看一下|描述|读取|识别|分析|检查).{0,14}(?:窗口|屏幕|界面|桌面)|(?:屏幕|窗口|界面).{0,10}(?:什么|显示|内容)|screenshot|(?:look at|inspect|describe|read|see).{0,20}(?:window|screen|interface)", re.I)
 _HANDOFF = re.compile(r"登录|登陆|注册|发送|发布|确认订单|购买|支付|付款|转账|\b(?:log\s*in|sign\s*in|send|post|publish|buy)\b", re.I)
 _SWITCH = re.compile(r"切换到|切换至|切到|转到|再到|再去|然后在|再在|跨应用|\bswitch to\b|\bthen (?:in|go to)\b", re.I)
+_COMPOSE_FOLLOWUP = re.compile(
+    r"^(?:[\s，,。；;]|请|帮我|给我|然后|接着|继续|并且|并|再|后|先|来|去|在(?:里面|其中|里)?|"
+    r"(?:and|then|to|please)\b)*"
+    r"(?:写作|撰写|创作|起草|生成|记录|记下|写(?!字板)|"
+    r"(?:write|compose|draft|create)\b)",
+    re.I,
+)
+_LITERAL_INPUT_VERB = re.compile(r"输入(?!框|法|参数|输出)|键入|填写|复制公开文本|\b(?:type|fill)\s", re.I)
+
+
+def _extract_launch_match(message: str) -> tuple[str, int]:
+    """Return (app_name, end_index_in_prefix_stripped_text) for an explicit launch instruction."""
+    text = _DESKTOP_PREFIX.sub("", (message or "").strip())
+    m = _LAUNCH_APP.search(text)
+    if not m:
+        return "", 0
+    span_start = m.start("app")
+    cand = m.group("app")
+    lead_ws = len(cand) - len(cand.lstrip())
+    cand = cand.lstrip()
+    offset = span_start + lead_ws
+
+    # Strip natural leading qualifiers such as "系统的" / "系统自带的" / "the system ".
+    mod = _LAUNCH_MODIFIER.match(cand)
+    if mod:
+        cand = cand[mod.end():]
+        offset += mod.end()
+
+    # Prefer longest known catalog app prefix when followed by a clean boundary or action verb.
+    raw = ""
+    catalog_hit = match_catalog_app_prefix(cand)
+    if catalog_hit is not None:
+        matched, _ = catalog_hit
+        rest = cand[len(matched):]
+        if _LAUNCH_TAIL_BOUNDARY.match(rest):
+            raw = matched.strip()
+
+    if not raw:
+        raw = cand.strip()
+        # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "Typora写一篇博客", "chrome and screenshot")
+        raw = re.split(
+            r"(?<=.)(?:并|然后|接着|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)",
+            raw,
+            maxsplit=1,
+            flags=re.I,
+        )[0].strip()
+        raw = re.split(
+            r"(?<=.)(?:搜一下|搜索|播放|暂停|下一首|上一首|切歌|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|"
+            r"写作|撰写|创作|起草|生成|记录|记下|粘贴|写一[篇段个封份首条句行字]|写个|写点|写些|写下|"
+            r"写(?:文章|小说|故事|作文|诗|日记|笔记|报告|总结|邮件|草稿|内容|文案|方案|大纲|剧本|信)|"
+            r"\s+(?:type|click|fill|write|compose|draft)\b)",
+            raw,
+            maxsplit=1,
+            flags=re.I,
+        )[0].strip()
+        raw = re.split(r"(?<=[A-Za-z0-9])写(?!字板)", raw, maxsplit=1)[0].strip()
+
+    app_end = offset + len(raw)
+    # Don't turn a path or URL prefix into an app. Check the target only:
+    # a later typing instruction may itself contain a path.
+    if re.match(r":?[\\/]", text[app_end:]):
+        return "", 0
+    # "运行" is also used for shell commands and project tasks.
+    if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
+        return "", 0
+    if not raw or raw == "菜单" or _LAUNCH_NON_APPS.search(raw):
+        return "", 0
+    return raw, app_end
 
 
 def extract_launch_app(message: str) -> str:
     """Extract an explicitly requested application name from '打开 Chrome 截个图' / 'open notepad'."""
-    text = _DESKTOP_PREFIX.sub("", (message or "").strip())
-    m = _LAUNCH_APP.search(text)
-    if not m:
-        return ""
-    raw = m.group("app").strip()
-    # Trim trailing action verbs glued without space (e.g. "谷歌浏览器截个图", "记事本看看", "chrome and screenshot")
-    raw = re.split(r"(?:并|然后|再|后|帮我|给我|截个图|截张图|截个屏|截图|截屏|截一张图|我看看|给我看|看看|看下|\s+and\s+|\s+then\s+)", raw, maxsplit=1, flags=re.I)[0].strip()
-    raw = re.split(r"搜一下|搜索|播放|暂停|下一首|上一首|切歌|选择|选中|输入(?!法)|键入|点击|点一下|双击|右键|填写|\s+(?:type|click|fill)\b", raw, maxsplit=1, flags=re.I)[0].strip()
-    # Don't turn a path or URL prefix into an app. Check the target only:
-    # a later typing instruction may itself contain a path.
-    if re.match(r":?[\\/]", text[m.start("app") + len(raw):]):
-        return ""
-    # "运行" is also used for shell commands and project tasks.
-    if m.group("run") and resolve_app_spec(raw).get("uncatalogued"):
-        return ""
-    if not raw or raw == "菜单" or _LAUNCH_NON_APPS.search(raw):
-        return ""
-    return raw
+    return _extract_launch_match(message)[0]
 
 
 _FOLLOWUP = re.compile(
@@ -95,16 +171,49 @@ _FOLLOWUP = re.compile(
     r"(?:选择|选中|搜一下|搜索(?!框)|播放(?!列表|器)|暂停|下一首|上一首|切歌|关闭|最小化|最大化|返回|确认|取消|打开菜单)")
 
 
-def _action_requested(text: str, app: str, *, followup: bool) -> bool:
+def is_editor_compose_goal(
+    message: str,
+    *,
+    launch_app: str = "",
+    launch_end: int = 0,
+    authorized_app: str = "",
+) -> bool:
+    """Return True when the user asks to compose/draft free-form text in a plain-text editor."""
+    text = _DESKTOP_PREFIX.sub("", (message or "").strip())
+    if not text or _QUESTION.search(text) or _HANDOFF.search(text) or SECRET.search(text) or _SWITCH.search(text):
+        return False
+    if not launch_app and launch_end == 0:
+        launch_app, launch_end = _extract_launch_match(text)
+    if launch_app:
+        if not is_text_editor_spec(resolve_app_spec(launch_app)):
+            return False
+        trailing = text[launch_end:]
+    elif authorized_app:
+        spec = resolve_app_spec(authorized_app.strip().removesuffix(".exe"))
+        if not is_text_editor_spec(spec):
+            return False
+        trailing = text
+    else:
+        return False
+    if not trailing.strip() or _LITERAL_INPUT_VERB.search(trailing):
+        return False
+    return bool(_COMPOSE_FOLLOWUP.match(trailing))
+
+
+def _action_requested(text: str, app: str, *, followup: bool, launch_end: int | None = None) -> bool:
     if _ACT.search(text):
         return True
+    trailing = text
     if app:
-        match = _LAUNCH_APP.search(text)
-        text = text[match.start("app") + len(app):]
-    return bool((app or followup) and _FOLLOWUP.match(text))
+        if launch_end is None:
+            _, launch_end = _extract_launch_match(text)
+        trailing = text[launch_end:]
+    if app and _COMPOSE_FOLLOWUP.match(trailing):
+        return True
+    return bool((app or followup) and _FOLLOWUP.match(trailing))
 
 
-def intent(request, *, has_authorized_window=False) -> str:
+def intent(request, *, has_authorized_window=False, authorized_app: str = "") -> str:
     if (request.mode != "agent" or not request.use_tools or request.file_id or request.office_files
             or request.resume_task_id or request.approved_app):
         return ""
@@ -119,8 +228,14 @@ def intent(request, *, has_authorized_window=False) -> str:
     if not text or _QUESTION.search(text):
         return ""
     locked = request.sandbox_mode == "computer_use" and has_authorized_window
-    launch_app = extract_launch_app(text)
-    action = _action_requested(text, launch_app, followup=bool(explicit or locked))
+    launch_app, launch_end = _extract_launch_match(text)
+    editor_compose = is_editor_compose_goal(
+        text,
+        launch_app=launch_app,
+        launch_end=launch_end,
+        authorized_app=authorized_app if locked else "",
+    )
+    action = _action_requested(text, launch_app, followup=bool(explicit or locked), launch_end=launch_end) or editor_compose
     if locked and (_HANDOFF.search(text) or action):
         return "act"
     switching = _SWITCH.search(text) and (explicit or _ACT.search(text) or _LOOK.search(text)
@@ -138,6 +253,8 @@ def intent(request, *, has_authorized_window=False) -> str:
         # for clear desktop commands; restricted sandboxes (read_only, chat_only, isolated) still require explicit switch.
         if request.sandbox_mode not in {None, "workspace", "office"}:
             return "enable"
+        if editor_compose and not explicit and not switching:
+            return "draft_file"
     if explicit and text.casefold() in {"测试图像通道", "test vision"}:
         return "vision_probe"
     if _SHOT.fullmatch(text) and _LOOK.search(text):
@@ -167,7 +284,7 @@ def explicit_target_app(message: str, win) -> str:
         Path((getattr(win, "app", "") or "").strip()).stem.casefold(),
     } - {""}
     for match in _IN_APP.finditer(text):
-        cand = (match.group("app") or match.group("en_app") or "").strip()
+        cand = _LAUNCH_MODIFIER.sub("", (match.group("app") or match.group("en_app") or "").strip()).strip()
         if not cand or _LAUNCH_NON_APPS.search(cand):
             continue
         spec = resolve_app_spec(cand)
@@ -197,9 +314,63 @@ def planner_problem(req, kind: str) -> str:
     if req.provider not in PLANNER_PROVIDERS:
         name = req.provider if re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", req.provider) else "当前"
         return f"{name} 通道未接入桌面规划。请切换至 Codex、Claude、Gemini、Ollama 或 OpenAI 兼容模型，或仅请求本地截图。"
-    if (req.computer_images or kind == "vision_probe") and not supports_desktop_images(req):
+    if ((req.computer_images and kind != "draft_file") or kind == "vision_probe") and not supports_desktop_images(req):
         return f"{req.provider} 通道未启用图片输入，请切换至支持图片的模型，或关闭截图分享后仅使用控件模式。"
     return ""
+
+
+_EXPLICIT_DRAFT_NAME_RE = re.compile(
+    r"(?:保存为|存为|存成|保存成|命名为|文件名(?:为|叫)?|save\s+as|named?)\s*[「《\"'`]?\s*"
+    r"([A-Za-z0-9\u4e00-\u9fff._-]{1,64}(?:\.(?:txt|md))?)\s*[」》\"'`]?",
+    re.I,
+)
+_DRAFT_TOPIC_RE = re.compile(
+    r"(?:写作|撰写|创作|起草|生成|记录|记下|写(?!字板)|write|compose|draft)\s*"
+    r"(?:一[篇段个封份首条句行]?|个|点|些|关于|a\s+|an\s+|the\s+)?"
+    r"([^\n，,。；;！!？?]{2,24})",
+    re.I,
+)
+
+
+def _draft_filename_from_goal(goal: str) -> str:
+    """Derive a safe local .txt/.md filename from an editor composition prompt."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    explicit = _EXPLICIT_DRAFT_NAME_RE.search(goal or "")
+    if explicit:
+        raw = explicit.group(1).strip().strip(".")
+        safe = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", raw).strip("._")
+        if safe and ".." not in safe:
+            if not re.search(r"\.(?:txt|md)$", safe, re.I):
+                safe = f"{safe}.txt"
+            return safe[:80]
+    topic_match = _DRAFT_TOPIC_RE.search(goal or "")
+    stem = ""
+    if topic_match:
+        candidate = re.split(r"(?:并|然后|保存|存为|存成|打开|到|在|\s+and\s+|\s+save\b)", topic_match.group(1), maxsplit=1, flags=re.I)[0]
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", candidate.strip()).strip("._")[:24]
+    return f"{stem}_{stamp}.txt" if stem else f"draft_{stamp}.txt"
+
+
+def _save_editor_draft_file(draft: str, *, goal: str, folder_path: str | None) -> Path:
+    """Write UTF-8 draft content safely into the active workspace or Ccode drafts directory without overwriting."""
+    if folder_path and Path(folder_path).is_dir():
+        dest_dir = Path(folder_path).resolve()
+    else:
+        from ccode.configuration import data_dir
+        dest_dir = (data_dir(".") / "drafts").resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    name = _draft_filename_from_goal(goal)
+    base_stem = Path(name).stem or "draft"
+    suffix = Path(name).suffix.lower() if Path(name).suffix.lower() in {".txt", ".md"} else ".txt"
+    candidate = (dest_dir / f"{base_stem}{suffix}").resolve()
+    if candidate.parent != dest_dir:
+        candidate = (dest_dir / f"draft_{time.strftime('%Y%m%d_%H%M%S')}.txt").resolve()
+    counter = 1
+    while candidate.exists():
+        candidate = (dest_dir / f"{base_stem}_{counter}{suffix}").resolve()
+        counter += 1
+    candidate.write_text(draft.rstrip() + "\n", encoding="utf-8")
+    return candidate
 
 
 @dataclass(slots=True)
@@ -286,7 +457,7 @@ def ordered_button_ids(goal, controls, completed):
 
 class DesktopRun:
     def __init__(self, controller, request, report, planner=None, *, parallel_worker: bool = False,
-                 worker_id: str = "", parent_cid: str = ""):
+                 worker_id: str = "", parent_cid: str = "", draft_generator=None):
         self.ctrl, self.req, self.report = controller, request, report
         self.cid = request.conversation_id
         self.parallel_worker = bool(parallel_worker)
@@ -296,6 +467,7 @@ class DesktopRun:
         self.worker_id = worker_id or self.cid
         self.session = controller._session(self.cid)
         self._planner = planner
+        self._draft_generator = draft_generator
         self.generation = self.session.generation
         self.cancelled = threading.Event()
         self.pending = None
@@ -812,6 +984,237 @@ class DesktopRun:
                 _DESKTOP.release()
             win_locks.release(self.cid)
 
+    async def _generate_draft(self, goal: str, *, app_label: str, probe: bool = False) -> str:
+        self.check(probe=probe)
+        self.model_called = True
+        gen = self._draft_generator or getattr(self.planner, "generate_draft", None)
+        if not callable(gen):
+            raise Halt("当前桌面规划器不支持文本草稿生成。")
+        started = time.monotonic()
+        task = asyncio.create_task(gen(goal, app_label=app_label))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=.2)
+                self.check(probe=probe)
+            raw = task.result()
+        finally:
+            self.session.metrics["model_ms"] = self.session.metrics.get("model_ms", 0) + round((time.monotonic() - started) * 1000)
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        from .planner import sanitize_draft_text
+        draft = sanitize_draft_text(raw)
+        if not draft:
+            raise Halt("模型未生成可写入的正文内容，请调整描述后重试。")
+        if private_message(draft):
+            raise Halt("生成内容包含疑似敏感信息，已停止自动写入。")
+        return draft
+
+    async def _compose_into_editor(self, win, goal: str, dest: str, scope: str) -> str:
+        """Path 2: Controlled live drafting directly into an authorized plain-text editor window."""
+        from .planner import Click
+        from .worker_pool import get_cursor_lease
+
+        spec = resolve_app_spec((win.app or "").strip().removesuffix(".exe"))
+        app_label = spec["label"]
+        self.stage = "窗口观察"
+        self.check()
+        win = await self.foreground()
+        self.layout = repr(await asyncio.to_thread(self.ctrl.adapter.list_displays))
+        raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+        if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+            raise Halt("敏感字段拥有焦点，请手动接管。")
+        controls = public_controls(raw_controls)
+
+        def _pick_editable(ctrls):
+            editable = [
+                (i, c) for i, c in enumerate(ctrls, 1)
+                if re.search(r"edit|textfield|textarea|document", c.role, re.I)
+            ]
+            if not editable:
+                return None, None
+            focused_pair = next(((i, c) for i, c in editable if c.focused), None)
+            if focused_pair is not None:
+                return focused_pair
+            return max(editable, key=lambda pair: pair[1].width * pair[1].height)
+
+        idx, control = _pick_editable(controls)
+        if control is None:
+            raise Halt(
+                f"未在「{win.app}」窗口中检测到可编辑文本区域，请先新建空白文档或手动点击编辑区后重试，"
+                "或切换至「工作区」模式自动生成 .txt 文件并用记事本打开。"
+            )
+        if not control.focused:
+            await self.act(Click(action="click", target=idx), controls, win, scope, None)
+            win = await self.foreground()
+            raw_controls = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+            if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_controls):
+                raise Halt("敏感字段拥有焦点，请手动接管。")
+            controls = public_controls(raw_controls)
+            idx, control = _pick_editable(controls)
+            if control is None or not control.focused:
+                raise Halt(f"未能将输入焦点定位到「{win.app}」编辑区，请手动点击编辑区后重试。")
+
+        if len(control.value or "") >= 120:
+            raise Halt(
+                f"当前「{app_label}」编辑区已有较长内容，为避免覆盖或混入原文，请先新建空白标签页（Ctrl+N）后重试，"
+                "或切换至「工作区」模式自动保存为新 .txt 文件并用记事本打开。"
+            )
+
+        self.stage = "模型规划"
+        self.report("planning", f"正在由 {dest} 创作正文草稿…")
+        draft = await self._generate_draft(goal, app_label=app_label)
+        self.stage = "执行前校验"
+        self.check()
+
+        # Re-read the foreground window and control after LLM generation to guard against any drift.
+        win = await self.foreground()
+        raw_after = await asyncio.to_thread(self.ctrl.adapter.inspect_controls, win.hwnd)
+        if any(c.focused and (c.sensitive or is_sensitive_control(c.role, c.name)) for c in raw_after):
+            raise Halt("敏感字段拥有焦点，请手动接管。")
+        controls_after = public_controls(raw_after)
+        _, control = _pick_editable(controls_after)
+        if control is None or not control.focused:
+            raise Halt("创作期间目标编辑区失去焦点，未发送输入。")
+        if "\n" in draft and not (control.multiline or re.search(r"textarea|document", control.role, re.I)):
+            raise Halt("未确认多行草稿区，不发送回车。")
+
+        target = control.name or control.role
+        expected = signature(control)
+        params = {"control_id": control.control_id, "text": draft}
+        purpose = f"向「{app_label}」编辑区写入已生成的 {len(draft)} 字正文草稿"
+        key = sha256(repr((self.identity, "type_text", target, draft, ())).encode()).digest()
+        if key in self.performed:
+            raise Halt("已确认过该步骤，不会重复操作。")
+
+        if self._task_grant_valid(win, needs_image=False):
+            token = self._mint_task_token(
+                win, "type_text", scope, purpose, "仅操作本机授权窗口", target, needs_image=False
+            )
+        else:
+            token = await self.approve("type_text", scope, purpose, "仅操作本机授权窗口", target)
+            await self._refocus_after_approval()
+        win = await self.foreground()
+        self.layout = repr(await asyncio.to_thread(self.ctrl.adapter.list_displays))
+
+        def guard_action():
+            self.check()
+            if self._task_grant is not None and not self._task_grant_valid(win, needs_image=False):
+                raise Halt("目标窗口身份已变化，本次授权已终止。")
+
+        def validate(ctrl):
+            guard_action()
+            if ctrl is not None:
+                if signature(ctrl) != expected or not ctrl.enabled or ctrl.sensitive or not ctrl.visible:
+                    raise Halt("控件或焦点已变化，未发送输入。")
+                x, y = ctrl.center()
+                if not (win.x <= x < win.x + win.width and win.y <= y < win.y + win.height):
+                    raise Halt("控件不在窗口内。")
+            else:
+                x, y = win.x + win.width / 2, win.y + win.height / 2
+            if repr(self.ctrl.adapter.list_displays()) != self.layout:
+                raise Halt("屏幕或缩放已变化，请重新观察。")
+            now = self.window(True)
+            if (now.title, now.x, now.y, now.width, now.height) != (win.title, win.x, win.y, win.width, win.height):
+                raise Halt("窗口标题或位置已变化，未发送输入。")
+            hit_test = getattr(self.ctrl.adapter, "point_in_window", None)
+            if hit_test and not hit_test(win.hwnd, x, y):
+                raise Halt("目标区域被遮挡或已失焦，未发送输入。")
+            guard_action()
+
+        self.report("execute", f"第 {len(self.completed)+1} 步 · 向 {app_label} 写入 {len(draft)} 字草稿")
+        guard_action()
+        loop = asyncio.get_running_loop()
+        self.stage = "桌面操作与验证"
+
+        def dispatched(receipt):
+            self.check()
+            self.receipt = receipt
+            self.performed.add(key)
+            self.pending_action = {"action": "type_text", "target": target[:100]}
+
+        verify_start = time.monotonic()
+        lease = get_cursor_lease()
+
+        def _do_type():
+            with lease.hold(self.worker_id):
+                return self.ctrl.execute_action(
+                    self.cid,
+                    action="type_text",
+                    params=params,
+                    purpose=purpose,
+                    approval_token=token,
+                    before_input=validate,
+                    on_dispatch=dispatched,
+                    cancel_event=self.cancelled,
+                    on_wait=lambda msg: loop.call_soon_threadsafe(self.report, "wait", msg),
+                )
+
+        result = await asyncio.to_thread(_do_type)
+        self.session.metrics["verification_ms"] = (
+            self.session.metrics.get("verification_ms", 0) + round((time.monotonic() - verify_start) * 1000)
+        )
+        if self.pending and self.pending.status == "allowed_once":
+            self.pending.status = "cancelled"
+        self.check()
+        if not result.get("verified"):
+            raise Halt(result.get("reason") or "未验证到正文写入结果，请检查记事本窗口。不会重复写入。")
+        self.receipt = self.pending_action = None
+        self.performed.add(key)
+        self.completed.append({"action": "type_text", "target": target[:100], "chars": len(draft)})
+        # Sync updated dirty title (e.g. "*无标题 - 记事本") after verified write.
+        refreshed = await asyncio.to_thread(self.window)
+        self.session.authorized_title = self.title = refreshed.title
+        self.report("verified", f"已向 {app_label} 写入 {len(draft)} 字并验证内容更新")
+        preview = draft if len(draft) <= 420 else draft[:420].rstrip() + "\n……"
+        return (
+            f"已打开 **{app_label}** 并将创作的正文写入窗口（共 {len(draft)} 字，已验证编辑区更新）：\n\n"
+            f"{preview}"
+        )
+
+    async def _draft_to_editor_file(self) -> str:
+        """Path 1: Generate plain-text prose, save UTF-8 .txt in workspace/drafts, and open in Notepad/TextEdit."""
+        self.check(probe=True)
+        req = self.req
+        goal = _DESKTOP_PREFIX.sub("", req.message.strip())
+        launch_name = extract_launch_app(goal) or "Notepad"
+        spec = resolve_app_spec(launch_name)
+        app_label = spec["label"]
+        dest = f"{req.provider} / {req.model}"
+        if req.provider in {"custom", "ollama"}:
+            dest += " · " + (urlsplit(req.ollama_url).hostname or "默认端点")
+        self.stage = "模型规划"
+        self.report("planning", f"正在由 {dest} 创作正文并准备用 {app_label} 打开…")
+        draft = await self._generate_draft(goal, app_label=app_label, probe=True)
+        self.stage = "保存草稿文件"
+        self.check(probe=True)
+        saved = await asyncio.to_thread(_save_editor_draft_file, draft, goal=goal, folder_path=req.folder_path)
+        self.report("draft_file", f"已保存草稿文件 · {saved.name}（{len(draft)} 字）")
+        self.stage = "打开编辑器"
+        self.report("launch", f"正在使用 {app_label} 打开 {saved.name}…")
+        open_fn = getattr(self.ctrl.adapter, "open_file_in_app", None)
+        opened = await asyncio.to_thread(open_fn, launch_name, saved) if callable(open_fn) else False
+        self.check(probe=True)
+        self.completed.append({
+            "action": "draft_file",
+            "target": str(saved),
+            "app": app_label,
+            "chars": len(draft),
+            "opened": bool(opened),
+        })
+        preview = draft if len(draft) <= 420 else draft[:420].rstrip() + "\n……"
+        if opened:
+            self.report("verified", f"已保存并用 {app_label} 打开 {saved.name}")
+            return (
+                f"已为你创作正文（共 {len(draft)} 字），保存至 `{saved}` 并已用 **{app_label}** 打开：\n\n"
+                f"{preview}"
+            )
+        return (
+            f"已为你创作正文（共 {len(draft)} 字）并保存至 `{saved}`，"
+            f"但未能自动拉起 **{app_label}**，你可以直接双击或用记事本打开该文件：\n\n"
+            f"{preview}"
+        )
+
     async def plan(self, observation, image, *, probe=False):
         self.check(probe=probe)
         self.model_called = True
@@ -866,6 +1269,8 @@ class DesktopRun:
         if kind != "preview" and (classify_action_risk("task", purpose=req.message)["risk_level"] != "standard"
                                   or is_sensitive_ocr_text(req.message)):
             raise Halt("任务涉及敏感或高影响操作，请手动接管。")
+        if kind == "draft_file":
+            return await self._draft_to_editor_file()
         from .worker_pool import get_window_locks
         started = time.monotonic()
         win = await asyncio.to_thread(self.window) if self.resuming else await self.authorize()
@@ -914,7 +1319,21 @@ class DesktopRun:
             await self._refocus_after_approval()
         can_switch = kind == "act" and not self.background_only and bool(_SWITCH.search(req.message))
         goal = _DESKTOP_PREFIX.sub("", req.message.strip())
-        can_act = kind == "act" and _action_requested(goal, extract_launch_app(goal), followup=True)
+        launch_app_goal, launch_end_goal = _extract_launch_match(goal)
+        if (
+            kind == "act"
+            and not self.background_only
+            and not can_switch
+            and is_editor_compose_goal(
+                goal,
+                launch_app=launch_app_goal,
+                launch_end=launch_end_goal,
+                authorized_app=win.app,
+            )
+            and is_text_editor_spec(resolve_app_spec((win.app or "").strip().removesuffix(".exe")))
+        ):
+            return await self._compose_into_editor(win, goal, dest, scope)
+        can_act = kind == "act" and _action_requested(goal, launch_app_goal, followup=True, launch_end=launch_end_goal)
         previous = None
         waits = 0
         digits = expected_digits(req.message)
@@ -1399,7 +1818,7 @@ class DesktopRun:
                 if not transfer and (decision.text not in self.req.message or private_message(decision.text)):
                     raise Halt("只允许输入用户在本次指令中明确提供的非敏感原文。")
                 text = self.public_text if transfer else decision.text
-                if "\n" in text and not (control.multiline or re.search("textarea", control.role, re.I)):
+                if "\n" in text and not (control.multiline or re.search(r"textarea|document", control.role, re.I)):
                     raise Halt("未确认多行草稿区，不发送回车。")
                 params["text"] = text
                 purpose = f"在「{target}」输入用户指定的 {len(text)} 个字符"

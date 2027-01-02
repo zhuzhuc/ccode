@@ -34,12 +34,12 @@
 
 ## 下载与安装
 
-[查看 v2.0.0 发布说明](https://github.com/zhuzhuc/ccode/releases/tag/v2.0.0) · [下载 SHA-256 校验清单](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/SHA256SUMS.txt)
+[查看 v2.0.1 发布说明](https://github.com/zhuzhuc/ccode/releases/tag/v2.0.1) · [下载 SHA-256 校验清单](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/SHA256SUMS.txt)
 
 | 平台 | 安装包 | 压缩包 | 运行要求 |
 | --- | --- | --- | --- |
-| Windows x64 | [安装程序](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-windows-x64-setup.exe) | [便携版 ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-windows-x64.zip) | Windows 10 或 11，已捆绑 Python 3.12 |
-| macOS Apple Silicon | [磁盘映像 DMG](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-macos-arm64.dmg) | [应用 ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.0/ccode-v2.0.0-macos-arm64.zip) | macOS 14 及以上，需安装 Python 3.10 或更高版本 |
+| Windows x64 | [安装程序](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-windows-x64-setup.exe) | [便携版 ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-windows-x64.zip) | Windows 10 或 11，已捆绑 Python 3.12 |
+| macOS Apple Silicon | [磁盘映像 DMG](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-macos-arm64.dmg) | [应用 ZIP](https://github.com/zhuzhuc/ccode/releases/download/v2.0.1/ccode-v2.0.1-macos-arm64.zip) | macOS 14 及以上，需安装 Python 3.10 或更高版本 |
 
 Windows 用户可直接运行安装程序，也可以解压便携版并打开 `ccode.exe`。macOS 版本使用 Ad-hoc 签名，将 `ccode.app` 拖入「应用程序」后，首次启动会创建独立的 Python 虚拟环境。
 

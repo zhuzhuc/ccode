@@ -2013,8 +2013,13 @@ async def chat(request: ChatRequest) -> dict[str, object]:
         and (not has_media_attachment or explicit_computer_mention)
         and not (effective_sandbox_mode != "computer_use" and folder_question(request.message))
     ):
-        locked = effective_sandbox_mode == "computer_use" and bool(computer_use._session(cid).authorized_hwnd)
-        desktop_kind = desktop_intent(request, has_authorized_window=locked)
+        cu_sess = computer_use._session(cid)
+        locked = effective_sandbox_mode == "computer_use" and bool(cu_sess.authorized_hwnd)
+        desktop_kind = desktop_intent(
+            request,
+            has_authorized_window=locked,
+            authorized_app=cu_sess.authorized_app if locked else "",
+        )
     auto_switched_computer_use = False
     if (
         desktop_kind in {"preview", "observe", "act"}
@@ -3145,7 +3150,7 @@ async def _desktop_turn(request: ChatRequest, kind: str, *, auto_switched: bool 
         started = time.monotonic()
         if not ok:
             status = status or "failed"
-        elif label.startswith(("已打开", "已截取", "已锁定", "已授权")):
+        elif label.startswith(("已打开", "已截取", "已锁定", "已授权", "已保存")):
             status = "completed"
         step_status = status or (
             "running" if phase in {"launch", "authorize", "approval", "observe", "planning", "execute", "wait", "switch", "focus"}

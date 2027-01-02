@@ -1000,7 +1000,7 @@ _QUICK_APPS = {
 }
 
 
-def open_target(target: str, reveal: bool = False) -> dict[str, Any]:
+def open_target(target: str, reveal: bool = False, app: str = "") -> dict[str, Any]:
     """Open an app, file, folder, URL, or reveal a path in Explorer."""
     _require_windows()
     raw = (target or "").strip()
@@ -1016,6 +1016,14 @@ def open_target(target: str, reveal: bool = False) -> dict[str, Any]:
             subprocess.Popen(["explorer.exe", str(p)], creationflags=CREATE_NO_WINDOW)
             return {"ok": True, "target": str(p), "mode": "reveal"}
         return {"ok": False, "error": f"路径不存在：{p}"}
+    app_clean = (app or "").strip()
+    if app_clean:
+        app_exe = _QUICK_APPS.get(app_clean.lower(), app_clean)
+        try:
+            subprocess.Popen([app_exe, mapped], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"ok": True, "target": mapped, "app": app_exe, "mode": "open_with_app"}
+        except OSError as exc:
+            return {"ok": False, "error": f"无法使用 {app_exe} 打开 {mapped}：{exc}"}
     try:
         os.startfile(mapped)  # type: ignore[attr-defined]
         return {"ok": True, "target": mapped, "mode": "open"}
@@ -1460,6 +1468,12 @@ $priority = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $f
                     row.update(edit_hwnd=handle, multiline=bool(style & 4))
                     if row["role"] == "ControlType.Pane":
                         row.update(role="ControlType.Edit", value=row["name"][:120], name="")
+            elif not row["sensitive"] and (
+                row.get("role") == "ControlType.Document"
+                or class_name in {"richeditd2dpt", "richedit20w", "richedit50w", "richedit"}
+            ):
+                # Windows 11 Notepad (RichEditD2DPT) and UIA Document surfaces support multiline input.
+                row["multiline"] = True
             if row["sensitive"]:
                 row.update(name="", value="")
             elif row["value"] and row["name"].startswith(row["value"]):
@@ -1805,8 +1819,9 @@ class WindowsToolsMixin:
         if self.terminal.policy == "off":
             return ToolResult(ok=False, output="终端与主机操控权限已禁用（policy: off）。")
         target = action.path or action.query or action.command or action.message or ""
+        app_name = getattr(action, "app", "") or ""
         try:
-            res = open_target(target, reveal=bool(action.reveal))
+            res = open_target(target, reveal=bool(action.reveal), app=str(app_name))
             if not res.get("ok"):
                 return ToolResult(ok=False, output=str(res.get("error", "打开失败")), metadata=res)
             return ToolResult(ok=True, output=f"已打开：{res['target']}（模式：{res['mode']}）", metadata=res)

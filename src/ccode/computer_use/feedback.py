@@ -161,7 +161,7 @@ def canonical_error_category(
 
 
 def digest(value):
-    return sha256(value.replace("\r\n", "\n").encode()).digest()
+    return sha256(value.replace("\r\n", "\n").replace("\r", "\n").encode()).digest()
 
 
 def geometry(win):
@@ -187,10 +187,17 @@ class Receipt:
     visible: tuple
     playback: tuple = ()
     calculator: tuple = ()
+    value_candidates: tuple = ()
+    editor_dirty_title: bool = False
 
     @classmethod
     def before(cls, action, win, controls, ctrl, *, text="", delta=0):
         playback = ()
+        editor_dirty_title = False
+        if action == "type_text" and win is not None:
+            from .adapter import is_text_editor_spec, resolve_app_spec, window_matches_app
+            spec = resolve_app_spec((win.app or "").strip().removesuffix(".exe"))
+            editor_dirty_title = bool(is_text_editor_spec(spec) and window_matches_app(win, spec))
         if action == "click" and ctrl and ctrl.role.lower().endswith("button"):
             from .adapter import resolve_app_spec, window_matches_app
             opposite = {"play": "pause", "pause": "play", "播放": "暂停", "暂停": "播放"}.get(
@@ -203,10 +210,29 @@ class Receipt:
         if (action == "click" and ctrl and ctrl.role.lower().endswith("button")
                 and win.app.casefold() == "calculatorapp.exe"):
             calculator = tuple(_calculator_display(controls).items())
+        expected_value = b""
+        value_candidates: tuple[bytes, ...] = ()
+        if ctrl:
+            full = ((ctrl.value or "") + text).replace("\r\n", "\n").replace("\r", "\n")
+            expected_value = digest(full)
+            if action == "type_text" and (len(full) > 120 or "\n" in full):
+                full_crlf = full.replace("\n", "\r\n")
+                # UIA / AX readbacks cap control values at 120 chars and may trim trailing newlines
+                # or count CRLF as two characters; store only SHA-256 digests, never raw text.
+                cands = [
+                    expected_value,
+                    digest(full.rstrip("\n")),
+                    digest(full[:120]),
+                    digest(full[:120].rstrip("\n")),
+                    digest(full_crlf[:120]),
+                    digest(full_crlf[:120].rstrip("\r\n")),
+                ]
+                value_candidates = tuple(dict.fromkeys(cands))
         return cls(action, geometry(win), digest(win.title), ctrl.control_id if ctrl else "",
-                   digest((ctrl.value or "") + text) if ctrl else b"", bool(ctrl and ctrl.focused),
+                   expected_value, bool(ctrl and ctrl.focused),
                    ctrl.scroll_y if ctrl else 0, delta,
-                   tuple((c.control_id, c.y) for c in controls if c.visible), playback, calculator)
+                   tuple((c.control_id, c.y) for c in controls if c.visible), playback, calculator,
+                   value_candidates, editor_dirty_title)
 
     def observe(self, adapter):
         win = next((w for w in adapter.list_windows() if geometry(w) == self.window), None)
@@ -234,7 +260,16 @@ class Receipt:
             # Focus and tooltip changes alone are not transport state changes.
             return "unchanged", self.offset
         if digest(win.title) != self.title:
-            return "window_changed", self.offset
+            # Plain-text editors (e.g. Windows Notepad) prepend "*" or update an untitled tab title
+            # immediately upon text insertion. Accept only when the exact control digest matches.
+            if not (
+                self.action == "type_text"
+                and self.editor_dirty_title
+                and control is not None
+                and control.visible
+                and digest(control.value or "") in (self.value_candidates or (self.value,))
+            ):
+                return "window_changed", self.offset
         if self.control and (not control or not control.visible):
             return "missing", self.offset
         if self.action == "click":
@@ -252,7 +287,9 @@ class Receipt:
             if not control.enabled or self.focused != control.focused or digest(control.value or "") != self.value:
                 return "verified", self.offset
         elif self.action == "type_text":
-            if digest(control.value or "") == self.value:
+            actual = digest(control.value or "")
+            expected = self.value_candidates or (self.value,)
+            if actual in expected:
                 return "verified", self.offset
         elif self.action == "hotkey":
             if control and (self.focused != control.focused or digest(control.value or "") != self.value):

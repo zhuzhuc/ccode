@@ -147,7 +147,7 @@ def test_capabilities(monkeypatch):
 
 def test_version():
     config = (Path(__file__).parents[1] / "pyproject.toml").read_text()
-    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "2.0.0"
+    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "2.0.1"
 
 
 def test_desktop_handoff_has_no_model_or_input():
@@ -198,6 +198,7 @@ def test_default_terminal_home(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize(("current", "tag", "expected"), [
+    ("2.0.0", "v2.0.1", True),
     ("0.1.3.19", "v2.0.0", True),
     ("0.1.3.8", "v0.1.3.8", False),
     ("0.1.3.8", "v0.1.3.7", False),
@@ -235,7 +236,7 @@ def test_native_release_metadata():
 
     root = Path(__file__).resolve().parents[1]
     version = ccode.__version__
-    marketing, build = version, "20"
+    marketing, build = version, "21"
     project = (root / "mac/CCode.xcodeproj/project.pbxproj").read_text()
     info = plistlib.loads((root / "mac/CCode/Info.plist").read_bytes())
     for name, value in (("MARKETING_VERSION", marketing), ("CURRENT_PROJECT_VERSION", build)):
