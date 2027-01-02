@@ -68,6 +68,19 @@ def _model_prompt_hint(provider: str, model: str) -> str:
     )
 
 
+def _standalone_visual_read(request):
+    """Only self-contained OCR on a fresh upload can omit previous text answers."""
+    if request.provider != "ollama" or not (request.media_ids or request.file_id):
+        return False
+    question = request.message.strip()
+    if re.search(r"之前|刚才|上[一次轮张]|前面|对比|比较|继续|按照|结合|历史|"
+                 r"\b(previous|prior|earlier|compare|before|again|same|above)\b", question, re.I):
+        return False
+    return bool(re.match(
+        r"^(?:请)?(?:读出|识别|抄录|转写|提取)(?:这张|这幅|此)?(?:图片?|截图|照片|画面)|"
+        r"^(?:please )?(?:transcribe|ocr)\b", question, re.I))
+
+
 def _project_read_version(path):
     """Invalidate a prior read after an external edit, without re-reading file contents."""
     from ccode.project_files import target_path
@@ -1034,7 +1047,10 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
             if media_bundle is not None and getattr(media_bundle, "has_media", False) and (hasattr(client, "stream_chat_tools") or hasattr(client, "chat_tools")):
                 # Native multimodal path (OpenAI / Gemini / Ollama-VL / Custom Vision) without tool overhead
                 mm_msgs: list[dict[str, object]] = [{"role": "system", "content": native_system_prompt}]
-                for past in context_window(conversation[covered:-1], budget=custom_ctx_budget, model=request.model, provider=request.provider):
+                # Do not let a previous exact-reply instruction override new image text.
+                standalone_ocr = _standalone_visual_read(request)
+                past_messages = [] if standalone_ocr else conversation[covered:-1]
+                for past in context_window(past_messages, budget=custom_ctx_budget, model=request.model, provider=request.provider):
                     r = past.get("role")
                     c = str(past.get("content") or "")
                     if r in {"user", "assistant"} and c:
@@ -1053,9 +1069,15 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                             "tool": "read_attachment", "summary": label, "ok": True,
                         })
 
+                media_question = request.message + getattr(request, "reply_note", "")
+                if standalone_ocr:
+                    hint = ("请逐字转写本次图片里的目标文字，保留完整的字母、连接符和数字。"
+                            if re.search(r"[\u4e00-\u9fff]", request.message) else
+                            "Transcribe the requested text exactly, including letters, separators and digits.")
+                    media_question = hint + "\n" + media_question
                 mm_user: dict[str, object] = {
                     "role": "user",
-                    "content": request.message + getattr(request, "reply_note", ""),
+                    "content": media_question,
                     "_media_bundle": media_bundle,
                     "_media_progress": _on_gemini_media_progress,
                 }

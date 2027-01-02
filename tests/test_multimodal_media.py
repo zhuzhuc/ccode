@@ -475,3 +475,17 @@ def test_m5_multiturn_vision_memory_carries_recent_image(monkeypatch) -> None:
     assert len(seen_turn_bundles) == 2
     assert seen_turn_bundles[0][1] == 1 and seen_turn_bundles[0][2] == "high"
     assert seen_turn_bundles[1][1] == 1 and seen_turn_bundles[1][2] == "low"
+
+
+def test_ollama_new_transcription_is_scoped_but_followups_keep_history():
+    from ccode.chat_agent import _standalone_visual_read
+    from ccode.web import ChatRequest
+
+    req = ChatRequest(provider="ollama", model="qwen3-vl:2b-instruct",
+                      media_ids=["new-image"], message="读出图中的编号。只回答编号。")
+    assert _standalone_visual_read(req)
+    req.message = "读出图片中的编号，与上一次对比"
+    assert not _standalone_visual_read(req)
+    req.message = "Transcribe the attached picture"
+    req.media_ids = []
+    assert not _standalone_visual_read(req)
