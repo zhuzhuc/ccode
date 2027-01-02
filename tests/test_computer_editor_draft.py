@@ -113,7 +113,7 @@ def test_sanitize_draft_text_and_safe_filename_generation(tmp_path):
 
 
 def test_receipt_verifies_truncated_multiline_notepad_and_dirty_title(monkeypatch):
-    monkeypatch.setattr(adapter_mod.sys, "platform", "win32")
+    monkeypatch.setattr(adapter_mod, "sys", SimpleNamespace(platform="win32"))
     win = WindowInfo(101, 22, "Notepad.exe", "无标题 - 记事本", 100, 100, 800, 600, active=True)
     doc = UIControl("uia-1", "ControlType.Document", "文本编辑器", value="", x=110, y=150, width=760, height=500, focused=True, multiline=True)
     long_novel = "第一章 初见\n\n" + ("九月的风掠过教学楼后的梧桐树，林知夏抱着一摞画稿转过楼梯口。" * 8)
@@ -172,7 +172,7 @@ def test_windows_multiline_document_uses_clipboard_paste_and_open_target_app(mon
     ],
 )
 def test_path2_live_computer_use_composes_into_notepad_with_truncated_readback(tmp_path, monkeypatch, prompt, expected_launch):
-    monkeypatch.setattr(adapter_mod.sys, "platform", "win32")
+    monkeypatch.setattr(adapter_mod, "sys", SimpleNamespace(platform="win32"))
     adapter = FakeDesktopAdapter()
     win = WindowInfo(101, 2001, "Notepad.exe", "无标题 - 记事本", 100.0, 100.0, 800.0, 600.0, active=True)
     doc = UIControl(
@@ -241,7 +241,7 @@ def test_path2_live_computer_use_composes_into_notepad_with_truncated_readback(t
 
 
 def test_path2_refuses_overwriting_existing_long_document_and_sensitive_drafts(tmp_path, monkeypatch):
-    monkeypatch.setattr(adapter_mod.sys, "platform", "win32")
+    monkeypatch.setattr(adapter_mod, "sys", SimpleNamespace(platform="win32"))
     adapter = FakeDesktopAdapter()
     win = WindowInfo(101, 2001, "Notepad.exe", "已有笔记.txt - 记事本", 100.0, 100.0, 800.0, 600.0, active=True)
     long_existing = "已有内容" * 40
@@ -276,7 +276,7 @@ def test_path1_workspace_draft_file_saves_utf8_and_opens_notepad_without_switchi
     import uuid
     from ccode import llm, web
 
-    monkeypatch.setattr(adapter_mod.sys, "platform", "win32")
+    monkeypatch.setattr(adapter_mod, "sys", SimpleNamespace(platform="win32"))
 
     cid = "draft-file-" + uuid.uuid4().hex
     adapter = FakeDesktopAdapter()
