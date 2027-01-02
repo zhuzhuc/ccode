@@ -425,7 +425,8 @@ def test_m3_m4_audio_gemini_ollama_show_claude_pdf_and_pdf_visual(tmp_path, monk
             client.delete(f"/api/files/{fid}")
 
 
-def test_m5_multiturn_vision_memory_carries_recent_image(monkeypatch) -> None:
+@pytest.mark.parametrize("reset", ["clear", "rewind"])
+def test_m5_multiturn_vision_memory_carries_recent_image(monkeypatch, reset) -> None:
     from ccode import web
 
     client = TestClient(web.app)
@@ -444,7 +445,8 @@ def test_m5_multiturn_vision_memory_carries_recent_image(monkeypatch) -> None:
             return {"content": "已看清图片内容。", "tool_calls": []}
 
     monkeypatch.setattr(web, "create_llm", lambda **kw: FakeVisionClient())
-    cid = "mm-memory-carry-test"
+    cid = "mm-memory-carry-test-" + reset
+    client.delete(f"/api/chat/{cid}")
     try:
         # Turn 1: send image explicitly at high detail
         asyncio.run(web.chat(ChatRequest(
@@ -469,6 +471,19 @@ def test_m5_multiturn_vision_memory_carries_recent_image(monkeypatch) -> None:
             use_tools=True,
             stream=False,
         )))
+        assert web._recent_turn_media[cid]["history_len"] == 2
+        if reset == "rewind":
+            # Keeping the original upload should preserve visual follow-ups.
+            result = client.post(f"/api/chat/{cid}/rewind", json={
+                "user_seq": 3, "user_text": "刚才那张图里第一行写的是什么？"})
+            assert result.status_code == 200 and result.json()["kept"] == 2
+            assert cid in web._recent_turn_media
+            result = client.post(f"/api/chat/{cid}/rewind", json={
+                "user_seq": 1, "user_text": "请看下这张截图"})
+        else:
+            result = client.delete(f"/api/chat/{cid}")
+        assert result.status_code == 200
+        assert cid not in web._recent_turn_media
     finally:
         client.delete(f"/api/files/{img_id}")
         web._recent_turn_media.pop(cid, None)
