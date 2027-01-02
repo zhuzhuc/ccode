@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -108,7 +109,11 @@ def test_provider_payload_shaping_openai_ollama_claude_and_gemini(tmp_path) -> N
 
     # 2. Ollama attaches native 'images' array for VL models, omits for text-only
     ol_vl = OllamaProvider(model="qwen2.5-vl:7b", base_url="http://127.0.0.1:11434")
-    msgs_vl = ol_vl._normalize_ollama_messages([{"role": "user", "content": "Describe", "_media_bundle": bundle}])
+    raw = {"role": "user", "content": "Describe", "_media_bundle": bundle,
+           "_media_progress": lambda stage, pct: None}
+    msgs_vl = ol_vl._normalize_ollama_messages([raw])
+    assert json.loads(json.dumps(msgs_vl))[0].keys() == {"role", "content", "images"}
+    assert callable(raw["_media_progress"])  # Gemini still needs the original callback
     assert msgs_vl[0]["images"] == [prep.b64]
 
     ol_txt = OllamaProvider(model="qwen2.5:7b", base_url="http://127.0.0.1:11434")
