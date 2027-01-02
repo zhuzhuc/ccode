@@ -634,3 +634,76 @@ def test_stream_chat_does_not_leak_previous_turn_progress_and_bounds_ollama_budg
     assert '旧回合残留' not in sse_text
     assert 'win_system_info' not in sse_text
     assert '<svg' in sse_text
+
+
+def test_ollama_project_tool_budget_uses_evidence_and_reserves_output():
+    from ccode.chat_agent import _fit_project_schemas
+    schemas = webmod._tool_schemas([
+        {"tool": "office_word_create", "description": "x" * 8000},
+        {"tool": "project_file_read", "args": {"path": "file.txt"}},
+        {"tool": "project_file_search", "args": {"query": "text"}},
+    ])
+    history = [{"role": "system", "content": "instructions"},
+               {"role": "user", "content": "read the project file"},
+               {"role": "tool", "content": "observed" * 200}]
+    schemas[0]["function"]["description"] = "x" * 8000
+    small = _fit_project_schemas(history, schemas, 4096, 1024)
+    assert [s["function"]["name"] for s in small] == ["project_file_read", "project_file_search"]
+    assert _fit_project_schemas(history, schemas, 16384, 1024) == schemas
+    assert _fit_project_schemas(history * 10, schemas, 4096, 1024) == []
+    assert len(schemas) == 3
+
+
+def test_ollama_context_overflow_is_not_retryable():
+    from ccode.runtime.errors import ErrorManager
+    error = ErrorManager().classify(
+        RuntimeError("the prompt is longer than the context length currently available to the model"),
+        provider="ollama")
+    assert (error.code, error.retryable, error.status_code) == ("context_length_exceeded", False, 400)
+
+
+def test_ollama_window_prefers_runner_size_over_show(monkeypatch):
+    from ccode import context_policy as policy
+    from ccode.chat_agent import _ollama_project_window
+    req = webmod.ChatRequest(message="read", model="qa-window", provider="ollama")
+    monkeypatch.setattr(policy, "_limits", {})
+    monkeypatch.delenv("CCODE_OLLAMA_NUM_CTX", raising=False)
+    monkeypatch.delenv("OLLAMA_CONTEXT_LENGTH", raising=False)
+    policy.record_limit("ollama", req.model, {"context_length": 262144}, "ollama/show", req.ollama_url)
+    assert _ollama_project_window(req) == 4096
+    policy.record_limit("ollama", req.model, {"context_length": 16384}, "ollama/ps", req.ollama_url)
+    assert _ollama_project_window(req) == 16384
+
+
+def test_repeated_project_reads_end_with_evidence_not_phantom_steps(monkeypatch, tmp_path):
+    (tmp_path / "demo.txt").write_text("version 123")
+    repeat = '{"tool":"project_file_read","path":"demo.txt","reason":"read again"}'
+    fake = FakeLlm([repeat, repeat, "version 123"])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(
+        message="Read demo.txt", model="fake", folder_path=str(tmp_path), use_tools=True)))
+    assert result["tool_calls"] == 1
+    assert [s["tool"] for s in result["steps"]] == ["think", "project_file_read"]
+    assert "No more tool calls are allowed now" in fake.prompts[-1]
+    assert "version 123" in fake.prompts[-1]
+    assert "version 123" in result["response"]
+
+
+def test_project_read_after_external_edit_is_new_progress(monkeypatch, tmp_path):
+    path = tmp_path / "demo.txt"
+    path.write_text("before")
+
+    class EditBetweenCalls(FakeLlm):
+        async def complete_text(self, prompt):
+            if not self.calls:
+                path.write_text("after external edit")
+            return await super().complete_text(prompt)
+
+    fake = EditBetweenCalls(['{"tool":"project_file_read","path":"demo.txt","reason":"refresh"}',
+                             "after external edit"])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(
+        message="Read demo.txt", model="fake", folder_path=str(tmp_path), use_tools=True)))
+    reads = [s for s in result["steps"] if s["tool"] == "project_file_read"]
+    assert len(reads) == 2
+    assert "after external edit" in reads[1]["output"]

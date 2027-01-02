@@ -694,7 +694,7 @@ class OllamaProvider(LLMProvider):
         can_vision = bool(OLLAMA_VISION_RE.search(self.model or ""))
         out: list[dict[str, Any]] = []
         for m in messages:
-            item = {k: v for k, v in m.items() if k != "_media_bundle"}
+            item = {k: v for k, v in m.items() if k not in {"_media_bundle", "_media_progress"}}
             bundle = m.get("_media_bundle")
             if bundle is not None and can_vision and hasattr(bundle, "all_visual_images"):
                 imgs = [im.b64 for im in bundle.all_visual_images()[:8] if getattr(im, "b64", "")]
