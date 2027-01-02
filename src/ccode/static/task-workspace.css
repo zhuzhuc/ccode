@@ -1,0 +1,295 @@
+/* Shared task, trace and workspace contrast. Keep syntax colors independent. */
+body {
+  --task-text: color-mix(in srgb, var(--ink) 80%, var(--canvas));
+  --task-edge: color-mix(in srgb, var(--ink) 15%, var(--canvas));
+  --task-surface: color-mix(in srgb, var(--ink) 3%, var(--canvas));
+  --task-live: #6141c0;
+  --task-ok: #117545;
+}
+body.theme-dark { --task-live: #bca9ff; --task-ok: #75e2ac; }
+
+/* Live turn summary, native disclosure controls and individual tool rows. */
+body .app #chatScroll .harness-turn .harness-activity {
+  container: activity / inline-size;
+  min-width: 0;
+  margin-bottom: 16px !important;
+}
+body .app #chatScroll .harness-turn .harness-activity > summary {
+  position: relative;
+  display: flex !important;
+  overflow: hidden;
+  box-sizing: border-box;
+  width: 100% !important;
+  gap: 10px !important;
+  padding: 12px 15px !important;
+  margin-bottom: 0 !important;
+  min-height: 48px !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--task-edge) !important;
+  border-radius: var(--tile) !important;
+  background: var(--task-surface) !important;
+  font-size: 15px !important;
+}
+body .app #chatScroll .harness-activity > summary .ha-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 620 15px/1.5 var(--ccode-font-sans) !important;
+  color: var(--ink) !important;
+  -webkit-text-fill-color: currentColor;
+  background: none !important;
+  animation: none !important;
+  opacity: 1 !important;
+}
+body .app #chatScroll .harness-activity > summary :is(.ha-meta,.ha-duration) {
+  font: 500 13px/1.45 var(--ccode-font-sans) !important;
+  font-variant-numeric: tabular-nums !important;
+  color: var(--task-text) !important;
+  opacity: 1 !important;
+  white-space: nowrap;
+}
+body .app #chatScroll .harness-activity > summary .ha-meta { margin-left: auto !important; }
+body .app #chatScroll .harness-activity > summary::before {
+  width: 9px; height: 9px; background: var(--task-ok);
+}
+body .app #chatScroll .harness-activity[data-state=failed] > summary::before { background: var(--danger); }
+body .app #chatScroll .harness-activity[data-state=cancelled] > summary::before { background: var(--secondary); }
+body .app #chatScroll .harness-turn .harness-activity.is-running > summary {
+  background: linear-gradient(110deg,color-mix(in srgb,var(--task-live) 13%,var(--canvas)),var(--task-surface)) !important;
+  border-color: color-mix(in srgb,var(--task-live) 36%,var(--canvas)) !important;
+}
+body .app #chatScroll .harness-activity.is-running > summary::before {
+  width: 18px; height: 18px; box-sizing: border-box;
+  border: 2.5px solid color-mix(in srgb,var(--task-live) 28%,transparent);
+  border-top-color: var(--task-live); border-right-color: var(--task-live);
+  background: none; animation: none;
+}
+body .app #chatScroll .harness-activity.is-running > summary::after {
+  content: ""; position: absolute; inset: auto auto 0 0;
+  height: 3px; width: 47%; pointer-events: none;
+  background: linear-gradient(90deg,transparent,var(--task-live),transparent);
+}
+body .app #chatScroll .harness-turn .harness-steps {
+  display: grid; grid-template-columns: minmax(0,1fr);
+  margin: 10px 0 0 !important; padding: 0 !important;
+  border: none !important; gap: 8px;
+}
+body .app #chatScroll .harness-turn .harness-step {
+  margin: 0; padding: 0; min-width: 0; border-color: var(--task-edge);
+}
+body .app #chatScroll .harness-turn .harness-step details > summary {
+  padding: 10px 12px !important; min-height: 44px !important;
+  gap: 9px !important; color: var(--ink) !important;
+  font-size: 14px !important; border-radius: var(--tile) !important;
+}
+body .app #chatScroll .harness-turn .harness-step .hs-title {
+  color: var(--ink) !important; font-size: 14px !important;
+  line-height: 1.55; opacity: 1;
+}
+body .app #chatScroll .harness-turn .hs-title :is(.hs-cmd-pill,.hs-file-pill,.hs-file-name,.hs-mcp-pill) {
+  color: var(--ink) !important; font-size: 13px !important;
+  overflow: hidden; text-overflow: ellipsis;
+}
+body .app #chatScroll .harness-turn .harness-step .hs-icon {
+  width: 25px !important; height: 25px !important; color: var(--task-text) !important;
+}
+body .app #chatScroll .harness-turn .harness-step .hs-status {
+  font: 560 12.5px/1.5 var(--ccode-font-sans) !important;
+  padding: 3px 9px !important; white-space: nowrap; opacity: 1;
+}
+body .app #chatScroll .harness-turn .harness-step[data-status=completed] .hs-status::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+body .app #chatScroll .harness-turn .harness-step[data-status=completed] .hs-status {
+  display: inline-flex !important; align-items: center; gap: 6px;
+  color: var(--task-ok) !important;
+  background: color-mix(in srgb,var(--task-ok) 10%,var(--canvas)) !important;
+}
+body .app #chatScroll .harness-turn .harness-step[data-status=running] {
+  border-color: color-mix(in srgb,var(--task-live) 50%,var(--canvas));
+}
+body .app #chatScroll .harness-turn .harness-step[data-status=running] .hs-status {
+  display: inline-flex; align-items: center; gap: 7px;
+  color: var(--task-live) !important;
+  background: color-mix(in srgb,var(--task-live) 11%,var(--canvas)) !important;
+  animation: none;
+}
+#chatScroll .harness-step[data-status=running] .hs-status::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+}
+@media (prefers-reduced-motion:no-preference) {
+  body .app #chatScroll .harness-activity.is-running > summary::before { animation: task-rotate .86s linear infinite; }
+  body .app #chatScroll .harness-activity.is-running > summary::after { animation: task-sweep 1.55s ease-in-out infinite alternate; }
+  #chatScroll .harness-step[data-status=running] .hs-status::before { animation: task-beacon 1.25s ease-out infinite; }
+}
+@keyframes task-rotate { to { transform: rotate(360deg); } }
+@keyframes task-sweep { to { transform: translateX(113%); } }
+@keyframes task-beacon {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb,currentColor 55%,transparent); }
+  to { box-shadow: 0 0 0 6px transparent; }
+}
+body .app #chatScroll .harness-turn .harness-step .hs-detail {
+  margin: 0 12px 12px !important; min-width: 0;
+}
+#chatScroll .harness-turn :is(.hs-reason,.harness-live-foot) { font-size: 14px; color: var(--task-text); }
+body .app #chatScroll .harness-turn .harness-step .hs-output :is(.hs-command,pre) {
+  font: 13.5px/1.68 var(--ccode-font-mono) !important;
+  color: var(--ink) !important; white-space: pre-wrap; overflow-wrap: anywhere;
+  padding: 11px 15px !important;
+}
+body[data-tool-cards=structured] .app #chatScroll .harness-turn .hs-output.has-result .hs-command {
+  background: var(--task-surface) !important; padding-right: 85px !important;
+}
+body[data-tool-cards=structured] #chatScroll .hs-output.has-result :is(.hs-command,pre)::before {
+  display: block; font: 600 12px/1.5 var(--ccode-font-sans);
+  margin-bottom: 6px; color: var(--task-text); letter-spacing: .04em;
+}
+body[data-tool-cards=structured] #chatScroll .has-result .hs-command::before { content: attr(data-params-label); }
+body[data-tool-cards=structured] #chatScroll .has-result pre::before { content: attr(data-result-label); }
+#chatScroll .harness-turn .hs-output .hs-out-actions { opacity: 1; }
+body .app #chatScroll .harness-turn .harness-answer { line-height: 1.75; }
+#chatScroll .harness-turn .msg-tools { color: var(--task-text); font-size: 13px; }
+@container activity (max-width:420px) {
+  body .app #chatScroll .harness-turn .harness-activity > summary { flex-wrap: wrap; gap: 5px 9px !important; }
+  body .app #chatScroll .harness-activity > summary .ha-label { flex: 1 1 calc(100% - 45px); }
+  body .app #chatScroll .harness-activity > summary .ha-meta { margin-left: 27px !important; }
+  body .app #chatScroll .harness-activity > summary > svg { margin-left: auto; }
+  body .app #chatScroll .harness-turn .harness-step details > summary { gap: 6px !important; padding-inline: 8px !important; }
+}
+
+body .app #chatScroll .harness-turn .harness-step .hs-verb,
+body .app #chatScroll .harness-turn .harness-step .hs-icon svg { color: var(--task-text) !important; }
+body .app #chatScroll .harness-turn .harness-activity .ha-meta::before { content: none; }
+body .app #chatScroll .harness-turn .harness-activity > summary > svg { opacity: .9; }
+body .app #chatScroll .harness-turn .harness-activity > summary:hover { border-color: var(--task-text) !important; }
+
+/* Trace rows retain their native button and inspector behavior. */
+body .app #traceView .trace-workspace .trace-row {
+  min-height: 50px; padding: 11px 14px !important; margin-block: 4px;
+  color: var(--ink); background: var(--task-surface);
+  border: 1px solid var(--task-edge) !important; border-radius: 11px !important;
+}
+body .app #traceView .trace-workspace .trace-row:is(:hover,.is-selected) {
+  background: var(--ui-hover); border-color: var(--task-live) !important;
+}
+body .app #traceView .trace-row :is(.tr-tool,.tr-text,.tr-args,.tr-out,.tr-dur) {
+  opacity: 1; color: var(--task-text); font-size: 13.5px; line-height: 1.6;
+}
+body .app #traceView .trace-row :is(.tr-tool,.tr-text) { color: var(--ink); font-size: 14px; }
+#traceView .trace-row .tr-badge { font-size: 12px; padding: 4px 8px; }
+body .app #traceView .trace-bar :is(.tf-btn,input), #traceView .trace-lanes { font-size: 13px !important; }
+#traceView .trace-workspace:not(.has-inspector) .trace-row.is-tool {
+  display: grid !important; grid-template-columns: auto auto minmax(0,1fr) auto;
+  gap: 4px 10px !important;
+}
+#traceView .trace-row.is-tool .tr-arrow { display: none; }
+#traceView .trace-workspace:not(.has-inspector) .is-tool :is(.tr-args,.tr-out) { grid-column: 3; max-width: 100%; }
+#traceView .trace-workspace:not(.has-inspector) .is-tool .tr-dur { grid-column: 4; grid-row: 1; }
+
+/* Give code space without overriding dragged pane widths. */
+body.code-viewer-open .app #codeViewerPane {
+  --cv-tree-w: clamp(190px,16vw,246px);
+  --cv-row: 25px;
+}
+@media (min-width:1101px) {
+  body.code-viewer-open .app #codeViewerPane { --cv-w: 57%; }
+  body.code-viewer-open .app:not(.sidebar-hidden) #codeViewerPane { --cv-w: 50%; }
+}
+body .app #codeViewerPane #cvFileDrawer { background: var(--task-surface); border-color: var(--task-edge); }
+body .app #codeViewerPane .cvt-node {
+  min-height: 34px !important; height: auto !important;
+  font-size: 14px !important; color: var(--ink) !important;
+}
+body .app #codeViewerPane .cvt-node .cvt-name { font: 500 14px/1.5 var(--ccode-font-sans) !important; color: inherit; }
+body .app #codeViewerPane .cvt-node.is-active {
+  background: color-mix(in srgb,var(--task-live) 14%,var(--canvas)) !important;
+  color: var(--task-live) !important;
+}
+body .app #codeViewerPane :is(.cvt-mode-tab,.cvt-root-name,.cv-tab,.cvt-filter,.cv-toolbar button,.cv-breadcrumbs,.cv-statusbar,.cv-statusbar button) {
+  font-size: 13px !important; color: var(--task-text);
+}
+body .app #codeViewerPane :is(.cv-tab.is-active,.cvt-mode-tab.is-on) { color: var(--ink) !important; font-weight: 650; }
+body .app #codeViewerPane :is(.cv-code-scroll,.cv-edit-hl,.cv-editor,.cv-code) {
+  font-size: 14.5px !important; line-height: var(--cv-row) !important;
+}
+body .app #codeViewerPane :is(.cv-ln,.cv-edit-gutter,.cv-eg-ln) {
+  font-size: 13px !important; line-height: var(--cv-row) !important;
+  opacity: 1 !important; color: color-mix(in srgb,var(--syn-ink) 68%,var(--syn-bg)) !important;
+}
+body .app #codeViewerPane .cv-eg-ln { height: var(--cv-row); }
+body .app #codeViewerPane :is(.cv-eg-ln.is-active,.cv-line.is-highlighted .cv-ln) { font-weight: 700; color: var(--syn-ink) !important; }
+
+body .app #codeViewerPane .cvt-mode-tabs {
+  padding: 6px; gap: 2px; overflow-x: auto; scrollbar-width: thin; flex: none;
+}
+body .app #codeViewerPane .cvt-mode-tab {
+  white-space: nowrap; padding: 7px 5px; flex: 1 0 auto; min-width: max-content;
+}
+body .app #codeViewerPane .cvt-root-name { text-transform: none; letter-spacing: 0; }
+body .app #codeViewerPane .cvt-head { padding-inline: 8px; gap: 3px; }
+body .app #codeViewerPane .cvt-act { width: 22px; }
+body .app #codeViewerPane :is(.cvt-search,.cvt-back-root,.cv-tab-name,.cv-breadcrumbs button) {
+  font-size: 13px !important; color: var(--ink);
+}
+body .app #codeViewerPane .cvt-search { height: 32px; }
+body .app #codeViewerPane .cvt-node.is-active .cvt-name { font-weight: 650 !important; }
+body .app #codeViewerPane .cv-line.is-highlighted {
+  box-shadow: inset 3px 0 var(--task-live);
+  background: color-mix(in srgb, var(--syn-ink) 6%,var(--syn-hl)) !important;
+}
+
+/* Folder picker: file inventory and file contents share available height. */
+body .folder-dialog:not(.new-task-dialog) {
+  width: min(940px,94vw); max-height: 88dvh; padding: 24px;
+  background: var(--canvas); color: var(--ink); border: 1px solid var(--task-edge);
+  border-radius: 18px; overflow: auto;
+}
+body .folder-dialog:not(.new-task-dialog) .folder-header h2 { font-size: 21px; }
+body .folder-dialog:not(.new-task-dialog) p { color: var(--task-text); font-size: 14px; line-height: 1.6; }
+body .folder-dialog:not(.new-task-dialog) :is(input,button,.folder-actions a) { font-size: 14px; min-height: 36px; border-radius: 9px; }
+body .folder-dialog:not(.new-task-dialog) .folder-actions button.folder-attach:enabled {
+  background: var(--ink) !important; border-color: var(--ink) !important; color: var(--canvas) !important; font-weight: 600;
+}
+body .folder-dialog:not(.new-task-dialog) :is(.folder-tree,.folder-preview) {
+  padding: 14px; background: var(--task-surface); color: var(--ink); border-radius: 12px;
+  border: 1px solid var(--task-edge); font: 13.5px/1.65 var(--ccode-font-mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0;
+}
+body .folder-dialog:not(.new-task-dialog) > p[role=status]:not(:empty) {
+  margin: 15px 0 10px; font-size: 13px; font-weight: 550;
+}
+body .folder-dialog:not(.new-task-dialog) > [data-heading]:not(:empty)::before {
+  content: attr(data-heading); display: block;
+  font: 650 14px/1.5 var(--ccode-font-sans);
+  padding: 0 0 10px; margin-bottom: 12px; border-bottom: 1px solid var(--task-edge);
+}
+@media (min-width:820px) {
+  body .folder-dialog:not(.new-task-dialog)[open]:has(.folder-tree:not(:empty)) {
+    display: grid; grid-template-columns: minmax(0,38fr) minmax(0,62fr); column-gap: 12px;
+  }
+  body .folder-dialog:not(.new-task-dialog) > * { grid-column: 1/-1; }
+  body .folder-dialog:not(.new-task-dialog) > .folder-tree:not(:empty) { grid-column: 1; }
+  body .folder-dialog:not(.new-task-dialog) > .folder-tree:not(:empty) + .folder-preview {
+    grid-column: 2;
+  }
+  body .folder-dialog:not(.new-task-dialog) > :is(.folder-tree,.folder-preview):not(:empty) {
+    max-height: 41dvh; margin-block: 0; overflow: auto;
+  }
+}
+
+.workspace-folder { --folder-back: #4567bd; --folder-face: #739afa; }
+body.theme-dark .workspace-folder { --folder-back: #5576ce; --folder-face: #98bcff; }
+body .app #codeViewerPane svg.workspace-folder,
+body .app #chatScroll .harness-turn .hs-icon svg.workspace-folder {
+  flex: none;
+  display: block;
+  width: 18px !important;
+  height: 18px !important;
+  opacity: 1;
+}

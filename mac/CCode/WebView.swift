@@ -45,9 +45,13 @@ final class BackgroundWindowDelegate: NSObject, NSWindowDelegate {
     private weak var previousDelegate: (any NSWindowDelegate)?
     private var onHide: ((NSWindow) -> Void)?
 
-    func attach(to window: NSWindow?, onHide: ((NSWindow) -> Void)?) {
-        if self.window !== window || onHide == nil { detach() }
-        guard let window, let onHide else { return }
+    private var onClose: ((NSWindow) -> Void)?
+
+    func attach(to window: NSWindow?, onClose: ((NSWindow) -> Void)? = nil,
+                onHide: ((NSWindow) -> Void)?) {
+        if self.window !== window || (onHide == nil && onClose == nil) { detach() }
+        guard let window, onHide != nil || onClose != nil else { return }
+        self.onClose = onClose
         self.window = window
         self.onHide = onHide
         if window.delegate !== self {
@@ -61,11 +65,16 @@ final class BackgroundWindowDelegate: NSObject, NSWindowDelegate {
         window = nil
         previousDelegate = nil
         onHide = nil
+        onClose = nil
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard previousDelegate?.windowShouldClose?(sender) ?? true else { return false }
-        guard let onHide else { return true }
+        guard let onHide else {
+            guard let onClose else { return true }
+            onClose(sender)
+            return false
+        }
         onHide(sender)
         sender.orderOut(nil)
         return false
@@ -378,6 +387,7 @@ struct WebView: NSViewRepresentable {
             windowDrag: () => post({ type: 'windowDrag' }),
             windowToggleMaximize: () => post({ type: 'windowToggleMaximize' }),
             windowMinimize: () => post({ type: 'windowMinimize' }),
+            taskCompleteSound: () => post({ type: 'taskCompleteSound' }),
             windowClose: () => post({ type: 'windowClose' }),
             setTaskbarProgress: (state, value, total) => post({ type: 'setTaskbarProgress', state: String(state || 'none'), value: value ?? 0, total: total ?? 0 }),
             notifyBackground: (title, body) => post({ type: 'notifyBackground', title: String(title || 'ccode'), body: String(body || '') }),
@@ -658,6 +668,8 @@ struct WebView: NSViewRepresentable {
                 default:
                     NSApp.dockTile.badgeLabel = nil
                 }
+            case "taskCompleteSound":
+                NSSound(named: NSSound.Name("Glass"))?.play()
             case "notifyBackground":
                 let title = (body["title"] as? String ?? "ccode")
                 let msg = (body["body"] as? String ?? "后台任务已完成")

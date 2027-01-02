@@ -751,10 +751,8 @@
     badge.className = 'ap-file-badge';
     if (item.isLink) {
       badge.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-    } else if (typeof changeFileIcon === 'function') {
-      badge.innerHTML = changeFileIcon(item.name || ('file.' + (item.kind || 'txt')));
     } else {
-      badge.textContent = (item.kind || 'file').toUpperCase().slice(0, 4);
+      badge.innerHTML = changeFileIcon(item.name || ('file.' + (item.kind || 'txt')));
     }
 
     const titleWrap = document.createElement('div');
@@ -908,12 +906,9 @@
       if (item.isLink) {
         icon.className = 'artifact-file-badge is-link';
         icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-      } else if (typeof changeFileIcon === 'function') {
+      } else {
         icon.className = 'artifact-file-badge';
         icon.innerHTML = changeFileIcon(item.name);
-      } else {
-        icon.className = 'artifact-file-icon';
-        icon.textContent = item.kind === 'markdown' ? 'MD' : '</>';
       }
       const name = document.createElement('span');
       name.className = 'artifact-name';

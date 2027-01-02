@@ -2975,13 +2975,10 @@ function renderMentionMenu(files, query) {
     return;
   }
   mentionIndex = Math.min(mentionIndex, mentionItems.length - 1);
-  const iconHtml = typeof changeFileIcon === 'function'
-    ? (name => changeFileIcon(name))
-    : (name => '<span class="hc-icon ext-cfg">' + esc((name.split('.').pop() || 'FILE').slice(0, 3).toUpperCase()) + '</span>');
   const head = '<div class="mention-head"><span>@ ' + (lang === 'zh' ? '引用项目文件' : 'Mention project file') + '</span><span class="mention-hint">' + (lang === 'zh' ? '↑↓ 选择 · Tab/Enter 插入' : '↑↓ navigate · Tab/Enter insert') + '</span></div>';
   const rows = mentionItems.map((f, i) =>
     '<button class="mention-item' + (i === mentionIndex ? ' on' : '') + '" type="button" role="option" aria-selected="' + (i === mentionIndex) + '" data-mention="' + i + '">' +
-      iconHtml(f.name) +
+      changeFileIcon(f.name) +
       '<span class="mention-name">' + esc(f.name) + '</span>' +
       '<span class="mention-dir" title="' + esc(f.path) + '">' + esc(f.dir === '.' ? '' : f.dir) + '</span>' +
     '</button>'
@@ -4918,6 +4915,7 @@ async function quickScanTool(tool, confirmed) {
       ? ((lang === 'zh' ? '工具执行失败：' : 'Tool failed: ') + (d.output || 'Unknown error'))
       : ((lang === 'zh' ? '工具执行完成：' : 'Tool completed: ') + t(tool)));
     addToolResultCard(tool, d);
+    if (d.ok !== false) window.ccodeTaskComplete?.();
     toast(t('complete'), d.ok !== false ? 'ok' : 'err');
     if (d.vulns && d.vulns.length) { vulnCache = d.vulns; renderVulnsInline(d.vulns); }
   } catch(e) {
@@ -5154,6 +5152,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 function finishRun(runId, status, message, kind, suggestedModel) {
   if (activeRunId !== runId) return;
   activeRunId = null;
+  if (kind !== 'invalid_action') window.ccodeTaskComplete?.(status);
   endRunTimeline(status === 'completed');
   setStatus(status === 'completed' || status === 'cancelled' ? 'done' : 'fail');
   setRunControls(false);

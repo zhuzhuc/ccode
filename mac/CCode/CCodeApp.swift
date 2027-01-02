@@ -9,6 +9,34 @@ import ServiceManagement
 import UserNotifications
 
 private let closeToTrayPreference = "ccode_close_to_tray"
+private let closeChoicePreference = "ccode_close_choice"
+
+@MainActor
+private func requestWindowClose(_ window: NSWindow) {
+    guard window.attachedSheet == nil else { return }
+    let defaults = UserDefaults.standard
+    switch defaults.string(forKey: closeChoicePreference) {
+    case "minimize": window.miniaturize(nil)
+    case "exit": NSApp.terminate(nil)
+    default:
+        let alert = NSAlert()
+        alert.messageText = "要最小化还是退出 Ccode？"
+        alert.informativeText = "最小化到 Dock 后任务会继续运行。直接退出将中断正在执行的任务。"
+        alert.addButton(withTitle: "最小化")
+        alert.addButton(withTitle: "直接退出")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "记住本次选择（可在设置 → 桌面中修改）"
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+            let minimize = response == .alertFirstButtonReturn
+            if alert.suppressionButton?.state == .on {
+                defaults.set(minimize ? "minimize" : "exit", forKey: closeChoicePreference)
+            }
+            if minimize { window.miniaturize(nil) } else { NSApp.terminate(nil) }
+        }
+    }
+}
 
 @main
 struct CCodeApp: App {
@@ -676,7 +704,7 @@ private struct WindowAppearanceSync: NSViewRepresentable {
         DispatchQueue.main.async {
             guard let window = nsView.window else { return }
             apply(to: window)
-            coordinator.attach(to: window, onHide: onHide)
+            coordinator.attach(to: window, onClose: requestWindowClose, onHide: onHide)
         }
     }
 
@@ -897,6 +925,7 @@ struct SettingsView: View {
     @AppStorage("cyberfox_lang") private var lang: String = "zh"
     @AppStorage("ccode_show_menu_bar") private var showMenuBar = true
     @AppStorage(closeToTrayPreference) private var closeToTray = false
+    @AppStorage(closeChoicePreference) private var closeChoice = "ask"
     @AppStorage(NativeSettingsSection.preference) private var section = NativeSettingsSection.appearance
     @State private var loginStatus = SMAppService.Status.notRegistered
     @State private var loginError: String?
@@ -917,6 +946,12 @@ struct SettingsView: View {
             Section("桌面") {
                 Toggle("关闭主窗口时继续在后台运行", isOn: $closeToTray)
                     .onChange(of: closeToTray) { _, _ in WebViewHub.shared.pushNativeState() }
+                Picker("关闭主窗口时", selection: $closeChoice) {
+                    Text("每次询问").tag("ask")
+                    Text("最小化到 Dock").tag("minimize")
+                    Text("直接退出").tag("exit")
+                }
+                .disabled(closeToTray)
                 Toggle("在菜单栏显示 ccode", isOn: $showMenuBar)
                     .onChange(of: showMenuBar) { _, _ in WebViewHub.shared.pushNativeState() }
                 Toggle("用 ⌃⌥C 唤起 ccode", isOn: Binding(

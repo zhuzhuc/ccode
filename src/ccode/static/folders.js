@@ -272,6 +272,8 @@
       current = {...data, cid};
       path.value = data.path;
       tree.textContent = data.entries.map(entry => (entry.kind === 'directory' ? '▸ ' : '  ') + entry.path + (entry.kind === 'file' && entry.size ? '  ≈' + Math.ceil(entry.size / 3).toLocaleString() + ' tokens' : '')).join('\n');
+      tree.setAttribute('data-heading', english() ? 'Project files' : '项目文件');
+      preview.setAttribute('data-heading', english() ? 'Content preview' : '内容预览');
       preview.textContent = data.output;
       status.textContent = `${data.file_count} 个文本文件 · ${data.skipped.length} 项跳过${data.limited ? ' · 达到扫描上限，请选择更小的子目录' : ''}`;
       next.hidden = data.next_offset === null;
@@ -312,6 +314,7 @@
     catch (error) { status.textContent = error.message; }
     finally { attach.disabled = !current || current.cid !== conversation(); }
   });
+  attach.className = 'folder-attach';
   attach.disabled = true;
   async function leaveWorkspace() {
     if (remove.disabled || !cached(conversation())) return;

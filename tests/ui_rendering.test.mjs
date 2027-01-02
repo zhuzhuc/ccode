@@ -72,6 +72,26 @@ test('execution history preserves explanation and tool ordering across reloads',
  assert.equal(snapshot.steps[3].output,'second');
 });
 
+test('workspace icons use only SVG and share shapes with inline file badges', () => {
+  const ctx = vm.createContext({window:{}, lang:'zh'});
+  for (const script of ['markdown', 'harness']) {
+    vm.runInContext(readFileSync(new URL('../src/ccode/static/' + script + '.js', import.meta.url), 'utf8'), ctx);
+  }
+  for (const name of ['app.ts', 'index.jsx', 'page.html', 'main.py', 'data.sql', 'site.css', 'config.yaml',
+    'Dockerfile', 'Makefile', '.env.local', '.gitignore', 'photo.jpg', 'report.pdf', 'audio.wav',
+    'movie.mp4', 'archive.zip', 'README.md', 'LICENSE', 'unknown.zzz', 'a.<img>', 'file.constructor']) {
+    const html = ctx.changeFileIcon(name);
+    assert.match(html, /^<span [^>]+><svg .*<\/svg><\/span>$/, name);
+    assert.equal(html.replace(/<[^>]+>/g, ''), '', name);
+    assert.doesNotMatch(html, /<text|<img|<script/i);
+  }
+  for (const name of ['app.ts', 'main.py', 'README.md', 'data.json']) {
+    const inline = ctx.CCodeMarkdown.render('`' + name + '`');
+    assert.ok(inline.includes(ctx.changeFileIcon(name).replace('hc-icon', 'md-file-badge')), name);
+  }
+  assert.equal(ctx.changeFileIcon('SRC/APP.TS'), ctx.changeFileIcon('app.ts'));
+});
+
 test('workflow steps use language file icons for file read/edit steps and monochrome icons without flower badges',()=>{
  const c=vm.createContext({Date,Map,window:{},lang:'zh'});
  vm.runInContext(readFileSync(new URL('../src/ccode/static/harness.js',import.meta.url),'utf8'),c);

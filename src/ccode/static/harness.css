@@ -344,7 +344,8 @@ body.code-viewer-open #chatRail { display:none !important; }
 /* Inline file chips with language badges (JS, PY, {}, etc.) */
 .harness-answer :not(pre)>code.md-file-code, .text :not(pre)>code.md-file-code { display:inline-flex; align-items:center; gap:5px; padding:1px 7px 1px 6px; border:1px solid var(--h-line); border-radius:6px; background:var(--h-soft); color:#60a5fa; font-size:.86em; vertical-align:baseline; }
 body:not(.theme-dark) .harness-answer :not(pre)>code.md-file-code, body:not(.theme-dark) .text :not(pre)>code.md-file-code { color:#2563eb; }
-.md-file-badge { font:700 9.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-.02em; white-space:nowrap; }
+.md-file-badge { display:inline-flex; flex:none; vertical-align:middle; }
+.md-file-badge svg { width:14px; height:14px; }
 .md-file-badge.ext-js, .hc-icon.ext-js { color:#eab308; }
 .md-file-badge.ext-ts, .hc-icon.ext-ts { color:#3b82f6; }
 .md-file-badge.ext-py, .hc-icon.ext-py { color:#38bdf8; }

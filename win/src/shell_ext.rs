@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
-    NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, DestroyMenu, EnumChildWindows, GetClientRect,
@@ -1259,7 +1259,8 @@ pub fn show_tray_notification(hwnd: isize, title: &str, body: &str) {
         nid.hWnd = hwnd as HWND;
         nid.uID = 1;
         nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = NIIF_INFO;
+        // Completion audio is dispatched once per task, independently of this balloon.
+        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
 
         let w_title = to_wide(title);
         let max_t = nid.szInfoTitle.len().saturating_sub(1);

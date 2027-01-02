@@ -484,7 +484,7 @@
           '<div class="cvt-panel" id="cvtFilesPanel">' +
             '<div class="cvt-head">' +
               '<button type="button" class="cvt-root-btn" id="cvtRootBtn" title="' + (zh ? '返回项目根目录' : 'Return to project root') + '">' +
-                '<span class="cvt-root-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>' +
+                '<span class="cvt-root-ico" aria-hidden="true">' + harnessIcons.folder + '</span>' +
                 '<span class="cvt-root-name" id="cvtRootName">' + (zh ? '项目文件' : 'EXPLORER') + '</span>' +
               '</button>' +
               '<div class="cvt-actions">' +
@@ -523,7 +523,7 @@
           '<div class="cv-tabbar">' +
             '<div class="cv-tabs" id="cvTabs" role="tablist"></div>' +
             '<div class="cv-win-actions">' +
-              '<button type="button" class="cv-btn' + (fileBrowserOpen ? ' is-on' : '') + '" id="cvFilesBtn" title="' + (zh ? '显示 / 隐藏文件树' : 'Toggle file tree') + '" aria-label="切换文件树"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></button>' +
+              '<button type="button" class="cv-btn' + (fileBrowserOpen ? ' is-on' : '') + '" id="cvFilesBtn" title="' + (zh ? '显示 / 隐藏文件树' : 'Toggle file tree') + '" aria-label="切换文件树">' + harnessIcons.folder + '</button>' +
               '<button type="button" class="cv-btn" id="cvInspectBtn" title="产物与来源" aria-label="产物与来源"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>' +
               '<button type="button" class="cv-btn" id="cvSearchBtn" title="查找 / 跳转行 (' + modKey + 'F)" aria-label="查找"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg></button>' +
               '<button type="button" class="cv-btn" id="cvTermToggleBtn" title="切换终端 (' + modKey + 'J)" aria-label="切换终端"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>' +
@@ -721,8 +721,8 @@
     });
 
     const CHEV_SVG = '<svg class="cvt-chev" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"/></svg>';
-    const DIR_CLOSED_SVG = '<svg class="cvt-dir-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>';
-    const DIR_OPEN_SVG = '<svg class="cvt-dir-ico is-open" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h9v3H5l-2 9V7Z"/><path d="M5 10h16l-2 9H3l2-9Z"/></svg>';
+    const DIR_CLOSED_SVG = harnessIcons.folder;
+    const DIR_OPEN_SVG = harnessIcons.folderOpen;
     const TREE_EDIT_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
     const NON_EDITABLE_EXTS = new Set([
@@ -2200,7 +2200,7 @@
     if (!tabsEl) return;
     tabsEl.innerHTML =
       '<div class="cv-tab is-active" role="tab">' +
-        '<span class="hc-icon ext-cfg" aria-hidden="true">{}</span>' +
+        harnessIcons.folder +
         '<span class="cv-tab-name">' + (lang === 'zh' ? '项目文件' : 'Workspace files') + '</span>' +
       '</div>';
   }

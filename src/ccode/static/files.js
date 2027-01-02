@@ -1176,6 +1176,7 @@ async function analyzeFile(recordMessage = true) {
   if (recordMessage !== false) addChat('user', lang==='zh'?'分析文件':'Analyze file');
   try {
     const d = await apiJson('/api/files/' + selectedFileId + '/analyze', { method: 'POST' });
+    if (d.analysis) window.ccodeTaskComplete?.();
     if (d.analysis?.document_report) { addChat('agent', d.analysis.document_report); return; }
     if (d.analysis) {
       const fi = d.analysis.file_info || {};
@@ -1190,6 +1191,7 @@ async function listStrings(recordMessage = true) {
   if (recordMessage !== false) addChat('user', lang==='zh'?'提取字符串':'List strings');
   try {
     const d = await apiJson('/api/files/' + selectedFileId + '/analyze', { method: 'POST' });
+    if (d.analysis) window.ccodeTaskComplete?.();
     if (d.analysis && d.analysis.strings && d.analysis.strings.length) {
       const ss = d.analysis.strings.slice(0, 80);
       addChat('result', '=== Strings (' + d.analysis.strings.length + ' total) ===\n' + ss.join('\n') + (d.analysis.strings.length > 80 ? '\n... and ' + (d.analysis.strings.length - 80) + ' more' : ''));
@@ -1223,6 +1225,7 @@ async function decodeLSB(recordMessage = true) {
     }
     result += '\n' + (isZh ? '*提示: 如果 LSB 数据是加密的或有特定编码格式，需要进一步分析。*' : '*Note: If LSB data appears encrypted, further analysis with the appropriate decoder is needed.*');
     addChat('agent', result);
+    window.ccodeTaskComplete?.();
   } catch(e) { addChat('system', (lang==='zh'?'LSB 解码失败: ':'LSB decode failed: ') + e.message); }
 }
 
@@ -1231,7 +1234,7 @@ async function analyzeImage(recordMessage = true) {
   if (recordMessage !== false) addChat('user', lang==='zh'?'分析图像元数据':'Analyze image metadata');
   try {
     const d = await apiJson('/api/files/' + selectedFileId + '/image');
-    if (d.analysis) { addImageCard(d); addChat('result', d.analysis); }
+    if (d.analysis) { addImageCard(d); addChat('result', d.analysis); window.ccodeTaskComplete?.(); }
   } catch(e) { addChat('system', t('image_failed') + e.message); }
 }
 

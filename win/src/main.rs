@@ -64,6 +64,7 @@ enum AppEvent {
     SyncWebViewSurface { generation: u64, pulse: bool },
     RevealInitialWindow,
     CheckStartupExit,
+    RequestClose,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,6 +90,8 @@ struct WinPrefs {
     #[serde(default)]
     close_behavior: String,
     #[serde(default)]
+    close_choice_initialized: bool,
+    #[serde(default)]
     follow_system_theme: bool,
 }
 
@@ -97,11 +100,12 @@ fn effective_close_behavior(prefs: &WinPrefs) -> &'static str {
         "tray" => "tray",
         "minimize" => "minimize",
         "exit" => "exit",
+        "ask" => "ask",
         _ => {
             if prefs.close_to_tray {
                 "tray"
             } else {
-                "exit"
+                "ask"
             }
         }
     }
@@ -130,7 +134,8 @@ impl Default for WinPrefs {
             zoom: default_zoom(),
             disable_gpu: false,
             close_to_tray: false,
-            close_behavior: "exit".to_string(),
+            close_behavior: "ask".to_string(),
+            close_choice_initialized: true,
             follow_system_theme: true,
         }
     }
@@ -141,10 +146,64 @@ fn prefs_path(data_dir: &Path) -> PathBuf {
 }
 
 fn load_prefs(data_dir: &Path) -> WinPrefs {
-    fs::read_to_string(prefs_path(data_dir))
+    let mut prefs: WinPrefs = fs::read_to_string(prefs_path(data_dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Previous builds persisted "exit" even when the user never picked a mode.
+    if !prefs.close_choice_initialized {
+        if effective_close_behavior(&prefs) == "exit" {
+            prefs.close_behavior = "ask".into();
+        }
+        prefs.close_choice_initialized = true;
+    }
+    prefs
+}
+
+fn ask_window_close(hwnd: isize) -> Option<(&'static str, bool)> {
+    use windows_sys::core::w;
+    use windows_sys::Win32::UI::Controls::{
+        TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
+    };
+    const MINIMIZE: i32 = 101;
+    const EXIT: i32 = 102;
+    let buttons = [
+        TASKDIALOG_BUTTON { nButtonID: MINIMIZE, pszButtonText: w!("最小化") },
+        TASKDIALOG_BUTTON { nButtonID: EXIT, pszButtonText: w!("直接退出") },
+        TASKDIALOG_BUTTON { nButtonID: 2, pszButtonText: w!("取消") },
+    ];
+    // Unused optional fields in TASKDIALOGCONFIG must be null/zero.
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd as _,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        pszWindowTitle: w!("Ccode"),
+        pszMainInstruction: w!("要最小化还是退出 Ccode？"),
+        pszContent: w!("最小化到任务栏后，任务会继续运行。直接退出将中断正在执行的任务。"),
+        pszVerificationText: w!("记住本次选择（可在设置 → Windows 桌面中修改）"),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: MINIMIZE,
+        #[cfg(test)]
+        pfCallback: Some(tests::choose_close_button),
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut button = 0;
+    let mut remember = 0;
+    // The modal call borrows the button array and its static UTF-16 strings.
+    let result = unsafe {
+        TaskDialogIndirect(&config, &mut button, std::ptr::null_mut(), &mut remember)
+    };
+    if result < 0 {
+        eprintln!("Close dialog unavailable: {result:#x}");
+        return Some(("minimize", false));
+    }
+    match button {
+        MINIMIZE => Some(("minimize", remember != 0)),
+        EXIT => Some(("exit", remember != 0)),
+        _ => None,
+    }
 }
 
 fn save_prefs(data_dir: &Path, prefs: &WinPrefs) {
@@ -233,12 +292,13 @@ fn build_init_script(host: &HostInfo, prefs: &WinPrefs) -> String {
     windowResize: (dir) => post({{ type: 'windowResize', dir: String(dir || '') }}),
     windowMinimize: () => post({{ type: 'windowMinimize' }}),
     windowToggleMaximize: () => post({{ type: 'windowToggleMaximize' }}),
+    taskCompleteSound: () => post({{ type: 'taskCompleteSound' }}),
     windowClose: () => post({{ type: 'windowClose' }}),
     setMaxButtonRect: (rect) => post({{ type: 'setMaxButtonRect', rect: rect || null }}),
     setTaskbarProgress: (state, value, total) => post({{ type: 'setTaskbarProgress', state: String(state || 'none'), value: value ?? null, total: total ?? null }}),
     notifyBackground: (title, body) => post({{ type: 'notifyBackground', title: String(title || 'ccode'), body: String(body || '') }}),
     toggleCloseToTray: () => post({{ type: 'toggleCloseToTray' }}),
-    setCloseBehavior: (mode) => post({{ type: 'setCloseBehavior', mode: String(mode || 'exit') }}),
+    setCloseBehavior: (mode) => post({{ type: 'setCloseBehavior', mode: String(mode || 'ask') }}),
     toggleFollowSystemTheme: () => post({{ type: 'toggleFollowSystemTheme' }}),
     toggleAutostart: () => post({{ type: 'toggleAutostart' }}),
     toggleContextMenu: () => post({{ type: 'toggleContextMenu' }}),
@@ -814,35 +874,39 @@ fn main() {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => {
-                if !check_startup_window && !smoke_test {
-                    match effective_close_behavior(&prefs) {
-                        "tray" => {
-                            save_window_prefs(&window, server.data_dir(), &mut prefs);
-                            window.set_visible(false);
-                        }
-                        "minimize" => {
-                            save_window_prefs(&window, server.data_dir(), &mut prefs);
-                            window.set_minimized(true);
-                        }
-                        _ => {
-                            save_window_prefs(&window, server.data_dir(), &mut prefs);
-                            chat_cursor.shutdown();
-                            computer_hud.shutdown();
-                            cluster_cursors.shutdown();
-                            shell_guard.cleanup();
-                            server.stop();
-                            *control_flow = ControlFlow::Exit;
-                        }
-                    }
+            } | Event::UserEvent(AppEvent::RequestClose) => {
+                let mode = if check_startup_window || smoke_test {
+                    "exit"
                 } else {
-                    save_window_prefs(&window, server.data_dir(), &mut prefs);
-                    chat_cursor.shutdown();
-                    computer_hud.shutdown();
-                    cluster_cursors.shutdown();
-                    shell_guard.cleanup();
-                    server.stop();
-                    *control_flow = ControlFlow::Exit;
+                    effective_close_behavior(&prefs)
+                };
+                let action = if mode == "ask" {
+                    let Some((choice, remember)) = ask_window_close(hwnd) else { return };
+                    if remember {
+                        prefs.close_behavior = choice.into();
+                        prefs.close_to_tray = false;
+                        set_close_to_tray_flag(false);
+                        let _ = webview.evaluate_script(&format!(
+                            "window.__ccodeWinState?.({{closeBehavior:{},closeToTray:false}});",
+                            js_str(choice)
+                        ));
+                    }
+                    choice
+                } else {
+                    mode
+                };
+                save_window_prefs(&window, server.data_dir(), &mut prefs);
+                match action {
+                    "tray" => window.set_visible(false),
+                    "minimize" => window.set_minimized(true),
+                    _ => {
+                        chat_cursor.shutdown();
+                        computer_hud.shutdown();
+                        cluster_cursors.shutdown();
+                        shell_guard.cleanup();
+                        server.stop();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
             }
 
@@ -1437,7 +1501,7 @@ fn main() {
                             "硬件加速（默认）"
                         };
                         let text = format!(
-                            "ccode Windows 客户端 0.1.3.19\n\n服务状态：{}\n服务地址：{}\n渲染模式：{}\n数据目录：{}\n\n最近日志：\n{}",
+                            "ccode Windows 客户端 2.0.0\n\n服务状态：{}\n服务地址：{}\n渲染模式：{}\n数据目录：{}\n\n最近日志：\n{}",
                             snap.phase.status_short(),
                             url_line,
                             gpu_mode,
@@ -1502,31 +1566,10 @@ fn main() {
                         let _ = webview.evaluate_script(&js);
                     }
                     "windowClose" => {
-                        if !check_startup_window && !smoke_test {
-                            match effective_close_behavior(&prefs) {
-                                "tray" => {
-                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
-                                    window.set_visible(false);
-                                }
-                                "minimize" => {
-                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
-                                    window.set_minimized(true);
-                                }
-                                _ => {
-                                    save_window_prefs(&window, server.data_dir(), &mut prefs);
-                                    cluster_cursors.shutdown();
-                                    shell_guard.cleanup();
-                                    server.stop();
-                                    *control_flow = ControlFlow::Exit;
-                                }
-                            }
-                        } else {
-                            save_window_prefs(&window, server.data_dir(), &mut prefs);
-                            cluster_cursors.shutdown();
-                            shell_guard.cleanup();
-                            server.stop();
-                            *control_flow = ControlFlow::Exit;
-                        }
+                        let _ = proxy.send_event(AppEvent::RequestClose);
+                    }
+                    "taskCompleteSound" => {
+                        unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0); }
                     }
                     "setMaxButtonRect" => {
                         install_webview_hit_test_hook(hwnd);
@@ -1570,11 +1613,12 @@ fn main() {
                         let _ = webview.evaluate_script(&js);
                     }
                     "setCloseBehavior" => {
-                        let raw_mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("exit");
+                        let raw_mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("ask");
                         let mode = match raw_mode {
                             "tray" => "tray",
                             "minimize" => "minimize",
-                            _ => "exit",
+                            "exit" => "exit",
+                            _ => "ask",
                         };
                         prefs.close_behavior = mode.to_string();
                         prefs.close_to_tray = mode == "tray";
@@ -1725,6 +1769,59 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static DIALOG_CHOICE: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((2, false)) };
+    }
+
+    pub(super) unsafe extern "system" fn choose_close_button(
+        dialog: windows_sys::Win32::Foundation::HWND, notification: i32,
+        _: usize, _: isize, _: isize,
+    ) -> i32 {
+        use windows_sys::Win32::UI::Controls::{TDM_CLICK_BUTTON, TDM_CLICK_VERIFICATION, TDN_CREATED};
+        use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+        if notification == TDN_CREATED {
+            let (button, remember) = DIALOG_CHOICE.with(|choice| choice.get());
+            PostMessageW(dialog, TDM_CLICK_VERIFICATION as u32, remember as usize, 0);
+            PostMessageW(dialog, TDM_CLICK_BUTTON as u32, button, 0);
+        }
+        0
+    }
+
+    #[test]
+    #[ignore = "opens a native Windows task dialog"]
+    fn native_close_dialog() {
+        for (button, remember, expected) in [
+            (101, false, Some(("minimize", false))),
+            (101, true, Some(("minimize", true))),
+            (102, true, Some(("exit", true))),
+            (102, false, Some(("exit", false))),
+            (2, true, None),
+        ] {
+            DIALOG_CHOICE.with(|choice| choice.set((button, remember)));
+            assert_eq!(ask_window_close(0), expected);
+        }
+    }
+
+    #[test]
+    fn close_choice_migrates_and_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("ccode_close_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(effective_close_behavior(&WinPrefs::default()), "ask");
+        for (old, expected) in [("exit", "ask"), ("minimize", "minimize"), ("tray", "tray")] {
+            let mut prefs = WinPrefs::default();
+            prefs.close_behavior = old.into();
+            prefs.close_choice_initialized = false;
+            save_prefs(&dir, &prefs);
+            let mut loaded = load_prefs(&dir);
+            assert_eq!(effective_close_behavior(&loaded), expected);
+            loaded.close_behavior = old.into();
+            save_prefs(&dir, &loaded);
+            assert_eq!(effective_close_behavior(&load_prefs(&dir)), old);
+        }
+        fs::remove_file(prefs_path(&dir)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn classifies_cli_folder_and_file_targets() {

@@ -2629,7 +2629,6 @@ body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking.is-th
   background: var(--ink) !important;
   animation: harnessPulse 1.3s ease-in-out infinite !important;
 }
-body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking.is-thinking .ht-title,
 body:not([data-chrome-style="classic"]) .app #chatScroll .harness-pending .hp-shimmer {
   background: linear-gradient(
     90deg,
@@ -2670,6 +2669,141 @@ body:not([data-chrome-style="classic"]) .app #chatScroll .harness-thinking .ht-b
   color: var(--secondary) !important;
   font-size: 12.5px !important;
   line-height: 1.66 !important;
+}
+
+/* Thinking disclosure */
+body .app #chatScroll .harness-turn .harness-thinking {
+  --think-accent: #7148e4;
+  --think-line: color-mix(in srgb,var(--ink) 12%,transparent);
+  --think-muted: color-mix(in srgb,var(--ink) 79%,var(--canvas));
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--think-line) !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
+  background: color-mix(in srgb,var(--ink) 3%,var(--canvas)) !important;
+}
+body.theme-dark .app #chatScroll .harness-turn .harness-thinking { --think-accent: #bca9ff; }
+body .app #chatScroll .harness-turn .harness-thinking:is(.is-thinking,[open]) { width: 100%; }
+body .app #chatScroll .harness-turn .harness-thinking.is-thinking {
+  border-color: color-mix(in srgb,var(--think-accent) 32%,var(--canvas)) !important;
+}
+body .app #chatScroll .harness-turn .harness-thinking > summary {
+  position: relative;
+  overflow: hidden !important;
+  display: flex !important;
+  width: 100% !important;
+  min-height: 36px !important;
+  padding: 6px 12px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  gap: 10px !important;
+}
+body .app #chatScroll .harness-turn .harness-thinking:is(.is-thinking,[open]) > summary {
+  min-height: 48px !important;
+  padding: 8px 16px !important;
+  background: linear-gradient(110deg,color-mix(in srgb,var(--think-accent) 10%,transparent),transparent),color-mix(in srgb,var(--ink) 4%,transparent) !important;
+}
+body .app #chatScroll .harness-turn .harness-thinking .ht-dot {
+  width: 16px !important;
+  height: 16px !important;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--success) 16%, transparent) !important;
+}
+body .app #chatScroll .harness-turn .harness-thinking:not(.is-thinking) .ht-dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+body .app #chatScroll .harness-turn .harness-thinking.is-thinking .ht-dot {
+  --bar: linear-gradient(currentColor, currentColor);
+  color: var(--think-accent);
+  width: 23px !important;
+  height: 22px !important;
+  border-radius: 0 !important;
+  background: none !important;
+  animation: none !important;
+}
+body .app #chatScroll .harness-turn .harness-thinking.is-thinking .ht-dot::after {
+  content: "";
+  width: 100%;
+  height: 100%;
+  background-image: var(--bar),var(--bar),var(--bar),var(--bar),var(--bar);
+  background-repeat: no-repeat;
+  background-position: 0 center,5px center,10px center,15px center,20px center;
+  background-size: 3px 8px,3px 14px,3px 20px,3px 14px,3px 8px;
+}
+body .app #chatScroll .harness-turn .harness-thinking.is-thinking > summary::after {
+  content: "";
+  position: absolute;
+  inset: auto auto 0 0;
+  width: 48%;
+  height: 2px;
+  background: linear-gradient(90deg,transparent,var(--think-accent),transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  body .app #chatScroll .harness-turn .harness-thinking.is-thinking .ht-dot::after {
+    animation: think-wave 950ms ease-in-out infinite;
+  }
+  body .app #chatScroll .harness-turn .harness-thinking.is-thinking > summary::after {
+    animation: think-flow 2s linear infinite;
+  }
+}
+@keyframes think-wave {
+  32% { background-size: 3px 16px,3px 8px,3px 12px,3px 21px,3px 10px; }
+  68% { background-size: 3px 6px,3px 20px,3px 9px,3px 14px,3px 17px; }
+}
+@keyframes think-flow {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(210%); }
+}
+body .app #chatScroll .harness-turn .harness-thinking .ht-title {
+  -webkit-text-fill-color: var(--ink) !important;
+  color: var(--ink) !important;
+  background: none !important;
+  animation: none !important;
+  font-size: 14px !important;
+  font-weight: 650 !important;
+  flex: none;
+}
+body .app #chatScroll .harness-turn .harness-thinking .ht-preview {
+  min-width: 0;
+  max-width: none;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--think-line);
+  color: var(--think-muted) !important;
+  font-size: 13.5px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body .app #chatScroll .harness-turn .harness-thinking[open] .ht-preview,
+body .app #chatScroll .harness-turn .harness-thinking .ht-preview::before,
+body .app #chatScroll .harness-turn .harness-thinking .ht-meta:not(:empty)::before { display: none; }
+body .app #chatScroll .harness-turn .harness-thinking .ht-meta {
+  font-size: 12px !important;
+  flex: none;
+  margin-left: auto !important;
+  color: var(--think-muted) !important;
+  opacity: 1;
+  white-space: nowrap;
+}
+body .app #chatScroll .harness-turn .harness-thinking > summary > svg { opacity: .8 !important; }
+body .app #chatScroll .harness-turn .harness-thinking .ht-body {
+  margin: 0 !important;
+  padding: 14px 20px 18px !important;
+  border: none !important;
+  border-top: 1px solid var(--think-line) !important;
+  font-size: 14px !important;
+  line-height: 1.85 !important;
+  color: var(--ink) !important;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  body .app #chatScroll .harness-turn .harness-thinking .ht-preview { display: none; }
 }
 
 /* Vercel AI Elements: <ChainOfThought> & <Tool> Call Cards */

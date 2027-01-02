@@ -205,7 +205,7 @@
     }
     if (winCloseBtnEl) {
       const cb = winState.closeBehavior || (winState.closeToTray ? 'tray' : 'exit');
-      winCloseBtnEl.title = cb === 'tray'
+      winCloseBtnEl.title = cb === 'ask' ? tx('关闭时询问', 'Ask before closing') : cb === 'tray'
         ? tx('最小化到系统托盘', 'Minimize to tray')
         : cb === 'minimize'
           ? tx('最小化到任务栏', 'Minimize to taskbar')
@@ -247,7 +247,7 @@
         winState.closeBehavior = patch.closeToTray ? 'tray' : (winState.closeBehavior === 'minimize' ? 'minimize' : 'exit');
       }
     }
-    if (typeof patch.closeBehavior === 'string' && ['exit', 'minimize', 'tray'].includes(patch.closeBehavior)) {
+    if (typeof patch.closeBehavior === 'string' && ['ask', 'exit', 'minimize', 'tray'].includes(patch.closeBehavior)) {
       winState.closeBehavior = patch.closeBehavior;
       winState.closeToTray = patch.closeBehavior === 'tray';
     }
@@ -1999,19 +1999,20 @@
         false
       );
     } else {
-      // Explicit 3-way close button behavior selector (Exit / Minimize to taskbar / Minimize to tray)
+      // Keep the close prompt available after a remembered choice.
       const closeRow = h('div', 'win-set-row');
       const closeInfo = h('div', 'win-set-info');
       const closeTitleEl = h('strong', '', '点击关闭按钮 (×) 时');
-      const closeDescEl = h('span', '', `自定义点击右上角 × 的行为：直接退出软件、最小化到任务栏或最小化到系统托盘（热键 ${GLOBAL_HOTKEY_LABEL} 唤醒）`);
+      const closeDescEl = h('span', '', `选择“每次询问”可重新显示关闭确认框。也可固定为退出、最小化到任务栏或托盘（热键 ${GLOBAL_HOTKEY_LABEL} 唤醒）`);
       localize(closeTitleEl, 'When clicking the Close (×) button');
-      localize(closeDescEl, `Choose whether × exits the app, minimizes to taskbar, or minimizes to tray (${GLOBAL_HOTKEY_LABEL} to restore).`);
+      localize(closeDescEl, `Choose Ask every time to restore the prompt, or set × to exit, minimize, or hide in the tray (${GLOBAL_HOTKEY_LABEL} to restore).`);
       closeInfo.append(closeTitleEl, closeDescEl);
       const closeSel = document.createElement('select');
       closeSel.id = 'winCloseBehaviorSelect';
       closeSel.className = 'win-set-select';
       closeSel.setAttribute('aria-label', tx('点击关闭按钮行为', 'Close button behavior'));
       const closeOpts = [
+        ['ask', '每次询问', 'Ask every time'],
         ['exit', '直接关闭并退出软件', 'Close and exit'],
         ['minimize', '最小化到任务栏', 'Minimize to taskbar'],
         ['tray', '最小化到系统托盘（后台运行）', 'Minimize to system tray'],
@@ -2035,7 +2036,7 @@
           if (Boolean(native.closeToTray) !== wantTray) native.toggleCloseToTray();
         }
         syncNativeStateUI();
-        const label = mode === 'tray'
+        const label = mode === 'ask' ? tx('每次询问', 'Ask every time') : mode === 'tray'
           ? tx('最小化到系统托盘', 'Minimize to tray')
           : mode === 'minimize'
             ? tx('最小化到任务栏', 'Minimize to taskbar')

@@ -13,13 +13,14 @@
     }],
     topbarTools: [['会话工具','Session tools'], {expanded:['始终展开','Expanded'], minimal:['紧凑收纳','Compact']}],
     toolCards: [['工具卡片','Tool cards'], {structured:['结构化','Structured'], compact:['精简','Compact']}],
+    taskSound: [['任务完成提示音','Task completion sound'], {'1':['开启','On'], '0':['关闭','Off']}],
     promptSuggestions: [['输入建议','Suggestions'], {'1':['开启','On'], '0':['关闭','Off']}]
   };
   const key = name => 'ccode_' + name.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
   for (const [name, [, choices]] of Object.entries(options)) {
     let saved;
     try { saved = localStorage.getItem(key(name)); } catch {}
-    const fallback = name === 'promptSuggestions' ? '1' :
+    const fallback = (name === 'promptSuggestions' || name === 'taskSound') ? '1' :
       name === 'uiSkin' && body.dataset.chromeStyle === 'classic' ? 'classic' : Object.keys(choices)[0];
     body.dataset[name] = Object.hasOwn(choices, saved) ? saved : fallback;
   }

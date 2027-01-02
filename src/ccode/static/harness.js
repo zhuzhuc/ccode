@@ -2,10 +2,19 @@
 let turnStartTs = null;
 let harnessTurn = null;
 const HS_OUTPUT_MAX_CHARS = 8000;
+function workspaceFolderIcon(open = false) {
+  const face = open
+    ? '<rect x="4" y="7" width="15" height="9" rx="1.5" fill="#eef5ff"/><path fill="var(--folder-face)" d="M2 18l2.4-7A2.2 2.2 0 0 1 6.5 9.5H21a1.6 1.6 0 0 1 1.55 2.05L20.6 18a3 3 0 0 1-2.9 2.1H4.4A2.4 2.4 0 0 1 2 18Z"/>'
+    : '<path fill="var(--folder-face)" d="M2 10a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v7.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 17.5Z"/>';
+  return '<svg class="workspace-folder cvt-dir-ico' + (open ? ' is-open' : '') + '" viewBox="0 0 24 24" width="18" height="18" stroke="none" aria-hidden="true">' +
+    '<path fill="var(--folder-back)" d="M2 6a2.5 2.5 0 0 1 2.5-2.5h4.2a3 3 0 0 1 2.1.9L12.5 6H19a3 3 0 0 1 3 3v2l-4 9H4.5A2.5 2.5 0 0 1 2 17.5Z"/>' + face + '</svg>';
+}
+
 const harnessIcons = {
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
-  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg>',
+  folder: workspaceFolderIcon(),
+  folderOpen: workspaceFolderIcon(true),
   tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5m9 0h5"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -205,8 +214,8 @@ function formatStepRichHtml(merged, running, pending) {
     return `<span class="hs-verb">${verb}</span> <code class="hs-cmd-pill">${escapeStepHtml(q)}</code>`;
   }
   if (['host_folder_read', 'host_file_list'].includes(tool) && file) {
-    const verb = merged.command === 'list_user_folder' ? (curLang === 'zh' ? (running ? '正在列出' : '已列出') : (running ? 'Listing' : 'Listed')) : running ? 'Reading' : 'Read';
-    return `<span class="hs-verb">${verb}</span> <span class="hs-folder-pill"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg><span class="hs-file-name">${escapeStepHtml(file)}</span></span>`;
+    const verb = merged.command === 'list_user_folder' ? (curLang === 'zh' ? (running ? '正在列出' : '已列出') : (running ? 'Listing' : 'Listed')) : (curLang === 'zh' ? (running ? '正在读取' : '已读取') : (running ? 'Reading' : 'Read'));
+    return `<span class="hs-verb">${verb}</span> <span class="hs-folder-pill"><span class="hs-file-name">${escapeStepHtml(file)}</span></span>`;
   }
   if (tool === 'terminal_run') {
     const cmd = String(merged?.summary || merged?.reason || 'command').trim();
@@ -751,7 +760,7 @@ class HarnessTurn {
     preEl.hidden = !preText;
     // Keep the command and output nodes in place for inspectors and copy controls.
     outBox.classList?.toggle?.('has-result', Boolean(rawOut && command.textContent));
-    if (outBox.dataset) outBox.dataset.resultLabel = lang === 'zh' ? '输出 · RESULT' : 'RESULT';
+    if (preEl.dataset) preEl.dataset.resultLabel = lang === 'zh' ? '输出 · RESULT' : 'RESULT';
     if (command.dataset) command.dataset.paramsLabel = lang === 'zh' ? '参数 · PARAMETERS' : 'PARAMETERS';
     if (this.planCount && this.root.querySelector('.harness-plan')) {
       const completed = [...this.steps.values()].filter(s => s.status === 'completed' && s.ok !== false).length;
@@ -1273,7 +1282,7 @@ class HarnessTurn {
         label.textContent = zh ? '正在读取本机配置' : 'Reading system info';
         activityShimmer = true;
       } else if (runningStep && (runningStep.tool === 'terminal_run' || runningStep.tool === 'terminal_start')) {
-        const shortCmd = String(runningStep.summary || '').trim().slice(0, 34);
+        const shortCmd = String(runningStep.summary || '').trim();
         label.textContent = zh ? `正在执行 ${shortCmd || '命令'}` : `Running ${shortCmd || 'command'}`;
         activityShimmer = true;
       } else if (this.text) {
@@ -1741,37 +1750,80 @@ class HarnessTurn {
     chatHistory.push({type:'system', text:raw}); saveChatHistory();
   }
 }
-function changeFileIcon(filename) {
-  const base = String(filename || '').split(/[\\/]/).pop() || '';
-  const lower = base.toLowerCase();
-  const hasDot = lower.includes('.');
-  const ext = hasDot ? lower.split('.').pop() : '';
-  if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return '<span class="hc-icon ext-ts" aria-hidden="true">DOC</span>';
-  if (lower === 'makefile' || lower === 'cmakelists.txt') return '<span class="hc-icon ext-sh" aria-hidden="true">MK</span>';
-  if (lower === '.gitignore' || lower === '.gitattributes' || lower === '.gitmodules') return '<span class="hc-icon ext-git" aria-hidden="true">GIT</span>';
-  if (lower === '.env' || lower.startsWith('.env.')) return '<span class="hc-icon ext-cfg" aria-hidden="true">ENV</span>';
-  if (ext === 'py' || ext === 'pyi') {
-    return '<span class="hc-icon ext-py" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path fill="#2563eb" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#16a34a" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg></span>';
+// Only fixed shapes and palette values enter SVG markup, never filename text.
+const fileIcons = (() => {
+  const icons = new Map();
+  function add(extensions, type, art) {
+    const svg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="none" aria-hidden="true">' + art + '</svg>';
+    for (const ext of extensions.split(' ')) icons.set(ext, {type, svg});
   }
-  if (ext === 'css' || ext === 'scss' || ext === 'less') return '<span class="hc-icon ext-css" aria-hidden="true">{ }</span>';
-  if (['cpp', 'cc', 'cxx', 'hpp'].includes(ext)) return '<span class="hc-icon ext-cpp" aria-hidden="true">C++</span>';
-  if (['c', 'h'].includes(ext)) return '<span class="hc-icon ext-cpp" aria-hidden="true">' + ext.toUpperCase() + '</span>';
-  if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return '<span class="hc-icon ext-js" aria-hidden="true">JS</span>';
-  if (['ts', 'tsx'].includes(ext)) return '<span class="hc-icon ext-ts" aria-hidden="true">TS</span>';
-  if (ext === 'java') return '<span class="hc-icon ext-java" aria-hidden="true">JV</span>';
-  if (['kt', 'kts'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">KT</span>';
-  if (ext === 'vue') return '<span class="hc-icon ext-sh" aria-hidden="true">VUE</span>';
-  if (['html', 'htm', 'xml', 'fxml', 'svg', 'svelte', 'plist'].includes(ext)) return '<span class="hc-icon ext-html" aria-hidden="true">&lt;&gt;</span>';
-  if (['md', 'markdown', 'mdx'].includes(ext)) return '<span class="hc-icon ext-md" aria-hidden="true">M↓</span>';
-  if (ext === 'json' || ext === 'jsonc') return '<span class="hc-icon ext-json" aria-hidden="true">{}</span>';
-  if (ext === 'rs') return '<span class="hc-icon ext-rs" aria-hidden="true">RS</span>';
-  if (ext === 'go') return '<span class="hc-icon ext-go" aria-hidden="true">GO</span>';
-  if (ext === 'swift') return '<span class="hc-icon ext-swift" aria-hidden="true">SW</span>';
-  if (['sql', 'sqlite', 'sqlite3', 'db'].includes(ext)) return '<span class="hc-icon ext-sql" aria-hidden="true">SQL</span>';
-  if (['sh', 'bash', 'zsh', 'command', 'ps1', 'bat', 'cmd'].includes(ext)) return '<span class="hc-icon ext-sh" aria-hidden="true">&gt;_</span>';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif'].includes(ext)) return '<span class="hc-icon ext-img" aria-hidden="true">IMG</span>';
-  if (['toml', 'yaml', 'yml', 'ini', 'cfg', 'conf', 'properties', 'env', 'lock'].includes(ext)) return '<span class="hc-icon ext-cfg" aria-hidden="true">' + ext.slice(0, 3).toUpperCase() + '</span>';
-  return '<span class="hc-icon ext-cfg" aria-hidden="true">' + (ext.slice(0, 3).toUpperCase() || 'FILE') + '</span>';
+  const path = (color, d) => '<path fill="' + color + '" d="' + d + '"/>';
+  const stroke = (color, d, width = 1.4) => '<path stroke="' + color + '" stroke-width="' + width + '" stroke-linecap="round" stroke-linejoin="round" d="' + d + '"/>';
+  const dot = (x, y, r, color = 'white') => '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + color + '"/>';
+  const page = (color, detail = '') => path(color, 'M2 3a2 2 0 0 1 2-2h5l5 5v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z') +
+    '<path fill="white" opacity=".55" d="M9 1v3.5A1.5 1.5 0 0 0 10.5 6H14Z"/>' + detail;
+  const panel = color => '<rect x="1" y="2" width="14" height="12" rx="2.5" fill="' + color + '"/>';
+  const cube = (top, left, right) => path(top,'M8 1 15 5 8 9 1 5Z') +
+    path(left,'M1 5 8 9v6L1 11Z') + path(right,'M15 5 8 9v6l7-4Z');
+  const layers = (top, bottom) => path(bottom,'M1 9.5 8 6l7 3.5L8 14Z') + path(top,'M1 6 8 2l7 4-7 4Z');
+  const lines = stroke('white','M5 8.5h6M5 11.5h4',1.25);
+  add('', 'cfg', page('#94a3b8'));
+  add('txt log rst rtf doc docx odt pages', 'doc', page('#528dea',lines));
+  add('md markdown mdx', 'md', page('#8976de',lines));
+  add('pdf', 'pdf', page('#e46069',stroke('white','M4.6 11.8Q8 10 7.4 6.4Q8 10.4 11.4 11L5 10',1.1)));
+  add('py pyi pyw', 'py', '<g transform="scale(.667)"><path fill="#2563eb" d="M11.9 2C7.8 2 8.1 3.8 8.1 3.8v2.1h3.9v.7H6.5S4 6.3 4 10.3s2.2 3.8 2.2 3.8h1.3v-1.9s-.1-2.2 2.2-2.2h3.8s2.1 0 2.1-2V4.5S16 2 11.9 2Zm-2.1 1.5a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/><path fill="#16a34a" d="M12.1 22c4.1 0 3.8-1.8 3.8-1.8v-2.1H12v-.7h5.5s2.5.3 2.5-3.7-2.2-3.8-2.2-3.8h-1.3v1.9s.1 2.2-2.2 2.2h-3.8s-2.1 0-2.1 2v3.5S8 22 12.1 22Zm2.1-1.5a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></g>');
+  add('js mjs cjs', 'js', cube('#ffda72','#e8a831','#bd7a22'));
+  add('ts mts cts', 'ts', cube('#8acaff','#508fe9','#3462bf'));
+  const orbit = '<ellipse cx="8" cy="8" rx="7" ry="3" stroke="currentColor" stroke-width="1.2"/>';
+  const atom = color => '<g color="' + color + '">' + orbit + '<g transform="rotate(60 8 8)">' + orbit +
+    '</g><g transform="rotate(120 8 8)">' + orbit + '</g>' + dot(8,8,1.5,color) + '</g>';
+  add('jsx','js',atom('#20b5c7'));
+  add('tsx','ts',atom('#659af3'));
+  add('vue','sh',layers('#57d3a9','#268b78'));
+  add('svelte','html',layers('#ff9770','#e45834'));
+  add('c cc cpp cxx h hpp hh hxx cs', 'cpp', cube('#b3bafa','#8989df','#6357be'));
+  add('kt kts', 'kt', layers('#c590ff','#8259db'));
+  add('swift', 'swift', path('#f77748','M1 3q4 5 9 6L5 2l7 5-1-5q6 6 3 12l-3-2Q5 15 1 9l6 1Z'));
+  add('go','go',stroke('#34b6cf','M1 5h8q4 0 3-3M3 8h10q3 0 1 3M1 11h7q3 0 1 3',1.8));
+  add('java class jar', 'java', stroke('#e5804e','M6 4Q5 3 7 1M9 4l1-2M2 14h10') +
+    stroke('#609be4','M11 7h3v2q0 2-3 2') + path('#609be4','M2 6h10v3a5 4 0 0 1-10 0Z'));
+  add('rs','rs',stroke('#da8455','M8 1v14M1 8h14M3 3l10 10M13 3 3 13',2.4) +
+    dot(8,8,5.8,'#da8455') + dot(8,8,2.4,'#ffeadd'));
+  add('css scss sass less styl', 'css',path('#9674df','M2 1h12v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z') +
+    path('#7650c0','M2 6h12v1a2 2 0 0 1-2 2h-2v4a2 2 0 0 1-4 0V9H4a2 2 0 0 1-2-2Z') + stroke('#e1d7fe','M5 1v3M8 1v2',1));
+  add('html htm xml fxml plist xhtml', 'html',panel('#ea8051') + stroke('white','M3 6h10M6 6v6',1.2) + dot(3.8,4,0.8));
+  add('json jsonc json5 jsonl ipynb', 'json', stroke('#d8a13b','M8 4v4M3 11V8h10v3',1.6) +
+    dot(8,3,2.3,'#e6aa36') + dot(3,12,2.4,'#f4bd4e') + dot(13,12,2.4,'#f4bd4e'));
+  add('toml yaml yml ini cfg conf properties env editorconfig npmrc', 'cfg',
+    stroke('#8498b7','M2 4h12M2 8h12M2 12h12') + dot(5,4,2,'#6895de') + dot(11,8,2,'#6895de') + dot(7,12,2,'#6895de'));
+  add('lock', 'lock',stroke('#c18b3b','M5 8V5a3 3 0 0 1 6 0v3',2) + path('#e6ab4b','M3 7h10v6q0 2-2 2H5q-2 0-2-2Z') + dot(8,11,1.2));
+  add('gitignore gitattributes gitmodules', 'git',stroke('#e5734f','M4 3v10M4 10Q12 10 12 4',1.8) +
+    dot(4,3,2.2,'#ec805d') + dot(4,13,2.2,'#ec805d') + dot(12,4,2.2,'#ec805d'));
+  add('sh bash zsh command ps1 bat cmd fish', 'sh',panel('#399e86') + stroke('#e5fff8','M4 6h8M4 9h4',1.5) + dot(11,10,1.2));
+  add('make cmake gradle', 'sh',path('#8295b4','M2 2a4 4 0 0 0 5 5l6 7 2-2-7-6a4 4 0 0 0-5-5l3 3-2 1Z') + stroke('#7692c3','M2 14 13 3',2.5));
+  add('dockerfile','ts',path('#359ee3','M1 8h11l3-2q-1 8-8 8-5 0-6-6Z') + path('#63bdf5','M2 4h3v3H2zM6 4h3v3H6zM6 0h3v3H6zM10 4h3v3h-3z'));
+  add('sql sqlite sqlite3 db db3', 'sql',path('#478fdf','M2 4h12v8c0 4-12 4-12 0Z') +
+    '<ellipse cx="8" cy="4" rx="6" ry="3" fill="#87c7ff"/>' + stroke('#cae5ff','M3 9q5 3 10 0',1.2));
+  add('png jpg jpeg gif webp ico bmp avif heic tif tiff psd', 'img',panel('#40af94') + dot(5,5.5,1.5,'#fff6b8') +
+    path('#d7fff1','M2.5 12 6 8l2 2 3-4 3 6Z'));
+  add('svg ai eps fig', 'img',stroke('#d684c2','M2 13Q2 3 13 3M2 3h11',1.6) + dot(2,3,1.8,'#ba65b0') +
+    dot(13,3,2.2,'#ba65b0') + dot(2.5,13,2.2,'#ba65b0'));
+  add('csv xls xlsx ods tsv numbers', 'sheet',panel('#36a676') + stroke('#ddfff0','M2 6h12M2 10h12M6 6v7M10 6v7',1));
+  add('ppt pptx odp key', 'slides',panel('#e47850') + dot(8,8,4) + path('#e47850','M8 3v5h5Z'));
+  add('mp4 webm mov mkv avi m4v gifv', 'video',path('#9a72df','M3 3h6q2 0 2 2v6q0 2-2 2H3q-2 0-2-2V5q0-2 2-2ZM12 6l3-2v8l-3-2Z'));
+  add('wav mp3 aac ogg flac m4a opus', 'audio',stroke('#d269a5','M2 7v2M5 4v8M8 1.8v12.4M11 5v6M14 7v2',1.9));
+  add('zip gz tar rar 7z bz2 xz tgz', 'archive',page('#c99654',stroke('#fff1d2','M6 2h1M5 4h1M6 6h1M5 8h1',1.5) + dot(6,11.5,1.7)));
+  return icons;
+})();
+
+function changeFileIcon(filename, inline = false) {
+  const name = String(filename || '').split(/[\\/]/).pop().toLowerCase();
+  let ext = name.includes('.') ? name.split('.').pop() : '';
+  if (name === 'dockerfile' || name.startsWith('dockerfile.')) ext = 'dockerfile';
+  if (name === 'makefile' || name === 'cmakelists.txt') ext = 'make';
+  if (name.startsWith('.env.')) ext = 'env';
+  const {type, svg} = fileIcons.get(ext) || fileIcons.get('');
+  return '<span class="' + (inline ? 'md-file-badge' : 'hc-icon') + ' ext-' + type + '" aria-hidden="true">' + svg + '</span>';
 }
 function countDiffLines(change) {
   if (typeof change.added === 'number' && typeof change.removed === 'number') {

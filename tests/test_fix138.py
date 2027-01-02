@@ -147,7 +147,7 @@ def test_capabilities(monkeypatch):
 
 def test_version():
     config = (Path(__file__).parents[1] / "pyproject.toml").read_text()
-    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "0.1.3.19"
+    assert re.search(r'^version = "([^"]+)"',config,re.M)[1] == ccode.__version__ == "2.0.0"
 
 
 def test_desktop_handoff_has_no_model_or_input():
@@ -198,6 +198,7 @@ def test_default_terminal_home(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize(("current", "tag", "expected"), [
+    ("0.1.3.19", "v2.0.0", True),
     ("0.1.3.8", "v0.1.3.8", False),
     ("0.1.3.8", "v0.1.3.7", False),
     ("0.1.3.8", "0.1.3.10", True),
@@ -234,16 +235,16 @@ def test_native_release_metadata():
 
     root = Path(__file__).resolve().parents[1]
     version = ccode.__version__
-    marketing, build = version.rsplit(".", 1)
+    marketing, build = version, "20"
     project = (root / "mac/CCode.xcodeproj/project.pbxproj").read_text()
     info = plistlib.loads((root / "mac/CCode/Info.plist").read_bytes())
     for name, value in (("MARKETING_VERSION", marketing), ("CURRENT_PROJECT_VERSION", build)):
         assert set(re.findall(rf"\b{name} = ([^;]+);", project)) == {value}
     assert info["CFBundleShortVersionString"] == "$(MARKETING_VERSION)"
     assert info["CFBundleVersion"] == "$(CURRENT_PROJECT_VERSION)"
-    assert info["CCodeReleaseVersion"] == "$(MARKETING_VERSION).$(CURRENT_PROJECT_VERSION)"
+    assert info["CCodeReleaseVersion"] == "$(MARKETING_VERSION)"
     resource = (root / "win/Resources/ccode.rc").read_text()
     for name in ("FileVersion", "ProductVersion"):
-        assert re.search(rf'^\s*{name.upper()}\s+([0-9,]+)', resource, re.M)[1] == version.replace(".", ",")
+        assert re.search(rf'^\s*{name.upper()}\s+([0-9,]+)', resource, re.M)[1] == version.replace(".", ",") + ",0"
         assert re.search(rf'VALUE "{name}",\s+"([^"]+)"', resource)[1] == version
     assert f"ccode Windows 客户端 {version}" in (root / "win/src/main.rs").read_text(encoding="utf-8")

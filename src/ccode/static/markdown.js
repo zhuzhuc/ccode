@@ -79,13 +79,19 @@
     return katexLoading;
   }
 
+  const documentIcon = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none">' +
+      '<path fill="#8976de" d="M2 3a2 2 0 0 1 2-2h5l5 5v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>' +
+      '<path fill="#d2caff" d="M9 1v3.5A1.5 1.5 0 0 0 10.5 6H14Z"/>' +
+      '<path stroke="white" stroke-width="1.25" stroke-linecap="round" d="M5 8.5h6M5 11.5h4"/></svg>';
+
   function fileBadge(raw) {
-    const m = String(raw || '').trim().match(/^(?:[\w.~-]+\/)*[\w.-]+\.(m?js|cjs|tsx?|jsx|py|cpp|cc|cxx|c|hpp|h|java|css|html?|json|toml|ya?ml|md|sh|sql|go|rs|swift)$/i);
+    const m = String(raw || '').trim().match(/^(?:[\w.~-]+\/)*[\w.-]+\.(m?js|cjs|tsx?|jsx|py|cpp|cc|cxx|c|hpp|h|java|css|html?|json|toml|ya?ml|md|markdown|mdx|sh|sql|go|rs|swift)$/i);
     if (!m) return '';
+    if (typeof root.changeFileIcon === 'function') return root.changeFileIcon(m[0], true);
+    // Standalone rendering has no workspace icon registry.
     const ext = m[1].toLowerCase();
-    const map = {js:['js','JS'],mjs:['js','JS'],cjs:['js','JS'],jsx:['js','JSX'],ts:['ts','TS'],tsx:['ts','TSX'],py:['py','PY'],cpp:['ts','C++'],cc:['ts','C++'],cxx:['ts','C++'],hpp:['ts','C++'],c:['ts','C'],h:['ts','H'],java:['html','JV'],css:['css','{}'],html:['html','<>'],htm:['html','<>'],json:['cfg','{}'],toml:['cfg','⚙'],yaml:['cfg','⚙'],yml:['cfg','⚙'],md:['md','M↓'],sh:['sh','$'],sql:['sql','SQL'],go:['go','GO'],rs:['rs','RS'],swift:['swift','SW']};
-    const [cls, label] = map[ext] || ['cfg', ext.toUpperCase()];
-    return '<span class="md-file-badge ext-' + cls + '" aria-hidden="true">' + escape(label) + '</span>';
+    const type = ({mjs:'js', cjs:'js', jsx:'js', tsx:'ts', markdown:'md', mdx:'md'})[ext] || ext;
+    return '<span class="md-file-badge ext-' + type + '" aria-hidden="true">' + documentIcon + '</span>';
   }
 
   function slugifyHeading(raw) {
@@ -498,5 +504,5 @@
     return html;
   }
 
-  root.CCodeMarkdown={render,inline,codeBlock,safeSvgDataUri,slugifyHeading};
+  root.CCodeMarkdown={documentIcon,render,inline,codeBlock,safeSvgDataUri,slugifyHeading};
 })(globalThis);

@@ -1799,6 +1799,10 @@ async function sendToLLM(msg, model, useTools = true, options = {}) {
       else if (kind === 'done') {
         completed = true;
         if (event.status === 'cancelled' || event.auto_resend_blocked) turnCancelledByUser = true;
+        // The stream's completed guard suppresses duplicate terminal events.
+        if (!event.stale_discarded && !turnCancelledByUser && event.response?.trim()) {
+          window.ccodeTaskComplete?.(event.status);
+        }
         // R07 isolation: never write an old/switched request back into a different active conversation.
         if (event.stale_discarded || !sameConversation) return;
         if(event.project_root)window.ccodeRememberProject?.(event.project_root,cid);

@@ -2,7 +2,7 @@
 
 __all__ = ["__version__"]
 
-__version__ = "0.1.3.19"
+__version__ = "2.0.0"
 
 
 # New environment names take precedence; legacy names keep existing installs working.

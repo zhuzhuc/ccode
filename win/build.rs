@@ -20,7 +20,20 @@ fn main() {
     assert!(ico_path.is_file(), "Missing Resources/AppIcon.ico");
     let resources = manifest_dir.join("Resources");
     let gnu = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
-    let output = out_dir.join(if gnu { "ccode_res.o" } else { "ccode.res" });
+    // Recent MinGW GCC drivers automatically append default-manifest.o. Supply
+    // our resource object in that slot instead of linking two RT_MANIFEST IDs.
+    let auto_manifest = gnu && Command::new(
+        env::var_os("RUSTC_LINKER").unwrap_or_else(|| "gcc".into())
+    ).arg("-dumpspecs").output().is_ok_and(|output| {
+        String::from_utf8_lossy(&output.stdout).contains("if-exists(default-manifest.o%s)")
+    });
+    let output = out_dir.join(if auto_manifest {
+        "default-manifest.o"
+    } else if gnu {
+        "ccode_res.o"
+    } else {
+        "ccode.res"
+    });
     let mut compiler = if gnu {
         let mut cmd = Command::new("windres");
         cmd.arg(&rc_path).args(["-O", "coff", "-o"]).arg(&output);
@@ -35,7 +48,11 @@ fn main() {
     let status = compiler.current_dir(resources).status()
         .expect("Install the Windows SDK resource compiler or MinGW windres");
     assert!(status.success(), "ccode.rc compilation failed: {status}");
-    println!("cargo:rustc-link-arg-bin=ccode={}", output.display());
+    if auto_manifest {
+        println!("cargo:rustc-link-arg-bin=ccode=-B{}/", out_dir.display());
+    } else {
+        println!("cargo:rustc-link-arg-bin=ccode={}", output.display());
+    }
     if gnu {
         copy_webview2_loader_next_to_exe(&out_dir);
     }
