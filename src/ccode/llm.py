@@ -636,6 +636,35 @@ class LLMProvider(ABC):
 class OllamaProvider(LLMProvider):
     """Local Ollama API: /api/generate endpoint."""
 
+    @staticmethod
+    async def loaded_window(base_url: str, model: str) -> int | None:
+        """Resolve the runner window after cold load without re-probing the catalog."""
+        from ccode.context_policy import record_limit
+
+        url = base_url.rstrip("/")
+        try:
+            async with client_session(url) as client:
+                response = await asyncio.wait_for(client.get(f"{url}/api/ps", timeout=0.5), 0.6)
+            if response.status_code != 200:
+                return None
+            payload = response.json()
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+            # Missing/older /ps must not turn a successful answer into an error.
+            return None
+        rows = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            return None
+        names = {model} if ":" in model.rsplit("/", 1)[-1] else {model, model + ":latest"}
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("name") or row.get("model")) not in names:
+                continue
+            info = record_limit("ollama", model, {"context_length": row.get("context_length")},
+                                "ollama/ps", url)
+            if info:
+                _OLLAMA_MODELS_CACHE.pop(url, None)
+                return info["context_tokens"]
+        return None
+
     async def complete_json(self, prompt: str) -> dict[str, Any]:
         payload = {
             "model": self.model,

@@ -2382,8 +2382,6 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             else:
                 total_chars = sum(len(str(m.get("content", ""))) for m in all_msgs)
                 rounds = sum(1 for m in all_msgs if m.get("role") == "user")
-            win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
-            win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
             step_count = len(result.get("steps") or []) or int(result.get("tool_calls") or 0)
             raw_usage = result.get("usage") or {}
             real_in = int(raw_usage.get("prompt_tokens") or 0)
@@ -2391,6 +2389,15 @@ async def chat(request: ChatRequest) -> dict[str, object]:
             real_cached = int(raw_usage.get("cached_tokens") or 0)
             eval_duration_ns = int(raw_usage.get("eval_duration_ns") or 0)
             has_provider_usage = bool(real_in > 0 or real_out > 0)
+            # A cold Ollama catalog reports the model maximum, not the loaded window.
+            # Resolve only after inference and before measuring this turn's history.
+            if (request.provider == "ollama" and has_provider_usage
+                    and model_limit["context_source"] in {"unknown", "ollama/show"}):
+                loaded = await OllamaProvider.loaded_window(request.ollama_url, request.model)
+                if loaded:
+                    policy.active_limit.set(loaded)  # restored by limit_token in finally
+            win_msgs = context_window(all_msgs, model=request.model, provider=request.provider)
+            win_chars = sum(len(str(m.get("content", ""))) for m in win_msgs)
             tokens_estimated = not has_provider_usage
             usage_source = "provider" if has_provider_usage else "estimated"
             out_tokens = real_out if has_provider_usage else max(1, len(task_response) // 3)
