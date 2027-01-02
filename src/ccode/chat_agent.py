@@ -68,6 +68,17 @@ def _model_prompt_hint(provider: str, model: str) -> str:
     )
 
 
+def _project_read_version(path):
+    """Invalidate a prior read after an external edit, without re-reading file contents."""
+    from ccode.project_files import target_path
+    try:
+        stat = target_path(path).stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except (ValueError, OSError):
+        # The tool handles missing files and path errors through normal validation.
+        return None
+
+
 def _ollama_project_window(request):
     """The advertised /show maximum is not the local runner's KV window."""
     from ccode import context_policy as policy
@@ -1335,9 +1346,14 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
 
             queued_calls = []
             queued_text = []
+            repeated_reads = 0
             for turn in range(max_tool_calls + 1):
                 await agent_checkpoint(before_action=True)
-                final_round = tools is None or turn == max_tool_calls
+                # One corrective retry, then answer from evidence with tools off.
+                if _chat_steering.get(conversation_id):
+                    repeated_reads = 0
+                exhausted_reads = repeated_reads >= 2
+                final_round = tools is None or turn == max_tool_calls or exhausted_reads
                 data = None
                 pending_call = None
                 text = ""
@@ -1449,6 +1465,12 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     if batch and all(c.get("tool") in {d.get("tool") for d in descriptions} for c in batch):
                         data, queued_text = batch[0], batch[1:max_tool_calls-turn]
                         text = _strip_dsml_markup(text) or json.dumps(data, ensure_ascii=False)
+
+                if exhausted_reads and (not text or _extract_tool_call(text)):
+                    if round_emitted:
+                        _progress_reset(conversation_id)
+                    response = "已停止重复读取同一文件。模型未能根据已有内容作答，请指定需要查看的范围。"
+                    break
 
                 if protocol_error:
                     queued_calls.clear()
@@ -1598,20 +1620,6 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     response = clean_reply(action.message or action.reason or "")
                     break
 
-                # ── Thinking step (DeepSeek-harness style) ──
-                # Publish the declared operation purpose, never private reasoning.
-                # This short explanation precedes the actual tool event.
-                reasoning = action.reason.strip()
-                if reasoning:
-                    prose = _reasoning_text(text)
-                    think_step = {"type": "think", "tool": "think",
-                                  "reason": action.reason,
-                                  "summary": reasoning[:150], "ok": True,
-                                  "output": prose or reasoning,
-                                  "prose": prose, "duration_ms": 0}
-                    steps.append(think_step)
-                    _progress_add(conversation_id, think_step)
-
                 # Repeat guard: small models re-run the same command instead of
                 # reading its output. Point at the existing result and move on.
                 # Stateful polling/navigation tools may legitimately repeat across steps.
@@ -1628,6 +1636,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     signature += '|' + str(hash((action.content, json.dumps(action.edits, sort_keys=True), action.expected_sha256)))
                 elif action.tool == 'project_file_read':
                     signature += f"|{action.start_line or ''}:{action.end_line or ''}|" + str(sum(s.get('tool') in {'project_file_write', 'project_file_patch'} and bool(s.get('ok')) for s in steps))
+                    signature += f"|{await asyncio.to_thread(_project_read_version, action.path)}"
                 elif action.tool in _repeatable_tools:
                     signature += f"|turn:{turn}"
                 mutating_action = is_mutating_tool(action.tool)
@@ -1643,6 +1652,13 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     break
 
                 if action.tool not in _repeatable_tools and any(s.get('signature', f"{s.get('tool')}|{s.get('summary') or ''}|{s.get('offset', 0)}") == signature for s in steps):
+                    if action.tool == "project_file_read":
+                        # Drain any other queued operations before forcing a final answer.
+                        if queued_calls or queued_text:
+                            continue
+                        repeated_reads += 1
+                        if repeated_reads >= 2:
+                            continue
                     repeat_note = ("You already ran exactly this call — its output is above. "
                                    "Do not repeat it. Read that output and either continue with "
                                    "a different step or give the final answer now.")
@@ -1653,6 +1669,20 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                         native_msgs.append({"role": "user", "content": repeat_note})
                     response = ""
                     continue
+
+                # ── Thinking step (DeepSeek-harness style) ──
+                # Publish the declared operation purpose, never private reasoning.
+                # This short explanation precedes the actual tool event.
+                reasoning = action.reason.strip()
+                if reasoning:
+                    prose = _reasoning_text(text)
+                    think_step = {"type": "think", "tool": "think",
+                                  "reason": action.reason,
+                                  "summary": reasoning[:150], "ok": True,
+                                  "output": prose or reasoning,
+                                  "prose": prose, "duration_ms": 0}
+                    steps.append(think_step)
+                    _progress_add(conversation_id, think_step)
 
                 # Placeholder-path guard: models routinely copy template paths
                 # ("/Users/your_username/Desktop") out of their own examples.
@@ -1749,6 +1779,7 @@ Never fabricate, simulate, or echo raw "Tool result:", "ccode:", or "[exit ...]"
                     val = meta.get(extra_k) if meta.get(extra_k) not in (None, "") else getattr(action, extra_k, None)
                     if val not in (None, ""):
                         step_record[extra_k] = val
+                repeated_reads = 0
                 steps.append(step_record)
                 _progress_add(conversation_id, steps[-1])
                 approval_id = steps[-1].get("approval_id")

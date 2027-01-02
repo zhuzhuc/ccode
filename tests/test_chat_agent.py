@@ -673,3 +673,37 @@ def test_ollama_window_prefers_runner_size_over_show(monkeypatch):
     assert _ollama_project_window(req) == 4096
     policy.record_limit("ollama", req.model, {"context_length": 16384}, "ollama/ps", req.ollama_url)
     assert _ollama_project_window(req) == 16384
+
+
+def test_repeated_project_reads_end_with_evidence_not_phantom_steps(monkeypatch, tmp_path):
+    (tmp_path / "demo.txt").write_text("version 123")
+    repeat = '{"tool":"project_file_read","path":"demo.txt","reason":"read again"}'
+    fake = FakeLlm([repeat, repeat, "version 123"])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(
+        message="Read demo.txt", model="fake", folder_path=str(tmp_path), use_tools=True)))
+    assert result["tool_calls"] == 1
+    assert [s["tool"] for s in result["steps"]] == ["think", "project_file_read"]
+    assert "No more tool calls are allowed now" in fake.prompts[-1]
+    assert "version 123" in fake.prompts[-1]
+    assert "version 123" in result["response"]
+
+
+def test_project_read_after_external_edit_is_new_progress(monkeypatch, tmp_path):
+    path = tmp_path / "demo.txt"
+    path.write_text("before")
+
+    class EditBetweenCalls(FakeLlm):
+        async def complete_text(self, prompt):
+            if not self.calls:
+                path.write_text("after external edit")
+            return await super().complete_text(prompt)
+
+    fake = EditBetweenCalls(['{"tool":"project_file_read","path":"demo.txt","reason":"refresh"}',
+                             "after external edit"])
+    monkeypatch.setattr(webmod, "create_llm", lambda **kw: fake)
+    result = asyncio.run(webmod.chat(webmod.ChatRequest(
+        message="Read demo.txt", model="fake", folder_path=str(tmp_path), use_tools=True)))
+    reads = [s for s in result["steps"] if s["tool"] == "project_file_read"]
+    assert len(reads) == 2
+    assert "after external edit" in reads[1]["output"]
