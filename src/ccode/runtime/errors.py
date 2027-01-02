@@ -135,6 +135,14 @@ class ErrorManager:
 
         low = raw_msg.lower()
 
+        if provider == "ollama" and ("prompt is longer than the context length" in low
+                                     or "Ollama 上下文空间不足" in raw_msg):
+            return RuntimeErrorInfo(
+                category="model", code="context_length_exceeded", status_code=400,
+                message=raw_msg, retryable=False, provider=provider, model=model, tool=tool,
+                recovery_hint="请缩小文件读取范围或调大 Ollama 的上下文窗口。",
+            )
+
         # Quota / rate limits
         if status_code == 429 or any(
             k in low for k in ("rate limit", "quota", "limit reached", "额度", "上限", "限流", "too many requests")

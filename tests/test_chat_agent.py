@@ -634,3 +634,42 @@ def test_stream_chat_does_not_leak_previous_turn_progress_and_bounds_ollama_budg
     assert '旧回合残留' not in sse_text
     assert 'win_system_info' not in sse_text
     assert '<svg' in sse_text
+
+
+def test_ollama_project_tool_budget_uses_evidence_and_reserves_output():
+    from ccode.chat_agent import _fit_project_schemas
+    schemas = webmod._tool_schemas([
+        {"tool": "office_word_create", "description": "x" * 8000},
+        {"tool": "project_file_read", "args": {"path": "file.txt"}},
+        {"tool": "project_file_search", "args": {"query": "text"}},
+    ])
+    history = [{"role": "system", "content": "instructions"},
+               {"role": "user", "content": "read the project file"},
+               {"role": "tool", "content": "observed" * 200}]
+    schemas[0]["function"]["description"] = "x" * 8000
+    small = _fit_project_schemas(history, schemas, 4096, 1024)
+    assert [s["function"]["name"] for s in small] == ["project_file_read", "project_file_search"]
+    assert _fit_project_schemas(history, schemas, 16384, 1024) == schemas
+    assert _fit_project_schemas(history * 10, schemas, 4096, 1024) == []
+    assert len(schemas) == 3
+
+
+def test_ollama_context_overflow_is_not_retryable():
+    from ccode.runtime.errors import ErrorManager
+    error = ErrorManager().classify(
+        RuntimeError("the prompt is longer than the context length currently available to the model"),
+        provider="ollama")
+    assert (error.code, error.retryable, error.status_code) == ("context_length_exceeded", False, 400)
+
+
+def test_ollama_window_prefers_runner_size_over_show(monkeypatch):
+    from ccode import context_policy as policy
+    from ccode.chat_agent import _ollama_project_window
+    req = webmod.ChatRequest(message="read", model="qa-window", provider="ollama")
+    monkeypatch.setattr(policy, "_limits", {})
+    monkeypatch.delenv("CCODE_OLLAMA_NUM_CTX", raising=False)
+    monkeypatch.delenv("OLLAMA_CONTEXT_LENGTH", raising=False)
+    policy.record_limit("ollama", req.model, {"context_length": 262144}, "ollama/show", req.ollama_url)
+    assert _ollama_project_window(req) == 4096
+    policy.record_limit("ollama", req.model, {"context_length": 16384}, "ollama/ps", req.ollama_url)
+    assert _ollama_project_window(req) == 16384
